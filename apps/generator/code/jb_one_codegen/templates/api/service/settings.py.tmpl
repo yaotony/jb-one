@@ -1,0 +1,39 @@
+"""服務設定：全部從環境變數讀取（部署時由平台注入）。
+
+JB_ONE_SIGNING_KEY 沒設定時服務啟動失敗；其餘 secret 依合約的 required_secrets 宣告。
+"""
+
+from __future__ import annotations
+
+import re
+
+from pydantic import SecretStr, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+SIGNING_KEY_MIN_LENGTH = 32
+SCHEMA_PATTERN = re.compile(r"^app_[a-z][a-z0-9_]*$")
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(extra="ignore", case_sensitive=False)
+
+    jb_one_app_code: str
+    jb_one_service_name: str = "{{service_name}}"
+    jb_one_signing_key: SecretStr
+    jb_one_signature_max_age_seconds: int = 60
+    database_url: SecretStr | None = None
+    app_db_schema: str | None = None
+{{secret_fields}}
+    @field_validator("jb_one_signing_key")
+    @classmethod
+    def _signing_key_length(cls, value: SecretStr) -> SecretStr:
+        if len(value.get_secret_value()) < SIGNING_KEY_MIN_LENGTH:
+            raise ValueError(f"JB_ONE_SIGNING_KEY 長度至少 {SIGNING_KEY_MIN_LENGTH} 字元")
+        return value
+
+    @field_validator("app_db_schema")
+    @classmethod
+    def _schema_format(cls, value: str | None) -> str | None:
+        if value is not None and not SCHEMA_PATTERN.match(value):
+            raise ValueError("APP_DB_SCHEMA 必須是 app_ 開頭的小寫英數與底線")
+        return value

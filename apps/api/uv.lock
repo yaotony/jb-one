@@ -635,6 +635,7 @@ dependencies = [
     { name = "fastapi" },
     { name = "httpx" },
     { name = "jb-one-agents" },
+    { name = "jb-one-codegen" },
     { name = "jb-one-dsl" },
     { name = "jb-one-git" },
     { name = "jb-one-llm" },
@@ -674,6 +675,7 @@ requires-dist = [
     { name = "fastapi", specifier = ">=0.168.4,<0.169" },
     { name = "httpx", specifier = ">=0.29.0" },
     { name = "jb-one-agents", editable = "../agent-engine" },
+    { name = "jb-one-codegen", editable = "../generator/code" },
     { name = "jb-one-dsl", editable = "../../packages/application-dsl" },
     { name = "jb-one-git", editable = "../../integrations/git" },
     { name = "jb-one-llm", editable = "../../integrations/llm" },
@@ -702,6 +704,21 @@ dev = [
     { name = "ruff", specifier = ">=0.17.8" },
     { name = "types-jsonschema", specifier = ">=4.25.0" },
     { name = "types-openpyxl", specifier = ">=3.1.5.20261223" },
+]
+
+[[package]]
+name = "jb-one-codegen"
+version = "0.1.0"
+source = { editable = "../generator/code" }
+dependencies = [
+    { name = "jsonschema" },
+    { name = "pydantic" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "jsonschema", specifier = ">=4.25.0,<5" },
+    { name = "pydantic", specifier = ">=2.14.4,<3" },
 ]
 
 [[package]]

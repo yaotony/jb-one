@@ -113,6 +113,9 @@ Python 的檢查都從 `apps/api` 執行（共用同一個 uv 環境），`make 
 | Gitea client | `integrations/git` | `../../integrations/git` | 同上 | `tests/test_git_client.py`、`tests/test_applications*.py`（在 api 的 tests 裡） |
 | agent-engine | `apps/agent-engine` | `../agent-engine` | 同上 | `../agent-engine/tests` |
 | worker | `apps/worker` | `../worker` | 同上 | `../worker/tests` |
+| codegen | `apps/generator/code` | `../generator/code` | `mypy ../../integrations/llm ../../integrations/git ../../packages/application-dsl ../generator/code ../agent-engine ../worker` | `../generator/code/tests`（快速測試）；`make test-templates`（工具鏈） |
+
+（上表 mypy 欄的「同上」就是這一條：`mypy ../../integrations/llm ../../integrations/git ../../packages/application-dsl ../generator/code ../agent-engine ../worker`。）
 
 ```bash
 make lint    # 上表的 ruff check、ruff format --check、三組 mypy
@@ -127,6 +130,16 @@ make format  # ruff format＋ruff check --fix（同樣的範圍）
 ```bash
 pnpm lint && pnpm typecheck && pnpm test && pnpm build
 ```
+
+### 程式碼服務模板的測試（P4-b #49）
+
+`make test` 已涵蓋 codegen 的快速測試（渲染、manifest、簽章，以及把 api 模板渲染到暫存目錄後在程序內驗章），不需要網路。**對渲染出的模板真的跑工具鏈**另用：
+
+```bash
+make test-templates   # api：uv sync、ruff check、ruff format --check、mypy、pytest；page：pnpm install、lint、typecheck、test
+```
+
+需要 uv、Node 24（`.nvmrc`）、pnpm 10.15.0，**第一次執行要連網**安裝套件，約 1～3 分鐘。這些測試標記 `toolchain`，沒設 `RUN_TEMPLATE_TOOLCHAIN=1` 時 skip（`make test-templates` 會設）；設了但找不到 uv 或 pnpm 會失敗，不是 skip。CI 的 `templates` job 必跑。不涵蓋 `next build` 與 docker build。見 [CODE_SERVICES.md](CODE_SERVICES.md)。
 
 ### 整合測試需要的服務
 
@@ -165,7 +178,7 @@ fake.requests                                       # 每次收到的（已遮�
 
 ### 臨時 PostgreSQL ＋ fakeredis 跑整合測試（不用 docker）
 
-沒有 docker 或不想動 compose 的資料時，可以在 scratchpad 起一個臨時資料庫與假 Redis。以下在 macOS＋Homebrew `postgresql@15` 實測過：全部 398 個後端測試通過（`uv run --frozen pytest -q -rs`，約 3 分鐘）。
+沒有 docker 或不想動 compose 的資料時，可以在 scratchpad 起一個臨時資料庫與假 Redis。以下在 macOS＋Homebrew `postgresql@15` 實測過：後端測試全部通過（`uv run --frozen pytest -q -rs`，約 3 分鐘）。
 
 ```bash
 export PATH=/opt/homebrew/opt/postgresql@15/bin:$PATH
@@ -245,7 +258,8 @@ DATABASE_URL=postgresql+asyncpg://... uv run alembic -c ../../database/alembic.i
 | job | 內容 |
 |---|---|
 | frontend | install、lint、typecheck、test、build |
-| backend | ruff（api、database、integrations/llm、agent-engine、worker）、mypy（三組）、`alembic upgrade head`、`alembic check`、seed 兩次比對、pytest（含真實 PostgreSQL／Redis；testpaths 含 agent-engine、worker） |
+| backend | ruff（api、database、integrations/llm、integrations/git、application-dsl、generator/code、agent-engine、worker）、mypy（三組）、`alembic upgrade head`、`alembic check`、seed 兩次比對、pytest（含真實 PostgreSQL／Redis；testpaths 含 agent-engine、worker、application-dsl、generator/code） |
+| templates | `make test-templates`：把渲染出的 api／page 程式碼服務真的裝起來跑 ruff／mypy／pytest 與 eslint／tsc／vitest（P4-b #49） |
 | infrastructure | `scripts/check-compose.sh`、gitleaks、pip-audit（排除 pillow 的 CVE-2026-137940，理由與解除條件見 `SECURITY.md`） |
 
 CI 不會 build Docker image，也不會啟動 compose，更不會跑 `scripts/ai-smoke.py`。

@@ -46,7 +46,7 @@ export const CONDITION_OPS = [
 ] as const;
 export type ConditionOp = (typeof CONDITION_OPS)[number];
 
-export const PAGE_TYPES = ["list", "form", "detail", "dashboard"] as const;
+export const PAGE_TYPES = ["list", "form", "detail", "dashboard", "service"] as const;
 export type PageType = (typeof PAGE_TYPES)[number];
 
 export const PERMISSION_ACTIONS = ["create", "read", "update", "delete"] as const;
@@ -73,6 +73,10 @@ export type WidgetAggregate = (typeof WIDGET_AGGREGATES)[number];
 
 export const HTTP_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"] as const;
 export type HttpMethod = (typeof HTTP_METHODS)[number];
+
+/** 程式碼服務種類：api（FastAPI）或 page（Next.js）。 */
+export const SERVICE_KINDS = ["api", "page"] as const;
+export type ServiceKind = (typeof SERVICE_KINDS)[number];
 
 /** runtime 為每個實體自動建立的系統欄位；`state` 只在實體有簽核流程時存在。 */
 export const SYSTEM_FIELDS = [
@@ -242,6 +246,18 @@ export interface SortSpec {
   direction: SortDirection;
 }
 
+/** list／detail 頁上的按鈕：呼叫某個 api 服務的端點（經平台代理）。 */
+export interface ServiceAction {
+  code: string;
+  name: string;
+  service: string;
+  method: HttpMethod;
+  /** 服務內的路徑；list 頁不可帶參數，detail 頁只能用 `{id}`。 */
+  path: string;
+  roles?: string[];
+  confirm?: boolean;
+}
+
 interface PageBase<T extends PageType> {
   code: string;
   type: T;
@@ -257,6 +273,7 @@ export interface ListPage extends PageBase<"list"> {
   search_fields?: string[];
   default_sort?: SortSpec;
   page_size?: number;
+  actions?: ServiceAction[];
 }
 
 export interface FormPage extends PageBase<"form"> {
@@ -269,13 +286,20 @@ export interface DetailPage extends PageBase<"detail"> {
   sections: FormSection[];
   show_history?: boolean;
   show_approvals?: boolean;
+  actions?: ServiceAction[];
 }
 
 export interface DashboardPage extends PageBase<"dashboard"> {
   dashboard: string;
 }
 
-export type Page = ListPage | FormPage | DetailPage | DashboardPage;
+/** 把某個 page 服務的頁面嵌進應用（service 必須是 page 服務，path 必須是它宣告過的頁面路徑）。 */
+export interface EmbeddedServicePage extends PageBase<"service"> {
+  service: string;
+  path: string;
+}
+
+export type Page = ListPage | FormPage | DetailPage | DashboardPage | EmbeddedServicePage;
 
 // ---- 選單 ----
 
@@ -418,7 +442,7 @@ export interface Dashboard {
   widgets: Widget[];
 }
 
-// ---- 程式碼服務（預留，ADR-0002；Phase 3 只驗證不執行） ----
+// ---- 程式碼服務（ADR-0002、P4-b） ----
 
 export interface ServiceEndpoint {
   code: string;
@@ -436,6 +460,8 @@ export interface Service {
   code: string;
   name: string;
   description?: string;
+  /** 不寫時由 endpoints／pages 推得；與 manifest 不一致時以 manifest 為準（會被回報）。 */
+  kind?: ServiceKind;
   endpoints?: ServiceEndpoint[];
   pages?: ServicePage[];
 }

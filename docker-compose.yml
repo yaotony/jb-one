@@ -134,6 +134,9 @@ services:
       GITEA_PROVISION_TIMEOUT_SECONDS: ${GITEA_PROVISION_TIMEOUT_SECONDS:-30}
       GITEA_REQUIRED_STATUS_CONTEXT: ${GITEA_REQUIRED_STATUS_CONTEXT:-jb-one/checks}
       GITEA_AGENT_EMAIL_DOMAIN: ${GITEA_AGENT_EMAIL_DOMAIN:-agents.jb-one.local}
+      # ---- 程式碼服務代理（P4-b #49；SERVICE_SIGNING_SECRET 由 override／prod 各自給）----
+      SERVICE_PROXY_TIMEOUT_SECONDS: ${SERVICE_PROXY_TIMEOUT_SECONDS:-30}
+      SERVICE_PROXY_MAX_BODY_BYTES: ${SERVICE_PROXY_MAX_BODY_BYTES:-10485760}
     volumes:
       # 容器是 read_only，附件只能寫在這個 volume
       - attachments:/data/attachments

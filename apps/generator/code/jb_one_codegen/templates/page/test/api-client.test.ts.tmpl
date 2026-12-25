@@ -1,0 +1,96 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+import { API_SERVICE_NAME, ApiError, callApi } from "@/lib/api-client";
+import { verifyHeaders, type Identity } from "@/lib/signature";
+
+const KEY = "test-signing-key-0123456789abcdef0123456789abcdef";
+const APP_CODE = "demo_app";
+const IDENTITY: Identity = {
+  userId: "11111111-1111-1111-1111-111111111111",
+  departmentId: "22222222-2222-2222-2222-222222222222",
+  appCode: APP_CODE,
+  service: "{{service_name}}",
+};
+
+const saved = { ...process.env };
+
+beforeEach(() => {
+  process.env.JB_ONE_SIGNING_KEY = KEY;
+  process.env.JB_ONE_APP_CODE = APP_CODE;
+  process.env.JB_ONE_SERVICE_NAME = "{{service_name}}";
+  process.env.API_SERVICE_URL = "http://api.internal:8000/";
+});
+
+afterEach(() => {
+  process.env = { ...saved };
+});
+
+interface Captured {
+  url: string;
+  init: RequestInit;
+}
+
+function fakeFetch(status: number, payload: unknown, captured: Captured[]): typeof fetch {
+  return async (input, init) => {
+    captured.push({ url: String(input), init: init ?? {} });
+    return new Response(JSON.stringify(payload), { status, headers: { "Content-Type": "application/json" } });
+  };
+}
+
+describe.skipIf(API_SERVICE_NAME === null)("callApi（有設定 api_service）", () => {
+  it("用自己的金鑰重新簽章，api 服務驗得過", async () => {
+    const captured: Captured[] = [];
+    const now = Math.floor(Date.now() / 1000);
+
+    const result = await callApi<{ ok: boolean }>("/items", {
+      method: "POST",
+      body: { name: "x" },
+      identity: IDENTITY,
+      fetchImpl: fakeFetch(200, { ok: true }, captured),
+      now,
+    });
+
+    expect(result).toEqual({ ok: true });
+    expect(captured[0]?.url).toBe("http://api.internal:8000/items");
+    expect(captured[0]?.init.body).toBe('{"name":"x"}');
+    const verified = await verifyHeaders(new Headers(captured[0]?.init.headers), KEY, {
+      appCode: APP_CODE,
+      service: API_SERVICE_NAME ?? "",
+      now,
+    });
+    expect(verified).toEqual({
+      ok: true,
+      identity: {
+        userId: IDENTITY.userId,
+        departmentId: IDENTITY.departmentId,
+        appCode: APP_CODE,
+        service: API_SERVICE_NAME,
+      },
+    });
+  });
+
+  it("非 2xx 丟 ApiError 並帶上錯誤代碼", async () => {
+    const captured: Captured[] = [];
+
+    await expect(
+      callApi("/items", {
+        identity: IDENTITY,
+        fetchImpl: fakeFetch(404, { error: { code: "NOT_FOUND" } }, captured),
+      }),
+    ).rejects.toMatchObject({ status: 404, code: "NOT_FOUND" });
+    await expect(
+      callApi("/items", { identity: IDENTITY, fetchImpl: fakeFetch(500, "oops", captured) }),
+    ).rejects.toBeInstanceOf(ApiError);
+  });
+});
+
+describe.skipIf(API_SERVICE_NAME !== null)("callApi（沒有設定 api_service）", () => {
+  it("直接丟錯，不送出請求", async () => {
+    const captured: Captured[] = [];
+
+    await expect(
+      callApi("/items", { identity: IDENTITY, fetchImpl: fakeFetch(200, {}, captured) }),
+    ).rejects.toThrow("api_service");
+    expect(captured).toHaveLength(0);
+  });
+});

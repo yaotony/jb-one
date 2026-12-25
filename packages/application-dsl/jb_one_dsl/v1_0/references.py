@@ -34,6 +34,8 @@ RESERVED_ENTITY_CODES = (
 )
 WITHIN_VALUES = ("today", "this_week", "this_month", "this_year", "last_7_days", "last_30_days")
 
+_PATH_PARAM = re.compile(r"\{([a-z][a-z0-9_]*)\}")
+
 _NUMERIC = {"integer", "decimal"}
 _ORDERED = {"integer", "decimal", "date", "datetime"}
 _TEXTUAL = {"string", "text"}
@@ -457,6 +459,11 @@ class _Checker:
 
     def check_page(self, page: m.Page, path: tuple[PathPart, ...]) -> None:
         self.need_roles(page.roles, (*path, "roles"))
+        if isinstance(page, m.EmbeddedServicePage):
+            self.check_embedded_service_page(page, path)
+            return
+        if isinstance(page, m.ListPage | m.DetailPage):
+            self.check_actions(page, path)
         if isinstance(page, m.DashboardPage):
             if page.dashboard not in self.dashboards:
                 self.add(
@@ -562,6 +569,103 @@ class _Checker:
     def check_service(self, service: m.Service, path: tuple[PathPart, ...]) -> None:
         self.unique((e.code for e in service.endpoints), (*path, "endpoints"), "code", "端點")
         self.unique((p.code for p in service.pages), (*path, "pages"), "code", "服務頁面")
+        if service.endpoints and service.pages:
+            self.add(
+                path,
+                "ref.invalid_service_kind",
+                f"程式碼服務 {service.code!r} 同時有 endpoints 與 pages；"
+                "一個服務只能是 api 或 page，請拆成兩個服務",
+            )
+        if service.kind == "api" and service.pages:
+            self.add(
+                (*path, "pages"),
+                "ref.invalid_service_kind",
+                f"程式碼服務 {service.code!r} 的 kind 是 api，不能有 pages",
+            )
+        if service.kind == "page" and service.endpoints:
+            self.add(
+                (*path, "endpoints"),
+                "ref.invalid_service_kind",
+                f"程式碼服務 {service.code!r} 的 kind 是 page，不能有 endpoints",
+            )
+        for i, page in enumerate(service.pages):
+            if "{" in page.path:
+                self.add(
+                    (*path, "pages", i, "path"),
+                    "ref.invalid_service_path",
+                    f"服務頁面的路徑不能帶參數：{page.path!r}",
+                )
+
+    def check_embedded_service_page(
+        self, page: m.EmbeddedServicePage, path: tuple[PathPart, ...]
+    ) -> None:
+        service = self.services.get(page.service)
+        if service is None:
+            self.add(
+                (*path, "service"),
+                "ref.unknown_service",
+                f"引用了 services 段落沒有宣告的程式碼服務 {page.service!r}",
+            )
+            return
+        if _is_api_service(service):
+            self.add(
+                (*path, "service"),
+                "ref.invalid_service_kind",
+                f"程式碼服務 {page.service!r} 是 api，嵌入頁只能引用 page 服務",
+            )
+            return
+        if page.path not in {p.path for p in service.pages}:
+            self.add(
+                (*path, "path"),
+                "ref.unknown_service_path",
+                f"程式碼服務 {page.service!r} 沒有宣告路徑為 {page.path!r} 的頁面",
+            )
+
+    def check_actions(self, page: m.ListPage | m.DetailPage, path: tuple[PathPart, ...]) -> None:
+        apath = (*path, "actions")
+        self.unique((a.code for a in page.actions), apath, "code", "動作")
+        is_detail = isinstance(page, m.DetailPage)
+        for i, action in enumerate(page.actions):
+            ipath = (*apath, i)
+            self.need_roles(action.roles, (*ipath, "roles"))
+            params = set(_PATH_PARAM.findall(action.path))
+            allowed = {"id"} if is_detail else set()
+            if params - allowed:
+                where = "detail 頁只能用 {id} 參數" if is_detail else "list 頁的動作路徑不能帶參數"
+                self.add(
+                    (*ipath, "path"),
+                    "ref.invalid_service_path",
+                    f"動作路徑 {action.path!r} 不合規則：{where}",
+                )
+            service = self.services.get(action.service)
+            if service is None:
+                self.add(
+                    (*ipath, "service"),
+                    "ref.unknown_service",
+                    f"引用了 services 段落沒有宣告的程式碼服務 {action.service!r}",
+                )
+                continue
+            if _is_page_service(service):
+                self.add(
+                    (*ipath, "service"),
+                    "ref.invalid_service_kind",
+                    f"程式碼服務 {action.service!r} 是 page，動作只能呼叫 api 服務的端點",
+                )
+                continue
+            if (action.method, action.path) not in {(e.method, e.path) for e in service.endpoints}:
+                self.add(
+                    (*ipath, "path"),
+                    "ref.unknown_service_path",
+                    f"程式碼服務 {action.service!r} 沒有宣告端點 {action.method} {action.path}",
+                )
+
+
+def _is_api_service(service: m.Service) -> bool:
+    return service.kind == "api" or (service.kind is None and bool(service.endpoints))
+
+
+def _is_page_service(service: m.Service) -> bool:
+    return service.kind == "page" or (service.kind is None and bool(service.pages))
 
 
 def _field_hint(field: str) -> str:

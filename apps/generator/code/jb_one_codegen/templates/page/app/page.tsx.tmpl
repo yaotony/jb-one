@@ -1,0 +1,18 @@
+import { headers } from "next/headers";
+
+import { identityFromHeaders } from "@/lib/identity";
+
+const title = {{home_title_json}};
+
+// 每個請求都帶不同的使用者身分，不能靜態化
+export const dynamic = "force-dynamic";
+
+export default async function HomePage() {
+  const identity = identityFromHeaders(await headers());
+  return (
+    <main>
+      <h1>{title}</h1>
+      <p>目前使用者：{identity?.userId ?? "未知"}</p>
+    </main>
+  );
+}

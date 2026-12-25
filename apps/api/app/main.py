@@ -116,6 +116,9 @@ def create_app(
     # 加密平台內秘密（應用 repo 的 Agent token），金鑰來自 SECRETS_ENCRYPTION_KEY
     app.state.secret_cipher = SecretCipher(settings.secrets_encryption_key_value)
 
+    # 程式碼服務代理（#49）的 httpx transport；None 表示真的連線，測試注入 httpx.MockTransport
+    app.state.service_proxy_transport = None
+
     register_exception_handlers(app)
     # 後加的 middleware 在外層：RequestContext 包住 CORS，preflight 回應也帶 X-Request-ID。
     # refresh token 走 httpOnly cookie，所以要 allow_credentials（origin 不可用 *）。

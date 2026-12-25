@@ -90,11 +90,15 @@ const SHAPES: Record<string, Shape> = {
   SortSpec: shape<Dsl.SortSpec>()(["field", "direction"], []),
   ListPage: shape<Dsl.ListPage>()(
     [...page, "entity", "columns"],
-    ["roles", "filters", "search_fields", "default_sort", "page_size"],
+    ["roles", "filters", "search_fields", "default_sort", "page_size", "actions"],
   ),
   FormPage: shape<Dsl.FormPage>()([...page, "entity", "sections"], ["roles"]),
-  DetailPage: shape<Dsl.DetailPage>()([...page, "entity", "sections"], ["roles", "show_history", "show_approvals"]),
+  DetailPage: shape<Dsl.DetailPage>()(
+    [...page, "entity", "sections"],
+    ["roles", "show_history", "show_approvals", "actions"],
+  ),
   DashboardPage: shape<Dsl.DashboardPage>()([...page, "dashboard"], ["roles"]),
+  EmbeddedServicePage: shape<Dsl.EmbeddedServicePage>()([...page, "service", "path"], ["roles"]),
   ServicePageRef: shape<Dsl.ServicePageRef>()(["service", "page"], []),
   MenuPageItem: shape<Dsl.MenuPageItem>()(["name", "page"], ["roles"]),
   MenuServicePageItem: shape<Dsl.MenuServicePageItem>()(["name", "service_page"], ["roles"]),
@@ -122,7 +126,8 @@ const SHAPES: Record<string, Shape> = {
   Dashboard: shape<Dsl.Dashboard>()(["code", "name", "widgets"], []),
   ServiceEndpoint: shape<Dsl.ServiceEndpoint>()(["code", "method", "path"], []),
   ServicePage: shape<Dsl.ServicePage>()(["code", "title", "path"], []),
-  Service: shape<Dsl.Service>()(["code", "name"], ["description", "endpoints", "pages"]),
+  ServiceAction: shape<Dsl.ServiceAction>()(["code", "name", "service", "method", "path"], ["roles", "confirm"]),
+  Service: shape<Dsl.Service>()(["code", "name"], ["description", "kind", "endpoints", "pages"]),
 };
 
 // 判別欄位的常值聯集必須剛好等於列舉常數（多一種或少一種型別都編譯失敗）
@@ -207,6 +212,8 @@ describe("Application DSL 型別與 JSON Schema 對齊", () => {
     expect(sorted(Dsl.SORT_DIRECTIONS)).toEqual(sorted(enumOf("SortSpec", "direction")));
     expect(sorted(Dsl.WIDGET_AGGREGATES)).toEqual(sorted(enumOf("GroupByWidget", "aggregate")));
     expect(sorted(Dsl.HTTP_METHODS)).toEqual(sorted(enumOf("ServiceEndpoint", "method")));
+    expect(sorted(Dsl.HTTP_METHODS)).toEqual(sorted(enumOf("ServiceAction", "method")));
+    expect(sorted(Dsl.SERVICE_KINDS)).toEqual(sorted(enumOf("Service", "kind")));
   });
 });
 
@@ -232,6 +239,7 @@ const PAGE_DEFS: Record<Dsl.PageType, string> = {
   form: "FormPage",
   detail: "DetailPage",
   dashboard: "DashboardPage",
+  service: "EmbeddedServicePage",
 };
 const APPROVER_DEFS: Record<Dsl.ApproverType, string> = {
   role: "RoleApprover",
@@ -279,7 +287,12 @@ function parseFixture(dsl: Json): string[] {
     errors.push(...checkKeys("Entity", e, p));
     (e.fields as Json[]).forEach((f, j) => errors.push(...checkKeys(byType(FIELD_DEFS, f), f, `${p}.fields[${j}]`)));
   });
-  each("pages", (pg, p) => errors.push(...checkKeys(byType(PAGE_DEFS, pg), pg, p)));
+  each("pages", (pg, p) => {
+    errors.push(...checkKeys(byType(PAGE_DEFS, pg), pg, p));
+    ((pg.actions as Json[] | undefined) ?? []).forEach((a, j) =>
+      errors.push(...checkKeys("ServiceAction", a, `${p}.actions[${j}]`)),
+    );
+  });
   each("menu", (m, p) => {
     errors.push(...checkKeys(menuDef(m), m, p));
     ((m.children as Json[] | undefined) ?? []).forEach((c, j) =>
@@ -305,7 +318,15 @@ function parseFixture(dsl: Json): string[] {
     errors.push(...checkKeys("Dashboard", d, p));
     (d.widgets as Json[]).forEach((w, j) => errors.push(...checkKeys(byType(WIDGET_DEFS, w), w, `${p}.widgets[${j}]`)));
   });
-  each("services", (s, p) => errors.push(...checkKeys("Service", s, p)));
+  each("services", (s, p) => {
+    errors.push(...checkKeys("Service", s, p));
+    ((s.endpoints as Json[] | undefined) ?? []).forEach((e, j) =>
+      errors.push(...checkKeys("ServiceEndpoint", e, `${p}.endpoints[${j}]`)),
+    );
+    ((s.pages as Json[] | undefined) ?? []).forEach((pg, j) =>
+      errors.push(...checkKeys("ServicePage", pg, `${p}.pages[${j}]`)),
+    );
+  });
   return errors;
 }
 
@@ -329,6 +350,28 @@ describe("MVP 範例 DSL 在 TypeScript 這一側", () => {
     expect(conditionStep?.condition).toEqual({ field: "estimated_hours", op: "gt", value: 40 });
     expect(dashboardPage?.dashboard).toBe("overview");
     expect(dsl.dashboards[0]?.widgets).toHaveLength(3);
+  });
+
+  it("嵌入頁、actions 與 service kind 也能依鍵清單解析", () => {
+    const withServices = JSON.parse(JSON.stringify(fixtureJson)) as Json;
+    (withServices.services as Json[]).push(
+      {
+        code: "report_api",
+        name: "報表 API",
+        kind: "api",
+        endpoints: [{ code: "export", method: "GET", path: "/export" }],
+      },
+      { code: "report_page", name: "報表頁", kind: "page", pages: [{ code: "main", title: "報表", path: "/" }] },
+    );
+    const pages = withServices.pages as Json[];
+    pages.push({ code: "report_embed", type: "service", title: "進階報表", service: "report_page", path: "/" });
+    pages[0]!.actions = [{ code: "export", name: "匯出", service: "report_api", method: "GET", path: "/export" }];
+
+    expect(parseFixture(withServices)).toEqual([]);
+    const dsl = withServices as unknown as ApplicationDsl;
+    const embedded = dsl.pages.find((p): p is Dsl.EmbeddedServicePage => p.type === "service");
+    expect(embedded?.service).toBe("report_page");
+    expect(dsl.services[0]?.kind).toBe("api");
   });
 
   it("鍵清單會擋下型別沒有的鍵", () => {

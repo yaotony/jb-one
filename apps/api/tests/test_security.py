@@ -103,7 +103,10 @@ def test_jwt_secret_required_in_production() -> None:
     with pytest.raises(ValidationError, match="JWT_SECRET"):
         build_settings(app_env="production")
     settings = build_settings(
-        app_env="production", jwt_secret="z" * 32, secrets_encryption_key="k" * 32
+        app_env="production",
+        jwt_secret="z" * 32,
+        secrets_encryption_key="k" * 32,
+        service_signing_secret="s" * 32,
     )
     assert settings.jwt_secret_value == "z" * 32
 
@@ -113,6 +116,30 @@ def test_secrets_encryption_key_required_in_production() -> None:
         build_settings(app_env="production", jwt_secret="z" * 32)
     with pytest.raises(ValidationError):
         build_settings(secrets_encryption_key="short")
+
+
+def test_service_signing_secret_required_in_production() -> None:
+    with pytest.raises(ValidationError, match="SERVICE_SIGNING_SECRET"):
+        build_settings(app_env="production", jwt_secret="z" * 32, secrets_encryption_key="k" * 32)
+    with pytest.raises(ValidationError, match="SERVICE_SIGNING_SECRET"):
+        build_settings(
+            app_env="staging",
+            jwt_secret="z" * 32,
+            secrets_encryption_key="k" * 32,
+            service_signing_secret="  ",
+        )
+    with pytest.raises(ValidationError):
+        build_settings(service_signing_secret="short")
+
+
+def test_service_signing_secret_is_generated_outside_production() -> None:
+    first = build_settings()
+    second = build_settings()
+
+    assert len(first.service_signing_secret_value) >= 32
+    assert first.service_signing_secret_value != second.service_signing_secret_value
+    assert build_settings(service_signing_secret="s" * 32).service_signing_secret_value == "s" * 32
+    assert build_settings(service_signing_secret="").service_signing_secret_value
 
 
 def test_jwt_secret_too_short_is_rejected() -> None:

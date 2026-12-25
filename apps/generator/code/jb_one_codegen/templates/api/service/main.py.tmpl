@@ -1,0 +1,20 @@
+"""服務進入點：`uvicorn service.main:create_app --factory`。"""
+
+from __future__ import annotations
+
+from fastapi import FastAPI
+
+from service.auth import SignatureMiddleware
+from service.routes import contract, health, identity
+from service.settings import Settings
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    # 沒傳入設定時讀環境變數；測試一律傳入 Settings(...)，不依賴環境變數
+    resolved = settings if settings is not None else Settings()
+    app = FastAPI(title="{{service_name}}", docs_url=None, redoc_url=None)
+    app.add_middleware(SignatureMiddleware, settings=resolved)
+    app.include_router(health.router)
+    app.include_router(identity.router)
+    app.include_router(contract.router)
+    return app

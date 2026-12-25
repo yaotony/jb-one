@@ -17,6 +17,7 @@ from app.api.v1 import (
     project_documents,
     projects,
     roles,
+    service_proxy,
     sso,
     users,
 )
@@ -38,3 +39,4 @@ router.include_router(ai_task_controls.router)
 router.include_router(project_documents.router)
 router.include_router(agents.router)
 router.include_router(applications.router)
+router.include_router(service_proxy.router)

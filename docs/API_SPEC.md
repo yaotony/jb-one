@@ -356,6 +356,16 @@ ADR-0005：Agent 的 prompt、工具與流程在程式碼裡，**沒有 `POST /a
 
 **應用代碼**：Project 名稱轉 slug（小寫英數，其他字元變 `_`；沒有英數字時用 `app`，不是英文字母開頭時前面加 `app_`），截到 33 字，再加 `_` 與 Project id 前 6 碼（已被使用時加長）；例如「IT Request 管理」→ `it_request_a1b2c3`、「設備報修」→ `app_a1b2c3`。符合 Application DSL 的 AppCode（`^[a-z][a-z0-9_]*$`，2～40 字）。
 
+## 程式碼服務代理（`/api/v1/apps/{app_code}/svc/...`）
+
+登入的專案成員透過平台呼叫自己應用的程式碼服務（P4-b #49）。**不在 OpenAPI**（同一條路由有五個 method）；後端 `api/v1/service_proxy.py`、`services/service_proxy.py`。**Phase 3 runtime（#82）出現後這條代理搬到 runtime 的 `/apps/{app_code}/svc/...`。** 簽章協定、header 過濾與 `deployments.plan.services` 的格式見 [CODE_SERVICES.md](CODE_SERVICES.md)。
+
+| Method | Path | 說明 |
+|---|---|---|
+| GET、POST、PUT、PATCH、DELETE | `/apps/{app_code}/svc/{service}/{path}` | `app_code` 是應用代碼（不是 id）、`service` 是服務名稱、`path` 轉給服務（可為空）。query string 與 body 原樣轉送（body ≤ `SERVICE_PROXY_MAX_BODY_BYTES`，預設 10 MB）；服務的狀態碼、body、header 原樣轉回（移除 `Set-Cookie`、hop-by-hop、`Access-Control-*`） |
+
+權限：Bearer token → 應用看得到（沿用 `visible_application`：沒有應用相關權限碼 403、看不到 404）→ **必須是專案成員**（有 `applications.read` 但不是成員回 403）→ 專案已封存回 404。轉送位址只讀測試版本最新一筆成功的測試部署的 `plan.services`，使用者不能指定。平台簽 `X-JB-One-*` header（使用者 id、部門 id、應用代碼、服務、時間戳、簽章），並移除請求裡的 `Authorization`、`Cookie` 與偽造的 `X-JB-One-*`。失敗碼見下方「程式碼服務代理」。
+
 ## 錯誤碼
 
 統一格式見上方「統一回應格式」。`code` 一律是下列字串之一；前端依 `code` 判斷，`message` 是給人看的繁體中文。
@@ -399,6 +409,18 @@ ADR-0005：Agent 的 prompt、工具與流程在程式碼裡，**沒有 `POST /a
 | 502 | `AI_PROVIDER_UNAVAILABLE` | 供應商 5xx 或連線失敗且重試耗盡 |
 | 504 | `AI_PROVIDER_TIMEOUT` | 供應商逾時（不重試，但計入熔斷） |
 | 502 | `AI_PROVIDER_REJECTED` | 供應商拒絕請求（4xx） |
+
+### 程式碼服務代理（`api/v1/service_proxy.py`，#49）
+
+| HTTP | `code` | 情境 |
+|---|---|---|
+| 413 | `PAYLOAD_TOO_LARGE` | 請求內容超過 `SERVICE_PROXY_MAX_BODY_BYTES` |
+| 502 | `SERVICE_UNREACHABLE` | 連不到程式碼服務 |
+| 502 | `SERVICE_SIGNATURE_REJECTED` | 服務回 401（拒絕了平台的簽章）；不原樣轉回 401，避免前端誤判登入過期而 refresh |
+| 503 | `SERVICE_NOT_DEPLOYED` | 沒有測試版本、沒有成功的測試部署，或 `plan.services` 裡沒有這個服務／內容不合格 |
+| 504 | `SERVICE_TIMEOUT` | 服務逾時（`SERVICE_PROXY_TIMEOUT_SECONDS`，預設 30 秒） |
+
+另外會用到通用的 401、403、404（應用代碼不存在、看不到、專案已封存、服務名稱格式不合格、路徑含 `.`／`..`）。
 
 ### 任務失敗原因（`agent_tasks.error.code`，不是 HTTP 錯誤碼）
 

@@ -1,0 +1,22 @@
+from __future__ import annotations
+
+from fastapi.testclient import TestClient
+
+from service.main import create_app
+from service.settings import Settings
+
+
+def _client() -> TestClient:
+    settings = Settings(
+        jb_one_app_code="demo_app",
+        jb_one_service_name="{{service_name}}",
+        jb_one_signing_key="test-signing-key-0123456789abcdef0123456789abcdef",
+    )
+    return TestClient(create_app(settings))
+
+
+def test_healthz_does_not_require_a_signature() -> None:
+    response = _client().get("/healthz")
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok"}

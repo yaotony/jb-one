@@ -372,7 +372,7 @@ SSE 的來源（事件先寫這張表、commit 後才經 Redis 推播）；沒�
 | `app_version_id` | uuid | NOT NULL，FK → `app_versions.id`（RESTRICT），索引 |
 | `environment` | varchar(20) | NOT NULL，預設 `test`，目前只能是 `test`（正式環境 Phase 5 再擴充） |
 | `status` | varchar(20) | NOT NULL，預設 `queued`，只能是 `queued`／`running`／`succeeded`／`failed` |
-| `plan`、`log` | jsonb | NOT NULL，預設 `{}`、`[]`；DDL 計畫與執行結果 |
+| `plan`、`log` | jsonb | NOT NULL，預設 `{}`、`[]`；DDL 計畫與執行結果。`plan.services` 是程式碼服務代理讀的位址表，格式見 [CODE_SERVICES.md](CODE_SERVICES.md)「`deployments.plan.services` 的格式」 |
 | `deployed_by` | uuid | 可 NULL，FK → `users.id`（SET NULL），索引 |
 | `rollback_from` | uuid | 可 NULL，FK → `app_versions.id`（SET NULL）；回復部署時從哪個版本切回來 |
 | `started_at`、`completed_at` | timestamptz | 可 NULL |
