@@ -120,13 +120,14 @@ jobs:
 
       - name: Ruff check
         run: |
-          uv run --frozen ruff check . ../../database
-          uv run --frozen ruff format --check . ../../database
+          uv run --frozen ruff check . ../../database ../../integrations/llm
+          uv run --frozen ruff format --check . ../../database ../../integrations/llm
 
       - name: Mypy
         run: |
           uv run --frozen mypy .
           uv run --frozen mypy ../../database/seeds ../../database/migrations/env.py ../../database/migrations/versions
+          uv run --frozen mypy ../../integrations/llm
 
       - name: Alembic upgrade head（乾淨資料庫）
         run: uv run --frozen alembic -c ../../database/alembic.ini upgrade head
@@ -180,5 +181,5 @@ jobs:
       - name: Dependency scanning（pip-audit，依 uv.lock）
         working-directory: apps/api
         run: |
-          uv export --frozen --all-groups --no-emit-project --format requirements-txt -o /tmp/requirements.txt
+          uv export --frozen --all-groups --no-emit-project --no-emit-package jb-one-llm --format requirements-txt -o /tmp/requirements.txt
           uvx "pip-audit==${PIP_AUDIT_VERSION}" --strict --require-hashes --disable-pip -r /tmp/requirements.txt

@@ -10,6 +10,7 @@ dependencies = [
     "asyncpg>=0.32.0",
     "fastapi>=0.168.4,<0.169",
     "httpx>=0.29.0",
+    "jb-one-llm",
     "openpyxl>=3.1.5",
     "pillow>=13.0.0",
     "pydantic>=2.14.4,<3",
@@ -34,6 +35,10 @@ dev = [
     "types-openpyxl>=3.1.5.20261223",
 ]
 
+[tool.uv.sources]
+# AI Gateway 獨立套件（agent-engine、worker 之後也會引用）
+jb-one-llm = { path = "../../integrations/llm", editable = true }
+
 [build-system]
 requires = ["hatchling>=1.33.0"]
 build-backend = "hatchling.build"
@@ -52,7 +57,7 @@ select = ["E", "F", "W", "I", "B", "UP", "N", "S", "ASYNC", "RUF", "SIM"]
 ignore = ["RUF001", "RUF002", "RUF003"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["app"]
+known-first-party = ["app", "jb_one_llm"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101", "S105", "S106"]

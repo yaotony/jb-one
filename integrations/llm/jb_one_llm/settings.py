@@ -1,0 +1,93 @@
+"""AI Gateway 的設定：一律由環境變數讀取。
+
+API key 只在這裡讀（ADR-0004）：其他模組、agent-engine 都拿不到 key 的原文，
+`GatewaySettings` 的 repr／序列化也只會顯示 `**********`。
+"""
+
+from __future__ import annotations
+
+from decimal import Decimal
+
+from pydantic import Field, SecretStr, ValidationError, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from jb_one_llm.masking import MaskRuleConfigError, rules_from_json
+from jb_one_llm.pricing import PriceConfigError, parse_prices
+
+# 預設價格（USD／每百萬 token，2026-09 官方定價）；以 ANTHROPIC_PRICES_JSON 覆寫，不用改程式。
+DEFAULT_ANTHROPIC_PRICES_JSON = (
+    '{"claude-sonnet-5-5": {"input": 2.0, "output": 10.0},'
+    ' "claude-opus-5-5": {"input": 4.0, "output": 20.0}}'
+)
+
+
+class GatewayConfigurationError(RuntimeError):
+    """設定格式錯誤；訊息只列變數名稱，不含變數值。"""
+
+
+class GatewaySettings(BaseSettings):
+    model_config = SettingsConfigDict(case_sensitive=False, extra="ignore")
+
+    anthropic_api_key: SecretStr | None = Field(
+        default=None, description="Anthropic API key；未設定時 provider 狀態為「未設定」"
+    )
+    anthropic_default_model: str = "claude-sonnet-5-5"
+    anthropic_base_url: str | None = Field(
+        default=None, description="一般不用設；測試或經內部 proxy 時才換"
+    )
+    anthropic_prices_json: str = DEFAULT_ANTHROPIC_PRICES_JSON
+    usd_twd_rate: Decimal = Field(default=Decimal("32.0"), gt=0)
+
+    ai_monthly_budget_twd: Decimal = Field(default=Decimal(3000), gt=0)
+    ai_max_tokens_per_call: int = Field(default=64000, ge=1)
+    ai_request_timeout_seconds: float = Field(default=120.0, gt=0, le=1800)
+    ai_max_retries: int = Field(default=3, ge=0, le=10)
+    ai_retry_base_delay_seconds: float = Field(default=1.0, ge=0, le=60)
+    ai_retry_max_delay_seconds: float = Field(default=30.0, ge=0, le=300)
+    ai_circuit_failure_threshold: int = Field(default=5, ge=1, le=100)
+    ai_circuit_open_seconds: int = Field(default=60, ge=1, le=3600)
+    ai_usage_cache_seconds: int = Field(default=60, ge=1, le=3600)
+    ai_redis_key_prefix: str = "jb-one:ai"
+    ai_mask_extra_rules_json: str = ""
+
+    @field_validator("anthropic_api_key", mode="before")
+    @classmethod
+    def _empty_key_is_unset(cls, value: object) -> object:
+        return None if isinstance(value, str) and not value.strip() else value
+
+    @field_validator("anthropic_prices_json", mode="before")
+    @classmethod
+    def _empty_prices_use_default(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            return DEFAULT_ANTHROPIC_PRICES_JSON
+        return value
+
+    @field_validator("anthropic_prices_json")
+    @classmethod
+    def _validate_prices(cls, value: str) -> str:
+        try:
+            parse_prices(value)
+        except PriceConfigError as exc:
+            raise ValueError(str(exc)) from None
+        return value
+
+    @field_validator("ai_mask_extra_rules_json")
+    @classmethod
+    def _validate_mask_rules(cls, value: str) -> str:
+        try:
+            rules_from_json(value)
+        except MaskRuleConfigError as exc:
+            raise ValueError(str(exc)) from None
+        return value
+
+    @property
+    def anthropic_configured(self) -> bool:
+        return self.anthropic_api_key is not None
+
+
+def load_gateway_settings(**overrides: object) -> GatewaySettings:
+    try:
+        return GatewaySettings(**overrides)  # type: ignore[arg-type]
+    except ValidationError as exc:
+        names = sorted({".".join(str(p) for p in e["loc"]).upper() for e in exc.errors()})
+        raise GatewayConfigurationError("AI Gateway 設定格式錯誤：" + ", ".join(names)) from None

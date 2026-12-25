@@ -1,0 +1,76 @@
+"""12 個 Agent 的清單（規格書 2.3；ADR-0005：Agent 定義在程式碼）。
+
+`database/seeds/seed.py` 依這份清單同步 `agents` 表：
+- 新增：寫入全部欄位（模型、預算等用這裡的預設值）。
+- 已存在：只更新 name、agent_type、implemented（程式碼決定的欄位）；model_provider、model_name、
+  token_budget、timeout_seconds、max_retries、status 是 IT Admin 可調的執行設定，不覆寫。
+  例外：implemented=False 的 Agent 一律維持 disabled（未實作的 Agent 不可啟用）。
+
+prompt、工具與 LangGraph 流程會在 `apps/agent-engine` 各 Agent 的模組裡定義（#27 起）；
+這份清單只放 seed 需要的識別與預設執行設定，agent-engine 之後可以改成從這裡讀。
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class AgentDefinition:
+    code: str
+    name: str
+    agent_type: str
+    description: str
+    implemented: bool
+    model_provider: str = "anthropic"
+    model_name: str = "claude-sonnet-5-5"
+    token_budget: int = 200_000
+    timeout_seconds: int = 600
+    max_retries: int = 2
+
+    @property
+    def default_status(self) -> str:
+        return "enabled" if self.implemented else "disabled"
+
+
+AGENTS: tuple[AgentDefinition, ...] = (
+    AgentDefinition(
+        "A01",
+        "Orchestrator",
+        "orchestrator",
+        "任務總控及協調",
+        implemented=True,
+        token_budget=50_000,
+    ),
+    AgentDefinition(
+        "A02",
+        "Requirement Agent",
+        "requirement",
+        "需求分析",
+        implemented=True,
+        token_budget=300_000,
+        timeout_seconds=900,
+    ),
+    AgentDefinition(
+        "A03",
+        "Architect Agent",
+        "architect",
+        "系統架構",
+        implemented=False,
+        model_name="claude-opus-5-5",
+    ),
+    AgentDefinition("A04", "UI Agent", "ui", "介面設計", implemented=False),
+    AgentDefinition("A05", "Database Agent", "database", "資料庫設計", implemented=False),
+    AgentDefinition("A06", "Backend Agent", "backend", "後端開發", implemented=False),
+    AgentDefinition("A07", "Frontend Agent", "frontend", "前端開發", implemented=False),
+    AgentDefinition("A08", "Workflow Agent", "workflow", "流程自動化", implemented=False),
+    AgentDefinition("A09", "QA Agent", "qa", "自動測試", implemented=False),
+    AgentDefinition("A10", "Security Agent", "security", "資安檢查", implemented=False),
+    AgentDefinition("A11", "DevOps Agent", "devops", "建置及部署", implemented=False),
+    AgentDefinition("A12", "Maintenance Agent", "maintenance", "維運及修復", implemented=False),
+)
+
+AGENTS_BY_CODE: dict[str, AgentDefinition] = {agent.code: agent for agent in AGENTS}
+
+# Gateway 的系統用途呼叫（不是 Agent），例如模型管理頁的「測試連線」。
+SYSTEM_TEST_AGENT_CODE = "system.test"

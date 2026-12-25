@@ -17,7 +17,10 @@ ENV UV_COMPILE_BYTECODE=1 \
     UV_PROJECT_ENVIRONMENT=/opt/venv
 WORKDIR /srv/apps/api
 
-# 先只複製相依描述檔，讓相依層可以被快取
+# 先只複製相依描述檔，讓相依層可以被快取。
+# AI Gateway 套件（integrations/llm）是 path dependency（../../integrations/llm），要先放進來。
+COPY integrations/llm/pyproject.toml /srv/integrations/llm/pyproject.toml
+COPY integrations/llm/jb_one_llm /srv/integrations/llm/jb_one_llm
 COPY apps/api/pyproject.toml apps/api/uv.lock apps/api/README.md ./
 ARG UV_SYNC_ARGS="--no-dev"
 RUN --mount=type=cache,target=/root/.cache/uv \
@@ -43,6 +46,8 @@ WORKDIR /srv/apps/api
 COPY --from=builder --chown=app:app /opt/venv /opt/venv
 COPY --chown=app:app apps/api/ /srv/apps/api/
 COPY --chown=app:app database/ /srv/database/
+# editable 安裝的 jb-one-llm 指向這個路徑
+COPY --chown=app:app integrations/llm/ /srv/integrations/llm/
 
 USER app
 EXPOSE 8000

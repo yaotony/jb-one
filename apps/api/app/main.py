@@ -14,13 +14,22 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api import health
 from app.api.v1 import router as v1_router
-from app.core.config import Settings, load_settings
+from app.core.config import ConfigurationError, Settings, load_settings
 from app.core.database import create_engine, create_session_factory
 from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging, get_logger
 from app.core.redis import RedisManager
 from app.middleware.request_context import REQUEST_ID_HEADER, RequestContextMiddleware
+from app.services.llm_calls import SqlCallLogStore
 from app.services.oidc import EntraProvider, OidcProvider
+from jb_one_llm import (
+    AIGateway,
+    GatewayConfigurationError,
+    GatewaySettings,
+    RedisStateStore,
+    build_gateway,
+    load_gateway_settings,
+)
 
 logger = get_logger(__name__)
 
@@ -32,13 +41,25 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     try:
         yield
     finally:
+        gateway: AIGateway = app.state.ai_gateway
+        anthropic_provider = gateway.provider("anthropic")
+        aclose = getattr(anthropic_provider, "aclose", None)
+        if aclose is not None:
+            await aclose()
         await app.state.redis.close()
         await app.state.db_engine.dispose()
         logger.info("app_shutdown")
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None, gateway_settings: GatewaySettings | None = None
+) -> FastAPI:
     settings = settings or load_settings()
+    if gateway_settings is None:
+        try:
+            gateway_settings = load_gateway_settings()
+        except GatewayConfigurationError as exc:
+            raise ConfigurationError(str(exc)) from None
     configure_logging(settings.log_level)
 
     is_production = settings.app_env == "production"
@@ -64,6 +85,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         EntraProvider(settings, app.state.redis) if settings.sso_enabled else None
     )
     app.state.oidc_provider = oidc_provider
+    # AI Gateway（ADR-0004、0014）：API key 只在 GatewaySettings 讀取；
+    # 測試用 `app.state.ai_gateway.set_provider(FakeProvider(...))` 注入假 Provider。
+    app.state.ai_gateway = build_gateway(
+        gateway_settings,
+        state=RedisStateStore(app.state.redis.client),
+        call_log=SqlCallLogStore(app.state.session_factory),
+    )
 
     register_exception_handlers(app)
     # 後加的 middleware 在外層：RequestContext 包住 CORS，preflight 回應也帶 X-Request-ID。

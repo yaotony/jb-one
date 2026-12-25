@@ -4,6 +4,7 @@
 - 1 個 organization（ADR-0009：平台只服務一家公司）
 - 1 個預設部門
 - 7 個內建角色與權限碼，以及角色的權限對應（定義在 app/core/permissions.py）
+- 12 個 Agent（定義在 integrations/llm 的 jb_one_llm/agents_catalog.py；ADR-0005）
 - 初始 System Admin（只有設定 SEED_ADMIN_EMAIL 與 SEED_ADMIN_PASSWORD 時才建立）
 
 初始 System Admin：
@@ -13,6 +14,9 @@
 - 帳號已存在（email、員工編號或 username 任一相同）時不會覆寫密碼，只補上 System Admin 角色。
 
 角色權限只新增、不刪除：之後若有人在介面上調整，重跑 seed 不會把調整蓋掉。
+
+Agent：已存在時只更新程式碼決定的 name、agent_type、implemented；IT Admin 可調的模型、
+Token 預算、逾時、重試與啟用狀態不覆寫（未實作的 Agent 例外：一律維持 disabled）。
 
 執行：DATABASE_URL=postgresql+asyncpg://... python database/seeds/seed.py
 （需要 apps/api 的 Python 環境；見 Makefile 的 seed／seed-local）
@@ -27,7 +31,7 @@ import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import case, func, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 
@@ -35,6 +39,7 @@ from app.core.config import ConfigurationError, load_database_settings
 from app.core.permissions import PERMISSIONS, ROLES, SYSTEM_ADMIN
 from app.core.security import hash_password
 from app.models import (
+    Agent,
     Department,
     Organization,
     Permission,
@@ -44,6 +49,7 @@ from app.models import (
     UserRole,
 )
 from app.schemas.auth import PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH
+from jb_one_llm.agents_catalog import AGENTS
 
 ORGANIZATION_CODE = "jb"
 ORGANIZATION_NAME = "傑報"
@@ -178,6 +184,45 @@ async def _seed_role_permissions(conn: AsyncConnection) -> None:
     await conn.execute(stmt)
 
 
+async def _seed_agents(conn: AsyncConnection) -> None:
+    stmt = insert(Agent).values(
+        [
+            {
+                "code": agent.code,
+                "name": agent.name,
+                "agent_type": agent.agent_type,
+                "model_provider": agent.model_provider,
+                "model_name": agent.model_name,
+                "token_budget": agent.token_budget,
+                "timeout_seconds": agent.timeout_seconds,
+                "max_retries": agent.max_retries,
+                "status": agent.default_status,
+                "implemented": agent.implemented,
+            }
+            for agent in AGENTS
+        ]
+    )
+    excluded = stmt.excluded
+    # 執行設定（模型、預算、逾時、重試）不在 set_ 裡：IT Admin 調過的值保留。
+    stmt = stmt.on_conflict_do_update(
+        index_elements=[Agent.code],
+        set_={
+            "name": excluded.name,
+            "agent_type": excluded.agent_type,
+            "implemented": excluded.implemented,
+            "status": case((excluded.implemented, Agent.status), else_="disabled"),
+            "updated_at": func.now(),
+        },
+        where=or_(
+            Agent.name.is_distinct_from(excluded.name),
+            Agent.agent_type.is_distinct_from(excluded.agent_type),
+            Agent.implemented.is_distinct_from(excluded.implemented),
+            (~excluded.implemented) & (Agent.status != "disabled"),
+        ),
+    )
+    await conn.execute(stmt)
+
+
 async def _seed_admin(conn: AsyncConnection, admin: AdminSeed, department_id: uuid.UUID) -> str:
     user_id = await conn.scalar(
         select(User.id).where(
@@ -221,6 +266,7 @@ async def seed(database_url: str, admin: AdminSeed | None = None) -> SeedResult:
             await _seed_roles(conn)
             await _seed_permissions(conn)
             await _seed_role_permissions(conn)
+            await _seed_agents(conn)
             admin_outcome = "skipped"
             if admin is not None:
                 admin_outcome = await _seed_admin(conn, admin, department_id)
@@ -253,7 +299,8 @@ def main() -> int:
         return 2
     result = asyncio.run(seed(settings.database_url, admin))
     print(
-        f"seed 完成：organization 1、部門 1、角色 {len(ROLES)}、權限碼 {len(PERMISSIONS)}",
+        f"seed 完成：organization 1、部門 1、角色 {len(ROLES)}、權限碼 {len(PERMISSIONS)}、"
+        f"Agent {len(AGENTS)}",
     )
     print(_ADMIN_MESSAGES[result.admin])
     return 0

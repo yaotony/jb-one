@@ -27,6 +27,8 @@ services:
       - --reload
       - --reload-dir
       - /srv/apps/api/app
+      - --reload-dir
+      - /srv/integrations/llm/jb_one_llm
     environment:
       APP_ENV: development
       # 開發用金鑰：.env 沒設 JWT_SECRET 時用這個固定值（至少 32 字元），只限本機開發，正式環境見 prod
@@ -40,6 +42,7 @@ services:
     volumes:
       - ./apps/api/app:/srv/apps/api/app:ro
       - ./database:/srv/database:ro
+      - ./integrations/llm/jb_one_llm:/srv/integrations/llm/jb_one_llm:ro
     ports:
       - "127.0.0.1:${API_HOST_PORT:-8000}:8000"
 

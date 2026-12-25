@@ -39,7 +39,9 @@ def upgrade() -> None:
             server_default=sa.text("now()"),
             nullable=False,
         ),
-        sa.CheckConstraint("role IN ('owner', 'member')", name=op.f("ck_project_members_role_valid")),
+        sa.CheckConstraint(
+            "role IN ('owner', 'member')", name=op.f("ck_project_members_role_valid")
+        ),
         sa.ForeignKeyConstraint(
             ["project_id"],
             ["projects.id"],
@@ -57,7 +59,9 @@ def upgrade() -> None:
             "project_id", "user_id", name=op.f("uq_project_members_project_id_user_id")
         ),
     )
-    op.create_index(op.f("ix_project_members_user_id"), "project_members", ["user_id"], unique=False)
+    op.create_index(
+        op.f("ix_project_members_user_id"), "project_members", ["user_id"], unique=False
+    )
     op.execute(
         """
         INSERT INTO project_members (project_id, user_id, role)

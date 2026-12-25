@@ -8,10 +8,14 @@ import { Sidebar } from "./sidebar";
 vi.mock("next/navigation", () => ({ usePathname: () => "/projects" }));
 
 const GENERAL_USER = ["projects.read", "projects.create"];
-const AUDITOR = ["users.read", "departments.read", "roles.read", "projects.read", "audit_logs.read", "system.health.read"];
+const AUDITOR = [
+  "users.read", "departments.read", "roles.read", "projects.read", "audit_logs.read", "system.health.read",
+  "agents.read", "ai.usage.read",
+];
 const SYSTEM_ADMIN = [
   "users.read", "users.manage", "departments.read", "departments.manage", "roles.read", "roles.manage",
   "projects.read", "projects.create", "projects.manage", "audit_logs.read", "settings.manage", "system.health.read",
+  "agents.read", "agents.manage", "ai.usage.read",
 ];
 
 const labels = (codes: readonly string[]) => filterNavByPermissions(NAV_ITEMS, codes).map((item) => item.label);
@@ -26,6 +30,11 @@ describe("filterNavByPermissions", () => {
 
   it("Auditor 只有唯讀權限，看不到設定", () => {
     expect(labels(AUDITOR)).not.toContain("設定");
+  });
+
+  it("Auditor 看得到 AI Agent 中心（agents.read）；General User 看不到", () => {
+    expect(labels(AUDITOR)).toContain("AI Agent 中心");
+    expect(labels(GENERAL_USER)).not.toContain("AI Agent 中心");
   });
 
   it("Auditor 看得到操作稽核；General User 看不到", () => {

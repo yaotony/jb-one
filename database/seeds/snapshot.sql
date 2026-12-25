@@ -11,3 +11,6 @@ SELECT 'users' AS t, count(*) FROM users;
 SELECT 'user_roles' AS t, ur.id::text, u.email, r.code
   FROM user_roles ur JOIN users u ON u.id = ur.user_id JOIN roles r ON r.id = ur.role_id
   ORDER BY u.email, r.code;
+SELECT 'agents' AS t, id::text, code, name, agent_type, model_provider, model_name, token_budget,
+       timeout_seconds, max_retries, status, implemented
+  FROM agents ORDER BY code;

@@ -1,5 +1,6 @@
 """所有 ORM model；Alembic 透過 `Base.metadata` 取得完整 schema。"""
 
+from app.models.ai import Agent, LlmCall
 from app.models.audit import AuditLog
 from app.models.auth import RefreshToken
 from app.models.base import Base
@@ -16,11 +17,13 @@ from app.models.identity import (
 from app.models.project import Project, ProjectMember
 
 __all__ = [
+    "Agent",
     "Attachment",
     "AuditLog",
     "Base",
     "Conversation",
     "Department",
+    "LlmCall",
     "Message",
     "Organization",
     "Permission",

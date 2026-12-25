@@ -54,11 +54,12 @@ test: ## 執行後端 pytest（沒有 PostgreSQL／Redis 時整合測試會 skip
 	$(UV_RUN) pytest -q -rs
 
 lint: ## ruff check、ruff format --check、mypy
-	$(UV_RUN) ruff check . ../../database
-	$(UV_RUN) ruff format --check . ../../database
+	$(UV_RUN) ruff check . ../../database ../../integrations/llm
+	$(UV_RUN) ruff format --check . ../../database ../../integrations/llm
 	$(UV_RUN) mypy .
 	$(UV_RUN) mypy ../../database/seeds ../../database/migrations/env.py ../../database/migrations/versions
+	$(UV_RUN) mypy ../../integrations/llm
 
 format: ## 自動排版
-	$(UV_RUN) ruff format . ../../database
-	$(UV_RUN) ruff check --fix . ../../database
+	$(UV_RUN) ruff format . ../../database ../../integrations/llm
+	$(UV_RUN) ruff check --fix . ../../database ../../integrations/llm

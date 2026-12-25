@@ -3,7 +3,7 @@
 | 目錄 | 內容 |
 |---|---|
 | `alembic.ini`、`migrations/` | Alembic 設定與 migration（可升可降）。資料表定義在 `apps/api/app/models/` |
-| `seeds/seed.py` | 冪等 seed：1 個 organization（ADR-0009）、1 個預設部門、7 個角色、權限碼與角色權限對應（定義在 `apps/api/app/core/permissions.py`）、初始 System Admin（有設定環境變數時） |
+| `seeds/seed.py` | 冪等 seed：1 個 organization（ADR-0009）、1 個預設部門、7 個角色、權限碼與角色權限對應（定義在 `apps/api/app/core/permissions.py`）、12 個 Agent（定義在 `integrations/llm/jb_one_llm/agents_catalog.py`；已存在時不覆寫模型、預算、逾時、重試與啟用狀態）、初始 System Admin（有設定環境變數時） |
 | `seeds/snapshot.sql` | 驗證 seed 冪等用的資料快照查詢 |
 | `init/` | PostgreSQL container 首次初始化時執行（只建立 `vector` 擴充） |
 | `schemas/` | schema 文件（之後） |
@@ -76,3 +76,9 @@ organizations、departments（`parent_id` 自參照）、users、roles、permiss
 - `conversations`、`messages`、`attachments`，欄位見 `docs/ERD.md`。可見性沿用 Project（ADR-0010），表上不存權限。
 - `messages.task_id` 先不加 FK（`agent_tasks` 之後才建立）；`messages.attachments` 是附件 id 的 JSONB 陣列。
 - 降級只刪三張表，`ATTACHMENT_ROOT` 裡的檔案要另外清理。
+
+## AI Agent 與模型呼叫紀錄（0005）
+
+- `agents`：規格書 5.2 C 去掉 system_prompt／tool_permissions（ADR-0005），加 `implemented`；未實作的 Agent 只能是 disabled（CHECK），`model_provider` 第一版只有 `anthropic`（ADR-0014）。資料由 seed 依 `jb_one_llm.agents_catalog` 同步。
+- `llm_calls`：AI Gateway 每次呼叫一筆（成功、失敗都記）；不存 prompt 或回應原文，只存遮罩後內容的 SHA-256 與遮罩命中類型／數量。`task_id` 先不加 FK（`agent_tasks` 之後才建立）。
+- 降級直接刪兩張表（Agent 設定與呼叫紀錄會遺失）。
