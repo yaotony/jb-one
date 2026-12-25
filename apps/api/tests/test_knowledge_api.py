@@ -102,7 +102,10 @@ async def test_upload_processes_and_search_ranks_similar_text_first(world: Knowl
 
     hits = await world.search(world.user_b, f"{tag} 出差住宿每晚上限多少", limit=20)
     titles = [hit["document_title"] for hit in hits]
-    assert titles.index(travel_title) < titles.index(equipment_title)
+    # 共用測試庫可能殘留其他測試的文件，只要求相關文件排在不相關文件前面
+    assert travel_title in titles
+    if equipment_title in titles:
+        assert titles.index(travel_title) < titles.index(equipment_title)
     top = hits[titles.index(travel_title)]
     assert top["document_id"] == travel["id"] and top["chunk_id"]
     assert top["classification"] == "internal" and 0 < top["score"] <= 1
