@@ -1,0 +1,13 @@
+{
+  "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+  "type": "AdaptiveCard",
+  "version": "1.4",
+  "body": [
+    {"type": "TextBlock", "text": {{ (project_name or "平台通知") | tojson }}, "size": "Small", "isSubtle": true, "wrap": true},
+    {"type": "TextBlock", "text": {{ headline | tojson }}, "weight": "Bolder", "size": "Medium", "wrap": true}{% if greeting %},
+    {"type": "TextBlock", "text": {{ ("通知對象：" ~ greeting) | tojson }}, "isSubtle": true, "wrap": true}{% endif %}{% if highlights %},
+    {"type": "FactSet", "facts": [{% for item in highlights %}{"title": {{ item.label | tojson }}, "value": {{ (item.value | string) | tojson }}}{% if not loop.last %}, {% endif %}{% endfor %}]}{% endif %}{% if limited %},
+    {"type": "TextBlock", "text": "部分收件人沒有這個專案的檢視權限，因此只顯示事件名稱。", "isSubtle": true, "wrap": true}{% endif %}
+  ]{% if link %},
+  "actions": [{"type": "Action.OpenUrl", "title": "開啟", "url": {{ link | tojson }}}]{% endif %}
+}

@@ -16,6 +16,9 @@ compose 服務 `event-dispatcher`：
   見 `app/services/automation_schedule.py`）。`N8N_WEBHOOK_URL` 沒設定時排程也照跑
   （tick 留在 outbox）。
 - 每一輪更新心跳檔（`DISPATCHER_HEARTBEAT_PATH`），compose healthcheck 看它多久沒更新。
+- **告警寄送**（#63）：設定了 `AUTOMATION_ALERT_CONNECTION_ID` 與 `INTEGRATIONS_ENCRYPTION_KEY` 時，
+  連續失敗告警除了稽核，也寄 Email／Teams 給具 `automation.manage` 的使用者
+  （`app/services/automation_alerts.py`）。
 - SIGTERM／SIGINT：送完手上這一筆後結束。
 """
 
@@ -32,8 +35,11 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.database import create_engine, create_session_factory
 from app.core.logging import configure_logging, get_logger
+from app.services.automation_alerts import AutomationAlerter
 from app.services.automation_schedule import run_due_schedules
-from app.services.event_delivery import USER_AGENT, OutboxDispatcher
+from app.services.event_delivery import USER_AGENT, Alerter, OutboxDispatcher
+from app.services.integration_crypto import build_cipher
+from app.services.integration_probe import ConnectionProber
 from jb_one_worker.settings import DispatcherSettings, load_dispatcher_settings
 
 logger = get_logger(__name__)
@@ -60,6 +66,28 @@ async def _run_schedules(
         logger.info("automation_schedule_ticked", count=len(fired))
 
 
+def build_alerter(
+    factory: async_sessionmaker[AsyncSession], settings: DispatcherSettings
+) -> Alerter | None:
+    """告警連線與加密金鑰都設定了才寄 Email／Teams；否則只寫稽核（回 None）。"""
+    if settings.automation_alert_connection_id is None:
+        return None
+    cipher = build_cipher(settings)
+    if cipher is None:
+        logger.warning(
+            "automation_alert_disabled",
+            reason="設定了 AUTOMATION_ALERT_CONNECTION_ID 但沒有 INTEGRATIONS_ENCRYPTION_KEY",
+        )
+        return None
+    return AutomationAlerter(
+        factory,
+        settings,
+        cipher,
+        ConnectionProber(settings),
+        link_base=settings.link_base(settings.frontend_url),
+    )
+
+
 async def run(settings: DispatcherSettings, stop: asyncio.Event) -> None:
     engine = create_engine(settings.database_url)
     factory = create_session_factory(engine)
@@ -69,7 +97,9 @@ async def run(settings: DispatcherSettings, stop: asyncio.Event) -> None:
         async with httpx.AsyncClient(
             headers={"User-Agent": USER_AGENT}, follow_redirects=False
         ) as client:
-            dispatcher = OutboxDispatcher(factory, settings, client)
+            dispatcher = OutboxDispatcher(
+                factory, settings, client, alerter=build_alerter(factory, settings)
+            )
             logger.info(
                 "event_dispatcher_started",
                 delivery_enabled=settings.delivery_enabled,

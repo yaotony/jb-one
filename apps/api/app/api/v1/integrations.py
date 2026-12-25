@@ -4,6 +4,8 @@
   `POST /connections/{id}/test`）：需要 `integrations.manage`。
 - `POST /connections/{id}/resolve`：不用登入，只認內部服務的 HMAC 簽章
   （見 `app/services/internal_auth.py`）。
+- `POST /connections/{id}/invoke`（#63）：不用登入，只認通用內部 API 簽章；平台解出憑證後代 n8n 呼叫
+  HTTP 連線（憑證不進 n8n，見 `app/services/integration_invoke.py`）。
 
 憑證只能寫入、不能讀出：所有回應都沒有憑證，只有 `credentials_set` 與末 4 碼 `credential_hint`。
 沒有設定 `INTEGRATIONS_ENCRYPTION_KEY`（development／test）時，管理端點回 503
@@ -16,6 +18,7 @@ import uuid
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Query, Request, Response
+from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import CurrentUser, require_permissions
@@ -30,13 +33,16 @@ from app.schemas.integrations import (
     ConnectionTestResult,
     ConnectionType,
     ConnectionUpdate,
+    InvokeRequest,
+    InvokeResult,
     ResolvedConnection,
 )
 from app.services.audit import AuditRecorder, get_audit_recorder
 from app.services.integration_crypto import CredentialCipher
+from app.services.integration_invoke import ConnectionInvoker
 from app.services.integration_probe import ConnectionProber
 from app.services.integrations import IntegrationService
-from app.services.internal_auth import verify_internal_request
+from app.services.internal_auth import verify_internal_api_request, verify_internal_request
 
 router = APIRouter(prefix="/integrations", tags=["integrations"])
 
@@ -186,3 +192,45 @@ async def resolve_connection(
     resolved = await IntegrationService(session, audit, cipher).resolve(connection_id, project_id)
     response.headers["Cache-Control"] = "no-store"
     return SuccessResponse(data=resolved)
+
+
+@router.post(
+    "/connections/{connection_id}/invoke",
+    response_model=SuccessResponse[InvokeResult],
+    responses=_errors(401, 403, 404, 409, 422, 502, 503),
+)
+async def invoke_connection(
+    connection_id: uuid.UUID,
+    request: Request,
+    response: Response,
+    session: SessionDep,
+    audit: AuditDep,
+) -> SuccessResponse[InvokeResult]:
+    """n8n 平台節點經平台呼叫 HTTP 外部連線：憑證只在平台解密，回應只有對方的狀態碼與 body。
+
+    外部系統回 4xx／5xx 仍是 200（看 `status_code`／`ok`）；連不上、逾時、目標不允許回 502。
+    """
+    settings: Settings = request.app.state.settings
+    body = await verify_internal_api_request(request, settings, request.app.state.redis.client)
+    try:
+        payload = InvokeRequest.model_validate_json(body)
+    except ValidationError as exc:
+        details = [
+            {"loc": ["body", *error.get("loc", ())], "msg": error.get("msg", "")}
+            for error in exc.errors()
+        ]
+        raise AppError(
+            422, ErrorCode.VALIDATION_ERROR, "請求資料驗證失敗", details=details
+        ) from None
+    cipher = _cipher_or_none(request)
+    if cipher is None:
+        raise AppError(
+            503,
+            ErrorCode.INTEGRATIONS_NOT_CONFIGURED,
+            "尚未設定憑證加密金鑰（INTEGRATIONS_ENCRYPTION_KEY）",
+        )
+    prober: ConnectionProber = request.app.state.integration_prober
+    invoker = ConnectionInvoker(session, audit, cipher, prober, settings)
+    result = await invoker.invoke(connection_id, payload)
+    response.headers["Cache-Control"] = "no-store"
+    return SuccessResponse(data=result)

@@ -9,6 +9,16 @@
 簽章把連線與 Project 綁進去，所以拿到一組簽章也不能換去讀別條連線。
 任何驗證失敗一律回同一個 401（不告訴呼叫端是哪一步錯），原因只記在 warning 日誌（不含簽章值）。
 重放防護：簽章驗過之後才用 Redis `SET NX EX` 記下，同一個簽章在 `2 × 容許誤差` 秒內只能用一次。
+
+**通用內部 API 簽章**（P6-c，#63；n8n 平台節點呼叫收件人解析、通知渲染／寄送、外部連線代呼叫）：
+
+- `X-JB-Internal-Timestamp`：unix 秒
+- `X-JB-Internal-Signature`：小寫 hex 的 `HMAC_SHA256(INTERNAL_SERVICE_SECRET,
+  f"{timestamp}.{METHOD}.{path}.{sha256_hex(body)}")`
+  （METHOD 大寫、path 不含 query、body 是原始 bytes）
+
+簽章綁住方法、路徑與整個 body（含 body 裡的 `project_id`），拿到一組簽章不能改打別的端點或改內容。
+重放防護與 resolve 共用（同一個 Redis key 前綴，簽章值不同）。resolve 端點的簽法維持原樣。
 """
 
 from __future__ import annotations
@@ -39,6 +49,16 @@ _TIMESTAMP_RE = re.compile(r"^[0-9]{1,12}$")
 
 def sign(secret: str, timestamp: int | str, connection_id: uuid.UUID, project_id: uuid.UUID) -> str:
     message = f"{timestamp}.{connection_id}.{project_id}"
+    return hmac.new(secret.encode(), message.encode(), hashlib.sha256).hexdigest()
+
+
+def body_digest(body: bytes) -> str:
+    return hashlib.sha256(body).hexdigest()
+
+
+def sign_request(secret: str, timestamp: int | str, method: str, path: str, body: bytes) -> str:
+    """通用內部 API 簽章（n8n 平台節點用同一個算法，見 integrations/n8n/nodes）。"""
+    message = f"{timestamp}.{method.upper()}.{path}.{body_digest(body)}"
     return hmac.new(secret.encode(), message.encode(), hashlib.sha256).hexdigest()
 
 
@@ -89,3 +109,49 @@ async def verify_internal_request(
     if not first_use:
         raise _reject("replayed")
     return project_id
+
+
+def _require_secret(settings: Settings) -> str:
+    secret = settings.internal_service_secret_value
+    if secret is None:
+        raise AppError(
+            503,
+            ErrorCode.INTERNAL_SERVICE_NOT_CONFIGURED,
+            "尚未設定 INTERNAL_SERVICE_SECRET，無法提供內部服務呼叫",
+        )
+    return secret
+
+
+async def _consume_signature(settings: Settings, redis: Redis, signature: str) -> None:
+    key = f"{settings.integrations_redis_key_prefix}:sig:{signature}"
+    try:
+        first_use = await redis.set(
+            key, "1", nx=True, ex=2 * settings.internal_signature_max_skew_seconds
+        )
+    except RedisError:
+        logger.warning("internal_signature_replay_store_unavailable")
+        raise AppError(503, ErrorCode.SERVICE_UNAVAILABLE, "暫時無法驗證請求，請稍後再試") from None
+    if not first_use:
+        raise _reject("replayed")
+
+
+async def verify_internal_api_request(request: Request, settings: Settings, redis: Redis) -> bytes:
+    """驗證通用內部 API 簽章，回傳原始 body（呼叫端自己解析）；失敗丟 AppError（一律 401）。
+
+    不看 `Authorization`：帶了 Bearer 也一樣要簽章（內部端點不吃使用者登入）。
+    """
+    secret = _require_secret(settings)
+    timestamp = request.headers.get(TIMESTAMP_HEADER, "")
+    signature = request.headers.get(SIGNATURE_HEADER, "")
+    if not timestamp or not signature:
+        raise _reject("missing_header")
+    if not _TIMESTAMP_RE.fullmatch(timestamp) or not _SIGNATURE_RE.fullmatch(signature):
+        raise _reject("malformed_header")
+    if abs(time.time() - int(timestamp)) > settings.internal_signature_max_skew_seconds:
+        raise _reject("timestamp_skew")
+    body = await request.body()
+    expected = sign_request(secret, timestamp, request.method, request.url.path, body)
+    if not hmac.compare_digest(expected, signature):
+        raise _reject("signature_mismatch")
+    await _consume_signature(settings, redis, signature)
+    return body

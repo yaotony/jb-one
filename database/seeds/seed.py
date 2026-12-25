@@ -7,6 +7,16 @@
 - 12 個 Agent（定義在 integrations/llm 的 jb_one_llm/agents_catalog.py；ADR-0005）
 - 12 條預設告警規則（定義在 app/services/alert_rule_catalog.py；#48）
 - 初始 System Admin（只有設定 SEED_ADMIN_EMAIL 與 SEED_ADMIN_PASSWORD 時才建立）
+- 示範自動化流程「文件確認通知 Project Owner」（只有設定 SEED_DEMO_FLOW_PROJECT_ID 時才建立，#63）
+
+示範自動化流程（#63）：
+- 定義來自 `integrations/n8n/workflows/jb-one-spec-confirmed-notify.json`（平台事件觸發 →
+  收件人解析（Project Owner）→ 送 Email → 回報執行結果），經 `validate_definition` 驗證後寫成
+  `automation_flows`（source=manual、status=draft）＋第 1 版；
+  **IT Admin 在自動化中心啟用才會推送到 n8n**。
+- `SEED_DEMO_FLOW_PROJECT_ID`：要放進哪個 Project（必須已存在）；
+  `SEED_DEMO_FLOW_SMTP_CONNECTION_ID`（選填）：取代定義裡的 `__JB_ONE_SMTP_CONNECTION_ID__`。
+- 同一個 Project 已有同名流程時不動（冪等，不覆寫 IT Admin 的修改）。
 
 初始 System Admin：
 - 必填 SEED_ADMIN_EMAIL、SEED_ADMIN_PASSWORD（至少 12 字元）；
@@ -30,11 +40,13 @@ disabled（#57），並把模型、預算、逾時、重試換成程式碼的預
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import sys
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from sqlalchemy import case, func, or_, select
@@ -47,9 +59,12 @@ from app.core.security import hash_password
 from app.models import (
     Agent,
     AlertRule,
+    AutomationFlow,
+    AutomationFlowVersion,
     Department,
     Organization,
     Permission,
+    Project,
     Role,
     RolePermission,
     User,
@@ -58,6 +73,7 @@ from app.models import (
 from app.schemas.auth import PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH
 from app.services.alert_rule_catalog import RULES as ALERT_RULES
 from app.services.alert_rules import stored_thresholds
+from app.services.automation_flows import validate_definition
 from jb_one_llm.agents_catalog import AGENTS
 
 ORGANIZATION_CODE = "jb"
@@ -71,6 +87,15 @@ ADMIN_EMPLOYEE_NO_ENV = "SEED_ADMIN_EMPLOYEE_NO"
 ADMIN_USERNAME_ENV = "SEED_ADMIN_USERNAME"
 DEFAULT_ADMIN_EMPLOYEE_NO = "admin"
 DEFAULT_ADMIN_USERNAME = "admin"
+
+DEMO_FLOW_PROJECT_ENV = "SEED_DEMO_FLOW_PROJECT_ID"
+DEMO_FLOW_SMTP_ENV = "SEED_DEMO_FLOW_SMTP_CONNECTION_ID"
+DEMO_FLOW_FILE = "jb-one-spec-confirmed-notify.json"
+SMTP_CONNECTION_PLACEHOLDER = "__JB_ONE_SMTP_CONNECTION_ID__"
+_WORKFLOW_DIRS = (
+    Path(__file__).resolve().parents[2] / "integrations" / "n8n" / "workflows",
+    Path("/srv/integrations/n8n/workflows"),
+)
 
 
 class SeedInputError(ValueError):
@@ -86,8 +111,45 @@ class AdminSeed:
 
 
 @dataclass(frozen=True)
+class DemoFlowSeed:
+    project_id: uuid.UUID
+    smtp_connection_id: uuid.UUID | None = None
+
+
+@dataclass(frozen=True)
 class SeedResult:
     admin: str  # created／exists／skipped
+    demo_flow: str = "skipped"  # created／exists／skipped／project_missing
+
+
+def demo_flow_from_env(env: Mapping[str, str]) -> DemoFlowSeed | None:
+    """讀取示範流程設定；沒設定 Project 時回 None，格式錯誤丟 SeedInputError。"""
+    raw = env.get(DEMO_FLOW_PROJECT_ENV, "").strip()
+    if not raw:
+        return None
+    try:
+        project_id = uuid.UUID(raw)
+    except ValueError:
+        raise SeedInputError(f"{DEMO_FLOW_PROJECT_ENV} 必須是 Project 的 UUID") from None
+    smtp_raw = env.get(DEMO_FLOW_SMTP_ENV, "").strip()
+    try:
+        smtp_id = uuid.UUID(smtp_raw) if smtp_raw else None
+    except ValueError:
+        raise SeedInputError(f"{DEMO_FLOW_SMTP_ENV} 必須是外部連線的 UUID") from None
+    return DemoFlowSeed(project_id=project_id, smtp_connection_id=smtp_id)
+
+
+def load_demo_flow(smtp_connection_id: uuid.UUID | None = None) -> dict[str, Any]:
+    """讀示範流程 JSON（repo 或 image 內的路徑），取代 SMTP 連線佔位字串。"""
+    for directory in _WORKFLOW_DIRS:
+        path = directory / DEMO_FLOW_FILE
+        if path.is_file():
+            text = path.read_text(encoding="utf-8")
+            if smtp_connection_id is not None:
+                text = text.replace(SMTP_CONNECTION_PLACEHOLDER, str(smtp_connection_id))
+            data: dict[str, Any] = json.loads(text)
+            return data
+    raise FileNotFoundError(f"找不到示範流程 {DEMO_FLOW_FILE}")
 
 
 def admin_from_env(env: Mapping[str, str]) -> AdminSeed | None:
@@ -307,7 +369,44 @@ async def _seed_admin(conn: AsyncConnection, admin: AdminSeed, department_id: uu
     return outcome
 
 
-async def seed(database_url: str, admin: AdminSeed | None = None) -> SeedResult:
+async def _seed_demo_flow(conn: AsyncConnection, demo: DemoFlowSeed) -> str:
+    project_exists = await conn.scalar(select(Project.id).where(Project.id == demo.project_id))
+    if project_exists is None:
+        return "project_missing"
+    raw = load_demo_flow(demo.smtp_connection_id)
+    normalized = validate_definition(raw)
+    meta = raw.get("meta", {}).get("jbOne", {})
+    flow_id = await conn.scalar(
+        insert(AutomationFlow)
+        .values(
+            project_id=demo.project_id,
+            name=str(raw["name"]),
+            description=meta.get("description"),
+            trigger_event_type=str(meta["trigger_event_type"]),
+            status="draft",
+            source="manual",
+            current_version=1,
+        )
+        .on_conflict_do_nothing(index_elements=[AutomationFlow.project_id, AutomationFlow.name])
+        .returning(AutomationFlow.id)
+    )
+    if flow_id is None:
+        return "exists"
+    await conn.execute(
+        insert(AutomationFlowVersion).values(
+            flow_id=flow_id,
+            version=1,
+            definition=normalized.definition,
+            node_types=normalized.node_types,
+            note="seed 示範流程（#63）",
+        )
+    )
+    return "created"
+
+
+async def seed(
+    database_url: str, admin: AdminSeed | None = None, demo_flow: DemoFlowSeed | None = None
+) -> SeedResult:
     engine = create_async_engine(database_url)
     try:
         async with engine.begin() as conn:
@@ -321,9 +420,12 @@ async def seed(database_url: str, admin: AdminSeed | None = None) -> SeedResult:
             admin_outcome = "skipped"
             if admin is not None:
                 admin_outcome = await _seed_admin(conn, admin, department_id)
+            demo_outcome = "skipped"
+            if demo_flow is not None:
+                demo_outcome = await _seed_demo_flow(conn, demo_flow)
     finally:
         await engine.dispose()
-    return SeedResult(admin=admin_outcome)
+    return SeedResult(admin=admin_outcome, demo_flow=demo_outcome)
 
 
 _ADMIN_MESSAGES = {
@@ -337,6 +439,14 @@ _ADMIN_MESSAGES = {
 }
 
 
+_DEMO_FLOW_MESSAGES = {
+    "created": "已建立示範自動化流程（草稿；IT Admin 在自動化中心啟用後才會推送到 n8n）",
+    "exists": "示範自動化流程已存在（不覆寫）",
+    "skipped": f"未設定 {DEMO_FLOW_PROJECT_ENV}，略過示範自動化流程",
+    "project_missing": f"{DEMO_FLOW_PROJECT_ENV} 指定的 Project 不存在，略過示範自動化流程",
+}
+
+
 def main() -> int:
     try:
         settings = load_database_settings()
@@ -345,15 +455,17 @@ def main() -> int:
         return 2
     try:
         admin = admin_from_env(os.environ)
+        demo_flow = demo_flow_from_env(os.environ)
     except SeedInputError as exc:
         print(f"seed 無法執行：{exc}", file=sys.stderr)
         return 2
-    result = asyncio.run(seed(settings.database_url, admin))
+    result = asyncio.run(seed(settings.database_url, admin, demo_flow))
     print(
         f"seed 完成：organization 1、部門 1、角色 {len(ROLES)}、權限碼 {len(PERMISSIONS)}、"
         f"Agent {len(AGENTS)}、告警規則 {len(ALERT_RULES)}",
     )
     print(_ADMIN_MESSAGES[result.admin])
+    print(_DEMO_FLOW_MESSAGES[result.demo_flow])
     return 0
 
 

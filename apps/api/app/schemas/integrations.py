@@ -250,3 +250,44 @@ class ResolvedConnection(BaseModel):
     type: ConnectionType
     config: dict[str, Any]
     credentials: dict[str, str]
+
+
+# ---- 平台代 n8n 呼叫 HTTP 外部連線（#63，內部簽章）----
+
+InvokeMethod = Literal["GET", "POST", "PUT", "PATCH", "DELETE"]
+
+
+class InvokeRequest(BaseModel):
+    """`POST /connections/{id}/invoke`：path 接在連線的 base_url 後面；query 另外帶。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    project_id: uuid.UUID
+    method: InvokeMethod = "GET"
+    path: str = Field(default="/", max_length=2000)
+    query: dict[str, str | int | float | bool] | None = None
+    body: Any = None
+    flow_id: uuid.UUID | None = None
+    event_id: uuid.UUID | None = None
+
+    @field_validator("path")
+    @classmethod
+    def _safe_path(cls, value: str) -> str:
+        if "://" in value or value.startswith("//") or "\\" in value:
+            raise ValueError("path 只能是相對路徑（不可含主機）")
+        if "?" in value or "#" in value:
+            raise ValueError("path 不可含 ? 或 #（query 請放 query 欄位）")
+        if any(ch in value for ch in "\r\n\t") or ".." in value.split("/"):
+            raise ValueError("path 含不允許的字元或 .. 片段")
+        lowered = value.lower()
+        if any(token in lowered for token in ("%2e%2e", "%2f", "%5c")):
+            raise ValueError("path 不可含編碼過的 / \\ 或 ..")
+        return value
+
+
+class InvokeResult(BaseModel):
+    status_code: int
+    ok: bool
+    content_type: str | None
+    body: Any
+    truncated: bool

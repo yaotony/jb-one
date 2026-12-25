@@ -1,0 +1,120 @@
+{
+  "name": "文件確認通知 Project Owner（示範）",
+  "nodes": [
+    {
+      "name": "平台事件觸發",
+      "type": "n8n-nodes-jb-one.jbOneEventTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "path": "jb-one-event",
+        "secret": "__JB_ONE_WEBHOOK_SECRET__"
+      }
+    },
+    {
+      "name": "收件人解析",
+      "type": "n8n-nodes-jb-one.jbOneRecipients",
+      "typeVersion": 1,
+      "position": [
+        260,
+        0
+      ],
+      "parameters": {
+        "rules": {
+          "rule": [
+            {
+              "type": "role",
+              "roleCode": "project:owner"
+            }
+          ]
+        },
+        "channels": [
+          "email"
+        ],
+        "baseUrl": "http://api:8000",
+        "internalSecret": "__JB_ONE_INTERNAL_SECRET__"
+      }
+    },
+    {
+      "name": "送 Email",
+      "type": "n8n-nodes-jb-one.jbOneSendEmail",
+      "typeVersion": 1,
+      "position": [
+        520,
+        0
+      ],
+      "parameters": {
+        "connectionId": "__JB_ONE_SMTP_CONNECTION_ID__",
+        "baseUrl": "http://api:8000",
+        "internalSecret": "__JB_ONE_INTERNAL_SECRET__"
+      }
+    },
+    {
+      "name": "回報執行結果",
+      "type": "n8n-nodes-jb-one.jbOneReportRun",
+      "typeVersion": 1,
+      "position": [
+        780,
+        0
+      ],
+      "parameters": {
+        "status": "succeeded",
+        "secret": "__JB_ONE_WEBHOOK_SECRET__",
+        "flowId": "__JB_ONE_FLOW_ID__",
+        "eventId": "={{ $('平台事件觸發').first().json.event_id }}",
+        "baseUrl": "http://api:8000"
+      }
+    }
+  ],
+  "connections": {
+    "平台事件觸發": {
+      "main": [
+        [
+          {
+            "node": "收件人解析",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "收件人解析": {
+      "main": [
+        [
+          {
+            "node": "送 Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "送 Email": {
+      "main": [
+        [
+          {
+            "node": "回報執行結果",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Taipei"
+  },
+  "meta": {
+    "jbOne": {
+      "trigger_event_type": "specification.confirmed",
+      "description": "規格文件確認後，寄 Email 給這個 Project 的 owner；由平台 seed 寫進 automation_flows（草稿），IT Admin 啟用後才推送到 n8n。",
+      "placeholders": {
+        "__JB_ONE_SMTP_CONNECTION_ID__": "seed 時以 SEED_DEMO_FLOW_SMTP_CONNECTION_ID 取代；沒設定時要在平台存新版本填入 SMTP 連線 ID"
+      }
+    }
+  }
+}

@@ -1,0 +1,12 @@
+{% if greeting %}{{ greeting }} 您好：
+
+{% endif %}{{ headline }}
+
+{% for item in highlights %}- {{ item.label }}：{{ item.value }}
+{% endfor %}
+{% if link %}開啟：{{ link }}
+{% endif %}
+{% if limited %}（您沒有這個專案的檢視權限，因此只顯示事件名稱。）
+{% endif %}
+--
+此信由 jb-one 自動化流程寄出，請勿直接回覆。可在「設定 › 通知偏好」調整要收哪些通知。

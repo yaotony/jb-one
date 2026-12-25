@@ -287,6 +287,11 @@ class IntegrationsSettings(BaseSettings):
     )
     internal_signature_max_skew_seconds: int = Field(default=300, ge=30, le=900)
     integrations_test_timeout_seconds: float = Field(default=5.0, gt=0, le=30)
+    # 平台代 n8n 呼叫 HTTP 外部連線（#63，`POST /connections/{id}/invoke`）
+    integrations_invoke_timeout_seconds: float = Field(default=15.0, gt=0, le=120)
+    integrations_invoke_max_response_bytes: int = Field(
+        default=256 * 1024, ge=1024, le=10 * 1024 * 1024
+    )
     integrations_blocked_hosts: str = "localhost,postgres,redis,api,worker,web,n8n"
     integrations_redis_key_prefix: str = "jb-one:integrations"
 
@@ -418,6 +423,85 @@ class KnowledgeSettings(BaseSettings):
         return classification not in self.cloud_blocked_classifications
 
 
+_ALLOWLIST_ENTRY = re.compile(r"^(@[^@\s]+|[^@\s]+@[^@\s]+)$")
+
+
+def _split_addresses(value: str) -> list[str]:
+    return [item.strip().lower() for item in value.split(",") if item.strip()]
+
+
+class NotificationSettings(BaseSettings):
+    """通知（P6-c，#63）：測試環境改寄、告警連線、開啟連結；api 與投遞程序（告警）共用。
+
+    - `NOTIFICATIONS_REDIRECT_TO`：逗號分隔的 email。有設定時，不在白名單的收件人
+      一律改寄到這些信箱，
+      內容頂部標示原收件人（測試環境用，避免打擾真實同事）。
+    - `NOTIFICATIONS_ALLOWLIST`：逗號分隔的 email 或 `@網域`。只設白名單（沒設改寄）時，不在白名單的
+      收件人不寄（記 skipped）。兩個都沒設＝正常寄送。
+    - `AUTOMATION_ALERT_CONNECTION_ID`：事件投遞連續失敗告警要用的外部連線
+      （smtp 或 teams_webhook）；
+      沒設定只寫稽核。
+    - `WEB_BASE_URL`：通知裡「開啟」連結的前端網址；沒設定用 `FRONTEND_URL`。
+    """
+
+    model_config = SettingsConfigDict(case_sensitive=False, extra="ignore")
+
+    notifications_redirect_to: str = Field(default="", description="改寄的測試信箱（逗號分隔）")
+    notifications_allowlist: str = Field(
+        default="", description="白名單：email 或 @網域（逗號分隔）"
+    )
+    automation_alert_connection_id: uuid.UUID | None = Field(
+        default=None, description="投遞告警用的 smtp／teams_webhook 連線 ID"
+    )
+    notifications_send_timeout_seconds: float = Field(default=15.0, gt=0, le=120)
+    web_base_url: str | None = Field(default=None, description="通知開啟連結的前端網址")
+
+    @field_validator("automation_alert_connection_id", "web_base_url", mode="before")
+    @classmethod
+    def _notifications_empty_as_none(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+    @field_validator("notifications_redirect_to")
+    @classmethod
+    def _redirect_emails(cls, value: str) -> str:
+        items = _split_addresses(value)
+        if any(not re.fullmatch(r"[^@\s]+@[^@\s]+", item) for item in items):
+            raise ValueError("必須是逗號分隔的 email")
+        return ",".join(items)
+
+    @field_validator("notifications_allowlist")
+    @classmethod
+    def _allowlist_entries(cls, value: str) -> str:
+        items = _split_addresses(value)
+        if any(not _ALLOWLIST_ENTRY.fullmatch(item) for item in items):
+            raise ValueError("必須是逗號分隔的 email 或 @網域")
+        return ",".join(items)
+
+    @field_validator("web_base_url")
+    @classmethod
+    def _web_base_url(cls, value: str | None) -> str | None:
+        if value is not None and not value.startswith(("http://", "https://")):
+            raise ValueError("必須以 http:// 或 https:// 開頭")
+        return None if value is None else value.rstrip("/")
+
+    @property
+    def redirect_addresses(self) -> list[str]:
+        return _split_addresses(self.notifications_redirect_to)
+
+    @property
+    def allowlist_entries(self) -> frozenset[str]:
+        return frozenset(_split_addresses(self.notifications_allowlist))
+
+    @property
+    def redirect_active(self) -> bool:
+        return bool(self.notifications_redirect_to or self.notifications_allowlist)
+
+    def link_base(self, fallback: str) -> str:
+        return (self.web_base_url or fallback).rstrip("/")
+
+
 class Settings(
     DatabaseSettings,
     AiContextSettings,
@@ -425,6 +509,7 @@ class Settings(
     AutomationSettings,
     IntegrationsSettings,
     KnowledgeSettings,
+    NotificationSettings,
 ):
     """後端 API 的完整設定。"""
 

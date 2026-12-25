@@ -3,7 +3,9 @@
 **流程定義**是 n8n workflow JSON 的子集（`nodes`、`connections`、`settings`）。存進資料庫前一律經過
 `validate_definition`：節點型別必須在白名單（`ALLOWED_NODE_TYPES`），而且剛好一個觸發節點
 （Webhook 或平台事件觸發）。資料庫只存正規化後的定義，**不含 secret**；推送時才由
-`build_n8n_workflow` 注入 `N8N_WEBHOOK_SECRET` 並把觸發節點的 webhook path 改寫成
+`build_n8n_workflow` 注入 `N8N_WEBHOOK_SECRET`、`INTERNAL_SERVICE_SECRET`（平台節點，#63）
+並把觸發節點的
+webhook path 改寫成
 `jb-one-flows/{flow_id}`（投遞程序把這條流程的事件副本送到這個 path）。
 
 權限（ADR-0010）：
@@ -66,6 +68,8 @@ FLOW_WEBHOOK_PREFIX = "jb-one-flows"
 # 推送時才替換的佔位字串（資料庫裡的定義只有佔位，不含真正的值）
 SECRET_PLACEHOLDER = "__JB_ONE_WEBHOOK_SECRET__"  # noqa: S105 - 佔位字串，不是密碼
 FLOW_ID_PLACEHOLDER = "__JB_ONE_FLOW_ID__"
+# 平台節點（#63）呼叫內部 API 的簽章金鑰（INTERNAL_SERVICE_SECRET）
+INTERNAL_SECRET_PLACEHOLDER = "__JB_ONE_INTERNAL_SECRET__"  # noqa: S105 - 佔位字串，不是密碼
 
 MAX_DEFINITION_BYTES = 512 * 1024
 MAX_NODES = 200
@@ -222,15 +226,19 @@ def build_n8n_workflow(
     project: Project,
     *,
     webhook_secret: str | None,
+    internal_secret: str | None = None,
 ) -> dict[str, Any]:
     """組成送到 n8n REST API 的 workflow（只用於推送，不存資料庫）。
 
-    secret 未設定時保留佔位字串：流程的驗章節點會一律失敗（fail-closed），不會變成不驗章。
+    secret 未設定時保留佔位字串：流程的驗章節點會一律失敗（fail-closed），不會變成不驗章；
+    平台節點看到內部簽章金鑰仍是佔位字串時直接丟錯、不送出請求。
     """
     definition = version.definition
     replacements = {FLOW_ID_PLACEHOLDER: str(flow.id)}
     if webhook_secret:
         replacements[SECRET_PLACEHOLDER] = webhook_secret
+    if internal_secret:
+        replacements[INTERNAL_SECRET_PLACEHOLDER] = internal_secret
     nodes: list[dict[str, Any]] = []
     for raw in definition.get("nodes", []):
         node = {key: raw[key] for key in _NODE_KEYS if key in raw}
