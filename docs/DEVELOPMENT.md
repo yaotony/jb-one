@@ -105,6 +105,7 @@ pnpm lint && pnpm typecheck && pnpm test && pnpm build
 
 - 標記 `integration` 的測試需要 PostgreSQL 與 Redis；沒設定 `DATABASE_URL`／`REDIS_URL` 或連不上就 skip，`REQUIRE_SERVICES=1` 時改為失敗（CI 設定了它）。用 `uv run pytest -rs` 看 skip 原因。
 - 後端透過 HTTP client 測對外行為；前端每個頁面至少有渲染測試。
+- `make lint`／`make test` 也涵蓋 `packages/application-dsl`（Application DSL 套件）；它的 TypeScript 對齊測試在 `pnpm test`（`packages/shared-types`）。改 DSL Schema 的規則見 `docs/APPLICATION_DSL.md`。
 - seed 冪等：`make seed-verify`。
 
 ### 假 Provider（不連真模型）

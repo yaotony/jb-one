@@ -78,6 +78,20 @@ _避免使用_：Rollback（中文文件裡統一用「回復」，API 路徑維
 
 有權使用某個已發布 Application 的員工，由應用的 DSL 權限決定，和專案成員無關。
 
+## 應用角色
+
+Application DSL 的 `roles` 宣告的角色，例如申請人、資訊部人員、主管。Project Owner 把應用角色指派給平台使用者、部門或平台角色（`app_role_assignments`），DSL 的 `permissions` 與簽核再依應用角色決定能做什麼、看得到哪些資料。標了 `default` 的應用角色所有人自動擁有。和平台角色（System Admin、IT Admin 等）是兩回事。
+
+## 應用 schema
+
+Metadata Runtime 為每個應用、每個環境建立的 PostgreSQL schema（測試環境叫 `app_<code>_test`），裡面放實體資料表、簽核紀錄、異動紀錄與 outbox。只有該應用專屬的 DB Role 能存取。由 runtime 依 DSL 管理，不屬於 Alembic migration。見 ADR-0001、ADR-0016。
+
+## 測試環境
+
+讓專案成員試用某個應用版本的執行環境。對 Metadata 應用來說，測試環境就是一個應用 schema 加上 `applications.test_version_id` 指標，沒有 build，也沒有 image。部署到測試環境只做加法的資料結構變更（ADR-0015），畫面上要有明顯的「測試環境」標示。部署到測試環境不叫發布。
+
+_避免使用_：預覽環境、staging。
+
 ## 簽核
 
 應用裡要等人處理的審核流程，寫在 DSL、由 Metadata Runtime 的簽核引擎執行。見 ADR-0011。

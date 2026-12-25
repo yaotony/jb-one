@@ -33,6 +33,7 @@ flowchart LR
 | agent-engine | `apps/agent-engine`（`jb_one_agents`） | A01 Orchestrator 的階段與狀態機（純邏輯）、A02 Requirement Agent（prompt、工具、LangGraph 圖）；不碰資料庫，只依賴 `AgentRuntime` 介面 |
 | AI Gateway | `integrations/llm`（`jb_one_llm`） | 唯一能呼叫模型的出口：遮罩、預算、熔斷、重試、`llm_calls`、成本；Provider：Anthropic 已實作，OpenAI 與本地模型只有骨架（ADR-0014） |
 | shared-types | `packages/shared-types` | 前後端共用型別（含 SSE 事件型別），對齊 `apps/api/app/schemas/` |
+| application-dsl | `packages/application-dsl` | Python 套件 `jb_one_dsl`：Application DSL 的 JSON Schema（`dsl_version` 1.0）、Pydantic 模型、`validate()`／`load_dsl()`、MVP 範例 DSL；api 與 agent-engine 以 path dependency 安裝。TypeScript 型別在 `packages/shared-types`。見 [APPLICATION_DSL.md](APPLICATION_DSL.md) |
 | database | `database/` | Alembic migration `0001`～`0007`、冪等 seed（含 12 個 Agent）、`vector` 擴充初始化 |
 | postgres、redis | `docker-compose.yml` | 只在 compose 內部網路；開發 override 才綁 `127.0.0.1` |
 | attachments volume | compose volume `attachments` | 對話附件原檔；api 可寫，worker 唯讀（讀圖片附件辨識） |
@@ -150,7 +151,7 @@ middleware/   Request ID 與存取日誌
 
 ### 尚未建立的目錄
 
-`apps/generator`、`apps/runtime`、`integrations/{entra-id,git,n8n,storage}`（Entra ID 的 SSO 實作在 `apps/api/app/services/sso.py`，不在這個目錄）、`packages/{ui-components,application-dsl,api-client,config}`、`infrastructure/*` 目前只有 README。前端的 API client 在 `apps/web/lib/api-client.ts`，不在 `packages/api-client`。
+`apps/generator`、`apps/runtime`、`integrations/{entra-id,git,n8n,storage}`（Entra ID 的 SSO 實作在 `apps/api/app/services/sso.py`，不在這個目錄）、`packages/{ui-components,api-client,config}`、`infrastructure/*` 目前只有 README。前端的 API client 在 `apps/web/lib/api-client.ts`，不在 `packages/api-client`。
 
 ## 二、目標架構（已決定，尚未全部實作）
 
@@ -186,6 +187,9 @@ flowchart TB
 | [ADR-0012](adr/0012-mvp-at-end-of-phase-3.md) | MVP 在 Phase 3 結束時驗證 | Phase 3 含簽核與 Dashboard，約 6 週 |
 | [ADR-0013](adr/0013-sso-binds-to-pre-provisioned-users.md) | SSO 只認預先建立的帳號 | 首次用 email 綁定，之後比對 `tid`＋`oid`；**已實作**（Phase 1） |
 | [ADR-0014](adr/0014-anthropic-primary-model-provider.md) | AI Gateway 以 Anthropic Claude 為主要供應商，預留 OpenAI | `agents.model_provider` 第一版只有 `anthropic`；價格表放設定；**已實作** |
+| [ADR-0015](adr/0015-test-deployments-apply-additive-schema-changes-only.md) | 應用版本部署到測試環境只做加法變更 | 刪欄位、改型別等破壞性變更部署失敗；欄位代碼不可改作他用 |
+| [ADR-0016](adr/0016-runtime-uses-platform-token-and-per-app-db-roles.md) | runtime 以平台 access token 認證，切換應用專屬 DB Role 隔離 | `runtime`／`runtime_admin` 角色；每個應用一個 schema 與 NOLOGIN 角色，請求時 `SET ROLE` |
+| [ADR-0017](adr/0017-department-manager-on-departments.md) | 部門主管記在 `departments.manager_user_id` | 簽核的「申請人部門主管」從這裡解析；空缺時送出失敗 |
 
 ## 部署原則
 

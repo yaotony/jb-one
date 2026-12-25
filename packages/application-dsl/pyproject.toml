@@ -1,0 +1,31 @@
+[project]
+name = "jb-one-dsl"
+version = "0.1.0"
+description = "Application DSL：JSON Schema、Pydantic 模型、驗證與 MVP 範例（ADR-0001、ADR-0002）"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "jsonschema>=4.25.0,<5",
+    "pydantic>=2.14.4,<3",
+]
+
+[build-system]
+requires = ["hatchling>=1.33.0"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["jb_one_dsl"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "N", "S", "ASYNC", "RUF", "SIM"]
+# 中文全形標點
+ignore = ["RUF001", "RUF002", "RUF003"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["jb_one_dsl"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101"]

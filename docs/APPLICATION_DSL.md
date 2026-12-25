@@ -1,0 +1,392 @@
+# Application DSL
+
+Application DSL 是描述一個 Metadata 應用的 JSON 文件，內容包括資料模型、頁面、選單、角色、權限、簽核與 Dashboard。Metadata Runtime 執行時讀取 DSL（ADR-0001），DSL 做不到的部分則交給程式碼服務（ADR-0002）。術語以 `GLOSSARY.md` 為準。
+
+本文件對應 `dsl_version` **1.0**。
+
+## 原則
+
+- **只描述結構，不含程式碼。** 條件一律寫成結構化的 `{field, op, value}`，再用 `and`／`or`／`not` 組合。JSON Schema 不接受字串運算式，runtime 也絕不執行 DSL 裡的任何字串（`pattern` 只用來比對格式）。
+- **一個版本就是一份完整的 DSL。** 沒有局部修改的 API。修改指令會產生新的 `app_versions`，部署到測試環境時只套用加法變更（ADR-0015）。
+- **有版本號。** 每份 DSL 都帶 `dsl_version`，驗證與載入依版本分派。runtime 必須能載入舊版本。
+- **單一來源。** JSON Schema 是正本，Python 模型與 TypeScript 型別都要和它對齊，並由測試守住。api、runtime、agent-engine 都只透過 `jb_one_dsl` 解讀 DSL。
+
+## 套件與用法
+
+| 內容 | 位置 |
+|---|---|
+| JSON Schema（正本） | `packages/application-dsl/jb_one_dsl/schemas/dsl-1.0.schema.json` |
+| Python 模型、驗證、loader | `packages/application-dsl/jb_one_dsl/`（套件名 `jb-one-dsl`，模組 `jb_one_dsl`） |
+| MVP 範例 DSL（同時是測試 fixture） | `packages/application-dsl/jb_one_dsl/examples/it_request.json` |
+| TypeScript 型別 | `packages/shared-types/src/application-dsl.ts`（從 `@jb-one/shared-types` 以 `Dsl` 命名空間匯出） |
+
+api 與 agent-engine 都以 uv path dependency（editable）安裝 `jb-one-dsl`，安裝方式和 `integrations/llm` 一樣。之後 runtime 也比照辦理。
+
+```python
+from jb_one_dsl import validate, load_dsl, mvp_example, json_schema
+
+result = validate(dsl_json)          # 不會丟例外
+if not result.ok:
+    for issue in result.issues:      # ValidationIssue(path, code, message)
+        print(issue.path, issue.code, issue.message)
+else:
+    dsl = result.dsl                 # jb_one_dsl.ApplicationDsl（Pydantic，frozen）
+
+dsl = load_dsl(dsl_json)             # 不合格時丟 DslValidationError（.issues 是全部錯誤）
+schema = json_schema("1.0")          # 給 Agent 的唯讀 Schema 查詢工具用
+example = mvp_example()              # MVP 範例，每次都是新的 dict
+```
+
+```ts
+import type { ApplicationDsl, Dsl } from "@jb-one/shared-types";
+
+function pageTitles(dsl: ApplicationDsl) {
+  return dsl.pages.map((page: Dsl.Page) => (page.type === "dashboard" ? page.dashboard : page.title));
+}
+```
+
+TypeScript 型別只描述結構，驗證一律在後端做。
+
+## 驗證流程與錯誤格式
+
+`validate()` 依序做三件事。前一步有錯就停在那一步，不會往下做。
+
+1. **版本分派**：沒有 `dsl_version` 回 `version.missing`，不支援的版本回 `version.unsupported`。
+2. **JSON Schema 結構驗證**（Draft 2020-12）：檢查型別、必填、不允許的屬性、列舉值、代碼格式、字串運算式。
+3. **跨段落引用檢查**：檢查 Schema 表達不了的規則，完整清單見「跨段落引用檢查」一節。
+
+每個錯誤都是 `ValidationIssue`：
+
+| 欄位 | 內容 |
+|---|---|
+| `path` | 出錯值的 JSONPath，例如 `$.approvals[0].transitions[0].steps[1].condition`。缺少必填欄位時指到那個欄位本身，例如 `$.app.code` |
+| `code` | 錯誤類別。`version.*` 是版本問題，`schema.*` 是結構問題（例如 `schema.expression_not_allowed`、`schema.unknown_type`、`schema.required`、`schema.min_items`），`ref.*` 是引用問題（例如 `ref.unknown_field`、`ref.unknown_state`、`ref.unknown_role`、`ref.unknown_service`） |
+| `message` | 中文說明，直接回饋給 Agent 重交，或顯示給使用者 |
+
+## 頂層結構
+
+十個段落都必填，沒有內容時給空陣列。
+
+| 段落 | 型別 | 說明 |
+|---|---|---|
+| `dsl_version` | `"1.0"` | DSL 版本 |
+| `app` | 物件 | `code`（2～40 字，應用 schema 名稱是 `app_<code>_test`）、`name`、`description?` |
+| `roles` | 陣列，至少 1 個 | 應用角色 |
+| `entities` | 陣列，至少 1 個 | 實體（一個實體對應應用 schema 裡的一張表） |
+| `pages` | 陣列，至少 1 個 | list／form／detail／dashboard 頁面 |
+| `menu` | 陣列 | 側欄選單 |
+| `permissions` | 陣列 | 角色 × 實體 × 動作 × 資料列範圍 |
+| `approvals` | 陣列 | 每個實體最多一個狀態機 |
+| `dashboards` | 陣列 | count／sum／group_by widget |
+| `services` | 陣列 | 程式碼服務引用（預留，Phase 3 通常是空陣列） |
+
+**代碼**（`code`、欄位代碼、狀態代碼、選項值等）一律是小寫英文開頭、只含小寫英文、數字與底線，最多 48 字。代碼會直接當成資料表或欄位名稱。**名稱**（`name`、`title`、`label`）是給人看的文字，1～100 字。所有物件都不允許 Schema 沒列出的屬性。
+
+## roles
+
+```json
+{ "code": "applicant", "name": "申請人", "description": "全公司員工都能提出需求", "default": true }
+```
+
+`default: true` 表示所有平台使用者自動擁有這個角色，不用另外指派。整份 DSL 最多只能有一個 default 角色（`ref.multiple_default_roles`）。其他角色由 Project Owner 在應用程式中心指派給使用者、部門或平台角色（`app_role_assignments`），DSL 本身不指定是誰。
+
+## entities
+
+```json
+{
+  "code": "work_request",
+  "name": "需求單",
+  "soft_delete": true,
+  "title_field": "title",
+  "fields": [ { "code": "title", "name": "需求標題", "type": "string", "required": true, "max_length": 200 } ],
+  "indexes": [ { "fields": ["assignee"] } ]
+}
+```
+
+| 屬性 | 說明 |
+|---|---|
+| `soft_delete` | 預設 `true`，刪除時只寫 `deleted_at` |
+| `title_field` | 這筆資料的顯示欄位（參照選單、簽核清單會用到），必須是自訂欄位 |
+| `indexes` | `{fields, unique?}`，欄位可以是自訂欄位或系統欄位 |
+
+實體代碼會成為應用 schema 裡的表名。`approval_instances`、`approval_steps`、`record_history`、`outbox`、`schema_meta` 是 runtime 自己用的表，不能拿來當實體代碼（`ref.reserved_entity`）。
+
+### 欄位型別
+
+每個欄位都有 `code`、`name`、`type`，選填 `description`、`required`（預設 false）、`unique`、`default`。各型別另外可用的屬性如下：
+
+| `type` | 用途 | 型別專屬屬性 |
+|---|---|---|
+| `string` | 單行文字，建成 `varchar(max_length)`，沒寫 `max_length` 時是 `varchar(255)` | `min_length`、`max_length`（1～10000）、`pattern`（正規表示式，只比對） |
+| `text` | 多行文字，建成 `text`（長度只在寫入時檢查） | `min_length`、`max_length` |
+| `integer` | 整數 | `min`、`max` |
+| `decimal` | 小數 | `min`、`max`、`scale`（小數位數 0～6，預設 2） |
+| `boolean` | 是／否 | — |
+| `date` | 日期 | — |
+| `datetime` | 日期時間 | — |
+| `enum` | 單選 | `options`（必填，`[{value, label}]`，`value` 是代碼） |
+| `reference` | 參照同應用的另一個實體 | `entity`（必填，實體代碼） |
+| `user` | 平台使用者（從公司名錄選） | — |
+| `department` | 平台部門 | — |
+
+型別寫錯（例如 `"money"`）會回 `schema.unknown_type`，路徑指到該欄位的 `.type`。在某個型別放了其他型別專屬的屬性（例如 string 欄位放 `options`）會回 `schema.additional_properties`。
+
+### 系統欄位
+
+runtime 會為每個實體自動建立下列欄位。自訂欄位不能用這些代碼。列表、明細、篩選、排序、條件、索引、Dashboard 可以引用它們（`deleted_at` 除外，軟刪除的記錄 runtime 一律不回傳），表單與 transition 不能填寫它們。
+
+| 代碼 | 型別 | 說明 |
+|---|---|---|
+| `id` | id | 主鍵 |
+| `state` | 狀態 | 只在實體有簽核流程時存在，值是 `approvals[].states[].code` |
+| `created_by` | user | 建立者（申請人） |
+| `created_department_id` | department | 建立者當時的部門（申請部門） |
+| `created_at`、`updated_at` | datetime | 建立與更新時間 |
+| `deleted_at` | datetime | 軟刪除時間。保留名稱，不能被引用 |
+
+### 預設值與自動帶入（ValueSource）
+
+`default` 與 transition 的 `set_fields[].source` 使用同一種寫法，二選一：
+
+- `{ "literal": <字串／數字／布林> }`：固定值。必須和欄位型別相容，enum 欄位的值必須是它的選項之一。user、department、reference 欄位的值是資料 id，DSL 不能寫死，不能用 literal。
+- `{ "from": "current_user" | "current_user_department" | "now" | "today" }`：執行當下由 runtime 帶入。`current_user` 只能用在 user 欄位，`current_user_department` 只能用在 department 欄位，`now` 只能用在 datetime 欄位，`today` 只能用在 date 欄位。
+
+## 條件語法
+
+條件只有四種形式：
+
+```json
+{ "field": "estimated_hours", "op": "gt", "value": 40 }
+{ "and": [ <條件>, <條件> ] }
+{ "or":  [ <條件>, <條件> ] }
+{ "not": <條件> }
+```
+
+| `op` | 適用欄位 | `value` |
+|---|---|---|
+| `eq`、`ne` | 全部 | 單一值 |
+| `gt`、`gte`、`lt`、`lte` | integer、decimal、date、datetime | 單一值（日期用 ISO 字串） |
+| `in`、`not_in` | 全部 | 陣列 |
+| `contains` | string、text | 字串 |
+| `is_empty`、`is_not_empty` | 全部 | 不寫 `value` |
+| `within` | date、datetime | `today`、`this_week`、`this_month`、`this_year`、`last_7_days`、`last_30_days` |
+
+條件寫在哪個實體上，`field` 就只能是那個實體已宣告的自訂欄位或系統欄位。條件比對 `state` 時，值必須是存在的狀態代碼；比對 enum 欄位時，值必須是它的選項。
+
+**不接受的寫法**（都會回 `schema.expression_not_allowed` 或 `schema.one_of`，路徑指到該條件）：
+
+```json
+"condition": "estimated_hours > 40"
+"condition": { "expr": "estimated_hours > 40" }
+```
+
+## pages
+
+所有頁面都有 `code`、`type`、`title`，選填 `roles`（只有這些角色看得到；省略表示所有應用角色都看得到）。
+
+| `type` | 必填 | 選填 |
+|---|---|---|
+| `list` | `entity`、`columns` | `filters`、`search_fields`（只能用 string／text 欄位）、`default_sort`（`{field, direction: asc／desc}`）、`page_size`（5～100） |
+| `form` | `entity`、`sections` | — |
+| `detail` | `entity`、`sections` | `show_history`、`show_approvals`（預設 true） |
+| `dashboard` | `dashboard`（dashboards 的代碼） | — |
+
+`sections` 是 `[{title?, fields: [欄位代碼]}]`。form 的欄位只能是自訂欄位，list 與 detail 也可以放系統欄位。頁面上能不能新增、修改，仍由 permissions 決定。
+
+## menu
+
+選單項目有三種，用帶了哪些鍵來區分：
+
+```json
+{ "name": "需求單", "page": "request_list", "roles": ["applicant"] }
+{ "name": "進階報表", "service_page": { "service": "report", "page": "main" } }
+{ "name": "需求管理", "children": [ <前兩種項目> ] }
+```
+
+選單最多兩層。`roles` 是選填，作用和頁面的 `roles` 相同。
+
+## permissions
+
+```json
+{ "role": "manager", "entity": "work_request", "actions": ["read"], "scope": "department" }
+```
+
+| 屬性 | 說明 |
+|---|---|
+| `actions` | `create`、`read`、`update`、`delete` 的子集合（不可重複） |
+| `scope` | 資料列範圍：`own`（`created_by` 是自己）、`department`（`created_department_id` 是自己的部門）、`department_tree`（自己的部門與所有下層部門）、`all` |
+
+- 同一個角色對同一個實體只能宣告一次。
+- 使用者有多個應用角色時，可見範圍取聯集。
+- 範圍同時套用到列表、明細與 Dashboard 的數字。
+- 實體有簽核流程時，`update` 只能在 `editable: true` 的狀態下直接修改記錄。其他狀態下的欄位異動一律透過 transition 的 `fields`。
+- `permissions` 是空陣列又沒有 `default` 角色時，沒有任何人能使用這個應用，會回 `ref.no_access`。
+
+## approvals（簽核）
+
+每個實體最多一個狀態機（ADR-0011）。實體有狀態機時，才會有系統欄位 `state`。
+
+```json
+{
+  "entity": "work_request",
+  "initial_state": "draft",
+  "states": [ { "code": "draft", "name": "草稿", "editable": true }, { "code": "closed", "name": "已結案", "final": true } ],
+  "transitions": [ <transition> ]
+}
+```
+
+### transition
+
+| 屬性 | 說明 |
+|---|---|
+| `code`、`name` | 按鈕與 API 路徑用的代碼與名稱 |
+| `from` | 可以從哪些狀態執行（至少一個） |
+| `to` | 完成後的狀態。可以等於 `from`，例如「更新進度」 |
+| `roles` | 哪些應用角色可以發動（至少一個）。仍受該角色的資料列範圍限制。有 `steps` 時，這裡是發動送簽的人（例如申請人），各步驟的簽核由核准人執行 |
+| `condition?` | 執行前提，條件不成立時按鈕不出現、API 回 409 |
+| `fields?` | `[{field, required?}]`，執行時可以一併填寫的自訂欄位 |
+| `set_fields?` | `[{field, source}]`，執行時自動寫入的值（例如結案時間 `{"from": "now"}`） |
+| `steps?` | 簽核步驟。有步驟時必須寫 `reject_to` |
+| `reject_to?` | 任一步驟退回時回到的狀態 |
+| `require_comment?` | 執行時是否必填意見。退回一律必填意見 |
+
+### 簽核步驟（steps）
+
+```json
+{
+  "code": "it_review",
+  "name": "資訊部評估",
+  "state": "pending_it_review",
+  "condition": { "field": "estimated_hours", "op": "gt", "value": 40 },
+  "approvers": [ { "type": "role", "role": "it_staff" } ],
+  "mode": "any"
+}
+```
+
+- 步驟依序執行。記錄停在某一步時，`state` 是該步的 `state`。
+- 有 `condition` 的步驟只在條件成立時才需要簽核，否則直接跳過。
+- 最後一步完成後，記錄進入 transition 的 `to`。
+- `approvers[]` 每一項是一個**核准群**，例如「擁有 it_staff 角色的人」。群內任一人簽核，就代表整群。
+- `mode` 必填：`all` 是每一群都要同意（平行會簽），任一群退回就算退回；`any` 是任一群同意就通過，全部群都退回才算退回。只有一群時兩者相同。
+- 步驟被退回時，記錄回到 `reject_to`，退回一律必填意見。退回目標狀態通常設成 `editable: true`，讓申請人補件後再送出。
+
+核准人解析規則（`approvers[].type`）：
+
+| `type` | 其他屬性 | 意思 |
+|---|---|---|
+| `role` | `role` | 擁有這個應用角色的所有人 |
+| `department_manager` | `field?`（department 欄位，預設 `created_department_id`） | 該部門的主管（`departments.manager_user_id`，ADR-0017） |
+| `record_user_field` | `field`（user 欄位） | 記錄上這個欄位的使用者 |
+| `user` | `employee_no` | 指定員工 |
+
+核准人在送出當下解析並記錄。之後的組織異動不影響進行中的單。
+
+## dashboards
+
+```json
+{
+  "code": "overview",
+  "name": "需求總覽",
+  "widgets": [
+    { "code": "by_state", "type": "group_by", "title": "各狀態件數", "entity": "work_request", "group_by": "state", "aggregate": "count" }
+  ]
+}
+```
+
+| `type` | 必填 | 選填 |
+|---|---|---|
+| `count` | `entity` | `condition` |
+| `sum` | `entity`、`field`（integer／decimal） | `condition` |
+| `group_by` | `entity`、`group_by`、`aggregate`（`count`／`sum`） | `field`（`aggregate` 為 sum 時必填）、`condition` |
+
+`group_by` 只能用 enum、boolean、user、department、reference 欄位或 `state`。數字一律套用目前使用者的資料列範圍。沒有資料時顯示 0。
+
+## services（程式碼服務，預留）
+
+依 ADR-0002，DSL 透過宣告式引用使用程式碼服務的 API 或頁面。Phase 3 先定好語法，只驗證不執行：`services` 可以是空陣列；非空時，結構與引用正確就能通過驗證，但 runtime 對這些引用回 501。
+
+```json
+{
+  "code": "report",
+  "name": "進階報表",
+  "endpoints": [ { "code": "export", "method": "GET", "path": "/export" } ],
+  "pages": [ { "code": "main", "title": "報表", "path": "/" } ]
+}
+```
+
+目前能引用服務的地方只有選單的 `service_page`。服務代碼必須在同一份 DSL 的 `services` 裡，頁面代碼必須在該服務的 `pages` 裡。
+
+## 跨段落引用檢查
+
+下列規則由 `jb_one_dsl` 在 Schema 驗證通過後檢查，錯誤代碼在括號內：
+
+- 各集合內的代碼不可重複：角色、實體、欄位、選項、頁面、Dashboard、widget、狀態、transition、步驟、服務、端點、服務頁面（`ref.duplicate_code`）。
+- 自訂欄位不可使用系統欄位代碼（`ref.reserved_field`）。實體代碼不可使用 runtime 保留的表名（`ref.reserved_entity`）。default 角色最多一個（`ref.multiple_default_roles`）。
+- 頁面、索引、條件、Dashboard、transition 引用的欄位必須存在於對應實體（`ref.unknown_field`）。form 與 transition 不可填寫系統欄位（`ref.system_field`）。
+- 頁面、權限、簽核、widget、reference 欄位引用的實體必須存在（`ref.unknown_entity`）。
+- `initial_state`、`from`、`to`、`reject_to`、步驟的 `state`、條件比對的狀態值都必須是已宣告的狀態（`ref.unknown_state`）。
+- 權限、transition、核准人、頁面、選單引用的角色必須存在（`ref.unknown_role`）。
+- 選單引用的服務必須在 `services` 裡（`ref.unknown_service`）。選單引用的頁面、服務頁面必須存在（`ref.unknown_page`）。dashboard 頁面引用的 Dashboard 必須存在（`ref.unknown_dashboard`）。
+- 有簽核步驟的 transition 必須有 `reject_to`（`ref.missing_reject_to`）。每個實體只能有一個簽核流程（`ref.duplicate_approval`）。同一角色對同一實體只能有一筆權限（`ref.duplicate_permission`）。
+- 欄位型別必須符合用途，例如 sum 只能用數字欄位、`department_manager` 的 `field` 必須是 department 欄位（`ref.invalid_field_type`）。運算子、值與欄位型別要相容（`ref.invalid_condition`）。預設值、`pattern`、`min`／`max` 要合法，user／department／reference 欄位不能寫死值（`ref.invalid_value`）。
+- `permissions` 為空且沒有 `default` 角色（`ref.no_access`）。
+
+## 版本與相容性
+
+- `validate()`／`load_dsl()` 依 `dsl_version` 分派到該版本的 Schema、模型與引用檢查（`jb_one_dsl/validation.py` 的 `_VERSIONS`）。
+- 新增 DSL 版本時新增一份 Schema、模型與引用檢查，舊版本保留不動。runtime 必須能載入資料庫裡所有舊版本的 DSL。
+- 應用版本之間的資料變更只做加法，例如新實體、新欄位、新索引、新選項。刪欄位、改型別、縮短長度、加上必填等變更部署時會被拒絕，見 ADR-0015。所以欄位代碼一旦用過，就不要改作他用。
+
+## 範例：MVP「IT 工作需求管理系統」
+
+完整內容見 `packages/application-dsl/jb_one_dsl/examples/it_request.json`。這份範例同時是文件範例、runtime 測試 fixture，也是 owner 依 ADR-0012 驗收時比對 AI 產出的參考，三者共用同一份檔案。
+
+- **實體**：`work_request` 需求單。欄位有標題、分類（enum）、優先級（enum，預設普通）、需求說明、期望完成日、預估工時（decimal，必填）、處理人員（user）、進度（integer 0～100）、實際工時、測試紀錄、結案時間。申請人與申請部門使用系統欄位 `created_by`、`created_department_id`。
+- **角色**：`applicant` 申請人（`default`，全員）、`it_staff` 資訊部人員、`manager` 主管。
+- **權限**：申請人 create／read／update、範圍 `own`；主管 read、範圍 `department`；資訊部 read、範圍 `all`。
+- **簽核**：`draft` →（送出）→ `pending_manager`（申請人部門主管核准）→ 預估工時大於 40 時多一關 `pending_it_review`（資訊部任一人評估）→ `pending_assignment` →（指派，必填處理人員）→ `assigned` →（開始處理）→ `in_progress` →（更新進度，可重複）→（結案，必填實際工時，自動寫入結案時間與進度 100）→ `closed`。任一關退回都回到 `returned`（可編輯），補件後可以再送出。
+- **Dashboard**：各狀態件數、各部門件數、本月結案數（`state = closed` 且 `closed_at within this_month`）。
+
+送出這一步的完整寫法：
+
+```json
+{
+  "code": "submit",
+  "name": "送出",
+  "from": ["draft", "returned"],
+  "to": "pending_assignment",
+  "roles": ["applicant"],
+  "steps": [
+    {
+      "code": "manager_approval",
+      "name": "主管核准",
+      "state": "pending_manager",
+      "approvers": [{ "type": "department_manager" }],
+      "mode": "any"
+    },
+    {
+      "code": "it_review",
+      "name": "資訊部評估",
+      "state": "pending_it_review",
+      "condition": { "field": "estimated_hours", "op": "gt", "value": 40 },
+      "approvers": [{ "type": "role", "role": "it_staff" }],
+      "mode": "any"
+    }
+  ],
+  "reject_to": "returned"
+}
+```
+
+## 測試
+
+```bash
+make lint && make test                                     # 含 packages/application-dsl（ruff、mypy、pytest）
+pnpm --filter @jb-one/shared-types typecheck              # 編譯期對齊（鍵清單綁定型別、fixture 可指派）
+pnpm --filter @jb-one/shared-types test                   # 執行期對齊（鍵清單與列舉常數比對 Schema、解析 fixture）
+```
+
+- `packages/application-dsl/tests/test_dsl_validation.py`：MVP 範例通過驗證，每一類違規各有失敗案例，並斷言錯誤路徑。
+- `packages/application-dsl/tests/test_dsl_alignment.py`：Pydantic 模型的欄位、必填與列舉值必須和 Schema 一致。
+- `packages/shared-types/test/application-dsl.test.ts`：TypeScript 介面的鍵與必填（編譯期綁定型別）、列舉常數必須和 Schema 一致，同一份 MVP fixture 在 TypeScript 這一側也要能解析。
+
+修改 Schema 時，要同步修改 Python 模型、TypeScript 型別、本文件，必要時也修改範例。少改任何一邊，對齊測試都會失敗。
