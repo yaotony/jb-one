@@ -5,7 +5,11 @@ import type {
   AlertSilence,
   AlertSilenceCreate,
   EventTicket,
+  IncidentActionRequest,
+  IncidentActionResult,
   IncidentAssignRequest,
+  IncidentDiagnoseRequest,
+  IncidentDiagnoseResult,
   IncidentDetail,
   IncidentEvent,
   IncidentItem,
@@ -14,7 +18,10 @@ import type {
   IncidentStreamEvent,
   IncidentStreamEventType,
   OpsOverview,
+  OpsSettings,
+  OpsSettingsUpdate,
   PageMeta,
+  RemediationActionItem,
 } from "@jb-one/shared-types";
 
 import { authFetch, type ApiClientOptions, type ApiResult } from "./api-client";
@@ -112,6 +119,25 @@ export const assignIncident = (id: string, body: IncidentAssignRequest, options?
 
 export const addIncidentNote = (id: string, note: string, options?: ApiClientOptions) =>
   jsonFetch<IncidentEvent>(`/api/v1/ops/incidents/${enc(id)}/notes`, post({ note }), options);
+
+/** 請 Maintenance Agent（A12）診斷（202）；409＝A12 未啟用、已在診斷中或已關閉。 */
+export const diagnoseIncident = (id: string, body: IncidentDiagnoseRequest = {}, options?: ApiClientOptions) =>
+  jsonFetch<IncidentDiagnoseResult>(`/api/v1/ops/incidents/${enc(id)}/diagnose`, post(body), options);
+
+/** 人工執行白名單修復；依回傳 `action.status` 判斷結果，非白名單代碼回 400。 */
+export const executeIncidentAction = (id: string, body: IncidentActionRequest, options?: ApiClientOptions) =>
+  jsonFetch<IncidentActionResult>(`/api/v1/ops/incidents/${enc(id)}/actions`, post(body), options);
+
+export const listIncidentActions = (id: string, options?: ApiClientOptions) =>
+  jsonFetch<RemediationActionItem[]>(`/api/v1/ops/incidents/${enc(id)}/actions`, {}, options);
+
+// ---- 維運設定（自動修復總開關、白名單動作） ----
+
+export const getOpsSettings = (options?: ApiClientOptions) =>
+  jsonFetch<OpsSettings>("/api/v1/ops/settings", {}, options);
+
+export const updateOpsSettings = (body: OpsSettingsUpdate, options?: ApiClientOptions) =>
+  jsonFetch<OpsSettings>("/api/v1/ops/settings", { method: "PUT", body: JSON.stringify(body) }, options);
 
 // ---- 告警規則與靜音 ----
 

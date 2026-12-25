@@ -2,6 +2,8 @@
 
 - `scan_once`（beat 定期執行）：Agent 任務卡住（執行超過逾時 × 倍數）、AI Gateway 熔斷。
 - `after_stage_failure`（runner 在階段失敗後呼叫）：同一個 Agent 連續失敗達門檻、熔斷。
+- `schedule_diagnoses`（`scan_once` 最後一步，#57）：A12 啟用時替 medium 以上的新異常排診斷、
+  重新排入卡在 queued 的診斷任務；A12 停用時什麼都不做。
 
 熔斷只看得到「現在是否開路」，看不到開路時間：以 Redis 鎖（`SET NX EX 開路剩餘秒數`）確保同一次
 熔斷只回報一次，鎖過期後再熔斷算新的一次觸發（合併到同一筆未關閉的異常、次數 +1）。
@@ -13,7 +15,7 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -27,10 +29,14 @@ logger = get_logger(__name__)
 CIRCUIT_DETAIL_CODE = "AI_CIRCUIT_OPEN"
 
 
+STALE_DIAGNOSIS = timedelta(seconds=60)
+
+
 @dataclass(frozen=True)
 class ScanResult:
     stuck: int
     circuits: int
+    diagnoses: int = 0
 
 
 def _guard_key(resources: WorkerResources, provider: str) -> str:
@@ -62,7 +68,39 @@ async def scan_once(resources: WorkerResources, *, moment: datetime | None = Non
         circuits = await report_open_circuits(session, resources)
         await session.commit()
     await publish_events(resources.redis, [*stuck, *circuits])
-    return ScanResult(stuck=len(stuck), circuits=len(circuits))
+    diagnoses = await schedule_diagnoses(resources)
+    return ScanResult(stuck=len(stuck), circuits=len(circuits), diagnoses=diagnoses)
+
+
+async def schedule_diagnoses(resources: WorkerResources) -> int:
+    """A12 自動診斷（#57）：排新的、重新排入卡在 queued 的；失敗只記日誌。回傳排入的任務數。"""
+    from app.core.ops_config import load_ops_config
+    from app.services import maintenance
+    from jb_one_worker.maintenance import overrides
+    from jb_one_worker.maintenance.runner import requeue_stale_diagnoses
+    from jb_one_worker.maintenance.tasks import enqueue_diagnosis
+
+    try:
+        config = overrides.current.config or load_ops_config()
+        async with resources.session_factory() as session:
+            requests = await maintenance.schedule_auto_diagnoses(session, config)
+            await session.commit()
+        await publish_events(resources.redis, [e for r in requests for e in r.events])
+        task_ids = [r.task.id for r in requests]
+        task_ids += [
+            t
+            for t in await requeue_stale_diagnoses(resources, older_than=STALE_DIAGNOSIS)
+            if t not in task_ids
+        ]
+    except Exception:
+        logger.exception("diagnosis_schedule_failed")
+        return 0
+    for task_id in task_ids:
+        try:
+            enqueue_diagnosis(task_id)
+        except Exception:
+            logger.exception("diagnosis_enqueue_failed", task_id=str(task_id))
+    return len(task_ids)
 
 
 async def after_stage_failure(

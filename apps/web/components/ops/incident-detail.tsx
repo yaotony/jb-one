@@ -1,6 +1,12 @@
 "use client";
 
-import type { IncidentDetail as IncidentDetailData, IncidentEvent, IncidentStatus } from "@jb-one/shared-types";
+import type {
+  IncidentDetail as IncidentDetailData,
+  IncidentEvent,
+  IncidentStatus,
+  RemediationActionItem,
+  RemediationStatus,
+} from "@jb-one/shared-types";
 import Link from "next/link";
 import * as React from "react";
 
@@ -15,7 +21,10 @@ import { describeFailure } from "@/lib/admin-api";
 import {
   addIncidentNote,
   assignIncident,
+  diagnoseIncident,
+  executeIncidentAction,
   getIncident,
+  listIncidentActions,
   listIncidentEvents,
   subscribeIncidentEvents,
   transitionIncident,
@@ -23,8 +32,10 @@ import {
   type IncidentEventsOptions,
 } from "@/lib/ops-api";
 
+import { DiagnosisCard, actionName } from "./diagnosis-card";
 import { IncidentTimeline } from "./incident-timeline";
-import { IncidentStatusPill, SeverityPill } from "./ops-format";
+import { IncidentStatusPill, REMEDIATION_STATUS_LABEL, SeverityPill, TRIGGERED_BY_LABEL } from "./ops-format";
+import { Pill } from "@/components/ui/pill";
 import { PermissionGate } from "./permission-gate";
 
 const CLOSED: readonly IncidentStatus[] = ["resolved", "false_positive"];
@@ -39,7 +50,7 @@ const TRANSITION_BUTTONS: readonly {
   variant: "primary" | "secondary" | "danger";
 }[] = [
   { action: "acknowledge", target: "acknowledged", label: "確認", from: "open", variant: "primary" },
-  { action: "escalate", target: "waiting_human", label: "轉人工處理", variant: "secondary" },
+  { action: "escalate", target: "waiting_human", label: "交人工處理", variant: "secondary" },
   { action: "resolve", target: "resolved", label: "標記已解決", variant: "secondary" },
   { action: "false-positive", target: "false_positive", label: "標記誤報", variant: "danger" },
 ];
@@ -81,6 +92,7 @@ function Detail({
   const { me } = useAuth();
   const detail = useLoader(() => getIncident(incidentId), [incidentId]);
   const history = useLoader(() => listIncidentEvents(incidentId), [incidentId]);
+  const remediations = useLoader(() => listIncidentActions(incidentId), [incidentId]);
   const [live, setLive] = React.useState<IncidentEvent[]>([]);
 
   // SSE：這一筆異常的新事件即時加進時間軸、重新載入詳情（狀態、次數）；斷線自動換 ticket 重連並補發。
@@ -119,6 +131,7 @@ function Detail({
   const reloadAll = () => {
     detail.reload();
     history.reload();
+    remediations.reload();
   };
 
   return (
@@ -148,12 +161,16 @@ function Detail({
         {incident.source_recovered_at && !incident.resolved_at ? (
           <p className="mt-2 text-xs text-ink-3">來源已在 {formatTimestamp(incident.source_recovered_at)} 回報恢復；異常仍需要人確認後關閉。</p>
         ) : null}
-        <Diagnosis diagnosis={incident.diagnosis} />
+        <DiagnosisCard diagnosis={incident.diagnosis} />
       </section>
 
       {canManage ? <Actions incident={incident} meId={me?.id ?? ""} onDone={reloadAll} /> : (
         <p className="text-ink-3">你的角色是唯讀（Auditor），不能操作這筆異常。</p>
       )}
+
+      {remediations.state.status === "ready" && remediations.state.data.length > 0 ? (
+        <RemediationHistory items={remediations.state.data} />
+      ) : null}
 
       <section aria-label="時間軸">
         <div className="mb-2 flex items-center justify-between gap-2">
@@ -185,16 +202,36 @@ function assigneeLabel(assignedTo: string | null, meId?: string): React.ReactNod
   return <span className="data">{assignedTo.slice(0, 8)}</span>;
 }
 
-/** Maintenance Agent 的診斷（P7-e 才會有）；沒有就不顯示，不放假內容。 */
-function Diagnosis({ diagnosis }: { diagnosis: IncidentDetailData["diagnosis"] }) {
-  if (!diagnosis) return null;
-  const text = (key: string) => (typeof diagnosis[key] === "string" ? (diagnosis[key] as string) : null);
-  const conclusion = text("summary") ?? text("root_cause");
+const ACTION_RESULT: Record<RemediationStatus, string> = {
+  succeeded: "修復完成，驗證通過",
+  verification_failed: "已執行但驗證沒通過，已交人工處理",
+  refused: "已拒絕：超過每小時上限或動作已停用，已交人工處理",
+  precheck_failed: "前置檢查沒通過，沒有執行",
+  failed: "執行失敗，已交人工處理",
+  running: "修復執行中",
+};
+
+/** 這筆異常的白名單修復紀錄（Agent 或人工觸發）。 */
+function RemediationHistory({ items }: { items: RemediationActionItem[] }) {
   return (
-    <div className="mt-3 border-t border-dashed border-rule pt-2" data-testid="diagnosis">
-      <p className="font-bold">診斷結論</p>
-      <p className="text-ink-2">{conclusion ?? JSON.stringify(diagnosis)}</p>
-    </div>
+    <section aria-label="修復紀錄">
+      <h2 className="mb-2">修復紀錄</h2>
+      <ul className="border border-rule bg-paper rounded-[var(--radius)]" data-testid="remediations">
+        {items.map((item) => {
+          const status = REMEDIATION_STATUS_LABEL[item.status] ?? { label: item.status, tone: "gray" as const };
+          return (
+            <li key={item.id} className="flex flex-wrap items-center gap-2 border-b border-dashed border-rule p-2 text-sm last:border-b-0">
+              <Pill tone={status.tone}>{status.label}</Pill>
+              <span className="font-bold">{item.action_name || actionName(item.action_code)}</span>
+              <span className="data break-all text-ink-3">{item.target}</span>
+              <span className="text-ink-3">（{TRIGGERED_BY_LABEL[item.triggered_by] ?? item.triggered_by}）</span>
+              <span className="data text-xs text-ink-3">{formatTimestamp(item.started_at)}</span>
+              {item.error ? <span className="text-bad">{item.error}</span> : null}
+            </li>
+          );
+        })}
+      </ul>
+    </section>
   );
 }
 
@@ -203,12 +240,48 @@ function Actions({ incident, meId, onDone }: { incident: IncidentDetailData; meI
   const [error, setError] = React.useState<string | null>(null);
   const [confirm, setConfirm] = React.useState<"false-positive" | null>(null);
   const [note, setNote] = React.useState("");
+  const [diagnoseNote, setDiagnoseNote] = React.useState("");
+  const [notice, setNotice] = React.useState<string | null>(null);
 
   const closed = CLOSED.includes(incident.status);
+  const busyStatus = incident.status === "diagnosing" || incident.status === "auto_fixing";
+  const recommended = incident.diagnosis?.recommended_actions.find((item) => item.action_code) ?? null;
+  const canExecute = Boolean(recommended) && !busyStatus && !closed && incident.allowed_transitions.includes("auto_fixing");
+  const agentEnabled = incident.maintenance?.agent_enabled ?? false;
+  const canDiagnose = agentEnabled && incident.allowed_transitions.includes("diagnosing");
+
+  async function execute() {
+    if (!recommended?.action_code) return;
+    setPending("execute");
+    setError(null);
+    setNotice(null);
+    const result = await executeIncidentAction(incident.id, {
+      action_code: recommended.action_code,
+      target: recommended.target,
+    });
+    setPending(null);
+    if (!result.ok) return setError(describeFailure(result));
+    setNotice(ACTION_RESULT[result.data.action.status] ?? `修復狀態：${result.data.action.status}`);
+    onDone();
+  }
+
+  async function diagnose() {
+    setPending("diagnose");
+    setError(null);
+    setNotice(null);
+    const text = diagnoseNote.trim();
+    const result = await diagnoseIncident(incident.id, text ? { note: text } : {});
+    setPending(null);
+    if (!result.ok) return setError(describeFailure(result));
+    setDiagnoseNote("");
+    setNotice("已送出診斷，Maintenance Agent 正在處理。");
+    onDone();
+  }
 
   async function run(key: string, call: () => ReturnType<typeof transitionIncident> | ReturnType<typeof addIncidentNote>) {
     setPending(key);
     setError(null);
+    setNotice(null);
     const result = await call();
     setPending(null);
     setConfirm(null);
@@ -240,6 +313,11 @@ function Actions({ incident, meId, onDone }: { incident: IncidentDetailData; meI
         </ConfirmBar>
       ) : null}
       <div className="flex flex-wrap gap-2">
+        {canExecute && recommended ? (
+          <Button variant="primary" disabled={pending !== null} onClick={() => void execute()}>
+            執行建議的修復
+          </Button>
+        ) : null}
         {buttons.map((button) => (
           <Button
             key={button.action}
@@ -275,6 +353,28 @@ function Actions({ incident, meId, onDone }: { incident: IncidentDetailData; meI
         {buttons.length === 0 && closed ? <span className="self-center text-ink-3">這筆異常已關閉。</span> : null}
       </div>
 
+      {incident.maintenance && !agentEnabled ? (
+        <p className="mt-2 text-sm text-ink-3">Maintenance Agent 未啟用，沒有自動診斷</p>
+      ) : null}
+      {canDiagnose ? (
+        <div className="mt-3">
+          <Label htmlFor="diagnose-note">診斷補充備註（選填）</Label>
+          <div className="flex flex-wrap items-start gap-2">
+            <textarea
+              id="diagnose-note"
+              className="field-input min-h-12 flex-1"
+              maxLength={2000}
+              placeholder="告訴 Agent 你已經知道的線索，例如剛部署過、某服務已重啟"
+              value={diagnoseNote}
+              onChange={(event) => setDiagnoseNote(event.target.value)}
+            />
+            <Button variant="secondary" disabled={pending !== null} onClick={() => void diagnose()}>
+              重新診斷
+            </Button>
+          </div>
+        </div>
+      ) : null}
+
       <form
         className="mt-3"
         onSubmit={(event) => {
@@ -299,6 +399,11 @@ function Actions({ incident, meId, onDone }: { incident: IncidentDetailData; meI
           加備註
         </Button>
       </form>
+      {notice ? (
+        <p role="status" className="mt-2 text-ink-2">
+          {notice}
+        </p>
+      ) : null}
       {error ? (
         <p role="alert" className="mt-2 text-bad">
           {error}

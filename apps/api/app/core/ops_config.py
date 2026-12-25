@@ -52,6 +52,43 @@ class OpsConfig(BaseSettings):
         description="worker 定期重新產生規則檔的間隔秒數（內容沒變就不 reload）",
     )
 
+    # ---- Maintenance Agent 與白名單修復（#57）----
+    ops_loki_url: str = Field(
+        default="http://loki:3100", description="Loki 位址（Maintenance Agent 的唯讀日誌查詢）"
+    )
+    ops_auto_remediation_enabled: bool = Field(
+        default=True,
+        description=(
+            "自動修復總開關的預設值（ops_settings 沒有設定時）；false＝Agent 只診斷不動手。"
+            "IT Admin 在維運設定頁改過就以資料庫為準"
+        ),
+    )
+    ops_remediation_hourly_limit: int = Field(
+        default=2,
+        ge=1,
+        le=20,
+        description="同一目標一小時內最多修復幾次的預設值（ops_settings 沒有設定時）",
+    )
+    ops_auto_diagnose_window_seconds: int = Field(
+        default=3600,
+        ge=60,
+        le=86400,
+        description=(
+            "medium 以上的異常建立後多久內會自動排診斷（worker 每次掃描時補排）；"
+            "A12 停用期間建立、超過這段時間的異常不會在啟用後被補診斷"
+        ),
+    )
+    ops_remediation_queues: str = Field(
+        default="agents,ops",
+        description="「清除過期佇列訊息」可以處理的 Celery 佇列（逗號分隔）",
+    )
+    ops_temp_attachment_max_age_hours: int = Field(
+        default=24,
+        ge=1,
+        le=720,
+        description="上傳後沒有送出的附件超過幾小時算過期暫存檔（「釋放附件暫存檔」動作）",
+    )
+
     @field_validator("ops_alert_webhook_token")
     @classmethod
     def _token_length(cls, value: SecretStr | None) -> SecretStr | None:
@@ -61,7 +98,7 @@ class OpsConfig(BaseSettings):
             raise ValueError(f"長度至少 {WEBHOOK_TOKEN_MIN_LENGTH} 字元")
         return value
 
-    @field_validator("ops_prometheus_url", "ops_alertmanager_url")
+    @field_validator("ops_prometheus_url", "ops_alertmanager_url", "ops_loki_url")
     @classmethod
     def _http_url(cls, value: str) -> str:
         value = value.strip().rstrip("/")
@@ -78,6 +115,10 @@ class OpsConfig(BaseSettings):
         if not value.startswith(("http://", "https://")):
             raise ValueError("必須以 http:// 或 https:// 開頭")
         return value
+
+    @property
+    def remediation_queues(self) -> tuple[str, ...]:
+        return tuple(q.strip() for q in self.ops_remediation_queues.split(",") if q.strip())
 
     @property
     def webhook_token_value(self) -> str | None:

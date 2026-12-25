@@ -97,8 +97,15 @@ def _title_from(text: str) -> str:
     return line if len(line) <= TITLE_LENGTH else line[: TITLE_LENGTH - 1] + "…"
 
 
+# 沒有專案的任務（A12 診斷，#57）只有管理者與維運角色看得到
+_PLATFORM_TASK_READERS = ("ai.tasks.manage", "agents.read", "ops.incidents.read")
+
+
 async def _visible_task(
-    session: AsyncSession, scope: ProjectScope, task_id: uuid.UUID
+    session: AsyncSession,
+    scope: ProjectScope,
+    task_id: uuid.UUID,
+    current: CurrentUser | None = None,
 ) -> AgentTask:
     task = await session.scalar(
         select(AgentTask).where(
@@ -107,6 +114,14 @@ async def _visible_task(
         )
     )
     if task is None:
+        platform = await session.get(AgentTask, task_id)
+        if (
+            platform is not None
+            and platform.project_id is None
+            and current is not None
+            and any(current.has(code) for code in _PLATFORM_TASK_READERS)
+        ):
+            return platform
         raise not_found(_TASK_NOT_FOUND)
     return task
 
@@ -320,7 +335,7 @@ async def get_task(
 ) -> SuccessResponse[TaskData]:
     """任務與子任務（階段）、狀態、錯誤原因、累計 Token／成本、最新事件 id。"""
     scope = await build_scope(session, current)
-    task = await _visible_task(session, scope, task_id)
+    task = await _visible_task(session, scope, task_id, current)
     return SuccessResponse(data=await tasks.serialize_tree(session, task))
 
 
@@ -338,7 +353,7 @@ async def get_task_logs(
     看不到專案 404。日誌輸出前再清一次金鑰與遮罩前原文（見 `services/log_sanitizer.py`）。
     """
     scope = await build_scope(session, current)
-    task = await _visible_task(session, scope, task_id)
+    task = await _visible_task(session, scope, task_id, current)
     root = task
     if task.parent_task_id is not None:
         root = await session.get(AgentTask, task.parent_task_id) or task

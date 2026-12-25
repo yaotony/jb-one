@@ -1,4 +1,4 @@
-"""外部監控系統的查詢介面（#48）：Prometheus、Alertmanager、備份狀態。
+"""外部監控系統的查詢介面（#48）：Prometheus、Alertmanager、備份狀態；#57 加 Loki 與部署紀錄。
 
 母單 #43 Testing Decisions：外部系統一律抽成介面並有假實作（`app/services/ops_testing.py`），
 測試注入假實作，不啟動真的監控元件。正式組裝在 `build_ops_clients`（`app.state.ops_clients`；
@@ -7,12 +7,17 @@ worker 的規則檔 reload 也用同一個 Prometheus 介面）。
 - 查詢失敗（連不上、逾時、回應格式不對）一律丟 `MonitoringUnavailableError`；呼叫端降級顯示
   「監控資料暫時無法取得」，監控元件停掉不影響平台本身（#45 的解耦原則）。
 - 錯誤訊息只帶例外類別，不帶 URL 或回應內容。
+- Maintenance Agent（#57）的唯讀查詢也走這裡：`LokiClient.query_range`（日誌）、
+  `PrometheusClient.query`（指標）、`DeploymentSource.recent`（部署紀錄；Phase 5 前是
+  `EmptyDeploymentSource`，一律回空清單）。
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from datetime import datetime
+import json
+import re
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any, Protocol
 
 import httpx
@@ -41,6 +46,47 @@ class BackupStatus:
     finished_at: datetime
     size_bytes: int | None
     error: str | None
+
+
+@dataclass(frozen=True)
+class LogEntry:
+    at: datetime
+    labels: dict[str, str]
+    line: str
+
+
+@dataclass(frozen=True)
+class DeploymentEntry:
+    id: str
+    service: str | None
+    application_id: str | None
+    version: str
+    environment: str
+    status: str
+    deployed_at: datetime
+
+
+class LokiClient(Protocol):
+    async def query_range(
+        self,
+        *,
+        service: str,
+        contains: str | None,
+        level: str | None,
+        start: datetime,
+        end: datetime,
+        limit: int,
+    ) -> list[LogEntry]:
+        """某個 compose 服務在時間區間內的日誌（新到舊）；失敗丟 `MonitoringUnavailableError`。"""
+        ...
+
+
+class DeploymentSource(Protocol):
+    async def recent(
+        self, *, service: str | None, application_id: str | None, limit: int
+    ) -> list[DeploymentEntry]:
+        """最近的部署與版本紀錄（Phase 5 的 deployments 表建立前一律為空）。"""
+        ...
 
 
 class PrometheusClient(Protocol):
@@ -135,6 +181,103 @@ class HttpAlertmanagerClient:
         return [item for item in body if isinstance(item, dict)]
 
 
+_LABEL_VALUE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+
+
+def build_logql(service: str, *, contains: str | None, level: str | None) -> str:
+    """組 LogQL：標籤值只接受 compose 服務名稱的字元，關鍵字用 JSON 字串跳脫（不能注入）。"""
+    if not _LABEL_VALUE.match(service):
+        raise ValueError("service 只能是小寫英數字、底線與連字號")
+    selector = f'service="{service}"'
+    if level is not None:
+        if not _LABEL_VALUE.match(level):
+            raise ValueError("level 格式不對")
+        selector += f', level="{level}"'
+    query = "{" + selector + "}"
+    if contains:
+        query += f" |= {json.dumps(contains, ensure_ascii=False)}"
+    return query
+
+
+def parse_loki_streams(body: Any) -> list[LogEntry]:
+    """Loki `/loki/api/v1/query_range`（streams）→ 日誌行，新到舊。"""
+    try:
+        if body.get("status") != "success":
+            raise MonitoringUnavailableError("Loki 查詢失敗")
+        entries: list[LogEntry] = []
+        for stream in body["data"]["result"]:
+            labels = {str(k): str(v) for k, v in stream.get("stream", {}).items()}
+            for timestamp, line in stream.get("values", []):
+                at = datetime.fromtimestamp(int(timestamp) / 1_000_000_000, tz=UTC)
+                entries.append(LogEntry(at, labels, str(line)))
+    except MonitoringUnavailableError:
+        raise
+    except (AttributeError, KeyError, TypeError, ValueError):
+        raise MonitoringUnavailableError("Loki 回應格式無法解析") from None
+    return sorted(entries, key=lambda e: e.at, reverse=True)
+
+
+class HttpLokiClient:
+    def __init__(self, base_url: str, *, timeout: float) -> None:
+        self._base = base_url.rstrip("/")
+        self._timeout = timeout
+
+    async def query_range(
+        self,
+        *,
+        service: str,
+        contains: str | None,
+        level: str | None,
+        start: datetime,
+        end: datetime,
+        limit: int,
+    ) -> list[LogEntry]:
+        try:
+            query = build_logql(service, contains=contains, level=level)
+        except ValueError as exc:
+            raise MonitoringUnavailableError(str(exc)) from None
+        params = {
+            "query": query,
+            "start": str(int(start.timestamp() * 1_000_000_000)),
+            "end": str(int(end.timestamp() * 1_000_000_000)),
+            "limit": str(limit),
+            "direction": "backward",
+        }
+        try:
+            async with httpx.AsyncClient(timeout=self._timeout) as client:
+                response = await client.get(f"{self._base}/loki/api/v1/query_range", params=params)
+                response.raise_for_status()
+                body = response.json()
+        except (httpx.HTTPError, ValueError) as exc:
+            raise _unavailable("Loki", exc) from None
+        return parse_loki_streams(body)[:limit]
+
+
+class EmptyDeploymentSource:
+    """Phase 5（部署與回復）之前沒有部署紀錄：一律回空清單。"""
+
+    async def recent(
+        self, *, service: str | None, application_id: str | None, limit: int
+    ) -> list[DeploymentEntry]:
+        return []
+
+
+class UnconfiguredLoki:
+    """沒有設定 Loki 時的預設值：查詢一律回報暫時無法取得。"""
+
+    async def query_range(
+        self,
+        *,
+        service: str,
+        contains: str | None,
+        level: str | None,
+        start: datetime,
+        end: datetime,
+        limit: int,
+    ) -> list[LogEntry]:
+        raise MonitoringUnavailableError("Loki 未設定")
+
+
 class DbBackupStatusSource:
     async def latest(self, session: AsyncSession) -> BackupStatus | None:
         run = await latest_finished_run(session)
@@ -156,6 +299,8 @@ class OpsClients:
     prometheus: PrometheusClient
     alertmanager: AlertmanagerClient
     backups: BackupStatusSource
+    loki: LokiClient = field(default_factory=UnconfiguredLoki)
+    deployments: DeploymentSource = field(default_factory=EmptyDeploymentSource)
 
 
 def build_ops_clients(config: OpsConfig) -> OpsClients:
@@ -164,4 +309,6 @@ def build_ops_clients(config: OpsConfig) -> OpsClients:
         prometheus=HttpPrometheusClient(config.ops_prometheus_url, timeout=timeout),
         alertmanager=HttpAlertmanagerClient(config.ops_alertmanager_url, timeout=timeout),
         backups=DbBackupStatusSource(),
+        loki=HttpLokiClient(config.ops_loki_url, timeout=timeout),
+        deployments=EmptyDeploymentSource(),
     )

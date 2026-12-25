@@ -30,12 +30,16 @@ pytestmark = pytest.mark.integration
 
 LEGAL = {
     ("open", "acknowledged"),
+    ("open", "diagnosing"),  # A12 自動診斷（#57）
     ("acknowledged", "diagnosing"),
+    ("acknowledged", "auto_fixing"),  # 人工直接執行白名單動作（#57）
     ("acknowledged", "waiting_human"),
     ("diagnosing", "auto_fixing"),
     ("diagnosing", "waiting_human"),
     ("auto_fixing", "resolved"),
     ("auto_fixing", "waiting_human"),
+    ("waiting_human", "diagnosing"),  # 重新診斷（#57）
+    ("waiting_human", "auto_fixing"),  # 人工按「執行建議的修復」（#57）
     ("waiting_human", "resolved"),
     *((status, "false_positive") for status in INCIDENT_STATUSES if status != "false_positive"),
 }
@@ -122,7 +126,7 @@ async def test_human_endpoints_follow_state_machine(
         assert conflict.status_code == 409
         assert conflict.json()["error"]["code"] == "CONFLICT"
         assert conflict.json()["error"]["details"] == [
-            {"status": "open", "allowed": ["acknowledged", "false_positive"]}
+            {"status": "open", "allowed": ["acknowledged", "diagnosing", "false_positive"]}
         ]
         assert (await actor.post(f"{url}/escalate", {})).status_code == 409
 
@@ -131,7 +135,12 @@ async def test_human_endpoints_follow_state_machine(
         data = ack.json()["data"]
         assert data["status"] == "acknowledged"
         assert data["assigned_to"] == str(admin.id)  # 沒有負責人時指派給確認的人
-        assert data["allowed_transitions"] == ["diagnosing", "false_positive", "waiting_human"]
+        assert data["allowed_transitions"] == [
+            "auto_fixing",
+            "diagnosing",
+            "false_positive",
+            "waiting_human",
+        ]
         assert (await actor.post(f"{url}/acknowledge", {})).status_code == 409
 
         assert (await actor.post(f"{url}/escalate", {})).json()["data"]["status"] == "waiting_human"

@@ -124,7 +124,7 @@ pg_dump 版本必須不低於資料庫。image 內建 PostgreSQL 18 client（`ap
 
 - **合併**：同一條規則、同一個目標（例如同一個佇列、同一個掛載點、同一個 Agent）在異常還沒關閉前再次觸發，合併到同一筆並把「次數」加一；Alertmanager 對同一次觸發的重複通知只更新「最近一次」時間。異常關閉（已解決或誤報）後再觸發，開新的一筆。
 - **恢復不等於關閉**：Alertmanager 回報告警恢復時，平台只標記「來源已恢復」並寫進時間軸，**異常紀錄要人確認後關閉**。
-- **狀態**：`open`（新）→ `acknowledged`（已確認，自動指派給確認的人）→ `waiting_human`（人工處理中）→ `resolved`（已解決）。`diagnosing`、`auto_fixing` 是 Maintenance Agent（P7-d）用的狀態。任何狀態都可以標成 `false_positive`（誤報）。不合法的轉換 API 回 409。
+- **狀態**：`open`（新）→ `acknowledged`（已確認，自動指派給確認的人）→ `waiting_human`（人工處理中）→ `resolved`（已解決）。`diagnosing`（Maintenance Agent 診斷中）、`auto_fixing`（白名單動作執行中）見下方〈Maintenance Agent 與自動修復〉。任何狀態都可以標成 `false_positive`（誤報）。不合法的轉換 API 回 409。
 - **通知**：critical、high 的異常**建立**時，平台內通知寄給所有 System Admin、IT Admin（有 `ops.incidents.manage` 的人），`GET /api/v1/notifications` 讀取。Teams、Email 在 Phase 6。medium、low 只記錄。
 - **時間軸**：建立、合併、恢復、狀態轉換、指派、備註、通知或靜音都寫一筆事件（`GET /api/v1/ops/incidents/{id}/events`），並即時推到 SSE（`GET /api/v1/ops/incidents/events`）。
 
@@ -181,3 +181,69 @@ pg_dump 版本必須不低於資料庫。image 內建 PostgreSQL 18 client（`ap
 **同一個問題一直開新的異常**
 
 指紋是「規則代碼＋目標」。告警的 `target` label 會變（例如 instance 每次重建都換 IP）時會被當成不同目標；平台產生的規則都帶固定的 `target` 樣板，自訂規則請也加上 `target` label。
+
+## Maintenance Agent 與自動修復
+
+A12 Maintenance Agent（#57）在 medium 以上的異常建立後自動接手診斷：只用日誌（Loki）、指標（Prometheus）、任務與執行紀錄、部署紀錄（Phase 5 前為空）判斷，把根因、證據、影響範圍、分類、信心與建議寫進異常的「診斷結論」與時間軸。建議的是白名單內的低風險動作時直接執行、驗證、回報；其他情況轉「待人工處置」並通知。白名單與每個動作的規則見 `docs/AGENTS_CATALOG.md`〈A12 Maintenance Agent〉，工具邊界見 `docs/SECURITY.md`。
+
+### 啟用
+
+1. A12 預設停用。到「AI Agent 中心 › Agent 管理」啟用 A12，視需要調整模型、Token 預算（預設 60,000）、逾時（預設 300 秒）。
+2. 到「維運中心 › 維運設定」確認「暫停自動修復」總開關與每小時上限（預設 2 次）。想先觀察 Agent 的判斷，可以先暫停自動修復（只診斷不動手），確認建議合理再打開。
+3. 停用 A12：異常紀錄、通知照常；只是沒有自動診斷與自動修復（監控不依賴 AI）。
+
+### 流程
+
+```
+異常建立（medium 以上、A12 啟用）
+  → 診斷任務（任務管理頁可篩 A12，連回異常）  異常：open → diagnosing
+  → 診斷結論寫進異常
+     ├─ 白名單動作可處理、總開關開：前置檢查 → 執行 → 驗證   異常：diagnosing → auto_fixing
+     │     ├─ 驗證通過 → resolved
+     │     └─ 驗證沒過／執行失敗 → waiting_human＋通知
+     ├─ 同目標一小時內已達上限、動作停用 → 拒絕，waiting_human＋通知
+     ├─ 需要看實際資料 → waiting_human＋通知（不執行任何動作）
+     ├─ 建議人工處置、或自動修復已暫停 → waiting_human＋通知（診斷結論附步驟）
+     └─ 逾時、Token 預算用完、取消 → 「診斷未完成」，waiting_human＋通知
+```
+
+- **觸發時機**：Alertmanager 告警建立異常後立刻排；平台內部事件（任務卡住等）由 ops-worker 每 `OPS_MONITOR_INTERVAL_SECONDS` 秒掃描時補排。只排建立不超過 `OPS_AUTO_DIAGNOSE_WINDOW_SECONDS`（預設 1 小時）、還是 `open` 的異常；人先按了「確認」的就不會自動診斷（可以手動按「重新診斷」）。A12 自己的異常（A12 連續失敗、診斷任務卡住）不自動診斷。
+- **診斷任務**沿用 AI 任務的機制：與 AI 生成共用同時執行上限（`AI_MAX_CONCURRENT_TASKS`），沒有名額時留在佇列，ops-worker 下一次掃描會重新排入；取消用任務管理頁的「取消」（只有 `ai.tasks.manage`）。
+
+### 日常處理
+
+| 動作 | 畫面／API |
+|---|---|
+| 看診斷結論 | 異常詳情的「診斷結論」卡片（分類、信心、根因、證據、影響、建議處置、已執行的動作）；`GET /api/v1/ops/incidents/{id}` 的 `diagnosis` |
+| 執行建議的修復 | 「執行建議的修復」；`POST /api/v1/ops/incidents/{id}/actions`，`{"action_code": "rerun_task"}`（需 `ops.incidents.manage`）。總開關暫停時人工照樣可以按，但每小時上限與動作啟用照樣適用 |
+| 交人工處理 | 「交人工處理」；`POST /api/v1/ops/incidents/{id}/escalate` |
+| 重新診斷（附補充資訊） | 「重新診斷」；`POST /api/v1/ops/incidents/{id}/diagnose`，`{"note": "剛換過 Redis 密碼"}` |
+| 看修復紀錄 | `GET /api/v1/ops/incidents/{id}/actions`；稽核紀錄篩 `ops.remediation.` |
+| 暫停自動修復、調上限 | 「維運中心 › 維運設定」；`PUT /api/v1/ops/settings`（需 `ops.settings.manage`） |
+
+### 設定值
+
+| 變數 | 預設 | 說明 |
+|---|---|---|
+| `OPS_LOKI_URL` | `http://loki:3100` | Agent 唯讀日誌查詢；監控元件沒開時 Agent 照常診斷，只是少了日誌證據 |
+| `OPS_AUTO_REMEDIATION_ENABLED` | `true` | 總開關的預設值；維運設定頁改過就以資料庫（`ops_settings`）為準 |
+| `OPS_REMEDIATION_HOURLY_LIMIT` | `2` | 同一目標一小時內最多修復幾次的預設值（1～20）；同上 |
+| `OPS_AUTO_DIAGNOSE_WINDOW_SECONDS` | `3600` | 異常建立後多久內自動排診斷 |
+| `OPS_REMEDIATION_QUEUES` | `agents,ops` | 「清除過期佇列訊息」可以處理的 Celery 佇列 |
+| `OPS_TEMP_ATTACHMENT_MAX_AGE_HOURS` | `24` | 上傳後沒送出的附件超過幾小時算過期暫存檔 |
+
+### 常見問題
+
+**異常建立了但沒有診斷**
+
+1. A12 是否啟用（Agent 管理頁，或 `GET /api/v1/ops/settings` 的 `maintenance_agent.status`）。
+2. 嚴重度是 low，或異常已經被人「確認」過、或建立超過 `OPS_AUTO_DIAGNOSE_WINDOW_SECONDS`：手動按「重新診斷」。
+3. `docker compose logs ops-worker | grep diagnosis`：`diagnosis_schedule_failed`／`diagnosis_enqueue_failed` 表示排程或佇列有問題；`docker compose logs worker | grep diagnosis` 看任務本身。
+
+**Agent 說「需要看實際資料」**
+
+這是刻意的保守：Agent 沒有任何能讀正式資料的工具（ADR-0004）。請依診斷結論的 `needs_data_reason` 由有權限的人查看資料後處理，再標記已解決。
+
+**同一個問題被拒絕自動修復**
+
+時間軸的 `action_refused` 會寫原因：總開關暫停、動作被停用、或同一目標一小時內已修復達上限。上限是防止無限重啟的煞車，請人工確認根因後再處理；確實需要時可以在維運設定頁暫時調高該動作的上限。

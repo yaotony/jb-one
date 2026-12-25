@@ -22,6 +22,13 @@ celery -A jb_one_worker.celery_app worker --loglevel=INFO --queues=agents
   `alert_rules` 產生 Prometheus rules 檔並 reload。規則檔寫入（`RulesWriter`）與 Prometheus
   （`app.services.ops_clients.PrometheusClient`）都是介面，測試用 `testing.FakeRulesWriter`、
   `app.services.ops_testing.FakePrometheus` 與 `tasks.override_ops_monitor(...)` 注入。
+- `maintenance/`（#57）：A12 Maintenance Agent 的診斷任務。`tasks.run_diagnosis_task`
+  （`jb_one.maintenance.run_diagnosis`，走 `agents` 佇列、共用同時執行上限）；`runner.DiagnosisRunner`
+  跑 A12 的 LangGraph 圖（逾時＝任務 `timeout_seconds`），結束後收尾異常（沒有自動修復就轉
+  waiting_human；逾時、預算用完、取消、錯誤寫「診斷未完成」）；`runtime.DbMaintenanceRuntime` 是
+  `MaintenanceRuntime` 的實作（Loki／Prometheus／部署紀錄經 `app.services.ops_clients`、任務中繼資料、
+  白名單動作經 `app.services.remediation`）。自動排診斷在 `ops_monitor.monitor.schedule_diagnoses`
+  （`scan_once` 最後一步）。測試用 `overrides.override_maintenance(clients=…, enqueue=…)` 注入假實作。
 - `runner.TaskRunner`：父任務 queued → running → 逐階段跑 Agent → 依子任務彙總成 succeeded／failed；
   每次轉換寫 `task_events` 並 `PUBLISH project:{id}`（SSE）。
 - `agent_runtime.DbAgentRuntime`：`AgentRuntime` 的資料庫實作；模型呼叫補上 metadata 與任務預算，

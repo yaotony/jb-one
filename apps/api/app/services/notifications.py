@@ -6,6 +6,8 @@
   `default_channels()` 即可，異常紀錄的呼叫端不用改。
 - 異常通知（`notify_incident`）：critical／high 的異常建立時，寄給所有有 `ops.incidents.manage`
   的啟用中使用者（System Admin、IT Admin）。靜音時段由呼叫端（`incidents.report_incident`）判斷。
+- 待人工處置通知（`notify_waiting_human`，#57）：Maintenance Agent 診斷未完成、需要看資料、
+  白名單動作被拒絕或驗證失敗而轉「待人工處置」時，寄給同一群人（不分嚴重度）。
 - 測試用 `override_channels([...])` 換掉管道。
 """
 
@@ -126,6 +128,25 @@ def incident_message(incident: Incident) -> NotificationMessage:
 async def notify_incident(session: AsyncSession, incident: Incident) -> Delivery:
     recipients = await users_with_permission(session, INCIDENT_MANAGE_PERMISSION)
     message = incident_message(incident)
+    delivered = 0
+    channels: list[str] = []
+    for channel in default_channels():
+        delivered = max(delivered, await channel.send(session, message, recipients))
+        channels.append(channel.code)
+    return Delivery(tuple(channels), delivered)
+
+
+async def notify_waiting_human(session: AsyncSession, incident: Incident, reason: str) -> Delivery:
+    recipients = await users_with_permission(session, INCIDENT_MANAGE_PERMISSION)
+    message = NotificationMessage(
+        category=INCIDENT_CATEGORY,
+        title=f"［待人工處置］{incident.title}",
+        body=reason,
+        severity=incident.severity,
+        resource_type="incident",
+        resource_id=str(incident.id),
+        link=f"/ops/incidents/{incident.id}",
+    )
     delivered = 0
     channels: list[str] = []
     for channel in default_channels():

@@ -153,7 +153,7 @@ async def test_detail_and_timeline(db: str, make_auth_client: ClientFactory) -> 
         assert data["severity"] == "high"
         assert data["status"] == "open"
         assert data["diagnosis"] is None
-        assert data["allowed_transitions"] == ["acknowledged", "false_positive"]
+        assert data["allowed_transitions"] == ["acknowledged", "diagnosing", "false_positive"]
         assert data["occurrence_count"] == 1
         assert (await actor.get(f"{INCIDENTS}/{uuid.uuid4()}")).status_code == 404
 

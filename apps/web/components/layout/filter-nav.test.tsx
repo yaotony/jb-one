@@ -16,7 +16,7 @@ const SYSTEM_ADMIN = [
   "users.read", "users.manage", "departments.read", "departments.manage", "roles.read", "roles.manage",
   "projects.read", "projects.create", "projects.manage", "audit_logs.read", "settings.manage", "system.health.read",
   "agents.read", "agents.manage", "ai.usage.read",
-  "ops.overview.read", "ops.incidents.read", "ops.incidents.manage", "ops.rules.manage",
+  "ops.overview.read", "ops.incidents.read", "ops.incidents.manage", "ops.rules.manage", "ops.settings.manage",
 ];
 
 const labels = (codes: readonly string[]) => filterNavByPermissions(NAV_ITEMS, codes).map((item) => item.label);
@@ -110,6 +110,12 @@ describe("維運中心選單（P7-d）", () => {
     for (const label of OPS_LABELS) expect(labels(OPS_ADMIN)).toContain(label);
     expect(labels(OPS_AUDITOR)).toEqual(expect.arrayContaining(["系統監控", "異常紀錄"]));
     expect(labels(OPS_AUDITOR)).not.toContain("告警規則");
+  });
+
+  it("維運設定只有 ops.settings.manage 看得到", () => {
+    expect(labels([...OPS_ADMIN, "ops.settings.manage"])).toContain("維運設定");
+    expect(labels(OPS_ADMIN)).not.toContain("維運設定");
+    expect(labels(OPS_AUDITOR)).not.toContain("維運設定");
   });
 
   it("側欄：有權限時顯示「維運中心」群組標題與三個連結；沒權限時群組標題也不出現", () => {

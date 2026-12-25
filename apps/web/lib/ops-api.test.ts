@@ -3,7 +3,16 @@ import { describe, expect, it, vi } from "vitest";
 import { fakeEventSources } from "@/test/event-source";
 import { jsonResponse } from "@/test/helpers";
 import { streamEvent } from "@/test/ops-fixtures";
-import { incidentEventsUrl, listIncidents, subscribeIncidentEvents } from "./ops-api";
+import {
+  diagnoseIncident,
+  executeIncidentAction,
+  getOpsSettings,
+  incidentEventsUrl,
+  listIncidentActions,
+  listIncidents,
+  subscribeIncidentEvents,
+  updateOpsSettings,
+} from "./ops-api";
 
 function ticketBackend() {
   let seq = 0;
@@ -109,6 +118,55 @@ describe("listIncidents", () => {
       service: "api",
       application_id: "a-1",
       from: "2026-12-01T00:00:00Z",
+    });
+  });
+});
+
+describe("A12 維運 API", () => {
+  function capture(data: unknown, status = 200) {
+    const calls: { path: string; method: string; body: string | null }[] = [];
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push({
+        path: new URL(String(input)).pathname,
+        method: (init?.method ?? "GET").toUpperCase(),
+        body: typeof init?.body === "string" ? init.body : null,
+      });
+      return jsonResponse({ success: true, data, meta: {} }, status);
+    }) as unknown as typeof fetch;
+    return { calls, options: { baseUrl: "http://api.test", fetchImpl } };
+  }
+
+  it("diagnoseIncident：POST /diagnose，body 帶 note", async () => {
+    const { calls, options } = capture({ task_id: "t-1", incident: {} }, 202);
+    const result = await diagnoseIncident("inc 1", { note: "剛部署" }, options);
+    expect(result.ok).toBe(true);
+    expect(calls[0]).toEqual({ path: "/api/v1/ops/incidents/inc%201/diagnose", method: "POST", body: '{"note":"剛部署"}' });
+  });
+
+  it("executeIncidentAction：POST /actions，帶 action_code、target、note", async () => {
+    const { calls, options } = capture({ action: {}, incident: {} });
+    await executeIncidentAction("inc-1", { action_code: "rerun_task", target: "t-9", note: null }, options);
+    expect(calls[0]!.path).toBe("/api/v1/ops/incidents/inc-1/actions");
+    expect(calls[0]!.method).toBe("POST");
+    expect(JSON.parse(calls[0]!.body!)).toEqual({ action_code: "rerun_task", target: "t-9", note: null });
+  });
+
+  it("listIncidentActions：GET /actions", async () => {
+    const { calls, options } = capture([]);
+    const result = await listIncidentActions("inc-1", options);
+    expect(result.ok && result.data).toEqual([]);
+    expect(calls[0]).toEqual({ path: "/api/v1/ops/incidents/inc-1/actions", method: "GET", body: null });
+  });
+
+  it("getOpsSettings／updateOpsSettings：GET 與 PUT /ops/settings", async () => {
+    const { calls, options } = capture({ auto_remediation_enabled: true });
+    await getOpsSettings(options);
+    await updateOpsSettings({ hourly_limit_default: 5, actions: { rerun_task: { enabled: false, hourly_limit: null } } }, options);
+    expect(calls[0]).toEqual({ path: "/api/v1/ops/settings", method: "GET", body: null });
+    expect(calls[1]!.method).toBe("PUT");
+    expect(JSON.parse(calls[1]!.body!)).toEqual({
+      hourly_limit_default: 5,
+      actions: { rerun_task: { enabled: false, hourly_limit: null } },
     });
   });
 });

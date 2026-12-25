@@ -59,8 +59,29 @@ class IncidentItem(BaseModel):
     assigned_to: uuid.UUID | None
 
 
+class MaintenanceInfo(BaseModel):
+    agent_enabled: bool = Field(description="A12 Maintenance Agent 是否啟用（停用時沒有自動診斷）")
+    auto_remediation_enabled: bool = Field(
+        description="自動修復總開關；false＝Agent 只診斷不動手（人工按的修復不受影響）"
+    )
+
+
 class IncidentDetail(IncidentItem):
-    diagnosis: dict[str, Any] | None = Field(description="Maintenance Agent 的診斷（P7-d）")
+    diagnosis: dict[str, Any] | None = Field(
+        description=(
+            "Maintenance Agent 的診斷報告（#57）：version、status（completed／incomplete）、"
+            "task_id、"
+            "diagnosis（category、root_cause、evidence[]、impact、confidence、summary）、decision、"
+            "needs_data_reason、recommended_actions[]、executed_actions[]、auto_remediation、"
+            "incomplete_reason"
+        )
+    )
+    diagnosis_task_id: uuid.UUID | None = Field(
+        default=None, description="最近一次 Maintenance Agent 診斷任務（/agents/tasks/{id}）"
+    )
+    maintenance: MaintenanceInfo | None = Field(
+        default=None, description="只有 GET /ops/incidents/{id} 會帶"
+    )
     allowed_transitions: list[IncidentStatus] = Field(description="目前狀態可以轉成哪些狀態")
     created_at: datetime
     updated_at: datetime
@@ -305,3 +326,115 @@ class NotificationItem(BaseModel):
 
 class ReadAllResult(BaseModel):
     updated: int = Field(description="這次標成已讀的筆數")
+
+
+# ---- Maintenance Agent 與白名單修復（#57）----
+
+RemediationStatus = Literal[
+    "running", "succeeded", "verification_failed", "failed", "refused", "precheck_failed"
+]
+RemediationTargetType = Literal["agent_task", "queue", "attachment_temp"]
+HOURLY_LIMIT_MIN = 1
+HOURLY_LIMIT_MAX = 20
+
+
+class DiagnoseRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    note: str | None = Field(
+        default=None, max_length=NOTE_MAX, description="給 Agent 的補充資訊（重新診斷時）"
+    )
+
+
+class DiagnoseResult(BaseModel):
+    task_id: uuid.UUID
+    incident: IncidentDetail
+
+
+class ActionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    action_code: str = Field(min_length=1, max_length=100, description="白名單動作代碼")
+    target: str | None = Field(
+        default=None, max_length=255, description="動作目標；省略時由異常紀錄推導"
+    )
+    note: str | None = Field(default=None, max_length=NOTE_MAX, description="執行原因（寫進稽核）")
+
+
+class RemediationActionItem(BaseModel):
+    id: uuid.UUID
+    incident_id: uuid.UUID
+    action_code: str
+    action_name: str
+    target: str
+    status: RemediationStatus
+    triggered_by: Literal["agent", "user"]
+    triggered_by_user_id: uuid.UUID | None
+    task_id: uuid.UUID | None
+    reason: str | None
+    precheck: dict[str, Any] | None = Field(description="動作前驗證")
+    result: dict[str, Any] | None = Field(description="執行摘要")
+    verification: dict[str, Any] | None = Field(description="動作後驗證")
+    error: str | None
+    started_at: datetime
+    finished_at: datetime | None
+    audit_log_id: uuid.UUID | None
+
+
+class ActionResult(BaseModel):
+    action: RemediationActionItem
+    incident: IncidentDetail
+
+
+class RemediationActionSetting(BaseModel):
+    code: str
+    name: str
+    description: str
+    target_type: RemediationTargetType
+    enabled: bool
+    hourly_limit: int | None = Field(description="null＝沿用 hourly_limit_default")
+    effective_hourly_limit: int
+
+
+class MaintenanceAgentInfo(BaseModel):
+    code: Literal["A12"] = "A12"
+    status: Literal["enabled", "disabled"]
+    implemented: bool
+
+
+class OpsSettingsData(BaseModel):
+    auto_remediation_enabled: bool = Field(description="false＝暫停自動修復：Agent 只診斷不動手")
+    hourly_limit_default: int = Field(description="同一目標一小時內最多修復幾次的預設")
+    actions: list[RemediationActionSetting] = Field(
+        description="白名單動作（固定在程式碼，只能啟用／停用與調上限）"
+    )
+    maintenance_agent: MaintenanceAgentInfo
+    updated_at: datetime | None
+    updated_by: uuid.UUID | None
+
+
+class ActionSettingPatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool | None = None
+    hourly_limit: int | None = Field(default=None, ge=HOURLY_LIMIT_MIN, le=HOURLY_LIMIT_MAX)
+
+
+class OpsSettingsUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    auto_remediation_enabled: bool | None = None
+    hourly_limit_default: int | None = Field(default=None, ge=HOURLY_LIMIT_MIN, le=HOURLY_LIMIT_MAX)
+    actions: dict[str, ActionSettingPatch] | None = Field(
+        default=None, description="{代碼: {enabled, hourly_limit}}；不在白名單的代碼回 400"
+    )
+
+    @model_validator(mode="after")
+    def _not_empty(self) -> OpsSettingsUpdate:
+        if (
+            self.auto_remediation_enabled is None
+            and self.hourly_limit_default is None
+            and not self.actions
+        ):
+            raise ValueError("至少要提供一個要改的設定")
+        return self

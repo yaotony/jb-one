@@ -19,11 +19,11 @@ export type IncidentStatus =
 
 /** 各狀態可以轉成哪些狀態（與後端 `app/services/incidents.py` 的 `TRANSITIONS` 一致）。 */
 export const INCIDENT_TRANSITIONS: Record<IncidentStatus, readonly IncidentStatus[]> = {
-  open: ["acknowledged", "false_positive"],
-  acknowledged: ["diagnosing", "waiting_human", "false_positive"],
+  open: ["acknowledged", "diagnosing", "false_positive"],
+  acknowledged: ["diagnosing", "auto_fixing", "waiting_human", "false_positive"],
   diagnosing: ["auto_fixing", "waiting_human", "false_positive"],
   auto_fixing: ["resolved", "waiting_human", "false_positive"],
-  waiting_human: ["resolved", "false_positive"],
+  waiting_human: ["diagnosing", "auto_fixing", "resolved", "false_positive"],
   resolved: ["false_positive"],
   false_positive: [],
 };
@@ -54,10 +54,128 @@ export interface IncidentItem {
   assigned_to: string | null;
 }
 
+// ---- Maintenance Agent（A12，#57）：診斷與白名單修復 ----
+
+/** 診斷分類：平台／應用／資料／外部。 */
+export type DiagnosisCategory = "platform" | "application" | "data" | "external";
+/** 處置決定：白名單修復／建議人工處置／需要看實際資料。 */
+export type MaintenanceDecision = "remediate" | "manual" | "needs_data";
+export type EvidenceSource = "logs" | "metrics" | "tasks" | "deployments" | "incident";
+
+export interface DiagnosisEvidence {
+  source: EvidenceSource;
+  detail: string;
+}
+
+export interface DiagnosisConclusion {
+  category: DiagnosisCategory;
+  root_cause: string;
+  evidence: DiagnosisEvidence[];
+  impact: string;
+  /** 0～1 */
+  confidence: number;
+  summary: string;
+}
+
+export interface RecommendedAction {
+  action_code: string | null;
+  target: string | null;
+  reason: string;
+  manual_steps: string[];
+}
+
+export type RemediationStatus =
+  | "running"
+  | "succeeded"
+  | "verification_failed"
+  | "failed"
+  | "refused"
+  | "precheck_failed";
+
+export type RemediationTrigger = "agent" | "user";
+
+export interface ExecutedAction {
+  remediation_id: string;
+  action_code: string;
+  target: string;
+  status: RemediationStatus;
+  triggered_by: RemediationTrigger;
+  summary: string;
+  finished_at: string | null;
+}
+
+/** `incidents.diagnosis`（A12 寫入）。 */
+export interface IncidentDiagnosis {
+  version: 1;
+  /** incomplete＝診斷未完成（逾時、預算用完、取消、錯誤） */
+  status: "completed" | "incomplete";
+  /** 診斷任務（/agents/tasks/{task_id}） */
+  task_id: string | null;
+  updated_at: string;
+  /** incomplete 時可能是 null */
+  diagnosis: DiagnosisConclusion | null;
+  decision: MaintenanceDecision | null;
+  needs_data_reason: string | null;
+  recommended_actions: RecommendedAction[];
+  executed_actions: ExecutedAction[];
+  /** paused＝總開關關閉，只診斷不動手 */
+  auto_remediation: "executed" | "paused" | "not_applicable" | null;
+  incomplete_reason: string | null;
+}
+
+/** 一次白名單修復（`/ops/incidents/{id}/actions`）。 */
+export interface RemediationActionItem {
+  id: string;
+  incident_id: string;
+  action_code: string;
+  action_name: string;
+  target: string;
+  status: RemediationStatus;
+  triggered_by: RemediationTrigger;
+  triggered_by_user_id: string | null;
+  task_id: string | null;
+  reason: string | null;
+  precheck: Record<string, unknown> | null;
+  result: Record<string, unknown> | null;
+  verification: Record<string, unknown> | null;
+  error: string | null;
+  started_at: string;
+  finished_at: string | null;
+  audit_log_id: string | null;
+}
+
+/** POST /ops/incidents/{id}/diagnose 的 body。409＝A12 未啟用、已在診斷中或已關閉。 */
+export interface IncidentDiagnoseRequest {
+  note?: string | null;
+}
+
+/** POST /ops/incidents/{id}/diagnose 的回應（202）。 */
+export interface IncidentDiagnoseResult {
+  task_id: string;
+  incident: IncidentDetail;
+}
+
+/** POST /ops/incidents/{id}/actions 的 body；非白名單代碼回 400。 */
+export interface IncidentActionRequest {
+  action_code: string;
+  target?: string | null;
+  note?: string | null;
+}
+
+/** POST /ops/incidents/{id}/actions 的回應；依 `action.status` 判斷結果。 */
+export interface IncidentActionResult {
+  action: RemediationActionItem;
+  incident: IncidentDetail;
+}
+
 /** GET /ops/incidents/{id}。 */
 export interface IncidentDetail extends IncidentItem {
-  /** Maintenance Agent 的診斷（P7-d） */
-  diagnosis: Record<string, unknown> | null;
+  /** Maintenance Agent 的診斷；沒有診斷過是 null */
+  diagnosis: IncidentDiagnosis | null;
+  /** 最近一次診斷任務 */
+  diagnosis_task_id: string | null;
+  /** 只有 GET /ops/incidents/{id} 會帶，其他回應可能是 null */
+  maintenance: { agent_enabled: boolean; auto_remediation_enabled: boolean } | null;
   allowed_transitions: IncidentStatus[];
   created_at: string;
   updated_at: string;
@@ -269,4 +387,37 @@ export interface PlatformNotification {
   link: string | null;
   read_at: string | null;
   created_at: string;
+}
+
+// ---- 維運設定（GET／PUT /ops/settings，#57） ----
+
+export type RemediationTargetType = "agent_task" | "queue" | "attachment_temp";
+
+export interface RemediationActionSetting {
+  code: string;
+  name: string;
+  description: string;
+  target_type: RemediationTargetType;
+  enabled: boolean;
+  /** null＝沿用預設 */
+  hourly_limit: number | null;
+  effective_hourly_limit: number;
+}
+
+export interface OpsSettings {
+  /** false＝「暫停自動修復」：Agent 只診斷不動手（人工按仍可執行） */
+  auto_remediation_enabled: boolean;
+  /** 1～20；同一目標一小時內最多修復次數的預設 */
+  hourly_limit_default: number;
+  /** 白名單固定在程式碼，只能啟用／停用與調上限，不能新增 */
+  actions: RemediationActionSetting[];
+  maintenance_agent: { code: "A12"; status: "enabled" | "disabled"; implemented: boolean };
+  updated_at: string | null;
+  updated_by: string | null;
+}
+
+export interface OpsSettingsUpdate {
+  auto_remediation_enabled?: boolean;
+  hourly_limit_default?: number;
+  actions?: Record<string, { enabled?: boolean; hourly_limit?: number | null }>;
 }

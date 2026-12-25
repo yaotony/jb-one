@@ -17,6 +17,7 @@ from app.api.v1 import (
     ops_alerts,
     ops_backups,
     ops_incidents,
+    ops_maintenance,
     ops_overview,
     ops_rules,
     project_documents,
@@ -45,6 +46,7 @@ router.include_router(agents.router)
 router.include_router(ops_backups.router)
 router.include_router(ops_alerts.router)
 router.include_router(ops_incidents.router)
+router.include_router(ops_maintenance.router)
 router.include_router(ops_rules.router)
 router.include_router(ops_overview.router)
 router.include_router(notifications.router)

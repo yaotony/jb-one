@@ -23,6 +23,7 @@ const head = (over: Partial<TaskListItem> = {}): TaskListItem => ({
   id: "t-1",
   project_id: "p-1",
   project_name: "設備管理專案",
+  incident_id: null,
   created_by: "u-1",
   creator_username: "王小明",
   creator_employee_no: "E0001",
@@ -182,6 +183,20 @@ describe("任務明細頁 /agents/tasks/[id]", () => {
   beforeEach(() => {
     permissions = [...IT_ADMIN];
     userId = "u-admin";
+  });
+
+  it("A12 診斷任務：沒有專案也能顯示表頭，並連回異常紀錄", async () => {
+    mockApi(
+      routes({
+        head: head({ project_id: null, project_name: null, incident_id: "inc-7", agent_code: "A12" }),
+        tree: task({ project_id: null, conversation_id: null, agent_code: "A12", task_type: "diagnose", children: [] }),
+        executions: [],
+      }),
+    );
+    render(<TaskDetail taskId="t-1" />);
+    const headBox = await screen.findByTestId("task-head");
+    expect(headBox).toHaveTextContent("維運診斷");
+    expect(within(headBox).getByRole("link", { name: "回到異常紀錄" })).toHaveAttribute("href", "/ops/incidents/inc-7");
   });
 
   it("表頭、任務樹（父＋子階段）、engine 版本與執行摘要", async () => {

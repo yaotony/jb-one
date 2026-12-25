@@ -39,6 +39,7 @@ def create_celery_app() -> Celery:
             "jb_one_worker.tasks",
             "jb_one_worker.backups.tasks",
             "jb_one_worker.ops_monitor.tasks",
+            "jb_one_worker.maintenance.tasks",
         ],
     )
     app.conf.update(

@@ -169,6 +169,16 @@ services:
       OPS_RULES_FILE: /data/prometheus-rules/jb-one-alert-rules.yml
       OPS_MONITOR_INTERVAL_SECONDS: ${OPS_MONITOR_INTERVAL_SECONDS:-60}
       OPS_RULES_SYNC_INTERVAL_SECONDS: ${OPS_RULES_SYNC_INTERVAL_SECONDS:-300}
+      # ---- Maintenance Agent 與白名單修復（#57）----
+      # 唯讀日誌查詢（Loki；監控元件沒開時 Agent 照常診斷，只是少了日誌證據）
+      OPS_LOKI_URL: ${OPS_LOKI_URL:-http://loki:3100}
+      # 自動修復總開關、每小時上限的預設值（維運設定頁改過就以資料庫 ops_settings 為準）
+      OPS_AUTO_REMEDIATION_ENABLED: ${OPS_AUTO_REMEDIATION_ENABLED:-true}
+      OPS_REMEDIATION_HOURLY_LIMIT: ${OPS_REMEDIATION_HOURLY_LIMIT:-2}
+      # medium 以上異常建立後多久內自動排診斷；「清除過期佇列訊息」可處理的佇列；附件暫存檔過期時數
+      OPS_AUTO_DIAGNOSE_WINDOW_SECONDS: ${OPS_AUTO_DIAGNOSE_WINDOW_SECONDS:-3600}
+      OPS_REMEDIATION_QUEUES: ${OPS_REMEDIATION_QUEUES:-agents,ops}
+      OPS_TEMP_ATTACHMENT_MAX_AGE_HOURS: ${OPS_TEMP_ATTACHMENT_MAX_AGE_HOURS:-24}
     volumes:
       # 容器是 read_only，附件只能寫在這個 volume
       - attachments:/data/attachments

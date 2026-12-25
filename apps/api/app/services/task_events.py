@@ -65,11 +65,17 @@ async def record_event(
     session: AsyncSession,
     *,
     task_id: uuid.UUID,
-    project_id: uuid.UUID,
+    project_id: uuid.UUID | None,
     event_type: EventType,
     payload: dict[str, Any],
 ) -> TaskEvent:
-    """在呼叫端的交易裡新增事件（flush 取得 id）；commit 後再呼叫 `publish_events`。"""
+    """在呼叫端的交易裡新增事件（flush 取得 id）；commit 後再呼叫 `publish_events`。
+
+    `project_id` 不能是 None：沒有專案的任務（A12 診斷，#57）不寫 `task_events`，進度在異常
+    紀錄的時間軸（型別放寬只是因為 `agent_tasks.project_id` 可為 NULL）。
+    """
+    if project_id is None:
+        raise ValueError("沒有專案的任務（異常診斷）不寫 task_events")
     event = TaskEvent(
         task_id=task_id, project_id=project_id, event_type=event_type, payload=_jsonable(payload)
     )

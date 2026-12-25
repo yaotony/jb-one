@@ -36,9 +36,10 @@ PERMISSIONS: dict[str, str] = {
     "ops.backups.read": "檢視資料庫備份紀錄",
     "ops.backups.manage": "手動觸發資料庫備份",
     "ops.incidents.read": "檢視異常紀錄與告警規則",
-    "ops.incidents.manage": "確認、指派、解決、標記誤報異常紀錄",
+    "ops.incidents.manage": "確認、指派、解決、標記誤報異常紀錄，要求重新診斷、執行白名單修復動作",
     "ops.rules.manage": "調整告警規則閾值、啟用停用、管理靜音時段",
     "ops.overview.read": "檢視系統監控彙總",
+    "ops.settings.manage": "調整維運設定：自動修復總開關、白名單動作的啟用與每小時上限",
 }
 
 READ_PERMISSIONS: frozenset[str] = frozenset(code for code in PERMISSIONS if code.endswith(".read"))
@@ -62,7 +63,7 @@ AUDITOR = "auditor"
 # 規格書 2.1 的七個內建角色。對應理由：
 # - System Admin：平台最高管理者，全部權限。
 # - IT Admin：技術、部署、模型與整合管理（含 agents.*、ai.usage.read、ai.tasks.manage、
-#   ops.backups.*、ops.incidents.*、ops.rules.manage、ops.overview.read）。
+#   ops.backups.*、ops.incidents.*、ops.rules.manage、ops.overview.read、ops.settings.manage）。
 #   不含使用者管理（users.manage）與角色指派
 #   （roles.manage，能指派角色就能把自己升成 System Admin，等同使用者管理）。
 # - Department Admin：部門使用者及應用管理（範圍限本部門含下層，由 services/scope.py 過濾）；
@@ -73,7 +74,7 @@ AUDITOR = "auditor"
 # - General User：提出需求，只有專案的最小權限（看得到自己參與的專案、建立專案）。
 # - Auditor：只有各資源的 read（含 agents.read、ai.usage.read、ops.backups.read、
 #   ops.incidents.read、ops.overview.read，沒有 agents.manage、ops.backups.manage、
-#   ops.incidents.manage、ops.rules.manage）。
+#   ops.incidents.manage、ops.rules.manage、ops.settings.manage）。
 # - conversations.read／write：除 Auditor（只有 read）外每個角色都有；實際能看、能寫哪些
 #   Project 的對話由 Project 可見性過濾器決定（ADR-0010，services/conversation_access.py）。
 _CONVERSATIONS = ("conversations.read", "conversations.write")

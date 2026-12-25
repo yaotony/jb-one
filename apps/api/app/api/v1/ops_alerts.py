@@ -10,6 +10,7 @@
     通知只更新 `last_seen`。
   - `resolved` → `mark_recovered`：只標記「來源已恢復」並寫事件，**不會自動關閉**。
 - 不需要使用者登入，也不寫稽核（每次呼叫都會留在 `incident_events`）。
+- 有新建立的異常時，A12 Maintenance Agent 啟用的話立刻排自動診斷（medium 以上，#57）。
 """
 
 from __future__ import annotations
@@ -170,5 +171,10 @@ async def alertmanager_webhook(request: Request) -> SuccessResponse[WebhookResul
                 events = [] if recovered is None else [recovered]
             await session.commit()
             await svc.publish_events(redis, events)
+    if counts["created"]:
+        # 新異常：A12 啟用時立刻排自動診斷（#57）；失敗只記日誌，worker 掃描會補上
+        from app.api.v1.ops_maintenance import schedule_after_webhook
+
+        await schedule_after_webhook(request.app)
     logger.info("alert_webhook_processed", received=len(payload.alerts), **counts)
     return SuccessResponse(data=WebhookResult(received=len(payload.alerts), **counts))

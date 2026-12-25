@@ -133,6 +133,16 @@
 - **資料內容**：異常與時間軸只存告警的 labels／annotations、內部事件的 id 與錯誤訊息（例如備份失敗原因、任務名稱與 agent_code），不存 prompt、正式資料或連線字串（備份錯誤訊息在 #46 已遮蔽密碼）。平台內通知只寄給有 `ops.incidents.manage` 的人。
 - **Prometheus reload**：ops-worker 呼叫 Prometheus 的 `POST /-/reload`（`--web.enable-lifecycle`）。這個 lifecycle API 沒有認證，任何能連到 Prometheus 的容器都能叫它 reload 或 `/-/quit`；Prometheus 只在 compose 內部網路、prod 不對主機開 port（見下方已知風險）。規則檔只由平台依規則目錄＋數字閾值產生，沒有使用者輸入的自由文字。
 
+### Maintenance Agent 的工具邊界與白名單修復（Phase 7，#57，ADR-0004、0005）
+
+- **想做也做不到**：A12 的能力由 runtime 介面（`jb_one_agents.agents.maintenance.base.MaintenanceRuntime`）決定，介面上只有：經 Gateway 的模型呼叫、執行日誌、讀異常紀錄、四個唯讀查詢（Loki 日誌、Prometheus 指標、任務中繼資料、部署紀錄）、寫診斷、執行白名單動作。**沒有任何資料庫查詢工具**、沒有讀正式資料或應用 schema 的方法、沒有 Docker API、沒有改權限或設定的工具；`tests/test_engine_maintenance.py` 以工具註冊表（`AGENT_TOOLS["A12"]` 與每個工具的分類）斷言這件事。邊界不是靠 prompt 約束。
+- **交給模型的只有唯讀查詢**：模型可以自由呼叫的工具只有 `query_logs`、`query_metrics`、`query_task_records`、`query_deployments`；輸入先用 Pydantic 驗證並夾上限（日誌最近 6 小時、200 行，PromQL 一行 300 字）。LogQL 的服務名稱只接受 `[a-z0-9_-]`，關鍵字以 JSON 字串跳脫，不能注入選擇器。任務查詢只回狀態、錯誤代碼與原因、時間、Token，不回 input／result、對話、需求內容。查詢結果進模型前一律經 Gateway 遮罩。
+- **白名單動作**：只有程式碼固定的三個（`rerun_task`、`purge_expired_queue`、`release_temp_attachments`，見 AGENTS_CATALOG.md），每個都是可逆或只清掉過期暫存的操作性動作，透過既有服務執行（`task_controls.prepare_retry`、Redis `LREM` 已過期的 Celery 訊息、附件儲存區內的過期暫存檔）。模型只能「建議」，執行由 LangGraph 節點呼叫 `app.services.remediation.service.run_action`，一筆異常最多自動一個動作。API 不能新增動作（`PUT /ops/settings` 遇到不認得的代碼回 400）；`POST /ops/incidents/{id}/actions` 不在白名單回 400 且不留紀錄。
+- **煞車**：自動修復總開關（`ops.settings.manage`）關閉時 Agent 只診斷不動手；同一目標一小時內修復次數達上限（預設 2，人工與 Agent 一起算）時拒絕並轉「待人工處置」；動作前驗證沒過不執行；動作後驗證沒過轉「待人工處置」並通知；A12 停用時完全沒有診斷與自動修復（異常照常建立，監控不依賴 AI）。
+- **稽核**：每次動作（含被拒絕、前置檢查沒過）寫一筆 `ops.remediation.<status>`，Agent 觸發時 `user_id` 為空、`details` 帶診斷任務 id；人工觸發帶使用者、IP、request id。`remediation_actions.audit_log_id` 指向它（不加 FK，維持 `audit_logs` append-only 不被參照）。維運設定變更寫 `ops.settings.updated`（`changes` 前後值），重新診斷寫 `ops.incident.diagnose`。
+- **權限**：重新診斷與執行動作需 `ops.incidents.manage`；修復紀錄需 `ops.incidents.read`；維運設定讀取需 `ops.incidents.read` 或 `ops.settings.manage`，修改需 `ops.settings.manage`（seed 給 System Admin、IT Admin）。沒有專案的診斷任務只有 `ai.tasks.manage`／`agents.read`／`ops.incidents.read` 看得到，只有 `ai.tasks.manage` 能取消，不能重新執行或接管。
+- **自己診斷自己**：A12 連續失敗、診斷任務卡住這兩種異常不會自動交給 A12，避免迴圈。
+
 ### CI 與供應鏈
 
 - 第三方 GitHub Actions 鎖完整 commit SHA；workflow 權限只有 `contents: read`；不用任何 secret。
@@ -168,6 +178,8 @@
 | Prometheus lifecycle API 沒有認證 | ops-worker 需要 `/-/reload`；能進 compose 網路的人也能 reload 或關掉 Prometheus | 有需要時在 Prometheus 前加反向代理認證 |
 | Prometheus／Alertmanager／Loki 沒有認證 | 只靠不對主機開 port 與 compose 內部網路隔離；能進 compose 網路的人可以讀全部指標與日誌 | 有需要時加反向代理認證 |
 | Grafana 沒有 HTTPS、沒有 MFA | 只綁 127.0.0.1；對外要等 Nginx＋HTTPS | 部署前（Nginx） |
+| A12 的 `rerun_task` 會停止「看起來卡住」的任務 | 前置檢查以「這次執行超過任務逾時」判斷卡住；若 worker 其實還活著，舊的執行可能與重跑的執行同時存在（舊的那次在下一次模型呼叫前檢查時，任務狀態是 queued／running，不會停下）。同一任務最多重跑一次 | 觀察實際發生率；必要時在 worker 加執行 id 比對 |
+| A12 查詢結果可能夾帶日誌裡的個資 | 日誌是平台與 Agent 的結構化日誌，進模型前經 Gateway 遮罩；遮罩涵蓋有限（見上） | 同「遮罩涵蓋有限」 |
 | postgres-exporter 用超級使用者連線 | 同「平台用 PostgreSQL 超級使用者連線」 | 改成 `pg_monitor` 唯讀帳號 |
 
 ## 之後要守的規則（ADR）

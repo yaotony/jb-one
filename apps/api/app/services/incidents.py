@@ -4,13 +4,17 @@
 
 ```
 open → acknowledged → diagnosing → auto_fixing → resolved
-                    ↘            ↘ waiting_human ↗   ↖ auto_fixing → waiting_human
-                      waiting_human（人工直接接手，不經 AI 診斷）
+  ↘ diagnosing（A12 自動診斷）     ↘ waiting_human ↗   ↖ auto_fixing → waiting_human
+                    ↘ waiting_human（人工直接接手，不經 AI 診斷）
+waiting_human → diagnosing（重新診斷）／auto_fixing（人工按「執行建議的修復」）
+acknowledged → auto_fixing（人工直接執行白名單動作）
 任一狀態（false_positive 本身除外）→ false_positive
 ```
 
-`acknowledged → waiting_human` 讓 Maintenance Agent 停用（或還沒有，P7-d）時，人也能把異常
-處理到關閉；其餘依母單 #43。`resolved`／`false_positive` 是關閉狀態，寫 `resolved_at`。
+`acknowledged → waiting_human` 讓 Maintenance Agent 停用時，人也能把異常處理到關閉。#57 加上：
+`open → diagnosing`（medium 以上的異常建立後 A12 自動接手）、`waiting_human → diagnosing`
+（維運人員要求重新診斷）、`waiting_human／acknowledged → auto_fixing`（人工執行白名單動作，
+與 Agent 走同一條路徑）。`resolved`／`false_positive` 是關閉狀態，寫 `resolved_at`。
 
 **建立與合併**（`report_incident`）：Alertmanager webhook 與 worker 的內部事件都走這裡。
 指紋＝規則代碼＋目標；以 advisory lock 串行化同指紋，找未關閉的那一筆：
@@ -27,7 +31,8 @@ open → acknowledged → diagnosing → auto_fixing → resolved
 |---|---|
 | `incident.created` | created |
 | `incident.updated` | merged、recovered、status_change、assigned |
-| `incident.action` | 其他（note、notified、silenced；P7-d 的 diagnosis、action、verification） |
+| `incident.action` | 其他（note、notified、silenced；#57 的 diagnosis_*、precheck_*、action_*、 |
+|  | verification_*） |
 
 Redis 只是即時通知：SSE 串流會定期從資料庫補抓，推播失敗不會遺失事件。
 """
@@ -60,11 +65,11 @@ OPEN_STATUSES: tuple[str, ...] = tuple(
     s for s in INCIDENT_STATUSES if s not in CLOSED_INCIDENT_STATUSES
 )
 TRANSITIONS: dict[str, frozenset[str]] = {
-    "open": frozenset({"acknowledged", "false_positive"}),
-    "acknowledged": frozenset({"diagnosing", "waiting_human", "false_positive"}),
+    "open": frozenset({"acknowledged", "diagnosing", "false_positive"}),
+    "acknowledged": frozenset({"diagnosing", "auto_fixing", "waiting_human", "false_positive"}),
     "diagnosing": frozenset({"auto_fixing", "waiting_human", "false_positive"}),
     "auto_fixing": frozenset({"resolved", "waiting_human", "false_positive"}),
-    "waiting_human": frozenset({"resolved", "false_positive"}),
+    "waiting_human": frozenset({"diagnosing", "auto_fixing", "resolved", "false_positive"}),
     "resolved": frozenset({"false_positive"}),
     "false_positive": frozenset(),
 }
@@ -519,3 +524,47 @@ async def add_note(
         actor_user_id=actor_user_id,
         note=note,
     )
+
+
+async def escalate_to_human(
+    session: AsyncSession,
+    incident: Incident,
+    note: str,
+    *,
+    actor: Actor,
+    actor_user_id: uuid.UUID | None = None,
+    task_id: uuid.UUID | None = None,
+    notify: bool = True,
+) -> list[PendingEvent]:
+    """轉「待人工處置」（目前狀態允許時）並通知有 `ops.incidents.manage` 的人（#57）。
+
+    Maintenance Agent 診斷未完成、需要看資料、白名單動作被拒絕或驗證失敗時都走這裡；
+    通知寫一筆 `notified` 事件（`reason`＝原因）。呼叫端要先鎖住異常。
+    """
+    events: list[PendingEvent] = []
+    if "waiting_human" in allowed_transitions(incident.status):
+        events.append(
+            await transition(
+                session,
+                incident,
+                "waiting_human",
+                actor=actor,
+                actor_user_id=actor_user_id,
+                note=note,
+                task_id=task_id,
+            )
+        )
+    if notify:
+        delivery = await notifications.notify_waiting_human(session, incident, note)
+        events.append(
+            await record_event(
+                session,
+                incident,
+                type_="note",
+                kind="notified",
+                channels=list(delivery.channels),
+                recipients=delivery.recipients,
+                reason=note,
+            )
+        )
+    return events

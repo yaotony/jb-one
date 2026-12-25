@@ -153,6 +153,7 @@ describe("異常詳情", () => {
     const routes = {
       "GET /api/v1/ops/incidents/inc-1": () => ok(detail),
       "GET /api/v1/ops/incidents/inc-1/events": () => ok(events),
+      "GET /api/v1/ops/incidents/inc-1/actions": () => ok([]),
       "POST /api/v1/ops/events/ticket": () => ok({ ticket: "tk-1", expires_in: 60 }),
     };
     return routes;
@@ -199,7 +200,7 @@ describe("異常詳情", () => {
     mockApi(backend(incidentDetail({ status: "acknowledged" })));
     const first = render(<IncidentDetail incidentId="inc-1" />);
     await screen.findByRole("region", { name: "處置動作" });
-    expect(buttons()).toEqual(["轉人工處理", "標記誤報", "指派給我", "加備註"]);
+    expect(buttons()).toEqual(["交人工處理", "標記誤報", "指派給我", "加備註"]);
     first.unmount();
 
     mockApi(backend(incidentDetail({ status: "waiting_human", assigned_to: ME_ID })));
@@ -238,7 +239,7 @@ describe("異常詳情", () => {
     });
     render(<IncidentDetail incidentId="inc-1" />);
     await user.click(await screen.findByRole("button", { name: "確認" }));
-    await waitFor(() => expect(buttons()).toContain("轉人工處理"));
+    await waitFor(() => expect(buttons()).toContain("交人工處理"));
     expect(calls.filter((c) => c.key === "POST /api/v1/ops/incidents/inc-1/acknowledge")).toHaveLength(1);
     expect(calls.filter((c) => c.key === "GET /api/v1/ops/incidents/inc-1/events").length).toBeGreaterThanOrEqual(2);
   });
@@ -324,7 +325,7 @@ describe("異常詳情", () => {
     });
     expect(await screen.findByText("狀態 待處理 → 已確認")).toBeInTheDocument();
     expect(screen.getAllByRole("listitem")).toHaveLength(2);
-    await waitFor(() => expect(buttons()).toContain("轉人工處理"));
+    await waitFor(() => expect(buttons()).toContain("交人工處理"));
   });
 
   it("沒有權限：顯示沒有權限，不打 API", () => {

@@ -2,10 +2,13 @@ import type {
   AlertRule,
   AlertSilence,
   IncidentDetail,
+  IncidentDiagnosis,
   IncidentEvent,
   IncidentItem,
   IncidentStreamEvent,
   OpsOverview,
+  OpsSettings,
+  RemediationActionItem,
 } from "@jb-one/shared-types";
 import { INCIDENT_TRANSITIONS } from "@jb-one/shared-types";
 
@@ -37,6 +40,8 @@ export const incidentDetail = (over: Partial<IncidentDetail> = {}): IncidentDeta
   return {
     ...base,
     diagnosis: null,
+    diagnosis_task_id: null,
+    maintenance: null,
     allowed_transitions: [...INCIDENT_TRANSITIONS[base.status]],
     created_at: base.first_seen,
     updated_at: base.last_seen,
@@ -146,5 +151,94 @@ export const rule = (over: Partial<AlertRule> = {}): AlertRule => ({
   silences: [],
   updated_by: null,
   updated_at: "2026-12-20T00:00:00Z",
+  ...over,
+});
+
+export const diagnosisConclusion = (over: Partial<IncidentDiagnosis["diagnosis"] & object> = {}) => ({
+  category: "platform" as const,
+  root_cause: "Worker 佇列卡住，訊息過期未清",
+  evidence: [
+    { source: "logs" as const, detail: "worker 連續 5 次逾時" },
+    { source: "metrics" as const, detail: "佇列長度 > 500" },
+  ],
+  impact: "AI 任務延遲，影響所有專案",
+  confidence: 0.82,
+  summary: "佇列堆積造成任務逾時",
+  ...over,
+});
+
+export const diagnosis = (over: Partial<IncidentDiagnosis> = {}): IncidentDiagnosis => ({
+  version: 1,
+  status: "completed",
+  task_id: "task-diag-1",
+  updated_at: "2026-12-25T01:40:00Z",
+  diagnosis: diagnosisConclusion(),
+  decision: "remediate",
+  needs_data_reason: null,
+  recommended_actions: [
+    { action_code: "purge_expired_queue", target: "agents", reason: "清掉過期訊息即可恢復", manual_steps: [] },
+  ],
+  executed_actions: [],
+  auto_remediation: null,
+  incomplete_reason: null,
+  ...over,
+});
+
+export const remediationAction = (over: Partial<RemediationActionItem> = {}): RemediationActionItem => ({
+  id: "rem-1",
+  incident_id: "inc-1",
+  action_code: "purge_expired_queue",
+  action_name: "清除過期佇列訊息",
+  target: "agents",
+  status: "succeeded",
+  triggered_by: "user",
+  triggered_by_user_id: ME_ID,
+  task_id: null,
+  reason: null,
+  precheck: null,
+  result: null,
+  verification: null,
+  error: null,
+  started_at: "2026-12-25T01:45:00Z",
+  finished_at: "2026-12-25T01:45:05Z",
+  audit_log_id: null,
+  ...over,
+});
+
+export const opsSettings = (over: Partial<OpsSettings> = {}): OpsSettings => ({
+  auto_remediation_enabled: true,
+  hourly_limit_default: 3,
+  actions: [
+    {
+      code: "rerun_task",
+      name: "重跑任務",
+      description: "重跑卡住或逾時的 Agent 任務，最多一次",
+      target_type: "agent_task",
+      enabled: true,
+      hourly_limit: null,
+      effective_hourly_limit: 3,
+    },
+    {
+      code: "purge_expired_queue",
+      name: "清除過期佇列訊息",
+      description: "清除過期的佇列訊息",
+      target_type: "queue",
+      enabled: true,
+      hourly_limit: 5,
+      effective_hourly_limit: 5,
+    },
+    {
+      code: "release_temp_attachments",
+      name: "釋放附件暫存檔",
+      description: "釋放過期的附件暫存檔",
+      target_type: "attachment_temp",
+      enabled: false,
+      hourly_limit: null,
+      effective_hourly_limit: 3,
+    },
+  ],
+  maintenance_agent: { code: "A12", status: "enabled", implemented: true },
+  updated_at: "2026-12-24T00:00:00Z",
+  updated_by: null,
   ...over,
 });

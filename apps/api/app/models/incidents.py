@@ -7,7 +7,9 @@
   狀態機與轉換規則在 `app/services/incidents.py`。`resolved_at` 是關閉時間（resolved 與
   false_positive 都會寫）。`source_recovered_at`：Alertmanager 回報告警已恢復的時間（只是事件，
   不會自動關閉），之後同一告警再次觸發會清掉。`application_id` 先不加 FK（`applications` 表在
-  Phase 3 建立，屆時補上）。`diagnosis` 由 Maintenance Agent（P7-d）寫入。
+  Phase 3 建立，屆時補上）。`diagnosis` 由 Maintenance Agent（A12，#57）寫入（格式見
+  `jb_one_agents.agents.maintenance.schema.MaintenanceReport`），`diagnosis_task_id` 是
+  最近一次診斷任務。
 - `incident_events`：異常的時間軸，也是 SSE（`GET /ops/incidents/events`）的來源，`id` 是 SSE 的
   event id。type：alert／diagnosis／action／verification／note／status_change；actor：
   system／agent／user（user 時 `actor_user_id` 有值）。`payload.kind` 細分（created、merged、
@@ -106,6 +108,10 @@ class Incident(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     diagnosis: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
     assigned_to: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    # 最近一次 Maintenance Agent 診斷任務（#57）；歷次任務在 incident_events.task_id
+    diagnosis_task_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("agent_tasks.id", ondelete="SET NULL"), nullable=True, index=True
     )
 
 

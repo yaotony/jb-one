@@ -12,8 +12,8 @@ manage＝`ops.incidents.manage`。
 
 狀態轉換不合法回 409（`details` 帶 `{status, allowed}`）；每次轉換寫 `incident_events`、推 SSE、
 寫稽核 `ops.incident.<動作>`。`acknowledge` 時若還沒有負責人，自動指派給確認的人。
-`diagnosing`、`auto_fixing` 只由 Maintenance Agent（P7-d）經 `app.services.incidents.transition`
-進入，沒有對應的人工端點。
+`diagnosing`、`auto_fixing` 由 Maintenance Agent 與 `POST /ops/incidents/{id}/diagnose`、
+`/actions`（#57，見 `ops_maintenance.py`）進入。
 """
 
 from __future__ import annotations
@@ -41,12 +41,14 @@ from app.schemas.incidents import (
     IncidentItem,
     IncidentSource,
     IncidentStatus,
+    MaintenanceInfo,
     NoteRequest,
     Severity,
     TransitionRequest,
 )
 from app.schemas.tasks import TicketData
 from app.services import incidents as svc
+from app.services import maintenance
 from app.services.audit import AuditRecorder, get_audit_recorder
 from app.services.event_stream import parse_last_event_id
 from app.services.identity import load_permission_codes
@@ -78,14 +80,24 @@ def _settings(request: Request) -> Settings:
     return settings
 
 
-def detail_of(incident: Incident) -> IncidentDetail:
+def detail_of(incident: Incident, maintenance: MaintenanceInfo | None = None) -> IncidentDetail:
     item = IncidentItem.model_validate(incident)
     return IncidentDetail(
         **item.model_dump(),
         diagnosis=incident.diagnosis,
+        diagnosis_task_id=incident.diagnosis_task_id,
+        maintenance=maintenance,
         allowed_transitions=sorted(svc.allowed_transitions(incident.status)),
         created_at=incident.created_at,
         updated_at=incident.updated_at,
+    )
+
+
+async def maintenance_info(request: Request, session: AsyncSession) -> MaintenanceInfo:
+    status = await maintenance.maintenance_status(session, request.app.state.ops_config)
+    return MaintenanceInfo(
+        agent_enabled=status.agent_enabled,
+        auto_remediation_enabled=status.auto_remediation_enabled,
     )
 
 
@@ -250,9 +262,11 @@ async def list_incidents(
     responses=_errors(401, 403, 404),
 )
 async def get_incident(
-    incident_id: uuid.UUID, _: ReadUser, session: SessionDep
+    request: Request, incident_id: uuid.UUID, _: ReadUser, session: SessionDep
 ) -> SuccessResponse[IncidentDetail]:
-    return SuccessResponse(data=detail_of(await _load(session, incident_id)))
+    """詳情；`maintenance` 帶 A12 是否啟用與自動修復總開關（決定前端顯示哪些按鈕）。"""
+    incident = await _load(session, incident_id)
+    return SuccessResponse(data=detail_of(incident, await maintenance_info(request, session)))
 
 
 @router.get(

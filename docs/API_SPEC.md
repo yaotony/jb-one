@@ -25,6 +25,7 @@
 | Agent 管理 | `/agents` | Agent 管理 |
 | 資料庫備份 | `/ops/backups` | 資料庫備份 |
 | 異常紀錄與告警 | `/ops/alerts/webhook`、`/ops/incidents`、`/ops/events/ticket`、`/ops/alert-rules`、`/ops/silences`、`/ops/overview` | 異常紀錄與告警 |
+| Maintenance Agent 與白名單修復 | `/ops/incidents/{id}/diagnose`、`/ops/incidents/{id}/actions`、`/ops/settings` | 異常紀錄與告警 › Maintenance Agent |
 | 平台內通知 | `/notifications` | 平台內通知 |
 
 ## 統一回應格式
@@ -263,7 +264,7 @@ POST /ai/generate ──► 父任務（A01 generate）＋ 10 個階段子任務
 | POST | `/ai/generate` | `{project_id, conversation_id?, request, attachment_ids?}`：寫入使用者訊息（沒給對話就新建）、建立父任務＋全部階段子任務（只有需求分析執行，其餘 `not_implemented`），交給 Celery worker；回 202 `{task_id, conversation_id, message, estimated_steps, task}`。對話已有進行中任務 409；需求分析 Agent 停用 409；佇列無法使用 503（任務記為 failed）；本月成本達上限 429 `AI_MONTHLY_BUDGET_EXCEEDED` | `conversations.write`＋可寫入 |
 | GET | `/ai/tasks/{id}` | 任務樹（children 為各階段）、status、error、累計 usage（Token／成本）、`last_event_id` | `conversations.read`＋看得到 |
 | GET | `/ai/tasks/{id}/logs` | 每次執行：模型、Token、成本、`engine_version`、`log`（不含 prompt 原文）。輸出前再清一次金鑰（`api_key`、`Authorization`、`sk-ant-…`、Bearer／JWT）、遮罩前原文欄位（`prompt`、`raw`、`messages`…）與個資（#31） | 同上，且須是發起人或有 `ai.tasks.manage`／`agents.read`；同專案其他成員 403、看不到專案 404 |
-| GET | `/ai/tasks` | 任務管理列表（#31，只列父任務、全平台）：`id`、`project_id`／`project_name`、`created_by`／`creator_username`／`creator_employee_no`、`agent_code`（A01）、`current_agent_code`／`current_stage`／`current_stage_name`（目前或最後的階段）、`status`、`error`、`cancel_requested`、`retry_count`／`max_retries`、`queue_position`、`created_at`／`started_at`／`completed_at`、`input_tokens`／`output_tokens`／`cost_twd`（所有階段 `agent_executions` 彙總）。篩選 `status`、`project_id`、`agent_code`（父任務或任一階段）、`from`／`to`（建立時間，含）；`page`（1 起）、`page_size`（1～200，預設 20）、`sort`（`created_at`、`started_at`、`completed_at`、`status`、`project`、`input_tokens`、`output_tokens`、`cost_twd`，前面加 `-` 由大到小，預設 `-created_at`）；`meta` 有 `page`、`page_size`、`total`。不支援的排序、未知狀態、`from` 晚於 `to` 422 | `ai.tasks.manage`（管理）或 `agents.read`（唯讀，例如 Auditor），否則 403 |
+| GET | `/ai/tasks` | 任務管理列表（#31，只列父任務、全平台；#57 起含 A12 的異常診斷任務：`task_type` diagnose、`project_id`／`project_name` 為 null、`incident_id` 連回異常）：`id`、`project_id`／`project_name`、`incident_id`、`task_type`、`created_by`／`creator_username`／`creator_employee_no`、`agent_code`（A01）、`current_agent_code`／`current_stage`／`current_stage_name`（目前或最後的階段）、`status`、`error`、`cancel_requested`、`retry_count`／`max_retries`、`queue_position`、`created_at`／`started_at`／`completed_at`、`input_tokens`／`output_tokens`／`cost_twd`（所有階段 `agent_executions` 彙總）。篩選 `status`、`project_id`、`agent_code`（父任務或任一階段）、`from`／`to`（建立時間，含）；`page`（1 起）、`page_size`（1～200，預設 20）、`sort`（`created_at`、`started_at`、`completed_at`、`status`、`project`、`input_tokens`、`output_tokens`、`cost_twd`，前面加 `-` 由大到小，預設 `-created_at`）；`meta` 有 `page`、`page_size`、`total`。不支援的排序、未知狀態、`from` 晚於 `to` 422 | `ai.tasks.manage`（管理）或 `agents.read`（唯讀，例如 Auditor），否則 403 |
 | GET | `/ai/tasks/{id}/overview` | 任務明細頁表頭（#31）：同列表的一列；`{id}` 可為父任務或子任務。任務樹與日誌用 `GET /ai/tasks/{id}`、`/logs` | 同 `GET /ai/tasks` |
 | POST | `/ai/events/ticket` | `{project_id}` → `{ticket, expires_in: 60}`：一次性（Redis GETDEL）、綁使用者與專案 | `conversations.read`＋看得到 |
 | GET | `/projects/{id}/events?ticket=` | 整個專案的任務事件（`text/event-stream`）。帶 `Last-Event-ID` header 或 `last_event_id` query 時先補發資料庫內較新的事件；沒帶只送新事件 | ticket |
@@ -271,6 +272,8 @@ POST /ai/generate ──► 父任務（A01 generate）＋ 10 個階段子任務
 | POST | `/ai/tasks/{id}/cancel` | 取消（#29）。queued／waiting_user 直接轉 cancelled；running 設 `cancel_requested`，worker 在下一個步驟邊界（階段開始前、每次模型呼叫前）停止後轉 cancelled。對話寫系統訊息「任務已取消」、狀態回 open。已結束 409。回 202 任務樹 | `conversations.read`＋看得到＋（發起人或 `ai.tasks.manage`），否則 403 |
 | POST | `/ai/tasks/{id}/retry` | 重新執行 failed 的任務（#29）：同一任務 `retry_count+1`、失敗的子任務回 queued、worker 建新的 `agent_executions`（attempt+1，各次執行有完整 Token 預算）。非 failed 409 `CONFLICT`；`retry_count >= max_retries` 409 `AI_RETRY_LIMIT_REACHED` | 同上 |
 | POST | `/ai/tasks/{id}/handover` | 人工接管（#29）：queued／running／waiting_user → handed_over、設 `cancel_requested`（worker 停止）、對話寫系統訊息「已由資訊中心接管」。已結束 409 | `ai.tasks.manage`＋看得到 |
+
+A12 的異常診斷任務（#57，沒有專案）：`GET /ai/tasks/{id}`、`/logs` 只有 `ai.tasks.manage`／`agents.read`／`ops.incidents.read` 看得到（其他人 404）；`cancel` 只有 `ai.tasks.manage`，一律只設 `cancel_requested`（worker 停下後異常寫「診斷未完成」轉 waiting_human）；`retry`、`handover` 回 409（要重新診斷請用 `POST /ops/incidents/{id}/diagnose`）。診斷任務不寫 `task_events`，進度在異常時間軸。
 
 ## SSE 事件表
 
@@ -377,11 +380,12 @@ ADR-0005：Agent 的 prompt、工具與流程在程式碼裡，**沒有 `POST /a
 | 權限碼 | 角色 | 端點 |
 |---|---|---|
 | `ops.incidents.read` | System Admin、IT Admin、Auditor | 異常列表、詳情、時間軸、SSE ticket 與串流、規則列表、靜音時段列表 |
-| `ops.incidents.manage` | System Admin、IT Admin | 確認、轉人工、解決、誤報、指派、備註 |
+| `ops.incidents.manage` | System Admin、IT Admin | 確認、轉人工、解決、誤報、指派、備註、重新診斷、執行白名單動作 |
 | `ops.rules.manage` | System Admin、IT Admin | 改規則閾值／嚴重度、啟用停用、靜音時段新增修改刪除 |
 | `ops.overview.read` | System Admin、IT Admin、Auditor | 系統監控彙總 |
+| `ops.settings.manage` | System Admin、IT Admin | 修改維運設定（自動修復總開關、白名單動作啟用與上限）（#57） |
 
-其他角色一律 403；未登入 401。
+其他角色一律 403；未登入 401。`GET /ops/settings` 有 `ops.incidents.read` 或 `ops.settings.manage` 任一即可。
 
 ### 告警 webhook
 
@@ -401,7 +405,7 @@ ADR-0005：Agent 的 prompt、工具與流程在程式碼裡，**沒有 `POST /a
 | Method | Path | 說明 | 失敗 |
 |---|---|---|---|
 | GET | `/ops/incidents` | 列表，依 `last_seen` 新到舊。查詢參數：`severity`、`status`（皆可重複）、`open_only`、`service`、`application_id`、`rule_code`、`source`、`assigned_to`、`from`（`last_seen` ≥）、`to`（`first_seen` ≤，兩者一起＝與區間重疊）、`page`、`page_size`（1～200，預設 20）。`meta`：`page`、`page_size`、`total` | 401、403、422 |
-| GET | `/ops/incidents/{id}` | 詳情：列表欄位＋`diagnosis`（P7-d）、`allowed_transitions`、`created_at`、`updated_at` | 401、403、404 |
+| GET | `/ops/incidents/{id}` | 詳情：列表欄位＋`diagnosis`（Maintenance Agent 的診斷報告，格式見下方 Maintenance Agent）、`diagnosis_task_id`、`maintenance`（`{agent_enabled, auto_remediation_enabled}`，只有這個端點帶）、`allowed_transitions`、`created_at`、`updated_at` | 401、403、404 |
 | GET | `/ops/incidents/{id}/events` | 時間軸（依事件 id，最多 1000 筆） | 401、403、404 |
 | POST | `/ops/incidents/{id}/acknowledge` | 確認：open → acknowledged；還沒有負責人時指派給確認的人。body 可省略或 `{note}` | 401、403、404、409、422 |
 | POST | `/ops/incidents/{id}/escalate` | 轉人工處理：acknowledged／diagnosing／auto_fixing → waiting_human | 同上 |
@@ -415,16 +419,34 @@ ADR-0005：Agent 的 prompt、工具與流程在程式碼裡，**沒有 `POST /a
 
 ```
 open → acknowledged → diagnosing → auto_fixing → resolved
-                    │            │             └→ waiting_human
+  └→ diagnosing     │            │             └→ waiting_human
                     │            └→ waiting_human → resolved
+                    ├→ auto_fixing（人工直接執行白名單動作）
                     └→ waiting_human（人工直接接手）
+waiting_human → diagnosing（重新診斷）／auto_fixing（執行建議的修復）
 任一狀態（false_positive 除外）→ false_positive
 ```
 
-  `diagnosing`、`auto_fixing` 只由 Maintenance Agent（P7-d）經 `app.services.incidents.transition` 進入，沒有人工端點。`acknowledged → waiting_human` 讓 Agent 停用時人也能把異常處理到關閉。
-- **時間軸事件**：`{id, incident_id, event_type, type, actor, actor_user_id, task_id, payload, created_at}`。`type`：alert／diagnosis／action／verification／note／status_change；`actor`：system／agent／user。`payload.kind`：`created`（建立，含 `source`、`rule_code`、`target`、`severity`、`occurrence_key`、`details`：告警的 labels／annotations 或內部事件的細節）、`merged`（`occurrence_count`，嚴重度升高時另帶 `severity_from`／`severity_to`）、`recovered`、`status_change`（`from`、`to`、`note`）、`assigned`（`from`、`to`、`note`）、`note`、`notified`（`channels`、`recipients`）、`silenced`（`silence_id`、`silence_ends_at`、`reason`）。
+  `diagnosing` 由自動診斷（open → diagnosing）與 `POST /ops/incidents/{id}/diagnose` 進入，`auto_fixing` 由白名單動作（Agent 或 `POST /ops/incidents/{id}/actions`）進入（#57）。`acknowledged → waiting_human` 讓 Agent 停用時人也能把異常處理到關閉。
+- **時間軸事件**：`{id, incident_id, event_type, type, actor, actor_user_id, task_id, payload, created_at}`。`type`：alert／diagnosis／action／verification／note／status_change；`actor`：system／agent／user。`payload.kind`：`created`（建立，含 `source`、`rule_code`、`target`、`severity`、`occurrence_key`、`details`：告警的 labels／annotations 或內部事件的細節）、`merged`（`occurrence_count`，嚴重度升高時另帶 `severity_from`／`severity_to`）、`recovered`、`status_change`（`from`、`to`、`note`）、`assigned`（`from`、`to`、`note`）、`note`、`notified`（`channels`、`recipients`）、`silenced`（`silence_id`、`silence_ends_at`、`reason`）；#57 加上 `diagnosis_requested`（`trigger`：auto／user、`note`）、`diagnosis_completed`（`category`、`summary`、`root_cause`、`confidence`、`decision`、`needs_data_reason`、`auto_remediation`）、`diagnosis_incomplete`（`reason`）、`precheck_passed`／`precheck_failed`（type verification、`phase: before`）、`action_started`／`action_executed`／`action_failed`／`action_refused`（type action）、`verification_passed`／`verification_failed`（type verification、`phase: after`）；動作類事件都帶 `remediation_id`、`action_code`、`action_name`、`target`、`triggered_by`、`summary`。
 - **通知**：critical／high 的異常**建立**時，寄平台內通知給所有有 `ops.incidents.manage` 的啟用中使用者（時間軸記 `notified`）；在該規則的靜音時段內只記錄不通知（時間軸記 `silenced`）。合併、medium／low 不通知。Teams／Email 在 Phase 6。
 - **稽核**：`ops.incident.acknowledged`、`.escalated`、`.resolved`、`.false_positive`（`details`：`from`、`to`、`note`、`rule_code`）、`ops.incident.assigned`（`from`、`to`、`note`）；`resource_type` 為 `incident`。webhook 與內部事件不寫稽核（時間軸就是紀錄）。
+
+### Maintenance Agent 與白名單修復（#57）
+
+| Method | Path | 說明 | 失敗 |
+|---|---|---|---|
+| POST | `/ops/incidents/{id}/diagnose` | 重新診斷。body 可省略或 `{note}`（≤2000 字，交給 Agent 當補充資訊）。建立 A12 診斷任務（Phase 2 任務機制，沒有專案）、異常轉 diagnosing，交給 Celery；回 **202** `{task_id, incident}` | 401、403、404、409（A12 沒啟用、已有進行中的診斷、已關閉、狀態不允許）、422、503（佇列不可用：任務 failed，異常寫「診斷未完成」轉 waiting_human） |
+| POST | `/ops/incidents/{id}/actions` | 執行白名單動作 `{action_code, target?, note?}`（`target` 省略時由異常推導，例如 `task_stuck` 的父任務 id）。與 Agent 同一條路徑：動作停用或同目標一小時內達上限 → refused；前置檢查沒過 → precheck_failed；執行並驗證 → succeeded（異常 resolved）／verification_failed、failed（waiting_human 並通知）。總開關只管 Agent，人工不受影響。回 200 `{action, incident}`，結果看 `action.status` | 400 `REMEDIATION_ACTION_UNKNOWN`（不在白名單，不留紀錄）、401、403、404、409（已關閉或狀態不能執行）、422 |
+| GET | `/ops/incidents/{id}/actions` | 這筆異常的修復紀錄（新到舊） | 401、403、404 |
+| GET | `/ops/settings` | `{auto_remediation_enabled, hourly_limit_default, actions: [{code, name, description, target_type, enabled, hourly_limit, effective_hourly_limit}], maintenance_agent: {code, status, implemented}, updated_at, updated_by}` | 401、403 |
+| PUT | `/ops/settings` | 只改有給的欄位：`{auto_remediation_enabled?, hourly_limit_default?（1～20）, actions?: {代碼: {enabled?, hourly_limit?（1～20，null＝沿用預設）}}}`；至少一個欄位 | 400 `REMEDIATION_ACTION_UNKNOWN`（白名單不能新增）、401、403、422 |
+
+- **修復紀錄**（`remediation_actions`）：`id`、`incident_id`、`action_code`、`action_name`、`target`、`status`（running／succeeded／verification_failed／failed／refused／precheck_failed）、`triggered_by`（agent／user）、`triggered_by_user_id`、`task_id`（Agent 執行時的診斷任務）、`reason`、`precheck`（動作前驗證 `{ok, summary, details}`）、`result`（執行摘要）、`verification`（動作後驗證 `{passed, summary, details}`）、`error`、`started_at`、`finished_at`、`audit_log_id`。
+- **診斷報告**（`incidents.diagnosis`）：`version`、`status`（completed／incomplete）、`task_id`、`updated_at`、`diagnosis`（`category`：platform／application／data／external、`root_cause`、`evidence[]`（`{source: logs／metrics／tasks／deployments／incident, detail}`）、`impact`、`confidence`（0～1）、`summary`）、`decision`（remediate／manual／needs_data）、`needs_data_reason`、`recommended_actions[]`（`{action_code, target, reason, manual_steps[]}`）、`executed_actions[]`（`{remediation_id, action_code, target, status, triggered_by, summary, finished_at}`）、`auto_remediation`（executed／paused／not_applicable）、`incomplete_reason`。前端型別 `IncidentDiagnosis`。
+- **自動診斷**：A12 啟用時，medium 以上、仍是 open、建立不超過 `OPS_AUTO_DIAGNOSE_WINDOW_SECONDS` 的異常自動排診斷（webhook 建立後立刻、ops-worker 每次掃描補排）。A12 停用時異常照常建立，沒有診斷任務。
+- **稽核**：`ops.incident.diagnose`（`task_id`、`note`）、`ops.remediation.<status>`（`resource_type` incident；觸發者、目標、前置檢查、執行結果、驗證；Agent 觸發 `user_id` 為空）、`ops.settings.updated`（`changes: [{field, from, to}]`）。
+- 白名單動作與規則見 `docs/AGENTS_CATALOG.md`〈A12 Maintenance Agent〉。
 
 ### 異常的 SSE
 

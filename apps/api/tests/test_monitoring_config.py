@@ -47,8 +47,9 @@ def test_compose_defines_monitoring_services_in_profile(compose: dict[str, Any])
         assert ":" in services[name]["image"] and not services[name]["image"].endswith(":latest")
 
 
-# 只在需要時查詢、有逾時的位址（#48：系統監控彙總、規則 reload）；查不到時降級，不是啟動依賴
-ON_DEMAND_MONITORING_ENV = {"OPS_PROMETHEUS_URL", "OPS_ALERTMANAGER_URL"}
+# 只在需要時查詢、有逾時的位址（#48：系統監控彙總、規則 reload；#57：Maintenance Agent 的唯讀
+# 日誌查詢）；查不到時降級，不是啟動依賴
+ON_DEMAND_MONITORING_ENV = {"OPS_PROMETHEUS_URL", "OPS_ALERTMANAGER_URL", "OPS_LOKI_URL"}
 
 
 def test_platform_does_not_depend_on_monitoring(compose: dict[str, Any]) -> None:

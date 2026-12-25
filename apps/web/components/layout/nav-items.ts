@@ -9,6 +9,7 @@ import {
   Settings,
   SlidersHorizontal,
   Activity,
+  Wrench,
   type LucideIcon,
 } from "lucide-react";
 
@@ -34,6 +35,7 @@ export const NAV_ITEMS: readonly NavItem[] = [
   { href: "/ops/monitoring", label: "系統監控", icon: Activity, permission: "ops.overview.read", group: "維運中心" },
   { href: "/ops/incidents", label: "異常紀錄", icon: AlertTriangle, permission: "ops.incidents.read", group: "維運中心" },
   { href: "/ops/rules", label: "告警規則", icon: SlidersHorizontal, permission: "ops.rules.manage", group: "維運中心" },
+  { href: "/ops/settings", label: "維運設定", icon: Wrench, permission: "ops.settings.manage", group: "維運中心" },
   { href: "/settings", label: "設定", icon: Settings, permission: "settings.manage" },
   // Auditor、Department Admin 沒有 settings.manage，所以操作稽核獨立列一項，依 audit_logs.read 顯示。
   { href: "/settings/audit", label: "操作稽核", icon: ScrollText, permission: "audit_logs.read" },
