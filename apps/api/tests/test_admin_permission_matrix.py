@@ -31,6 +31,7 @@ from tests.admin_helpers import (
     token_for,
 )
 from tests.conftest import ClientFactory
+from tests.integration_helpers import create_connection_row
 
 ALL_ROLES = tuple(role.code for role in ROLES)
 
@@ -162,6 +163,60 @@ async def set_role_permissions(ctx: Context) -> httpx.Response:
     )
 
 
+async def list_connections_call(ctx: Context) -> httpx.Response:
+    return await ctx.client.get("/api/v1/integrations/connections", headers=ctx.headers)
+
+
+async def get_connection_call(ctx: Context) -> httpx.Response:
+    connection_id = await create_connection_row(ctx.database_url)
+    return await ctx.client.get(
+        f"/api/v1/integrations/connections/{connection_id}", headers=ctx.headers
+    )
+
+
+async def create_connection_call(ctx: Context) -> httpx.Response:
+    return await ctx.client.post(
+        "/api/v1/integrations/connections",
+        headers=ctx.headers,
+        json={
+            "name": f"matrix-{uuid.uuid4().hex[:10]}",
+            "type": "database",
+            "config": {
+                "kind": "mssql",
+                "host": "mssql.example.com",
+                "port": 1433,
+                "database": "erp",
+                "username": "reader",
+            },
+            "secret": "matrix-password-1234",
+        },
+    )
+
+
+async def patch_connection_call(ctx: Context) -> httpx.Response:
+    connection_id = await create_connection_row(ctx.database_url)
+    return await ctx.client.patch(
+        f"/api/v1/integrations/connections/{connection_id}",
+        headers=ctx.headers,
+        json={"status": "disabled"},
+    )
+
+
+async def delete_connection_call(ctx: Context) -> httpx.Response:
+    connection_id = await create_connection_row(ctx.database_url)
+    return await ctx.client.delete(
+        f"/api/v1/integrations/connections/{connection_id}", headers=ctx.headers
+    )
+
+
+async def probe_connection_call(ctx: Context) -> httpx.Response:
+    # MSSQL 的測試連線直接回「尚未支援」，不需要網路
+    connection_id = await create_connection_row(ctx.database_url)
+    return await ctx.client.post(
+        f"/api/v1/integrations/connections/{connection_id}/test", headers=ctx.headers
+    )
+
+
 # 端點 → 允許的內建角色（依 app/core/permissions.py 的權限碼對應）
 READ_USERS = {SYSTEM_ADMIN, IT_ADMIN, DEPARTMENT_ADMIN, PROJECT_OWNER, DEVELOPER, AUDITOR}
 MANAGE_USERS = {SYSTEM_ADMIN, DEPARTMENT_ADMIN}
@@ -169,6 +224,7 @@ READ_DEPARTMENTS = {SYSTEM_ADMIN, IT_ADMIN, DEPARTMENT_ADMIN, PROJECT_OWNER, DEV
 MANAGE_DEPARTMENTS = {SYSTEM_ADMIN, IT_ADMIN, DEPARTMENT_ADMIN}
 READ_ROLES = {SYSTEM_ADMIN, IT_ADMIN, DEPARTMENT_ADMIN, AUDITOR}
 MANAGE_ROLES = {SYSTEM_ADMIN}
+MANAGE_INTEGRATIONS = {SYSTEM_ADMIN, IT_ADMIN}
 
 ENDPOINTS: list[tuple[str, Call, set[str]]] = [
     ("GET /users", list_users, READ_USERS),
@@ -186,6 +242,12 @@ ENDPOINTS: list[tuple[str, Call, set[str]]] = [
     ("PATCH /roles/{id}", patch_role, MANAGE_ROLES),
     ("DELETE /roles/{id}", delete_role, MANAGE_ROLES),
     ("POST /roles/{id}/permissions", set_role_permissions, MANAGE_ROLES),
+    ("GET /integrations/connections", list_connections_call, MANAGE_INTEGRATIONS),
+    ("GET /integrations/connections/{id}", get_connection_call, MANAGE_INTEGRATIONS),
+    ("POST /integrations/connections", create_connection_call, MANAGE_INTEGRATIONS),
+    ("PATCH /integrations/connections/{id}", patch_connection_call, MANAGE_INTEGRATIONS),
+    ("DELETE /integrations/connections/{id}", delete_connection_call, MANAGE_INTEGRATIONS),
+    ("POST /integrations/connections/{id}/test", probe_connection_call, MANAGE_INTEGRATIONS),
 ]
 
 
@@ -230,6 +292,7 @@ async def test_unauthenticated_requests_get_401(make_auth_client: ClientFactory)
             ("GET", "/api/v1/departments"),
             ("GET", "/api/v1/roles"),
             ("GET", "/api/v1/permissions"),
+            ("GET", "/api/v1/integrations/connections"),
         ):
             response = await client.request(method, path)
             assert response.status_code == 401, (method, path)

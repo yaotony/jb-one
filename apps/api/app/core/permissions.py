@@ -27,6 +27,9 @@ PERMISSIONS: dict[str, str] = {
     "audit_logs.read": "檢視稽核紀錄",
     "settings.manage": "管理平台設定",
     "system.health.read": "檢視系統健康狀態",
+    # ---- 外部連線（Phase 6，#61）----
+    # IT Admin（全部扣 users.manage／roles.manage）自動擁有；Auditor（只 *.read）沒有。
+    "integrations.manage": "管理外部連線（含測試連線）；憑證只能寫入不能讀出",
     # ---- AI Agent 中心（Phase 2）----
     "agents.read": "檢視 Agent 與模型設定",
     "agents.manage": "調整 Agent 執行設定、測試模型連線",

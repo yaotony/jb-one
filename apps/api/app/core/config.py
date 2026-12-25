@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
 import ipaddress
 import re
 import secrets
@@ -221,7 +223,123 @@ class AutomationSettings(BaseSettings):
         return self.n8n_webhook_secret.get_secret_value()
 
 
-class Settings(DatabaseSettings, AiContextSettings, MetricsSettings, AutomationSettings):
+INTEGRATIONS_KEY_BYTES = 32
+INTERNAL_SECRET_MIN_LENGTH = 32
+_KEY_FORMAT_MESSAGE = "必須是 base64 編碼的 32 bytes"
+
+
+def decode_key_b64(value: str) -> bytes:
+    """base64（標準或 urlsafe，可省略補齊）解碼並要求剛好 32 bytes；錯誤訊息不含值。"""
+    text = value.strip()
+    padded = text + "=" * (-len(text) % 4)
+    decoded: bytes | None = None
+    for decoder in (base64.b64decode, base64.urlsafe_b64decode):
+        try:
+            decoded = decoder(padded)
+        except (binascii.Error, ValueError):
+            continue
+        if len(decoded) == INTEGRATIONS_KEY_BYTES:
+            return decoded
+    raise ValueError(_KEY_FORMAT_MESSAGE)
+
+
+class IntegrationsSettings(BaseSettings):
+    """外部連線管理（P6-d，#61）：憑證加密金鑰、內部服務簽章與測試連線設定。
+
+    `INTEGRATIONS_ENCRYPTION_KEY` 在 staging／production 必填（見 `Settings`）；
+    development／test 沒設定時 integrations API 回 503。
+    """
+
+    model_config = SettingsConfigDict(case_sensitive=False, extra="ignore")
+
+    integrations_encryption_key: SecretStr | None = Field(
+        default=None, description="AES-256-GCM 金鑰（base64，解碼後 32 bytes）"
+    )
+    integrations_encryption_key_previous: SecretStr | None = Field(
+        default=None, description="換金鑰期間的舊金鑰；逗號分隔可多把，只用來解密"
+    )
+    internal_service_secret: SecretStr | None = Field(
+        default=None, description="內部服務（n8n 等）呼叫 resolve 端點的 HMAC 簽章金鑰"
+    )
+    internal_signature_max_skew_seconds: int = Field(default=300, ge=30, le=900)
+    integrations_test_timeout_seconds: float = Field(default=5.0, gt=0, le=30)
+    integrations_blocked_hosts: str = "localhost,postgres,redis,api,worker,web,n8n"
+    integrations_redis_key_prefix: str = "jb-one:integrations"
+
+    @field_validator(
+        "integrations_encryption_key",
+        "integrations_encryption_key_previous",
+        "internal_service_secret",
+        mode="before",
+    )
+    @classmethod
+    def _integrations_empty_as_none(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+    @field_validator("integrations_encryption_key")
+    @classmethod
+    def _key_format(cls, value: SecretStr | None) -> SecretStr | None:
+        if value is not None:
+            decode_key_b64(value.get_secret_value())
+        return value
+
+    @field_validator("integrations_encryption_key_previous")
+    @classmethod
+    def _previous_key_format(cls, value: SecretStr | None) -> SecretStr | None:
+        if value is not None:
+            for item in value.get_secret_value().split(","):
+                if item.strip():
+                    decode_key_b64(item)
+        return value
+
+    @field_validator("internal_service_secret")
+    @classmethod
+    def _internal_secret_length(cls, value: SecretStr | None) -> SecretStr | None:
+        if value is not None and len(value.get_secret_value()) < INTERNAL_SECRET_MIN_LENGTH:
+            raise ValueError(f"長度至少 {INTERNAL_SECRET_MIN_LENGTH} 字元")
+        return value
+
+    @property
+    def encryption_key_bytes(self) -> bytes | None:
+        if self.integrations_encryption_key is None:
+            return None
+        return decode_key_b64(self.integrations_encryption_key.get_secret_value())
+
+    @property
+    def previous_key_bytes(self) -> tuple[bytes, ...]:
+        if self.integrations_encryption_key_previous is None:
+            return ()
+        raw = self.integrations_encryption_key_previous.get_secret_value()
+        return tuple(decode_key_b64(item) for item in raw.split(",") if item.strip())
+
+    @property
+    def internal_service_secret_value(self) -> str | None:
+        if self.internal_service_secret is None:
+            return None
+        return self.internal_service_secret.get_secret_value()
+
+    @property
+    def blocked_host_set(self) -> frozenset[str]:
+        return frozenset(
+            item.strip().lower()
+            for item in self.integrations_blocked_hosts.split(",")
+            if item.strip()
+        )
+
+
+def load_integrations_settings() -> IntegrationsSettings:
+    """只讀外部連線相關的環境變數（rekey 腳本用）；格式錯誤時訊息不含變數值。"""
+    try:
+        return IntegrationsSettings()
+    except ValidationError as exc:
+        raise ConfigurationError(_describe(exc)) from None
+
+
+class Settings(
+    DatabaseSettings, AiContextSettings, MetricsSettings, AutomationSettings, IntegrationsSettings
+):
     """後端 API 的完整設定。"""
 
     redis_url: str = Field(description="Redis 連線字串：redis://host:port/db")
@@ -401,6 +519,12 @@ class Settings(DatabaseSettings, AiContextSettings, MetricsSettings, AutomationS
             if self.app_env in _SECRET_REQUIRED_ENVS:
                 raise ValueError(f"SERVICE_SIGNING_SECRET 在 {self.app_env} 環境必填")
             self.service_signing_secret = SecretStr(secrets.token_urlsafe(48))
+        return self
+
+    @model_validator(mode="after")
+    def _require_integrations_key_outside_development(self) -> Self:
+        if self.integrations_encryption_key is None and self.app_env in _SECRET_REQUIRED_ENVS:
+            raise ValueError(f"INTEGRATIONS_ENCRYPTION_KEY 在 {self.app_env} 環境必填")
         return self
 
     @property

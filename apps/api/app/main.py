@@ -24,6 +24,8 @@ from app.core.metrics import MetricsAccess
 from app.core.ops_config import OpsConfig, load_ops_config
 from app.core.redis import RedisManager
 from app.middleware.request_context import REQUEST_ID_HEADER, RequestContextMiddleware
+from app.services.integration_crypto import build_cipher
+from app.services.integration_probe import ConnectionProber
 from app.services.llm_calls import SqlCallLogStore
 from app.services.oidc import EntraProvider, OidcProvider
 from app.services.ops_clients import build_ops_clients
@@ -121,6 +123,15 @@ def create_app(
         state=RedisStateStore(app.state.redis.client),
         call_log=SqlCallLogStore(app.state.session_factory),
     )
+    # 外部連線（#61）：沒設定加密金鑰時為 None（development／test；integrations API 回 503）。
+    # 測試用 `app.state.integration_prober = ConnectionProber(settings, resolver=..., ...)` 換假的。
+    app.state.credential_cipher = build_cipher(settings)
+    if app.state.credential_cipher is None:
+        logger.warning(
+            "integrations_not_configured",
+            hint="設定 INTEGRATIONS_ENCRYPTION_KEY（base64 32 bytes）後外部連線管理才可使用",
+        )
+    app.state.integration_prober = ConnectionProber(settings)
 
     # 內部 Gitea（ADR-0006）：GITEA_URL／GITEA_ADMIN_TOKEN 未設定時為 None（應用 repo 記為待重試）；
     # 測試用 `app.state.git_client = FakeGitClient()` 注入假實作（jb_one_git.testing）。

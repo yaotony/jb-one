@@ -203,3 +203,12 @@ def test_application_permission_codes_follow_phase_3_and_4_decisions() -> None:
     for code in (PROJECT_OWNER, DEPARTMENT_ADMIN, DEVELOPER, GENERAL_USER):
         permissions = ROLES_BY_CODE[code].permissions
         assert not {"applications.read", "applications.manage", "gitea.admin"} & permissions
+
+
+def test_integrations_manage_belongs_to_system_admin_and_it_admin_only() -> None:
+    # #61：外部連線管理（憑證只能寫入不能讀出）只有 IT Admin 與 System Admin
+    assert "integrations.manage" in PERMISSIONS
+    assert "integrations.manage" in ROLES_BY_CODE[IT_ADMIN].permissions
+    assert "integrations.manage" in ROLES_BY_CODE[SYSTEM_ADMIN].permissions
+    for code in (DEPARTMENT_ADMIN, PROJECT_OWNER, DEVELOPER, GENERAL_USER, AUDITOR):
+        assert "integrations.manage" not in ROLES_BY_CODE[code].permissions

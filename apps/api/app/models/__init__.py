@@ -24,6 +24,7 @@ from app.models.identity import (
     UserRole,
 )
 from app.models.incidents import AlertRule, Incident, IncidentEvent, Notification
+from app.models.integration import ExternalConnection, ExternalConnectionProject
 from app.models.ops import BackupRun, OpsReport, OpsSetting, RemediationAction
 from app.models.project import Project, ProjectMember
 from app.models.task import (
@@ -54,6 +55,8 @@ __all__ = [
     "Department",
     "Deployment",
     "EventOutbox",
+    "ExternalConnection",
+    "ExternalConnectionProject",
     "Incident",
     "IncidentEvent",
     "LlmCall",

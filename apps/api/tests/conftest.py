@@ -44,6 +44,9 @@ ALEMBIC_INI = REPO_ROOT / "database" / "alembic.ini"
 SEED_SCRIPT = REPO_ROOT / "database" / "seeds" / "seed.py"
 API_DIR = REPO_ROOT / "apps" / "api"
 TEST_PASSWORD = "correct-horse-battery-staple"
+# 外部連線（#61）：固定的測試金鑰（base64 32 bytes）與內部服務簽章金鑰（≥32 字元）
+TEST_INTEGRATIONS_KEY = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
+TEST_INTERNAL_SECRET = "test-internal-service-secret-0123456789"
 
 
 def _env_database_url() -> str | None:
@@ -114,6 +117,8 @@ def build_settings(
         "app_env": "test",
         "app_version": "9.9.9-test",
         "health_check_timeout_seconds": 1.0,
+        "integrations_encryption_key": TEST_INTEGRATIONS_KEY,
+        "internal_service_secret": TEST_INTERNAL_SECRET,
     }
     values.update(overrides)
     return Settings.model_validate(values)
