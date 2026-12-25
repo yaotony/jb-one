@@ -20,6 +20,7 @@ from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging, get_logger
 from app.core.redis import RedisManager
 from app.middleware.request_context import REQUEST_ID_HEADER, RequestContextMiddleware
+from app.services.oidc import EntraProvider, OidcProvider
 
 logger = get_logger(__name__)
 
@@ -58,6 +59,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.redis = RedisManager(
         settings.redis_url, socket_timeout=settings.health_check_timeout_seconds
     )
+    # SSO 未啟用時為 None（端點回 404）；測試可改成本機簽發 ID Token 的假 provider。
+    oidc_provider: OidcProvider | None = (
+        EntraProvider(settings, app.state.redis) if settings.sso_enabled else None
+    )
+    app.state.oidc_provider = oidc_provider
 
     register_exception_handlers(app)
     # 後加的 middleware 在外層：RequestContext 包住 CORS，preflight 回應也帶 X-Request-ID。

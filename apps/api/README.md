@@ -8,7 +8,7 @@ AI Enterprise Builder 平台後端：Python 3.13、FastAPI、Pydantic 2、SQLAlc
 app/
   main.py            create_app() 應用工廠（uvicorn app.main:create_app --factory）
   api/health.py      /health、/health/live、/health/ready
-  api/v1/            /api/v1 業務 API（auth.py：登入、refresh、登出、me、改密碼）
+  api/v1/            /api/v1 業務 API（auth.py：登入、refresh、登出、me、改密碼；sso.py：Entra ID SSO）
   api/deps.py        get_current_user、require_permissions（權限檢查 dependency）
   core/config.py     Pydantic Settings，缺必填環境變數時啟動失敗並列出變數名
   core/permissions.py 權限碼與七個內建角色的權限對應（唯一定義處，seed 依此寫入）
@@ -20,7 +20,7 @@ app/
   middleware/        Request ID 與存取日誌
   models/            ORM model（Alembic 依此比對）
   schemas/           回應 schema
-  services/          商業邏輯（auth、audit 稽核寫入、rate_limit、health）
+  services/          商業邏輯（auth、sso、oidc provider、audit 稽核寫入、rate_limit、health）
 tests/               pytest（httpx AsyncClient 對 ASGI app 發請求）
 ```
 
@@ -51,6 +51,19 @@ tests/               pytest（httpx AsyncClient 對 ASGI app 發請求）
 | `REFRESH_RATE_LIMIT_IP_MAX` | 否 | 每個 IP 在視窗內最多 refresh 次數，預設 60 |
 | `REFRESH_RATE_LIMIT_ACCOUNT_MAX` | 否 | 每個帳號在視窗內最多 refresh 次數，預設 30 |
 | `REFRESH_RATE_LIMIT_WINDOW_SECONDS` | 否 | refresh 計數視窗秒數，預設 300 |
+| `SSO_ENABLED` | 否 | 預設 `false`；`false` 時 `/api/v1/auth/sso/*` 回 404（`SSO_DISABLED`） |
+| `ENTRA_TENANT_ID` | SSO 啟用時必填 | Entra 目錄（tenant）ID，必須是 GUID（只接受這個 tenant 的使用者） |
+| `ENTRA_CLIENT_ID` | SSO 啟用時必填 | 應用程式（client）ID，也是 ID Token 的 audience |
+| `ENTRA_CLIENT_SECRET` | SSO 啟用時必填 | 用戶端密碼 |
+| `SSO_REDIRECT_URI` | SSO 啟用時必填 | 應用程式註冊的 Web redirect URI，指向 `/api/v1/auth/sso/callback` |
+| `FRONTEND_URL` | 否 | SSO 完成或失敗後導回的前端網址，預設 `http://localhost:3000`，結尾不加 `/` |
+| `ENTRA_AUTHORITY_HOST` | 否 | 預設 `https://login.microsoftonline.com` |
+| `SSO_STATE_TTL_SECONDS` | 否 | state／nonce／PKCE verifier 在 Redis 的有效秒數，預設 600 |
+| `SSO_METADATA_CACHE_TTL_SECONDS` | 否 | discovery 文件與 JWKS 在 Redis 的快取秒數，預設 3600 |
+| `SSO_HTTP_TIMEOUT_SECONDS` | 否 | 呼叫 Entra 的逾時秒數，預設 10 |
+| `SSO_REDIS_KEY_PREFIX` | 否 | SSO 在 Redis 的 key 前綴，預設 `jb-one:sso` |
+| `SSO_RATE_LIMIT_IP_MAX` | 否 | SSO 端點每個 IP 在視窗內最多次數，預設 30 |
+| `SSO_RATE_LIMIT_WINDOW_SECONDS` | 否 | SSO 計數視窗秒數，預設 900 |
 
 初始 System Admin 的 `SEED_ADMIN_*` 只有 seed 使用，見 `database/README.md`。
 
@@ -88,7 +101,23 @@ tests/               pytest（httpx AsyncClient 對 ASGI app 發請求）
 - refresh token：384 bits 隨機字串，資料庫只存 SHA-256。每次 refresh 輪替；已輪替的舊 token 被重用時，沿 `replaced_by` 撤銷整條鏈並回 401。
 - 端點宣告權限：`Depends(require_permissions("users.read"))`；需要使用者本身時用 `CurrentUserDep`（`app/api/deps.py`）。權限每次請求從資料庫讀取，角色異動立即生效。
 - 稽核：`AuditRecorder.record(action, resource_type, resource_id, details)`（dependency `get_audit_recorder`）自動帶 user_id、IP、request_id；details 會移除名稱含 password／token／secret 的欄位。目前寫入的事件：`auth.login.succeeded`、`auth.login.failed`、`auth.login.rate_limited`、`auth.logout`、`auth.refresh.reuse_detected`、`auth.password.changed`、`auth.password.change_failed`。
+- 稽核另有 SSO 事件：`auth.sso.login`、`auth.sso.bind`、`auth.sso.failed`（details.reason 是實際原因）、`auth.sso.rate_limited`。
 - 來源 IP 取 ASGI 連線的 client；放在反向代理後面時要用 uvicorn `--proxy-headers --forwarded-allow-ips` 讓它解析 `X-Forwarded-For`。
+
+## Entra ID SSO（ADR-0013）
+
+| 方法 | 路徑 | 說明 |
+|---|---|---|
+| GET | `/api/v1/auth/sso/login?next=/path` | 產生 state、nonce、PKCE（S256）存 Redis，302 到 Entra 授權頁；`next` 只接受站內相對路徑，其他一律當 `/` |
+| GET | `/api/v1/auth/sso/callback` | Entra 導回這裡；成功時設定 refresh token cookie 並 302 到前端，失敗 302 到前端 `/login?error=<代碼>` |
+
+- 成功：302 到 `FRONTEND_URL/login/callback?next=<path>`，refresh token 與帳密登入一樣放在 httpOnly cookie；前端在這頁呼叫 `POST /api/v1/auth/refresh` 取得 access token。access token 不會出現在網址。
+- 失敗代碼（前端只看這個，實際原因在稽核）：`SSO_NOT_LINKED`（找不到對應帳號或 ID Token 沒有 email）、`SSO_REJECTED`（帳號停用、已綁其他 oid、state／nonce／PKCE／ID Token 驗證失敗、Entra 回錯誤）、`SSO_UNAVAILABLE`（連不上 Entra）、`RATE_LIMITED`。
+- 綁定規則：ID Token 的 `<tid>:<oid>` 已存在於 `users.external_subject` → 該帳號登入（不看 email）；否則用 `email` claim（不分大小寫）找帳號，帳號啟用且 `external_subject` 為空才寫入並登入。解綁（清空 `external_subject`）後可再綁定。SSO 不會自動建立帳號，也不看 `password_login_enabled`。
+- state 用 Redis `GETDEL` 一次性取出，重放即失效；另外在 `/api/v1/auth/sso` 路徑放一個 httpOnly、SameSite=Lax 的 cookie 綁定瀏覽器，callback 時比對，防止別人把自己的 callback 網址丟給受害者完成登入。
+- ID Token 驗證：只接受 RS256，檢查簽章（JWKS）、`iss`（discovery 的 issuer）、`aud`（`ENTRA_CLIENT_ID`）、`exp`／`iat`（容許 60 秒時差）、`nonce`，並要求 `tid` 等於 `ENTRA_TENANT_ID`。找不到 `kid` 時重抓一次 JWKS（金鑰輪替）。
+- Entra 應用程式註冊：平台類型選 Web、redirect URI 設為 `SSO_REDIRECT_URI`；ID Token 要有 `email` claim（在「Token 設定」加 `email` 選用宣告），否則會被當成找不到帳號。
+- OIDC provider 以 `app/services/oidc.py` 的 `OidcProvider` 介面抽象；正式是 `EntraProvider`，測試把 `app.state.oidc_provider` 換成本機簽發 ID Token 的 `FakeProvider`（`tests/sso_helpers.py`），不連外網。
 
 ## 健康檢查
 
