@@ -5,10 +5,11 @@ import { usePathname } from "next/navigation";
 
 import { cn } from "@/lib/utils";
 import { isActive, NAV_ITEMS } from "./nav-items";
+import { UserPanel } from "./user-panel";
 
 /**
  * 側欄：筆墨底、232px；目前頁白底。窄於 820px 變成頂部橫列。
- * 底部使用者區：Phase 0 尚未登入，如實顯示「尚未登入」。
+ * 底部使用者區見 `UserPanel`（姓名、部門、角色、登出；未登入如實顯示「尚未登入」）。
  */
 export function Sidebar() {
   const pathname = usePathname() ?? "/";
@@ -45,10 +46,7 @@ export function Sidebar() {
         })}
       </nav>
 
-      <div className="border-t border-dashed border-white/25 px-4 py-3 max-tablet:hidden">
-        <p className="text-[12.5px] opacity-70">使用者</p>
-        <p className="font-medium">尚未登入</p>
-      </div>
+      <UserPanel />
     </aside>
   );
 }
