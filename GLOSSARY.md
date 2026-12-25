@@ -87,3 +87,15 @@ _避免使用_：Rollback（中文文件裡統一用「回復」，API 路徑維
 由 n8n 執行、不需要等人的流程：通知、排程、外部系統串接。由 runtime 事件觸發。
 
 _避免使用_：Workflow（規格書同時用它指簽核和自動化，容易混淆；`workflows` 資料表名稱等設計時再確認）。
+
+## Provider
+
+AI Gateway 底下對某一家模型 API 的實作（Anthropic、OpenAI、本地）。Agent 只面對 Gateway，不直接面對 Provider。見 ADR-0014。
+
+## 對話
+
+Project 底下使用者與 AI 的訊息序列（`conversations`／`messages`）。一個 Project 可以有多段對話，但共用同一份專案上下文。
+
+## 任務
+
+使用者送出需求後由 Orchestrator 建立的 `agent_tasks` 樹：父任務代表整次生成，子任務對應各 Agent 的階段。進度以 SSE 推播。
