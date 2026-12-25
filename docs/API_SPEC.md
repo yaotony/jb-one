@@ -1,41 +1,28 @@
 # API 規格
 
-反映 `apps/api` 目前的實作。開發環境可看互動文件 <http://127.0.0.1:8000/docs>（`/openapi.json`）；`APP_ENV=production` 時兩者都關閉。
+反映 `apps/api` 目前（Phase 2 結束）的實作；端點清單與 FastAPI 實際註冊的路由逐一核對過。開發環境可看互動文件 <http://127.0.0.1:8000/docs>（`/openapi.json`）；`APP_ENV=production` 時兩者都關閉。
 
-## 目前的端點
+## 總覽
 
-| Method | Path | 說明 | 成功 | 失敗 |
-|---|---|---|---|---|
-| GET | `/health/live` | 程序存活，不碰任何依賴 | 200 | — |
-| GET | `/health/ready` | PostgreSQL `SELECT 1`＋Redis `PING` | 200 | 503 |
-| GET | `/health` | 同 `ready`，另附版本與環境 | 200 | 503 |
+- **Base path**：`/api/v1`（健康檢查例外，在 `/health*`）。
+- **認證**：除健康檢查、`/auth/login`、`/auth/refresh`、`/auth/logout`、SSO 兩個端點外，全部需要 `Authorization: Bearer <access token>`；沒帶或無效回 401。SSE 端點是例外，改用一次性 ticket（見「SSE 事件表」）。
+- **授權**：權限碼（`core/permissions.py`）決定能不能呼叫；Project 相關資源另外套用可見性（ADR-0010）：看不到所屬專案一律 404，看得到但不能寫回 403。部門範圍見「使用者、部門、角色」。
+- **資料格式**：JSON、UTF-8；時間為 ISO 8601（含時區）；ID 為 UUID。金額欄位 `cost_twd` 以 float（小數 4 位）回傳，只供顯示，資料庫存 `NUMERIC(14,4)`。
+- **端點分組**：
 
-`/api/v1` 是業務 API 的 base path（規格書 6.1），目前**沒有任何端點**。所有端點目前都**不需要認證**。
-
-## SSO 端點（Entra ID，ADR-0013）
-
-OIDC Authorization Code Flow + PKCE。兩個端點都是瀏覽器整頁導向，**一律回 302**，不回 JSON（`SSO_ENABLED=false` 時例外，回 404）。實作在 `apps/api/app/api/v1/sso.py`、`apps/api/app/services/sso.py`。
-
-| Method | Path | 說明 |
+| 群組 | 路徑前綴 | 章節 |
 |---|---|---|
-| GET | `/api/v1/auth/sso/login?next=/path` | 產生 state、nonce、PKCE verifier 後 302 到 Entra 授權頁。`next` 只接受站內相對路徑，否則用 `/` |
-| GET | `/api/v1/auth/sso/callback` | Entra 導回這裡（`code`、`state`、`error`）。驗證後依 ADR-0013 綁定或登入 |
-
-成功：設定與帳密登入相同的 refresh token httpOnly cookie，302 到 `FRONTEND_URL/login/callback?next=<path>`；前端呼叫 `POST /api/v1/auth/refresh` 取得 access token（access token 不出現在任何網址）。
-
-失敗：302 到 `FRONTEND_URL/login?error=<代碼>`。實際原因只寫進稽核（`auth.sso.failed` 的 `details.reason`），不回給前端。
-
-| 代碼 | 回應方式 | 情境 | 前端訊息 |
-|---|---|---|---|
-| `SSO_NOT_LINKED` | 302 `?error=` | 找不到對應員工帳號，或 ID Token 沒有 `email` | 這個 Microsoft 帳號還沒對到員工帳號，請聯絡資訊中心。 |
-| `SSO_REJECTED` | 302 `?error=` | 其餘拒絕：state 無效／重放、瀏覽器不符、nonce／PKCE／簽章／issuer／audience／tenant 錯、過期、帳號停用、已綁他人 | Microsoft 登入未通過驗證，請再試一次；持續發生請聯絡資訊中心。 |
-| `SSO_UNAVAILABLE` | 302 `?error=` | 連不上 Entra | Microsoft 登入服務暫時無法使用。 |
-| `RATE_LIMITED` | 302 `?error=` | 同一 IP 超過 `SSO_RATE_LIMIT_*`（兩個端點共用） | 嘗試次數太多，請稍後再試。 |
-| `SSO_DISABLED` | 404 JSON（統一錯誤格式） | `SSO_ENABLED=false`，兩個端點都回 404 | 目前未啟用 Microsoft 登入。 |
-
-前端 `apps/web/lib/auth/messages.ts` 的訊息表要與上表一致；沒有對應代碼時顯示通用訊息。登入頁的 Microsoft 按鈕只在 web build 時 `NEXT_PUBLIC_SSO_ENABLED=true` 才可按，否則顯示停用與說明。
-
-相關環境變數：`SSO_ENABLED`、`ENTRA_TENANT_ID`、`ENTRA_CLIENT_ID`、`ENTRA_CLIENT_SECRET`、`SSO_REDIRECT_URI`、`FRONTEND_URL` 等，見 `.env.example` 與 `apps/api/README.md`。
+| 健康檢查 | `/health*` | 健康檢查 |
+| 認證與 SSO | `/auth*` | 認證 |
+| Dashboard | `/dashboard` | Dashboard |
+| 使用者、部門、角色 | `/users`、`/departments`、`/permissions`、`/roles` | 使用者、部門、角色 |
+| 稽核 | `/audit-logs` | 稽核 |
+| Project 與成員 | `/projects` | Project 與成員 |
+| 對話、訊息、附件 | `/projects/{id}/conversations`、`/conversations`、`/attachments` | 對話、訊息、附件 |
+| AI 用量與 Provider | `/ai/usage`、`/ai/providers` | AI 用量與模型供應商 |
+| AI 任務與 SSE | `/ai/generate`、`/ai/tasks`、`/ai/events/ticket`、`/projects/{id}/events` | AI 任務與 SSE |
+| 規格文件與專案上下文 | `/projects/{id}/specifications`、`/specifications`、`/projects/{id}/context` | 規格文件與專案上下文 |
+| Agent 管理 | `/agents` | Agent 管理 |
 
 ## 統一回應格式
 
@@ -53,7 +40,21 @@ OIDC Authorization Code Flow + PKCE。兩個端點都是瀏覽器整頁導向，
 
 型別定義：後端 `apps/api/app/schemas/common.py`、前端 `packages/shared-types/src/index.ts`，兩邊要一起改。
 
-## 健康檢查回應
+## Request ID
+
+每個回應都帶 `X-Request-ID`。請求帶了合法值（`A-Z a-z 0-9 . _ : -`，最長 128 字元）就沿用，否則產生 UUID。同一個值會出現在該請求的日誌 `request_id` 欄位。
+
+## 健康檢查
+
+| Method | Path | 說明 | 成功 | 失敗 |
+|---|---|---|---|---|
+| GET | `/health/live` | 程序存活，不碰任何依賴 | 200 | — |
+| GET | `/health/ready` | PostgreSQL `SELECT 1`＋Redis `PING` | 200 | 503 |
+| GET | `/health` | 同 `ready`，另附版本與環境 | 200 | 503 |
+
+這三個端點不需要認證（`/health` 公開版本與環境名稱，見 `SECURITY.md`）。
+
+### 回應格式
 
 `GET /health/live`
 
@@ -97,21 +98,61 @@ OIDC Authorization Code Flow + PKCE。兩個端點都是瀏覽器整頁導向，
 
 兩項檢查並行，各自的逾時是 `HEALTH_CHECK_TIMEOUT_SECONDS`（預設 2 秒）。
 
-## 錯誤代碼
+## 認證（`/api/v1/auth`）
 
-| HTTP | `code` | 情境 |
+帳密登入使用員工編號或 email；refresh token 只放在 httpOnly cookie（名稱 `AUTH_COOKIE_NAME`、路徑 `/api/v1/auth`、預設 SameSite=Strict），不出現在回應本文；access token 放在回應本文，前端只存記憶體（預設 15 分鐘，`ACCESS_TOKEN_TTL_SECONDS`；refresh 預設 14 天，每次 refresh 都輪替，重用已輪替的 token 會撤銷整串並寫稽核）。實作在 `apps/api/app/api/v1/auth.py`、`services/auth.py`。
+
+| Method | Path | 說明 | 失敗 |
+|---|---|---|---|
+| POST | `/auth/login` | `{identifier, password}`（員工編號或 email，email 不分大小寫）。回 `{access_token, expires_in}`，並設定 refresh cookie | 401 `INVALID_CREDENTIALS`（帳號不存在、密碼錯、已停用、不能帳密登入一律同一則訊息）、422、429 `RATE_LIMITED` |
+| POST | `/auth/refresh` | 用 cookie 裡的 refresh token 換新的 access token，同時輪替 refresh token | 401 `UNAUTHORIZED`、429 |
+| POST | `/auth/logout` | 撤銷目前的 refresh token、清除 cookie；沒有 cookie 也回 200 | — |
+| GET | `/auth/me` | 目前使用者：`id`、`employee_no`、`username`、`email`、`status`、`password_login_enabled`、`sso_bound`、`department`、`roles`、`permissions`（權限碼，前端據此決定選單與按鈕） | 401 |
+| POST | `/auth/change-password` | `{current_password, new_password}`（新密碼至少 12 字元，不可與目前相同）。成功後撤銷其他裝置的登入 | 400 `INVALID_CURRENT_PASSWORD`、401、422 |
+| GET | `/auth/sso/login` | Entra ID SSO 起點，302（見下） | 404 `SSO_DISABLED` |
+| GET | `/auth/sso/callback` | Entra ID 導回，302（見下） | 404 `SSO_DISABLED` |
+
+登入與 refresh 依 IP 與帳號限流（`LOGIN_RATE_LIMIT_*`、`REFRESH_RATE_LIMIT_*`），超過回 429 `RATE_LIMITED`；登入超限另寫稽核 `auth.login.rate_limited`。稽核 action：`auth.login.succeeded`、`auth.login.failed`、`auth.login.rate_limited`、`auth.logout`、`auth.refresh.reuse_detected`、`auth.password.changed`、`auth.password.change_failed`、`auth.sso.login`、`auth.sso.bind`、`auth.sso.failed`、`auth.sso.rate_limited`。
+
+### SSO 端點（Entra ID，ADR-0013）
+
+OIDC Authorization Code Flow + PKCE。兩個端點都是瀏覽器整頁導向，**一律回 302**，不回 JSON（`SSO_ENABLED=false` 時例外，回 404）。實作在 `apps/api/app/api/v1/sso.py`、`apps/api/app/services/sso.py`。
+
+| Method | Path | 說明 |
 |---|---|---|
-| 422 | `VALIDATION_ERROR` | 請求驗證失敗；`details` 是 `{loc, msg, type}`，不回傳輸入值 |
-| 404 | `NOT_FOUND` | 路徑不存在 |
-| 409 | `CONFLICT` | 重複（員工編號、email、部門代碼、角色代碼）、內建角色唯讀、角色仍有使用者指派、不能停用自己或最後一位 System Admin；`details` 可帶 `{row, field, message}` |
-| 405 | `METHOD_NOT_ALLOWED` | 方法不允許 |
-| 503 | `SERVICE_UNAVAILABLE` | 依賴不可用 |
-| 其他 4xx／5xx | `HTTP_ERROR` | 其他 `HTTPException` |
-| 500 | `INTERNAL_ERROR` | 未預期例外；不含 stack trace，完整內容只寫進伺服器日誌 |
-| 429 | `AI_MONTHLY_BUDGET_EXCEEDED` | 本月 AI 成本已達 `AI_MONTHLY_BUDGET_TWD`，`POST /ai/generate` 拒絕新任務（寫稽核 `ai.generate.rejected`） |
-| 409 | `AI_RETRY_LIMIT_REACHED` | 任務的 `retry_count` 已達 `max_retries`，不能再重新執行 |
+| GET | `/api/v1/auth/sso/login?next=/path` | 產生 state、nonce、PKCE verifier 後 302 到 Entra 授權頁。`next` 只接受站內相對路徑，否則用 `/` |
+| GET | `/api/v1/auth/sso/callback` | Entra 導回這裡（`code`、`state`、`error`）。驗證後依 ADR-0013 綁定或登入 |
 
-## 使用者、部門、角色管理（`/api/v1`）
+成功：設定與帳密登入相同的 refresh token httpOnly cookie，302 到 `FRONTEND_URL/login/callback?next=<path>`；前端呼叫 `POST /api/v1/auth/refresh` 取得 access token（access token 不出現在任何網址）。
+
+失敗：302 到 `FRONTEND_URL/login?error=<代碼>`。實際原因只寫進稽核（`auth.sso.failed` 的 `details.reason`），不回給前端。
+
+| 代碼 | 回應方式 | 情境 | 前端訊息 |
+|---|---|---|---|
+| `SSO_NOT_LINKED` | 302 `?error=` | 找不到對應員工帳號，或 ID Token 沒有 `email` | 這個 Microsoft 帳號還沒對到員工帳號，請聯絡資訊中心。 |
+| `SSO_REJECTED` | 302 `?error=` | 其餘拒絕：state 無效／重放、瀏覽器不符、nonce／PKCE／簽章／issuer／audience／tenant 錯、過期、帳號停用、已綁他人 | Microsoft 登入未通過驗證，請再試一次；持續發生請聯絡資訊中心。 |
+| `SSO_UNAVAILABLE` | 302 `?error=` | 連不上 Entra | Microsoft 登入服務暫時無法使用。 |
+| `RATE_LIMITED` | 302 `?error=` | 同一 IP 超過 `SSO_RATE_LIMIT_*`（兩個端點共用） | 嘗試次數太多，請稍後再試。 |
+| `SSO_DISABLED` | 404 JSON（統一錯誤格式） | `SSO_ENABLED=false`，兩個端點都回 404 | 目前未啟用 Microsoft 登入。 |
+
+前端 `apps/web/lib/auth/messages.ts` 的訊息表要與上表一致；沒有對應代碼時顯示通用訊息。登入頁的 Microsoft 按鈕只在 web build 時 `NEXT_PUBLIC_SSO_ENABLED=true` 才可按，否則顯示停用與說明。
+
+相關環境變數：`SSO_ENABLED`、`ENTRA_TENANT_ID`、`ENTRA_CLIENT_ID`、`ENTRA_CLIENT_SECRET`、`SSO_REDIRECT_URI`、`FRONTEND_URL` 等，見 `.env.example` 與 `apps/api/README.md`。
+
+## Dashboard（`/api/v1/dashboard/summary`）
+
+`GET /dashboard/summary`（登入即可）。**沒有資料來源或沒有權限的欄位整個不出現**（不是 0、不是 null）：
+
+| 欄位 | 出現條件 | 說明 |
+|---|---|---|
+| `projects_count` | 所有人 | 我看得到、未封存的專案數 |
+| `users_count` | 管理角色且有 `users.read` | 使用者數（Department Admin 只算本部門樹） |
+| `ai_tasks_running` | `conversations.read` | 我看得到的專案中，queued／running 的 AI 任務（父任務）數 |
+| `conversations_waiting_me` | `conversations.read` | 我是專案成員、狀態為 `waiting_user` 的對話數 |
+| `ai_cost_month_twd`、`ai_budget_pct` | `ai.usage.read` | 本月（UTC）模型成本（NT$）與佔每月上限的百分比（Gateway 用量；Redis 暫時不可用時整組不出現） |
+| `ai_tasks_7d` | `ai.usage.read` | `{succeeded, failed}`：近 7 日結束的父任務數（取消、接管不計）；全平台 |
+
+## 使用者、部門、角色（`/api/v1`）
 
 權限碼：讀取 `users.read`／`departments.read`／`roles.read`；寫入 `users.manage`／`departments.manage`／`roles.manage`。成功回 `{success, data, meta}`；列表的 `meta` 有 `page`、`page_size`、`total`。
 
@@ -137,7 +178,7 @@ OIDC Authorization Code Flow + PKCE。兩個端點都是瀏覽器整頁導向，
 
 稽核 action：`user.created`、`user.updated`、`user.disabled`、`user.enabled`、`user.roles_changed`、`user.credential_reset`、`user.sso_unbound`、`user.imported`、`department.created`、`department.updated`、`role.created`、`role.updated`、`role.permissions_changed`、`role.deleted`。
 
-## 稽核查詢（`/api/v1/audit-logs`）
+## 稽核（`/api/v1/audit-logs`）
 
 唯讀。權限碼 `audit_logs.read`（System Admin、IT Admin、Auditor、Department Admin）；沒有此權限碼回 403，未登入回 401。
 
@@ -154,7 +195,24 @@ OIDC Authorization Code Flow + PKCE。兩個端點都是瀏覽器整頁導向，
 
 目前會寫入的 action 前綴：`auth.`（登入成敗、rate limit、登出、refresh 重用、改密碼、`auth.sso.*`）、`user.`、`department.`、`role.`、`agent.`、`project.`（含 `project.member.add`／`remove`）。
 
-## 對話、訊息、附件（`/api/v1`，#26）
+## Project 與成員（`/api/v1/projects`）
+
+權限碼：讀取 `projects.read`；建立 `projects.create`。能不能**寫入**（修改、封存、異動成員）不看權限碼，看 Project 的身分：專案 owner 成員，或本部門樹內具 `projects.manage` 的管理者（System Admin、IT Admin 不受部門限制；Department Admin 限本部門含下層）。看不到的專案一律 404（ADR-0010，`services/project_scope.py`）。
+
+| Method | Path | 說明 | 失敗 |
+|---|---|---|---|
+| GET | `/projects` | 我看得到的專案。`status`（`active`／`published`／`archived`）、`include_archived`（沒指定 `status` 時是否含已封存，預設 false）、`page`、`page_size`（≤100，預設 20）；`meta` 有 `page`、`page_size`、`total` | 401、403 |
+| POST | `/projects` | `{name, description?, department_id?}`；部門預設是建立者所屬部門，指定其他部門要有該部門的管理權限。建立者自動成為 `owner` 成員，寫稽核 `project.create` | 403、422 |
+| GET | `/projects/{id}` | 明細：`department`、`owner`、`member_count`、`my_role`（不是成員為 null）、`can_write` | 404 |
+| PATCH | `/projects/{id}` | 只能改 `name`、`description`；已封存 409，寫稽核 `project.update` | 403、404、409、422 |
+| DELETE | `/projects/{id}` | **封存**（`status=archived`），不是真的刪除；重複呼叫仍 200，寫稽核 `project.archive` | 403、404 |
+| GET | `/projects/{id}/members` | 成員清單：`user_id`、`employee_no`、`username`、`email`、`role`（`owner`／`member`） | 404 |
+| POST | `/projects/{id}/members` | `{user_id 或 employee_no, role?}`；已是成員 409、找不到或已停用的使用者 422、已封存 409，寫稽核 `project.member.add` | 403、404、409、422 |
+| DELETE | `/projects/{id}/members/{user_id}` | 移出成員；專案建立者不能移出 409，不是成員 404，寫稽核 `project.member.remove` | 403、404、409 |
+
+`projects.status` 目前使用 `active`、`published`、`archived`；封存預設不出現在列表。
+
+## 對話、訊息、附件（`/api/v1`）
 
 可見性沿用 Project（ADR-0010）：看不到所屬專案一律 404；寫入需要 `conversations.write`，並且是專案成員或管理者（System Admin、IT Admin、本部門樹的 Department Admin）。Auditor 只有 `conversations.read`，寫入 403。已封存的專案寫入 409。
 
@@ -177,7 +235,22 @@ OIDC Authorization Code Flow + PKCE。兩個端點都是瀏覽器整頁導向，
 - PDF（pypdf）、Word（python-docx）、Excel（openpyxl，每個工作表前 200 列）、純文字抽出文字存 `attachments.extracted_text`；加密或損壞的檔案 422。圖片只產縮圖，辨識由之後的 AI Gateway 處理。
 - 存放在 `ATTACHMENT_ROOT`（compose volume `attachments`），路徑 `<aa>/<bb>/<uuid>`，不用原檔名。
 
-## AI 任務、SSE、規格文件（`/api/v1`，#27）
+## AI 用量與模型供應商（`/api/v1/ai`）
+
+AI Agent 中心 › 模型管理頁使用。所有回應都不含 API key。
+
+| Method | Path | 說明 | 權限 | 失敗 |
+|---|---|---|---|---|
+| GET | `/ai/usage` | 本月（UTC）用量：`month`、`calls`、`input_tokens`、`output_tokens`、`cost_twd`、`budget_twd`（`AI_MONTHLY_BUDGET_TWD`）、`budget_percent`、`unpriced_calls`（缺價格而無法計成本的成功呼叫數）。數字最多延遲 1 分鐘（Redis 快取，每次寫入 `llm_calls` 後會清快取） | `ai.usage.read` | 401、403 |
+| GET | `/ai/providers` | Provider 狀態：`name`（`anthropic`／`openai`／`local`）、`label`、`implemented`、`configured`（只表示伺服器端有沒有設定 key）、`default_model`、`circuit_open`、`circuit_retry_after_seconds` | `agents.read` | 401、403 |
+| POST | `/ai/providers/{provider}/test` | 送固定訊息「請回覆 OK」經 Gateway（遮罩、預算、熔斷、寫 `llm_calls`，`agent_code` 記為 `system.test`）。回 `provider`、`model`、`reply`（≤200 字）、`input_tokens`、`output_tokens`、`latency_ms`、`cost_twd`、`call_id`；寫稽核 `ai.provider.test` | `agents.manage` | 401、403、404（沒有這個 Provider）、402、429、501（OpenAI、Local 未實作）、502、503、504（Gateway 錯誤碼見「錯誤碼」） |
+
+## AI 任務與 SSE（`/api/v1`）
+
+```
+POST /ai/generate ──► 父任務（A01 generate）＋ 10 個階段子任務（只有「需求分析」實際執行）
+                      └─ worker 逐階段執行；進度經 SSE 推給前端
+```
 
 | Method | Path | 說明 | 權限 |
 |---|---|---|---|
@@ -192,51 +265,58 @@ OIDC Authorization Code Flow + PKCE。兩個端點都是瀏覽器整頁導向，
 | POST | `/ai/tasks/{id}/cancel` | 取消（#29）。queued／waiting_user 直接轉 cancelled；running 設 `cancel_requested`，worker 在下一個步驟邊界（階段開始前、每次模型呼叫前）停止後轉 cancelled。對話寫系統訊息「任務已取消」、狀態回 open。已結束 409。回 202 任務樹 | `conversations.read`＋看得到＋（發起人或 `ai.tasks.manage`），否則 403 |
 | POST | `/ai/tasks/{id}/retry` | 重新執行 failed 的任務（#29）：同一任務 `retry_count+1`、失敗的子任務回 queued、worker 建新的 `agent_executions`（attempt+1，各次執行有完整 Token 預算）。非 failed 409 `CONFLICT`；`retry_count >= max_retries` 409 `AI_RETRY_LIMIT_REACHED` | 同上 |
 | POST | `/ai/tasks/{id}/handover` | 人工接管（#29）：queued／running／waiting_user → handed_over、設 `cancel_requested`（worker 停止）、對話寫系統訊息「已由資訊中心接管」。已結束 409 | `ai.tasks.manage`＋看得到 |
-| GET | `/projects/{id}/specifications` | 文件列表（不含內容）；`conversation_id`、`type`（或 `document_type`）、`status`（draft／confirmed／superseded）、`version`、`latest`（每段對話每種文件只回最新版本；沒給時，有 `status` 或 `version` 篩選就列全部版本，否則 true） | `conversations.read`＋看得到 |
-| GET | `/specifications/{id}` | 文件內容：Markdown `content` 或結構化 `structured`；另有 `supersedes_id`（同對話同類型的上一版）、`confirmed_at`、`confirmed_by` | 同上 |
-| POST | `/specifications/{id}/confirm` | 標為已確認（#28）。同專案同 document_type 只能有一份 confirmed：原本已確認的那份改成 `superseded`（partial unique index 保證）。重複確認回原資料；專案已封存 409。寫稽核 `specification.confirm` | 專案 Owner 或具 `projects.manage` 的管理者；成員、Auditor 403；看不到 404 |
-| GET | `/projects/{id}/context` | AI 記得的專案摘要（#28）：`summary`（沒有時空字串）、`token_estimate`、`source_task_id`、`updated_at`、上下文上限（`max_tokens`、`max_messages`、`summary_max_tokens`）、組裝時帶入的 `documents`（各類型已確認版，沒有就最新版） | `conversations.read`＋看得到 |
-| POST | `/projects/{id}/context/refresh` | 經 AI Gateway 重新產生摘要（agent_code A02；遮罩、預算、`llm_calls` 照常），回同上格式。模型失敗 503，原摘要不變。寫稽核 `project_context.refresh` | `conversations.write`＋可寫入專案內容（成員或管理者） |
 
-SSE：ticket 無效／已用過／過期 401；ticket 不是這個專案或使用者已看不到該專案 404。事件 `id` 是 `task_events.id`；沒有事件時每 15 秒送 `event: heartbeat`（不帶 id）。事件型別與 payload：
+## SSE 事件表
 
-| event | payload |
-|---|---|
-| `task.status` | `task_id`、`parent_task_id`（父任務為 null）、`conversation_id`、`stage`、`status`、`error`、`queue_position`（因同時執行上限排隊時為第幾位，否則 null） |
-| `stage.started`／`stage.completed`／`stage.failed` | 子任務的 `task_id`、`stage`、`agent_code`、`name`、`order_index`、`status`、`error`；started 另帶 `steps`、`execution_id`、`engine_version`；completed 帶 `result` |
-| `message.created` | `message`（同訊息 API 格式） |
-| `document.created` | `specification`（同文件列表格式；只有五份 Markdown 會推） |
-| `usage.updated` | `step`、本次 `input_tokens`／`output_tokens`／`cost_twd`、整個任務累計 `total_*`、`budget_tokens`、`used_tokens` |
+`POST /ai/events/ticket`（`Authorization: Bearer`）換一次性 ticket，再用 `EventSource` 連 `GET /projects/{id}/events?ticket=…` 或 `GET /ai/tasks/{id}/events?ticket=…`（EventSource 不能帶 Authorization header，長效 token 不放在網址）。ticket：Redis 儲存、綁使用者與專案、`SSE_TICKET_TTL_SECONDS`（預設 60 秒）過期、`GETDEL` 只能用一次。
+
+ticket 無效／已用過／過期 401；ticket 不是這個專案或使用者已看不到該專案 404。事件 `id` 是 `task_events.id`；沒有事件時每 15 秒送 `event: heartbeat`（不帶 id）。事件型別與 payload 見下表。
 
 一次到底的事件順序：`message.created`（使用者）→ `task.status` queued → running → `stage.started` → `usage.updated`（generate）→ `document.created` ×5 → `message.created`（Agent 摘要）→ `usage.updated`（summary，更新專案摘要）→ `stage.completed` → `task.status` succeeded。失敗時改為 `stage.failed` → `task.status` failed，`error.message` 是給使用者看的原因。
 
+SSE 事件的 wire 格式：`id: <task_events.id>`、`event: <event_type>`、`data: <JSON>`；`data` 是 `{id, task_id, project_id, event_type, payload, created_at}`。連線一開始先送 `retry: 3000`（毫秒）。型別定義：`packages/shared-types/src/tasks.ts`（`TaskEvent`）。
+
+| `event` | 觸發 | payload |
+|---|---|---|
+| `task.status` | 任務（父或子）狀態改變 | `task_id`、`parent_task_id`（父任務為 null）、`conversation_id`、`stage`、`status`、`error`、`queue_position`；子任務進入 `waiting_user` 時另帶 `questions`（釐清問題清單） |
+| `stage.started` | 階段開始 | 子任務的 `task_id`、`stage`、`agent_code`、`name`、`order_index`、`status`、`error`，另帶 `steps`（進度清單 `{key, label}`）、`execution_id`、`engine_version` |
+| `stage.completed` | 階段完成 | 同上，帶 `result` |
+| `stage.failed` | 階段失敗 | 同上，`error` 為 `{code, message, stage, suggestion, detail_code}` |
+| `message.created` | 對話新增訊息（使用者、Agent、系統） | `message`（同訊息 API 格式） |
+| `document.created` | 產生一份規格文件 | `task_id`、`parent_task_id`、`specification`（同文件列表格式；只有五份 Markdown 會推，`REQUIREMENTS.json` 不推） |
+| `usage.updated` | 每次模型呼叫後 | `task_id`、`parent_task_id`、`stage`、`step`、`model`、本次 `input_tokens`／`output_tokens`／`cost_twd`、整個任務累計 `total_*`、`budget_tokens`、`used_tokens` |
+| `heartbeat` | 沒有事件時每 `SSE_HEARTBEAT_SECONDS`（預設 15）秒 | `{event_type, at}`；不帶 `id`，不影響 Last-Event-ID，不寫入 `task_events` |
+
+`task_events.event_type` 只有前七種；`heartbeat` 只在串流中產生。
+
+### AI 任務規則
+
 釐清問答與修改指令（#28）：
 
-- **釐清**：Requirement Agent 可呼叫 `ask_clarification`（1～5 題）。Agent 寫一則編號列出問題的訊息（`message.created`），子任務 running → waiting_user（`task.status` 帶 `questions`），父任務與對話狀態也轉 waiting_user。使用者在同一段對話 `POST /conversations/{id}/messages`（可帶 `reply_to_task_id`；不帶時，對話有等待回覆的任務就視為回覆它；指定的任務不在等待回覆 409）：訊息 `task_id` 指向該任務，子任務改回 queued（`task.status`）、對話改回 open，交給 worker 從 checkpoint 接續：父任務 waiting_user → running → succeeded。已完成的步驟（附件辨識等）不重跑，checkpoint 存在子任務的 `result.checkpoint`。接續也要取執行名額，沒有名額時父任務改回 queued 排隊。同一個任務最多問兩輪，之後強制產出文件（缺的列進 `open_issues`）。
+- **釐清**：Requirement Agent 可呼叫 `ask_clarification`（1～5 題）。Agent 寫一則編號列出問題的訊息（`message.created`），子任務 running → waiting_user（`task.status` 帶 `questions`），父任務與對話狀態也轉 waiting_user。使用者在同一段對話 `POST /conversations/{id}/messages`（可帶 `reply_to_task_id`，值是**父任務**（`POST /ai/generate` 回的 `task_id`）而不是階段子任務；不帶時，對話有等待回覆的任務就視為回覆它；指定的任務不在等待回覆 409）：訊息 `task_id` 指向該任務，子任務改回 queued（`task.status`）、對話改回 open，交給 worker 從 checkpoint 接續：父任務 waiting_user → running → succeeded。已完成的步驟（附件辨識等）不重跑，checkpoint 存在子任務的 `result.checkpoint`。接續也要取執行名額，沒有名額時父任務改回 queued 排隊。同一個任務最多問兩輪，之後強制產出文件（缺的列進 `open_issues`）。
 - **修改指令**：同一段對話已有文件時，Agent 的輸入含上一版五份文件與結構化 JSON，由 Agent 在 `submit_requirements` 標 `mode`（new／revision；沒有上一版一律 new）；revision 必須附 `change_summary`（段落層級的差異說明），寫成 version+1（`supersedes_id` 指向上一版），Agent 訊息附上差異說明，舊版保留可查。任務 `result` 帶 `mode`、`change_summary`。
 - **專案上下文**：進模型前的組裝＝系統提示＋專案摘要＋各類型已確認（否則最新）文件＋本對話最近 N 則使用者訊息（`AI_CONTEXT_MAX_MESSAGES`，預設 30）。超過 `AI_CONTEXT_MAX_TOKENS`（預設 60000，token 以 UTF-8 位元組 / 3 估計）先截最舊的訊息，有截掉（或仍超過）就先呼叫模型重摘要（步驟 `summarize`）再組裝。任務成功後再以一次模型呼叫（步驟 `summary`，上限 `AI_CONTEXT_SUMMARY_MAX_TOKENS`，預設 800）更新摘要，失敗只記警告。AI 執行中送出的補充訊息會在下一次執行時納入輸入。
 
-任務控制（#29）：`/ai/tasks/{id}/cancel|retry|handover` 的 `{id}` 可為父任務或子任務，一律作用在整棵任務樹，三者都寫稽核（`ai.task.cancel`／`ai.task.retry`／`ai.task.handover`）。
+任務控制：`/ai/tasks/{id}/cancel|retry|handover` 的 `{id}` 可為父任務或子任務，一律作用在整棵任務樹，三者都寫稽核（`ai.task.cancel`／`ai.task.retry`／`ai.task.handover`）。
 
 - **失敗原因**：`error` ＝ `{code, message, stage, suggestion, detail_code}`。`code` 是原因代碼：`budget_exceeded`（Token 預算用完）、`timeout`（模型逾時）、`provider_unavailable`（供應商暫時不可用）、`provider_error`（模型拒絕請求）、`attachment_parse_failed`（文件解析失敗）、`monthly_budget_exceeded`（本月成本上限）、`agent_error`（Agent 無法完成）、`queue_unavailable`（佇列無法使用）；`suggestion` 是下一步建議，`detail_code` 是原始錯誤代碼（`AI_PROVIDER_UNAVAILABLE`、`AI_TASK_TIMEOUT`…）。對照表：`apps/api/app/services/task_failures.py`，前端同一份在 `packages/shared-types/src/tasks.ts` 的 `TASK_FAILURE_REASONS`。
 - **同時執行上限**：`AI_MAX_CONCURRENT_TASKS`（預設 10，全平台）。超過時任務維持 queued，`result.queue_position` 與 `task.status` 的 `queue_position` 為第幾位（依建立時間）；前面的任務結束後自動開始。
 - **預算與逾時**：建立任務時從 Agent 設定帶入 `budget_tokens`、`timeout_seconds`、`max_retries`；每次模型呼叫前傳 `task_budget_remaining_tokens` 給 Gateway，用量超過預算 → failed `budget_exceeded`；階段超過 `timeout_seconds` → failed `timeout`。
 - **SSE 重連**：前端 EventSource 出錯時關閉，指數退避（1 秒起、每次加倍、最多 30 秒）換新 ticket 並帶 `last_event_id` 重連；任務串流補發時以父任務目前狀態判斷是否結束（重新執行過的任務會補發到最新）。
 
-## Dashboard（`/api/v1/dashboard/summary`）
+## 規格文件與專案上下文（`/api/v1`）
 
-`GET /dashboard/summary`（登入即可）。**沒有資料來源或沒有權限的欄位整個不出現**（不是 0、不是 null）：
+| Method | Path | 說明 | 權限 |
+|---|---|---|---|
+| GET | `/projects/{id}/specifications` | 文件列表（不含內容）；`conversation_id`、`type`（或 `document_type`）、`status`（`draft`／`confirmed`／`superseded`）、`version`、`latest`（每段對話每種文件只回最新版本；沒給時，有 `status` 或 `version` 篩選就列全部版本，否則 true） | `conversations.read`＋看得到 |
+| GET | `/specifications/{id}` | 文件內容：Markdown `content` 或結構化 `structured`；另有 `supersedes_id`（同對話同類型的上一版）、`confirmed_at`、`confirmed_by` | 同上 |
+| POST | `/specifications/{id}/confirm` | 標為已確認。同專案同 `document_type` 只能有一份 `confirmed`：原本已確認的那份改成 `superseded`（partial unique index 保證）。重複確認回原資料；專案已封存 409。寫稽核 `specification.confirm` | 專案 owner 或具 `projects.manage` 的管理者；成員、Auditor 403；看不到 404 |
+| GET | `/projects/{id}/context` | AI 記得的專案摘要：`summary`（沒有時空字串）、`token_estimate`、`source_task_id`、`updated_at`、上下文上限（`max_tokens`、`max_messages`、`summary_max_tokens`）、組裝時帶入的 `documents`（各類型已確認版，沒有就最新版） | `conversations.read`＋看得到 |
+| POST | `/projects/{id}/context/refresh` | 經 AI Gateway 重新產生摘要（`agent_code` A02；遮罩、預算、`llm_calls` 照常），回同上格式。模型失敗 503，原摘要不變。寫稽核 `project_context.refresh` | `conversations.write`＋可寫入專案內容（成員或管理者） |
 
-| 欄位 | 出現條件 | 說明 |
-|---|---|---|
-| `projects_count` | 所有人 | 我看得到、未封存的專案數 |
-| `users_count` | 管理角色且有 `users.read` | 使用者數（Department Admin 只算本部門樹） |
-| `ai_tasks_running` | `conversations.read` | 我看得到的專案中，queued／running 的 AI 任務（父任務）數 |
-| `conversations_waiting_me` | `conversations.read` | 我是專案成員、狀態為 `waiting_user` 的對話數 |
-| `ai_cost_month_twd`、`ai_budget_pct` | `ai.usage.read` | 本月（UTC）模型成本（NT$）與佔每月上限的百分比（Gateway 用量；Redis 暫時不可用時整組不出現） |
-| `ai_tasks_7d` | `ai.usage.read` | `{succeeded, failed}`：近 7 日結束的父任務數（取消、接管不計）；全平台 |
+`document_type`：`prd`、`srs`、`user_stories`、`acceptance_criteria`、`business_rules`、`structured`；對應檔名 `PRD.md`、`SRS.md`、`USER_STORIES.md`、`ACCEPTANCE_CRITERIA.md`、`BUSINESS_RULES.md`、`REQUIREMENTS.json`。同一對話的所有文件共用一個版本號。
 
-## Agent 管理（`/api/v1/agents`，#30）
+## Agent 管理（`/api/v1/agents`）
 
 ADR-0005：Agent 的 prompt、工具與流程在程式碼裡，**沒有 `POST /agents`**（建立回 405）；這裡只能改執行設定與啟停。
 
@@ -255,17 +335,64 @@ ADR-0005：Agent 的 prompt、工具與流程在程式碼裡，**沒有 `POST /a
 - **模型**不在允許清單回 422（`VALIDATION_ERROR`）。
 - **稽核**：`agent.updated`、`agent.enabled`、`agent.disabled`；`resource_type` 為 `agent`、`resource_id` 為 Agent id，`details` 為 `{code, changes: [{field, from, to}]}`。沒有實際變更（值相同、已是目標狀態）不寫稽核。`changes` 用清單，因為稽核會遮蔽名稱含 `token` 的 key（`token_budget`）。
 
-## Request ID
+## 錯誤碼
 
-每個回應都帶 `X-Request-ID`。請求帶了合法值（`A-Z a-z 0-9 . _ : -`，最長 128 字元）就沿用，否則產生 UUID。同一個值會出現在該請求的日誌 `request_id` 欄位。
+統一格式見上方「統一回應格式」。`code` 一律是下列字串之一；前端依 `code` 判斷，`message` 是給人看的繁體中文。
+
+### 通用
+
+| HTTP | `code` | 情境 |
+|---|---|---|
+| 401 | `UNAUTHORIZED` | 沒帶、過期或無效的 access／refresh token |
+| 401 | `INVALID_CREDENTIALS` | 帳號或密碼錯誤（不區分原因） |
+| 400 | `INVALID_CURRENT_PASSWORD` | 改密碼時目前密碼不正確 |
+| 403 | `FORBIDDEN` | 沒有權限碼、不是專案 owner／管理者、超出部門範圍 |
+| 404 | `NOT_FOUND` | 路徑或資源不存在；**看不到的專案、任務、文件也回 404**（不洩漏是否存在） |
+| 405 | `METHOD_NOT_ALLOWED` | 方法不允許（例如 `POST /agents`，ADR-0005） |
+| 409 | `CONFLICT` | 重複（員工編號、email、部門代碼、角色代碼、專案成員）、內建角色唯讀、角色仍有使用者指派、不能停用自己或最後一位 System Admin、已封存的專案或對話不能寫入、已結束的任務不能取消、同一對話已有進行中任務、Agent 停用或未實作；`details` 可帶 `{row, field, message}` |
+| 422 | `VALIDATION_ERROR` | 請求驗證失敗；`details` 是 `{loc, msg, type}`，不回傳輸入值；附件類型、大小、檔頭、解析失敗也是 422 |
+| 429 | `RATE_LIMITED` | 登入、refresh、SSO 超過限流 |
+| 503 | `SERVICE_UNAVAILABLE` | 依賴服務不可用（健康檢查）；任務佇列不可用（`POST /ai/generate`，任務記為 failed）；專案摘要重新整理時模型失敗 |
+| 其他 4xx／5xx | `HTTP_ERROR` | 其他 `HTTPException` |
+| 500 | `INTERNAL_ERROR` | 未預期例外；不含 stack trace，完整內容只寫進伺服器日誌 |
+
+### AI 任務（`app/services`、`api/v1/ai_tasks*.py`）
+
+| HTTP | `code` | 情境 |
+|---|---|---|
+| 429 | `AI_MONTHLY_BUDGET_EXCEEDED` | 本月 AI 成本已達 `AI_MONTHLY_BUDGET_TWD`，`POST /ai/generate` 拒絕新任務（寫稽核 `ai.generate.rejected`） |
+| 409 | `AI_RETRY_LIMIT_REACHED` | 任務的 `retry_count` 已達 `max_retries`，不能再重新執行 |
+
+### AI Gateway（`integrations/llm/jb_one_llm/errors.py`；HTTP 狀態由 Gateway 決定）
+
+| HTTP | `code` | 情境 |
+|---|---|---|
+| 402 | `AI_BUDGET_EXCEEDED` | 單次呼叫會超過任務剩餘預算，或本月上限已達 |
+| 422 | `AI_MAX_TOKENS_EXCEEDED` | `max_tokens` 超過 `AI_MAX_TOKENS_PER_CALL` |
+| 503 | `AI_PROVIDER_NOT_CONFIGURED` | Provider 沒有設定（例如缺 `ANTHROPIC_API_KEY`） |
+| 501 | `AI_PROVIDER_NOT_IMPLEMENTED` | OpenAI、Local 只有骨架 |
+| 503 | `AI_CIRCUIT_OPEN` | 熔斷中，回應帶 `Retry-After` |
+| 429 | `AI_PROVIDER_RATE_LIMITED` | 供應商 429 且重試耗盡 |
+| 502 | `AI_PROVIDER_UNAVAILABLE` | 供應商 5xx 或連線失敗且重試耗盡 |
+| 504 | `AI_PROVIDER_TIMEOUT` | 供應商逾時（不重試，但計入熔斷） |
+| 502 | `AI_PROVIDER_REJECTED` | 供應商拒絕請求（4xx） |
+
+### 任務失敗原因（`agent_tasks.error.code`，不是 HTTP 錯誤碼）
+
+`budget_exceeded`、`timeout`、`provider_unavailable`、`provider_error`、`attachment_parse_failed`、`monthly_budget_exceeded`、`agent_error`、`queue_unavailable`；對照表見「AI 任務規則」的失敗原因。`detail_code` 可能是 Gateway 錯誤碼，或 `AI_TASK_TIMEOUT`、`AI_QUEUE_UNAVAILABLE`、`AI_ATTACHMENT_UNREADABLE`、`AI_AGENT_ERROR`、`AI_INVALID_OUTPUT`。
+
+### SSO（302 `?error=`，不是 JSON）
+
+`SSO_NOT_LINKED`、`SSO_REJECTED`、`SSO_UNAVAILABLE`、`RATE_LIMITED`；`SSO_DISABLED` 是 404 JSON。見「認證」。
 
 ## 之後的端點
 
-規格書第六章的 Auth、User、Project、AI、Agent、Application、Metadata、Testing、Deployment API 由之後的 Phase 實作。實作前要注意 ADR 的修改：
+規格書第六章的 Application、Metadata、Testing、Deployment API 由之後的 Phase 實作（Phase 3 起）。實作前要注意 ADR 的修改：
 
 - 沒有 `POST /agents`；`PATCH /agents/{id}` 只能改執行設定（ADR-0005；已實作，見〈Agent 管理〉）。
+- 規格書 6.5 的 `POST /ai/analyze`、`POST /ai/specifications` 不做，由 `POST /ai/generate` 的流程涵蓋。
 - 生成請求沒有 `generation_mode`（ADR-0002）。
 - 正式環境發布需要人工核准（ADR-0008）。
 - 回復的路徑維持 `/rollback`，中文稱「回復」。
 
-規格書 6.11 的權限檢查、稽核、Rate Limiting、Idempotency Key、分頁排序目前都還沒做。CORS 也尚未設定。
+規格書 6.11 的 Idempotency Key 尚未做；列表端點的分頁與排序各端點自訂（見各章），沒有統一的 `sort` 白名單機制。CORS 已設定（`CORS_ORIGINS`，`app/main.py` 的 `CORSMiddleware`）。

@@ -3,7 +3,7 @@
 兩種「Agent」要分清楚：
 
 1. **開發 Agent**：開發本 repo 的 AI coding agent（autopilot 派工的 Claude Code）。
-2. **平台 Agent**：產品裡的 A01～A12（`GLOSSARY.md` 的「Agent」），尚未實作。
+2. **平台 Agent**：產品裡的 A01～A12（`GLOSSARY.md` 的「Agent」）。A01 Orchestrator 與 A02 Requirement Agent 已在 Phase 2 實作，其餘 10 個尚未實作；清單與狀態見 [AGENTS_CATALOG.md](AGENTS_CATALOG.md)。
 
 ## 一、開發 Agent
 
@@ -31,19 +31,63 @@ Plan → Implement → Test → Review → Fix → Document → Commit。
 - 掛 Docker socket、開 `privileged`、用 root 跑應用、開不必要的 port。
 - 用假資料冒充功能結果；只做 UI 不做後端、只做 API 不做資料庫。
 - 測試失敗或沒有執行卻宣稱完成。
+- 測試與 CI 連真實的 Anthropic：一律用 `jb_one_llm.testing.FakeProvider`；要驗真模型品質用 `scripts/ai-smoke.py`，而且由 owner 手動執行（見 `DEVELOPMENT.md`）。
 
 遇到缺憑證、需要外部授權、重大資安風險或不可逆操作時，停下該項並回報。
 
-## 二、平台 Agent（之後的 Phase 必須遵守）
+## 二、平台 Agent
 
-| 規則 | 依據 |
-|---|---|
-| prompt、工具清單、LangGraph 流程寫在 `apps/agent-engine`，改動走 PR | ADR-0005 |
-| `agents` 表只放啟用、模型、Token 預算、最大重試；`agent_executions` 記錄 agent-engine 的 commit | ADR-0005 |
-| 模型呼叫只能經 AI Gateway | ADR-0004 |
-| 沒有任何能讀應用正式資料的工具；診斷只用日誌、指標、合成資料 | ADR-0004 |
-| 程式碼放內部 Gitea 的應用 repo，走 feature branch 與 PR | ADR-0006 |
-| 可自主部署到測試環境；正式發布要人工核准 | ADR-0008 |
-| 不能自行修改或關閉權限與安全限制 | 規格書 10.4 |
+### 規則與落實方式
 
-每個任務都要有（規格書 4.3）：明確任務與必要上下文、只用授權工具、結構化輸出、執行紀錄、失敗原因、重試上限、Timeout、Token 預算、可取消與人工接管。不得任意修改其他 Agent 的成果。
+| 規則 | 依據 | Phase 2 的落實 |
+|---|---|---|
+| prompt、工具清單、LangGraph 流程寫在 `apps/agent-engine`，改動走 PR | ADR-0005 | A02 的 system prompt、輸出 schema、LangGraph 圖在 `apps/agent-engine/jb_one_agents/agents/requirement/`；階段與狀態機在 `orchestrator/`；沒有任何 API 能建立 Agent 或改 prompt（沒有 `POST /agents`，`PATCH` 只收 4 個執行設定欄位，多送欄位回 422） |
+| `agents` 表只放啟用、模型、Token 預算、逾時、最大重試；`agent_executions` 記錄 agent-engine 的 commit | ADR-0005 | 表結構沒有 `system_prompt`、`tool_permissions`；每次執行寫 `engine_version`（image build 時帶 `ENGINE_VERSION`，沒有就 `git rev-parse HEAD`），任務明細頁與 `GET /ai/tasks/{id}/logs` 看得到 |
+| seed 由程式碼同步 `agents`，不覆寫 IT Admin 調過的設定 | ADR-0005 | `agents_catalog.py` 是來源；已存在時只更新 `name`、`agent_type`、`implemented`；未實作的 Agent 一律維持 disabled（資料庫 CHECK 也擋） |
+| 模型呼叫只能經 AI Gateway | ADR-0004 | Agent 只拿得到 `AgentRuntime` 介面（`complete`／`stream_complete`），底層是 Gateway；agent-engine 的程式碼不 import `anthropic` 或任何 HTTP client（唯一讀的環境變數是 `ENGINE_VERSION`），key 只由 Gateway 的 `GatewaySettings` 讀取。注意這是程式碼層面的隔離：Gateway 與 Agent 在同一個 worker 程序內執行，程序的環境變數裡有 key（`anthropic` SDK 也是 `jb-one-llm` 帶進來的相依），目前沒有自動測試強制「agent-engine 不得讀 key」，靠 review 把關 |
+| 送出前遮罩並稽核 | ADR-0004 | Gateway 遮罩每一次請求，`llm_calls` 記錄命中類型與數量與遮罩後雜湊（不存原文）；細節見 `SECURITY.md` |
+| 沒有任何能讀應用正式資料的工具；診斷只用日誌、指標、合成資料 | ADR-0004 | 見下方「工具清單」：只有附件文字讀取與文件寫入，範圍限本任務的對話 |
+| 第一版只有 Anthropic Provider | ADR-0014 | `agents.model_provider` 只允許 `anthropic`；模型名稱限 `ANTHROPIC_PRICES_JSON` 的允許清單 |
+| 程式碼放內部 Gitea 的應用 repo，走 feature branch 與 PR | ADR-0006 | 尚未實作（Phase 4） |
+| 可自主部署到測試環境；正式發布要人工核准 | ADR-0008 | 尚未實作（Phase 5） |
+| 不能自行修改或關閉權限與安全限制 | 規格書 10.4 | Agent 沒有任何寫入權限／設定的工具；Agent 設定只能由 `agents.manage` 的使用者改，且每次變更寫稽核 |
+
+### 工具清單（A02 Requirement Agent）
+
+工具清單是 Agent 的資安邊界，定義在 `jb_one_agents/tools/__init__.py` 的 `TOOLS` 與 `agents/registry.py`；新增工具要改程式碼、補測試、走 PR，並更新本節與 `AGENTS_CATALOG.md`。
+
+| 工具 | 種類 | 作用 | 範圍 |
+|---|---|---|---|
+| `read_attachment_text` | 內部（由 LangGraph 節點呼叫，不交給模型） | 讀本對話附件的文字；圖片經 Gateway 視覺辨識，辨識結果套遮罩後寫回 `attachments.extracted_text` | 只能讀本任務對話的附件 |
+| `write_document` | 內部 | 把規格文件寫成 `specifications` 的新版本（同一對話共用一個版本號） | 只能寫本任務專案與對話 |
+| `submit_requirements` | 交給模型的結構化輸出 | 五份 Markdown＋結構化 JSON（modules、roles、processes、entities、open_issues、conflicts），Pydantic 驗證；模型沒呼叫或內容不合格時以 `tool_result(is_error)` 回饋，最多 3 次 | — |
+| `ask_clarification` | 交給模型的結構化輸出 | 提出 1～5 題釐清問題，任務進入 `waiting_user`；同一任務最多問兩輪，之後只給 `submit_requirements` 並強制呼叫 | — |
+
+A01 Orchestrator 目前是純邏輯（建任務樹、狀態機、彙總），**沒有呼叫模型**，也沒有工具。
+
+### 預算、逾時、重試
+
+每個任務都有（規格書 4.3）：明確任務與必要上下文、只用授權工具、結構化輸出、執行紀錄、失敗原因、重試上限、Timeout、Token 預算、可取消與人工接管。不得任意修改其他 Agent 的成果。
+
+| 項目 | 規則 | 來源 |
+|---|---|---|
+| Token 預算 | 建立任務時從 `agents.token_budget` 帶入（A02 預設 300,000）；每次模型呼叫前把剩餘預算交給 Gateway；用量超過預算 → failed `budget_exceeded`。重新執行後每次執行各有完整預算 | `services/agent_tasks.py`、`apps/worker` |
+| 逾時 | 階段逾時＝該 Agent 的 `timeout_seconds`（A02 預設 900 秒），由 worker 計時 → failed `timeout`；單次模型呼叫另有 Gateway 逾時 `AI_REQUEST_TIMEOUT_SECONDS`（120 秒） | 同上、`GatewaySettings` |
+| 重試 | **沒有階段自動重試**。Gateway 對 429／5xx 退避重試（最多 `AI_MAX_RETRIES`＝3 次，逾時不重試）；其餘失敗由使用者或 IT Admin 手動「重新執行」，上限＝父任務（A01）的 `max_retries`（預設 2），超過回 409 `AI_RETRY_LIMIT_REACHED` | `ai_task_controls.py` |
+| 輸出不合格 | Requirement Agent 最多再試 3 次，仍失敗 → `AI_INVALID_OUTPUT` | `agents/requirement/graph.py` |
+| 取消與接管 | worker 在每個階段開始前、每次模型呼叫前檢查 `cancel_requested`；停止後不再呼叫 Provider。人工接管由 API 直接轉 `handed_over`（worker 不存在時也有出口） | `apps/worker` |
+| 同時執行 | 全平台 `AI_MAX_CONCURRENT_TASKS`（預設 10），超過排隊 | `apps/worker/concurrency.py` |
+| 每月成本上限 | 達 `AI_MONTHLY_BUDGET_TWD` 後拒絕新任務 | Gateway、`POST /ai/generate` |
+
+A01 的 `agents` 設定列（模型、`token_budget`、`timeout_seconds`）目前**沒有作用**：父任務的預算與逾時是可執行子任務的加總，A01 不呼叫模型；只有 A01 的 `max_retries` 有用（重新執行上限）。
+
+### 不碰正式資料
+
+- Agent 的輸入只有需求、對話、附件、規格文件與專案摘要（以及之後的 Application DSL、程式碼、資料庫 schema、合成資料）。
+- 目前沒有任何應用，也沒有任何工具連到應用的 schema 或 Database；`DbAgentRuntime` 只讀寫本任務對話的訊息、附件、文件與專案摘要。
+- 對話與附件仍可能夾帶個資，所以進模型前一律經 Gateway 遮罩；圖片像素不能被遮罩，使用者要自己避免上傳含個資的截圖（`SECURITY.md`）。
+- 日後有應用之後：維運與 QA 類 Agent 只能用日誌、指標與合成資料（ADR-0004）；新增任何會讀應用資料的工具都違反 ADR-0004，不得合併。
+
+### 修改 Agent 的流程
+
+新增或修改 Agent（prompt、工具、流程）都是平台開發工作：開 issue → 改 `apps/agent-engine` → 用假 Provider 寫流程測試 → PR → review。IT Admin 在「AI Agent 中心」只能調整執行設定與啟停，畫面上也沒有「建立 Agent」或編輯 prompt 的入口。
