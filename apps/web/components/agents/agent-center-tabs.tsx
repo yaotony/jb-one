@@ -7,9 +7,12 @@ import { cn } from "@/lib/utils";
 
 /**
  * AI Agent 中心各頁之間的切換（規格書 7.1：Agent 管理、任務管理、執行日誌、模型管理）。
- * 目前只有模型管理（#25）；Agent 管理與任務管理在 #30 加進來。
+ * 目前有 Agent 管理（#30）與模型管理（#25）；任務管理、執行日誌在 #27 加進來。
  */
-const TABS: readonly { href: string; label: string }[] = [{ href: "/agents/models", label: "模型管理" }];
+const TABS: readonly { href: string; label: string }[] = [
+  { href: "/agents", label: "Agent 管理" },
+  { href: "/agents/models", label: "模型管理" },
+];
 
 export function AgentCenterTabs() {
   const pathname = usePathname();

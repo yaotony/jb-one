@@ -150,7 +150,7 @@ OIDC Authorization Code Flow + PKCE。兩個端點都是瀏覽器整頁導向，
 
 **敏感值**：寫入時 `app/services/audit.py` 會遞迴移除名稱含 `password`、`token`、`secret`、`authorization`、`cookie` 的欄位；查詢回應再遮蔽一次（值為 `[已移除]`），即使舊資料或直接寫入的資料帶了這類鍵也不會外洩。
 
-目前會寫入的 action 前綴：`auth.`（登入成敗、rate limit、登出、refresh 重用、改密碼、`auth.sso.*`）、`user.`、`department.`、`role.`、`project.`（含 `project.member.add`／`remove`）。
+目前會寫入的 action 前綴：`auth.`（登入成敗、rate limit、登出、refresh 重用、改密碼、`auth.sso.*`）、`user.`、`department.`、`role.`、`agent.`、`project.`（含 `project.member.add`／`remove`）。
 
 ## 對話、訊息、附件（`/api/v1`，#26）
 
@@ -200,6 +200,25 @@ SSE：ticket 無效／已用過／過期 401；ticket 不是這個專案或使�
 
 一次到底的事件順序：`message.created`（使用者）→ `task.status` queued → running → `stage.started` → `usage.updated` → `document.created` ×5 → `message.created`（Agent 摘要）→ `stage.completed` → `task.status` succeeded。失敗時改為 `stage.failed` → `task.status` failed，`error.message` 是給使用者看的原因。
 
+## Agent 管理（`/api/v1/agents`，#30）
+
+ADR-0005：Agent 的 prompt、工具與流程在程式碼裡，**沒有 `POST /agents`**（建立回 405）；這裡只能改執行設定與啟停。
+
+權限碼：讀取 `agents.read`（System Admin、IT Admin、Auditor）；`PATCH`、`enable`、`disable` 需 `agents.manage`（System Admin、IT Admin）。Auditor 讀 200、寫 403；其他角色一律 403；未登入 401。
+
+| Method | Path | 說明 | 失敗 |
+|---|---|---|---|
+| GET | `/agents` | 12 個 Agent，依代碼排序。`meta`：`total`、`allowed_models`（Anthropic 模型允許清單，即 `ANTHROPIC_PRICES_JSON` 的模型名稱） | 401、403 |
+| PATCH | `/agents/{id}` | 只能改 `model_name`、`token_budget`（1～10,000,000）、`timeout_seconds`（1～3600）、`max_retries`（0～10），至少一個欄位；其他欄位（含 `status`、`model_provider`）回 422 | 403、404、409、422 |
+| POST | `/agents/{id}/enable` | 啟用 | 403、404、409 |
+| POST | `/agents/{id}/disable` | 停用（已停用則維持，200） | 403、404 |
+
+- 每項回傳：`id`、`code`、`name`、`agent_type`、`model_provider`、`model_name`、`token_budget`、`timeout_seconds`、`max_retries`、`status`（`enabled`／`disabled`）、`implemented`、`description`（負責的工作）、`calls_7d`、`cost_7d_twd`、`updated_at`。
+- **7 日成本**：`llm_calls` 依 `agent_code` 彙總最近 7 日（缺價格的呼叫計入次數、不計入成本；沒有 `agent_code` 的呼叫不算在任何 Agent）。
+- **未實作**（`implemented=false`，目前 A03～A12）：啟用與 `PATCH` 回 409（`CONFLICT`）。
+- **模型**不在允許清單回 422（`VALIDATION_ERROR`）。
+- **稽核**：`agent.updated`、`agent.enabled`、`agent.disabled`；`resource_type` 為 `agent`、`resource_id` 為 Agent id，`details` 為 `{code, changes: [{field, from, to}]}`。沒有實際變更（值相同、已是目標狀態）不寫稽核。`changes` 用清單，因為稽核會遮蔽名稱含 `token` 的 key（`token_budget`）。
+
 ## Request ID
 
 每個回應都帶 `X-Request-ID`。請求帶了合法值（`A-Z a-z 0-9 . _ : -`，最長 128 字元）就沿用，否則產生 UUID。同一個值會出現在該請求的日誌 `request_id` 欄位。
@@ -208,7 +227,7 @@ SSE：ticket 無效／已用過／過期 401；ticket 不是這個專案或使�
 
 規格書第六章的 Auth、User、Project、AI、Agent、Application、Metadata、Testing、Deployment API 由之後的 Phase 實作。實作前要注意 ADR 的修改：
 
-- 沒有 `POST /agents`；`PATCH /agents/{id}` 只能改執行設定（ADR-0005）。
+- 沒有 `POST /agents`；`PATCH /agents/{id}` 只能改執行設定（ADR-0005；已實作，見〈Agent 管理〉）。
 - 生成請求沒有 `generation_mode`（ADR-0002）。
 - 正式環境發布需要人工核准（ADR-0008）。
 - 回復的路徑維持 `/rollback`，中文稱「回復」。
