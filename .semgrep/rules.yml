@@ -1,0 +1,159 @@
+# 平台原始碼的 Semgrep 規則（P5-g，#71）。規則放在 repo 內、不用 registry 的規則包，
+# 這樣掃描結果只隨 repo 與 semgrep 版本（鎖在 ci.yml）改變。
+# 誤判：優先改寫程式碼；真的要忽略時在該行加 `# nosemgrep: <rule-id>` 並寫理由。
+rules:
+  # ---- Python ----
+  - id: py-subprocess-shell-true
+    languages: [python]
+    severity: ERROR
+    message: subprocess 使用 shell=True 會把參數交給 shell 解析，可能被注入指令；改成 list 參數且不用 shell。
+    metadata: { category: security, cwe: "CWE-78" }
+    patterns:
+      - pattern-either:
+          - pattern: subprocess.$FUNC(..., shell=True, ...)
+          - pattern: asyncio.create_subprocess_shell(...)
+  - id: py-eval-exec
+    languages: [python]
+    severity: ERROR
+    message: 不可對任何字串使用 eval／exec（規格書 12.2 禁止執行 AI 或使用者提供的程式碼）。
+    metadata: { category: security, cwe: "CWE-95" }
+    pattern-either:
+      - pattern: eval(...)
+      - pattern: exec(...)
+  - id: py-pickle-load
+    languages: [python]
+    severity: ERROR
+    message: pickle／marshal 反序列化不可信資料會執行任意程式碼；用 JSON 或 Pydantic。
+    metadata: { category: security, cwe: "CWE-502" }
+    pattern-either:
+      - pattern: pickle.load(...)
+      - pattern: pickle.loads(...)
+      - pattern: marshal.load(...)
+      - pattern: marshal.loads(...)
+  - id: py-yaml-unsafe-load
+    languages: [python]
+    severity: ERROR
+    message: yaml.load 沒有指定 SafeLoader 會建構任意 Python 物件；改用 yaml.safe_load。
+    metadata: { category: security, cwe: "CWE-502" }
+    patterns:
+      - pattern: yaml.load($DATA, ...)
+      - pattern-not: yaml.load($DATA, Loader=yaml.SafeLoader)
+      - pattern-not: yaml.load($DATA, yaml.SafeLoader)
+  - id: py-sql-string-formatting
+    languages: [python]
+    severity: ERROR
+    message: SQL 以 f-string／format／% 組字串會有 SQL injection；用 SQLAlchemy 參數綁定或 text() 的 bindparams。
+    metadata: { category: security, cwe: "CWE-89" }
+    pattern-either:
+      - pattern: sqlalchemy.text(f"...")
+      - pattern: text(f"...")
+      - pattern: text("..." % ...)
+      - pattern: text("...".format(...))
+      - pattern: $CONN.execute(f"...", ...)
+      - pattern: $CONN.execute("..." % ..., ...)
+      - pattern: $CONN.execute("...".format(...), ...)
+  - id: py-requests-verify-false
+    languages: [python]
+    severity: ERROR
+    message: 關閉 TLS 憑證驗證會讓連線被中間人攔截；不可使用 verify=False。
+    metadata: { category: security, cwe: "CWE-295" }
+    pattern-either:
+      - pattern: requests.$M(..., verify=False, ...)
+      - pattern: httpx.$M(..., verify=False, ...)
+      - pattern: httpx.AsyncClient(..., verify=False, ...)
+      - pattern: httpx.Client(..., verify=False, ...)
+  - id: py-weak-hash-for-secret
+    languages: [python]
+    severity: ERROR
+    message: md5／sha1 不可用來處理密碼或 token；密碼用 app.core.security 的 hash_password，其他用 sha256 以上。
+    metadata: { category: security, cwe: "CWE-328" }
+    pattern-either:
+      - pattern: hashlib.md5(...)
+      - pattern: hashlib.sha1(...)
+  - id: py-tempfile-mktemp
+    languages: [python]
+    severity: WARNING
+    message: tempfile.mktemp 有 race condition；改用 NamedTemporaryFile 或 mkstemp。
+    metadata: { category: security, cwe: "CWE-377" }
+    pattern: tempfile.mktemp(...)
+  - id: py-hardcoded-secret-assignment
+    languages: [python]
+    severity: ERROR
+    message: 密碼、API key、token 不可寫死在程式碼裡；一律從設定（環境變數）讀取。
+    metadata: { category: security, cwe: "CWE-798" }
+    patterns:
+      - pattern: $VAR = "$VAL"
+      - metavariable-regex:
+          metavariable: $VAR
+          regex: (?i)^(.*_)?(password|passwd|secret|api_key|apikey|token)$
+      - metavariable-regex:
+          metavariable: $VAL
+          # 排除假值前綴，以及全大寫的錯誤代碼／常數名稱（例如 INVALID_CURRENT_PASSWORD）
+          regex: ^(?!(change-me|ci-only|test-|fake-|dummy|placeholder|x{3,}|\*{3,}|<|\$\{))(?![A-Z0-9_]+$).{12,}$
+      - pattern-not-inside: |
+          class $T(BaseSettings):
+            ...
+    paths:
+      exclude: ["**/tests/**", "**/test_*.py", "**/conftest.py"]
+
+  # ---- TypeScript／JavaScript ----
+  - id: ts-dangerously-set-inner-html
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: dangerouslySetInnerHTML 會把字串當 HTML 渲染，AI 與使用者輸入可能夾帶 script；Markdown 用 react-markdown。
+    metadata: { category: security, cwe: "CWE-79" }
+    pattern: <$EL dangerouslySetInnerHTML={...} />
+  - id: ts-eval-new-function
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: 不可使用 eval／new Function 執行字串。
+    metadata: { category: security, cwe: "CWE-95" }
+    pattern-either:
+      - pattern: eval(...)
+      - pattern: new Function(...)
+  - id: ts-inner-html-assignment
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: 直接指定 innerHTML／outerHTML 或 document.write 會造成 XSS；用 textContent 或 React 渲染。
+    metadata: { category: security, cwe: "CWE-79" }
+    pattern-either:
+      - pattern: $X.innerHTML = $Y
+      - pattern: $X.outerHTML = $Y
+      - pattern: document.write(...)
+      - pattern: $X.insertAdjacentHTML(...)
+  - id: ts-target-blank-without-noopener
+    languages: [typescript, javascript]
+    severity: WARNING
+    message: target="_blank" 的連結要加 rel="noopener noreferrer"，否則開啟的頁面可以操作 window.opener。
+    metadata: { category: security, cwe: "CWE-1022" }
+    patterns:
+      - pattern: <a target="_blank" ... />
+      - pattern-not: <a target="_blank" rel="=~/noopener/" ... />
+
+  # ---- GitHub Actions ----
+  - id: gha-pull-request-target
+    languages: [yaml]
+    severity: ERROR
+    message: pull_request_target 會讓外部 PR 的程式碼拿到 repo 的 secret 與寫入權限；用 pull_request。
+    metadata: { category: security, cwe: "CWE-284" }
+    paths:
+      include: [".github/workflows/*.yml", ".github/workflows/*.yaml"]
+    pattern-either:
+      - pattern: |
+          on:
+            pull_request_target: ...
+      - pattern: |
+          on: [..., pull_request_target, ...]
+  - id: gha-unpinned-action
+    languages: [yaml]
+    severity: ERROR
+    message: 第三方 action 要鎖完整 commit SHA（40 碼），不可用 tag 或 branch（docs/SECURITY.md）。
+    metadata: { category: security, cwe: "CWE-829" }
+    paths:
+      include: [".github/workflows/*.yml", ".github/workflows/*.yaml"]
+    patterns:
+      - pattern: |
+          uses: $ACTION
+      - metavariable-regex:
+          metavariable: $ACTION
+          regex: ^[^./][^@]*@(?![0-9a-f]{40}$).*$

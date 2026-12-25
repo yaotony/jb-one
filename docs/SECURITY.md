@@ -39,7 +39,11 @@
 
 - 第三方 GitHub Actions 鎖完整 commit SHA；workflow 權限只有 `contents: read`；不用任何 secret。
 - 相依套件鎖在 `uv.lock`、`pnpm-lock.yaml`；pnpm 只允許 `sharp`、`unrs-resolver` 執行 install script。
-- pip-audit 掃 Python 相依套件。
+- pip-audit 掃 Python 相依套件；`pnpm audit --prod` 掃前端 production 相依套件（High 以上失敗）。
+- Semgrep 掃平台原始碼（規則放在 `.semgrep/rules.yml`，不用 registry 規則包，版本鎖在 ci.yml；誤判用 `nosemgrep` 並寫理由）。
+- Trivy：`trivy fs` 掃 `uv.lock`、`pnpm-lock.yaml` 的弱點與 Dockerfile 設定錯誤（High 以上失敗）；`scripts/scan-images.sh` 掃 Dockerfile 基底 image 與 compose 的 postgres／redis image（CRITICAL 且上游已修正者失敗，High 只列出）。忽略清單 `.trivyignore.yaml` 每筆有理由與到期日。
+- Playwright E2E（`tests/e2e`，CI 的 `e2e` job）跑登入、建 Project、工作區送需求、列表頁；不連真模型（worker `AI_PROVIDER=demo`）、不用 secret。
+- worker 的 `AI_PROVIDER=demo` 在 `APP_ENV` 為 staging／production 時拒絕啟動，避免正式環境跑到假模型。
 
 ## 尚未實作或已知風險
 
@@ -52,7 +56,7 @@
 | 沒有稽核紀錄、Rate Limiting | 規格書 6.11、Phase 1 | Phase 1 |
 | 平台用 PostgreSQL 超級使用者連線 | api 使用 `POSTGRES_USER`（image 建立的是超級使用者），違反規格書 5.4「不得使用最高權限帳號」 | Phase 1 前建立受限 DB Role |
 | image 沒有鎖 digest | tag 可被覆寫 | 部署前 |
-| 沒有掃前端相依套件與 image | 只有 pip-audit；沒有 `pnpm audit`、Trivy、Semgrep | Phase 5 或更早 |
+| 上游 image 的 HIGH 弱點只列出不擋 | debian／alpine 基底 image 長期有未修補的 HIGH 套件；只擋 CRITICAL | 部署前改用鎖 digest 並定期升版 |
 | 範例密碼可用於正式環境 | 後端不會拒絕 `change-me` 開頭的密碼 | 部署前 |
 | Redis 密碼出現在行程參數與 container 環境變數 | 能進 container 或 `docker inspect` 的人看得到 | 可改用設定檔或 Secret Manager |
 

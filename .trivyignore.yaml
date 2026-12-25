@@ -1,0 +1,8 @@
+# Trivy 忽略清單（P5-g #71）。每筆都要寫理由與到期日；到期後 CI 會再次擋下。
+# 平台自己的程式碼與相依套件沒有例外，這裡只放上游 image 內我們動不了的項目。
+vulnerabilities:
+  - id: CVE-2025-68121
+    statement: >-
+      pgvector/pgvector image 內的 usr/local/bin/gosu 以舊版 Go stdlib 編譯（crypto/tls session resumption）。
+      gosu 只在容器啟動時切換使用者、不做任何 TLS 連線，等上游更新 image 再移除這筆。
+    expired_at: 2027-03-31

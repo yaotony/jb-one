@@ -165,7 +165,11 @@ services:
       - --loglevel=INFO
       - --queues=agents
       - --concurrency=${AI_WORKER_CONCURRENCY:-4}
-    environment: *api-environment
+    environment:
+      <<: *api-environment
+      # anthropic（預設）| demo：demo 不連模型、固定交出範例文件（本機展示與 E2E，P5-g #71）；
+      # staging／production 設 demo 會拒絕啟動。只有 worker 讀它。
+      AI_PROVIDER: ${AI_PROVIDER:-anthropic}
     volumes:
       # 圖片附件辨識要讀原檔；worker 只讀
       - attachments:/data/attachments:ro

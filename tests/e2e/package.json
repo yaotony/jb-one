@@ -1,0 +1,17 @@
+{
+  "name": "@jb-one/e2e",
+  "version": "0.1.0",
+  "private": true,
+  "description": "跨服務 Playwright E2E（需先啟動 api、worker、web）",
+  "scripts": {
+    "e2e": "playwright test",
+    "e2e:headed": "playwright test --headed",
+    "report": "playwright show-report playwright-report",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.66.1",
+    "@types/node": "^24.19.5",
+    "typescript": "~6.0.3"
+  }
+}

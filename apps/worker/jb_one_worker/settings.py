@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from pydantic import Field, ValidationError, field_validator
+from typing import Literal
+
+from pydantic import Field, ValidationError, field_validator, model_validator
 
 from app.core.config import AiContextSettings, ConfigurationError, DatabaseSettings
 
@@ -17,6 +19,12 @@ class WorkerSettings(DatabaseSettings, AiContextSettings):
     task_redis_key_prefix: str = Field(
         default="jb-one:tasks", description="併發名額集合等任務狀態的 Redis key 前綴"
     )
+    app_env: str = "development"
+    ai_provider: Literal["anthropic", "demo"] = Field(
+        default="anthropic",
+        description="demo：不連模型，用 DemoProvider 固定回應（CI 的 E2E 與本機展示，P5-g #71）；"
+        "staging／production 不允許",
+    )
 
     @field_validator("redis_url")
     @classmethod
@@ -24,6 +32,12 @@ class WorkerSettings(DatabaseSettings, AiContextSettings):
         if not value.startswith(("redis://", "rediss://")):
             raise ValueError("必須以 redis:// 或 rediss:// 開頭")
         return value
+
+    @model_validator(mode="after")
+    def _demo_only_outside_production(self) -> WorkerSettings:
+        if self.ai_provider == "demo" and self.app_env in ("staging", "production"):
+            raise ValueError("AI_PROVIDER=demo 不可用於 staging／production")
+        return self
 
 
 def load_worker_settings() -> WorkerSettings:

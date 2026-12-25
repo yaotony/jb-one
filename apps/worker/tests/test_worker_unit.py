@@ -45,3 +45,41 @@ def test_celery_configuration(monkeypatch: pytest.MonkeyPatch) -> None:
     eager = create_celery_app()
     assert eager.conf.task_always_eager is True
     assert eager.conf.broker_url == "redis://example.invalid:6379/3"
+
+
+def test_demo_provider_rejected_in_production(monkeypatch: pytest.MonkeyPatch) -> None:
+    from jb_one_worker.settings import WorkerSettings
+
+    db = "postgresql+asyncpg://u:p@127.0.0.1:1/db"
+    redis = "redis://127.0.0.1:1/0"
+    dev = WorkerSettings(
+        database_url=db, redis_url=redis, ai_provider="demo", app_env="development"
+    )
+    assert dev.ai_provider == "demo"
+    for env in ("staging", "production"):
+        with pytest.raises(ValueError, match="demo"):
+            WorkerSettings(database_url=db, redis_url=redis, ai_provider="demo", app_env=env)
+
+
+def test_default_gateway_uses_demo_provider(monkeypatch: pytest.MonkeyPatch) -> None:
+    from redis.asyncio import Redis
+
+    from app.core.database import create_engine, create_session_factory
+    from jb_one_agents.testing import DemoProvider
+    from jb_one_worker.runtime import default_gateway, override_runtime
+    from jb_one_worker.settings import WorkerSettings
+
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    factory = create_session_factory(create_engine("postgresql+asyncpg://u:p@127.0.0.1:1/db"))
+    redis = Redis.from_url("redis://127.0.0.1:1/0")
+    settings = WorkerSettings(
+        database_url="postgresql+asyncpg://u:p@127.0.0.1:1/db",
+        redis_url="redis://127.0.0.1:1/0",
+        ai_provider="demo",
+    )
+    with override_runtime(settings=settings):
+        gateway = default_gateway(factory, redis)
+    assert isinstance(gateway.provider("anthropic"), DemoProvider)
+    with override_runtime(settings=settings.model_copy(update={"ai_provider": "anthropic"})):
+        gateway = default_gateway(factory, redis)
+    assert not isinstance(gateway.provider("anthropic"), DemoProvider)
