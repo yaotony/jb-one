@@ -199,8 +199,8 @@ Metadata Runtime（#82）不用平台擁有者帳號連線，而是用兩個受�
 | 屬性 | **superuser（已知風險）** | LOGIN、NOINHERIT，其餘皆無 | LOGIN、NOINHERIT、CREATEROLE，其餘皆無 |
 
 - **平台擁有者帳號**：目前 api、worker、migrate 共用 `POSTGRES_USER`（postgres image 建立的 superuser）。這是已知風險（見下方風險表），拆分 api／worker 專用的受限帳號留待之後。
-- **`runtime`／`runtime_admin` 不被 GRANT 給任何人**（包含平台擁有者、api、worker）：api、worker 即使被入侵也不能 `SET ROLE` 成這兩個角色。兩者都是 NOINHERIT，之後 #82 把各應用的 NOLOGIN 角色 GRANT 給 `runtime` 時，只能靠 `SET ROLE` 取得，不會自動繼承全部應用的權限。
-- **密碼只給 migrate 服務**（以及之後的 runtime 服務）：`RUNTIME_DB_PASSWORD`、`RUNTIME_ADMIN_DB_PASSWORD` 只在 compose 的 `migrate` 服務環境變數裡，api、worker 沒有；設定類別 `RuntimeRoleSettings` 也不在 api 的 `Settings`。格式限制英數與 `-_`（8～128 字元），staging／production 必填且至少 16 字元；migration 不印出或記錄密碼。改密碼後重跑 `make migrate`（`ALTER ROLE` 冪等）。
+- **`runtime`／`runtime_admin` 不被 GRANT 給任何人**（包含平台擁有者、api、worker）。注意：api、worker 目前用的是 superuser，superuser 本來就能 `SET ROLE` 或 `ALTER ROLE` 任何角色，所以這層隔離要等拆出 api／worker 專用的受限帳號後才成立（見風險表）。兩者都是 NOINHERIT，之後 #82 把各應用的 NOLOGIN 角色 GRANT 給 `runtime` 時，只能靠 `SET ROLE` 取得，不會自動繼承全部應用的權限。
+- **密碼只給 migrate 服務**（以及之後的 runtime 服務）：`RUNTIME_DB_PASSWORD`、`RUNTIME_ADMIN_DB_PASSWORD` 只在 compose 的 `migrate` 服務環境變數裡，api、worker 沒有；設定類別 `RuntimeRoleSettings` 也不在 api 的 `Settings`。格式限制英數與 `-_`（8～128 字元），staging／production 必填且至少 16 字元；一般執行時 alembic 的輸出不含密碼；但 `alembic upgrade --sql`（offline 模式）會把 `ALTER ROLE ... PASSWORD` 明文印出，PostgreSQL 若設 `log_statement=ddl` 也會記進伺服器日誌，正式環境不要用 offline 模式產 SQL（改送 SCRAM 雜湊留待之後）。改密碼後重跑 `make migrate`（`ALTER ROLE` 冪等）。
 - 驗證：`tests/test_runtime_db_roles.py` 以這兩個角色實際連線，確認可讀與被拒的範圍、屬性與沒有 membership。
 
 ### CI 與供應鏈

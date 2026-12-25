@@ -191,9 +191,9 @@ class DepartmentAdminService:
                 "找不到這位使用者",
                 details=[{"field": "manager_user_id"}],
             )
+        self._scope.require(user.department_id, "這位使用者不在你的部門範圍內")
         if user.status != "active":
             raise _conflict("停用的使用者不能設為部門主管")
-        self._scope.require(user.department_id, "這位使用者不在你的部門範圍內")
 
     async def _ensure_code_free(self, code: str, exclude_id: uuid.UUID | None = None) -> None:
         stmt = select(Department.id).where(func.lower(Department.code) == code.lower())
