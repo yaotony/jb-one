@@ -131,3 +131,4 @@ export * from "./projects";
 export * from "./admin";
 export * from "./audit";
 export * from "./ai";
+export * from "./conversations";

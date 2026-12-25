@@ -22,6 +22,8 @@ PERMISSIONS: dict[str, str] = {
     "projects.read": "檢視專案",
     "projects.create": "建立專案",
     "projects.manage": "修改、封存專案",
+    "conversations.read": "檢視專案對話、訊息與附件",
+    "conversations.write": "在專案對話中發言、上傳附件",
     "audit_logs.read": "檢視稽核紀錄",
     "settings.manage": "管理平台設定",
     "system.health.read": "檢視系統健康狀態",
@@ -61,6 +63,10 @@ AUDITOR = "auditor"
 # - Developer：開發專案與程式檢視，可建立專案，不能改別人的專案設定。
 # - General User：提出需求，只有專案的最小權限（看得到自己參與的專案、建立專案）。
 # - Auditor：只有各資源的 read（含 agents.read、ai.usage.read，沒有 agents.manage）。
+# - conversations.read／write：除 Auditor（只有 read）外每個角色都有；實際能看、能寫哪些
+#   Project 的對話由 Project 可見性過濾器決定（ADR-0010，services/conversation_access.py）。
+_CONVERSATIONS = ("conversations.read", "conversations.write")
+
 ROLES: tuple[RoleDefinition, ...] = (
     RoleDefinition(SYSTEM_ADMIN, "System Admin", frozenset(PERMISSIONS)),
     RoleDefinition(
@@ -82,6 +88,7 @@ ROLES: tuple[RoleDefinition, ...] = (
                 "projects.create",
                 "projects.manage",
                 "audit_logs.read",
+                *_CONVERSATIONS,
             }
         ),
     ),
@@ -95,15 +102,22 @@ ROLES: tuple[RoleDefinition, ...] = (
                 "projects.read",
                 "projects.create",
                 "projects.manage",
+                *_CONVERSATIONS,
             }
         ),
     ),
     RoleDefinition(
         DEVELOPER,
         "Developer",
-        frozenset({"users.read", "departments.read", "projects.read", "projects.create"}),
+        frozenset(
+            {"users.read", "departments.read", "projects.read", "projects.create", *_CONVERSATIONS}
+        ),
     ),
-    RoleDefinition(GENERAL_USER, "General User", frozenset({"projects.read", "projects.create"})),
+    RoleDefinition(
+        GENERAL_USER,
+        "General User",
+        frozenset({"projects.read", "projects.create", *_CONVERSATIONS}),
+    ),
     RoleDefinition(AUDITOR, "Auditor", READ_PERMISSIONS),
 )
 

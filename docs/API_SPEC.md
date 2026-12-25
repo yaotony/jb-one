@@ -152,6 +152,29 @@ OIDC Authorization Code Flow + PKCE。兩個端點都是瀏覽器整頁導向，
 
 目前會寫入的 action 前綴：`auth.`（登入成敗、rate limit、登出、refresh 重用、改密碼、`auth.sso.*`）、`user.`、`department.`、`role.`、`project.`（含 `project.member.add`／`remove`）。
 
+## 對話、訊息、附件（`/api/v1`，#26）
+
+可見性沿用 Project（ADR-0010）：看不到所屬專案一律 404；寫入需要 `conversations.write`，並且是專案成員或管理者（System Admin、IT Admin、本部門樹的 Department Admin）。Auditor 只有 `conversations.read`，寫入 403。已封存的專案寫入 409。
+
+| Method | Path | 說明 | 權限 |
+|---|---|---|---|
+| GET | `/projects/{id}/conversations` | 對話列表，最近有訊息的在前；`status`、`include_archived`（預設 false）、`page`、`page_size`（≤100） | read |
+| POST | `/projects/{id}/conversations` | 建立對話 `{title}`，寫稽核 `conversation.create` | write |
+| PATCH | `/conversations/{id}` | 改名 `{title}`、封存／取消封存 `{status: "archived" \| "open"}`，寫稽核 `conversation.update` | write |
+| GET | `/conversations/{id}/messages` | 訊息由舊到新；`page`、`page_size`（≤200），`meta.total` 可算最後一頁 | read |
+| POST | `/conversations/{id}/messages` | `{content, attachment_ids}`（至少一個）；role 固定 `user`；已封存對話 409；附件必須同專案且未掛到其他訊息，否則 422 | write |
+| POST | `/projects/{id}/attachments` | multipart：`file`，可選 `conversation_id`；寫稽核 `attachment.upload` | write |
+| GET | `/attachments/{id}` | 下載原檔，`Content-Disposition: attachment` 帶原檔名（`filename*=utf-8''…`） | read |
+| GET | `/attachments/{id}/thumbnail` | 圖片的 JPEG 縮圖（最長邊 320px）；不是圖片 404 | read |
+
+訊息欄位：`role`（user／agent／system）、`agent_code`（Agent 訊息才有）、`author`、`is_mine`、`content`、`attachments`（展開成附件物件）、`task_id`、`created_at`。附件欄位：`filename`、`mime`、`size_bytes`、`has_text`、`excerpt`（抽出文字前 300 字）、`has_thumbnail`。
+
+附件規則：
+- 白名單：PDF、docx、xlsx、PNG、JPEG、WebP、txt、md、csv。以副檔名決定類型，宣告的 MIME 要相符（空白或 `application/octet-stream` 也可），再檢查檔頭；不符 422。
+- 單檔上限 `ATTACHMENT_MAX_BYTES`（預設 20 MB），超過 422。
+- PDF（pypdf）、Word（python-docx）、Excel（openpyxl，每個工作表前 200 列）、純文字抽出文字存 `attachments.extracted_text`；加密或損壞的檔案 422。圖片只產縮圖，辨識由之後的 AI Gateway 處理。
+- 存放在 `ATTACHMENT_ROOT`（compose volume `attachments`），路徑 `<aa>/<bb>/<uuid>`，不用原檔名。
+
 ## Request ID
 
 每個回應都帶 `X-Request-ID`。請求帶了合法值（`A-Z a-z 0-9 . _ : -`，最長 128 字元）就沿用，否則產生 UUID。同一個值會出現在該請求的日誌 `request_id` 欄位。

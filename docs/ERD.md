@@ -120,6 +120,52 @@ seed 的 12 個權限碼：`users.read`、`users.manage`、`departments.read`、
 
 `(project_id, user_id)` unique。建立專案時建立者自動寫入 `owner`；`projects.owner_id` 是建立者，不能被移出成員。`projects.status` 目前使用 `active`、`published`、`archived`，封存（`archived`）預設不出現在列表。
 
+## conversations
+
+Project 底下的對話（migration 0004）。
+
+| 欄位 | 型別 | 限制 |
+|---|---|---|
+| `project_id` | uuid | NOT NULL，FK → `projects.id`（CASCADE） |
+| `title` | varchar(200) | NOT NULL |
+| `status` | varchar(20) | NOT NULL，預設 `open`，只能是 `open`／`waiting_user`／`completed`／`archived` |
+| `created_by` | uuid | NOT NULL，FK → `users.id`（RESTRICT），索引 |
+| `last_message_at` | timestamptz | 可 NULL |
+
+索引 `(project_id, last_message_at)`。
+
+## messages
+
+| 欄位 | 型別 | 限制 |
+|---|---|---|
+| `conversation_id` | uuid | NOT NULL，FK → `conversations.id`（CASCADE） |
+| `role` | varchar(20) | NOT NULL，只能是 `user`／`agent`／`system` |
+| `agent_code` | varchar(20) | 可 NULL（Agent 訊息才有） |
+| `author_id` | uuid | 可 NULL，FK → `users.id`（SET NULL），索引 |
+| `content` | text | NOT NULL |
+| `attachments` | jsonb | NOT NULL，預設 `[]`，附件 id 清單 |
+| `task_id` | uuid | 可 NULL，索引；`agent_tasks` 建立後再補 FK |
+| `created_at` | timestamptz | NOT NULL（沒有 `updated_at`） |
+
+索引 `(conversation_id, created_at)`。
+
+## attachments
+
+| 欄位 | 型別 | 限制 |
+|---|---|---|
+| `project_id` | uuid | NOT NULL，FK → `projects.id`（CASCADE），索引 |
+| `conversation_id` | uuid | 可 NULL，FK → `conversations.id`（SET NULL），索引 |
+| `message_id` | uuid | 可 NULL，FK → `messages.id`（SET NULL），索引 |
+| `filename` | varchar(255) | NOT NULL，原檔名（只用在下載時的 Content-Disposition） |
+| `mime` | varchar(100) | NOT NULL |
+| `size_bytes` | bigint | NOT NULL |
+| `storage_path` | varchar(500) | NOT NULL，相對於 `ATTACHMENT_ROOT` |
+| `extracted_text` | text | 可 NULL |
+| `thumbnail_path` | varchar(500) | 可 NULL（圖片才有） |
+| `classification` | varchar(30) | 可 NULL，資料分級（預留） |
+| `created_by` | uuid | NOT NULL，FK → `users.id`（RESTRICT），索引 |
+| `created_at` | timestamptz | NOT NULL |
+
 ## 與規格書 5.1、5.2 的差異
 
 - 連結表（`user_roles`、`role_permissions`）另有自己的 `id` 與時間欄位。

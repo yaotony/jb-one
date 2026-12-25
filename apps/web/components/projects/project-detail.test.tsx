@@ -94,6 +94,12 @@ describe("ProjectDetail", () => {
     expect(panel).toHaveTextContent("看不到");
   });
 
+  it("有「開啟 AI 開發工作區」按鈕連到 /projects/{id}/workspace", async () => {
+    renderDetail(newWorld());
+    await screen.findByRole("heading", { level: 1, name: "請假系統" });
+    expect(screen.getByRole("link", { name: "開啟 AI 開發工作區" })).toHaveAttribute("href", "/projects/p-1/workspace");
+  });
+
   it("owner 不能被移除；其他成員有移除按鈕", async () => {
     renderDetail(newWorld());
     await screen.findByRole("heading", { level: 1, name: "請假系統" });

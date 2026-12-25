@@ -1,4 +1,4 @@
-"""migration 0004（agents、llm_calls）可升可降；Agent seed 冪等且不覆寫 IT Admin 調過的設定。"""
+"""migration 0005（agents、llm_calls）可升可降；Agent seed 冪等且不覆寫 IT Admin 調過的設定。"""
 
 from __future__ import annotations
 
@@ -64,7 +64,7 @@ def _ok(args: list[str], url: str) -> str:
     return result.stdout
 
 
-async def test_migration_0004_upgrades_and_downgrades(scratch_database: str) -> None:
+async def test_migration_0005_upgrades_and_downgrades(scratch_database: str) -> None:
     _ok(alembic_args("upgrade", "head"), scratch_database)
     assert {"agents", "llm_calls"} <= await _tables(scratch_database)
     columns = {
@@ -100,11 +100,11 @@ async def test_migration_0004_upgrades_and_downgrades(scratch_database: str) -> 
     assert "tool_permissions" not in agent_columns
     assert "implemented" in agent_columns
 
-    _ok(alembic_args("downgrade", "0003"), scratch_database)
+    _ok(alembic_args("downgrade", "0004"), scratch_database)
     tables = await _tables(scratch_database)
     assert "agents" not in tables
     assert "llm_calls" not in tables
-    assert "project_members" in tables
+    assert {"project_members", "conversations"} <= tables
 
     _ok(alembic_args("upgrade", "head"), scratch_database)
     assert {"agents", "llm_calls"} <= await _tables(scratch_database)

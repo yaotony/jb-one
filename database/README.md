@@ -70,3 +70,15 @@ organizations、departments（`parent_id` 自參照）、users、roles、permiss
   **append-only**：trigger `audit_logs_no_update_delete`、`audit_logs_no_truncate` 拒絕 UPDATE、DELETE、TRUNCATE。
   沒有改用「應用 DB role 只授 INSERT／SELECT」，因為目前應用連線用的是資料表擁有者，擁有者不受 GRANT 限制；trigger 對擁有者也有效。
 - `audit_logs.user_id` 外鍵 `ON DELETE RESTRICT`：使用者以停用代替刪除。
+
+## 對話與附件（0004）
+
+- `conversations`、`messages`、`attachments`，欄位見 `docs/ERD.md`。可見性沿用 Project（ADR-0010），表上不存權限。
+- `messages.task_id` 先不加 FK（`agent_tasks` 之後才建立）；`messages.attachments` 是附件 id 的 JSONB 陣列。
+- 降級只刪三張表，`ATTACHMENT_ROOT` 裡的檔案要另外清理。
+
+## AI Agent 與模型呼叫紀錄（0005）
+
+- `agents`：規格書 5.2 C 去掉 system_prompt／tool_permissions（ADR-0005），加 `implemented`；未實作的 Agent 只能是 disabled（CHECK），`model_provider` 第一版只有 `anthropic`（ADR-0014）。資料由 seed 依 `jb_one_llm.agents_catalog` 同步。
+- `llm_calls`：AI Gateway 每次呼叫一筆（成功、失敗都記）；不存 prompt 或回應原文，只存遮罩後內容的 SHA-256 與遮罩命中類型／數量。`task_id` 先不加 FK（`agent_tasks` 之後才建立）。
+- 降級直接刪兩張表（Agent 設定與呼叫紀錄會遺失）。

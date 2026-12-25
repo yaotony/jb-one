@@ -4,6 +4,7 @@ from app.models.ai import Agent, LlmCall
 from app.models.audit import AuditLog
 from app.models.auth import RefreshToken
 from app.models.base import Base
+from app.models.conversation import Attachment, Conversation, Message
 from app.models.identity import (
     Department,
     Organization,
@@ -17,10 +18,13 @@ from app.models.project import Project, ProjectMember
 
 __all__ = [
     "Agent",
+    "Attachment",
     "AuditLog",
     "Base",
+    "Conversation",
     "Department",
     "LlmCall",
+    "Message",
     "Organization",
     "Permission",
     "Project",

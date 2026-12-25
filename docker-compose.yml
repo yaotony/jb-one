@@ -112,6 +112,12 @@ services:
       AI_USAGE_CACHE_SECONDS: ${AI_USAGE_CACHE_SECONDS:-60}
       AI_REDIS_KEY_PREFIX: ${AI_REDIS_KEY_PREFIX:-jb-one:ai}
       AI_MASK_EXTRA_RULES_JSON: ${AI_MASK_EXTRA_RULES_JSON:-}
+      # ---- 對話附件（存在 volume `attachments`；單檔上限位元組，預設 20 MB）----
+      ATTACHMENT_ROOT: /data/attachments
+      ATTACHMENT_MAX_BYTES: ${ATTACHMENT_MAX_BYTES:-20971520}
+    volumes:
+      # 容器是 read_only，附件只能寫在這個 volume
+      - attachments:/data/attachments
     depends_on:
       postgres:
         condition: service_healthy
@@ -163,3 +169,4 @@ services:
 volumes:
   postgres-data:
   redis-data:
+  attachments:
