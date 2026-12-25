@@ -132,6 +132,12 @@ class Settings(DatabaseSettings, AiContextSettings):
     sse_heartbeat_seconds: float = Field(default=15.0, gt=0, le=120)
     sse_redis_key_prefix: str = "jb-one:sse"
 
+    # ---- 平台秘密加密（應用 repo 的 Agent token；app/core/crypto.py）----
+    secrets_encryption_key: SecretStr | None = Field(
+        default=None,
+        description="加密平台內秘密的金鑰（至少 32 字元）；staging／production 必填",
+    )
+
     @field_validator("redis_url")
     @classmethod
     def _require_redis_scheme(cls, value: str) -> str:
@@ -188,7 +194,12 @@ class Settings(DatabaseSettings, AiContextSettings):
         assert self.entra_client_secret is not None  # noqa: S101 - SSO 啟用時 validator 保證有值
         return self.entra_client_secret.get_secret_value()
 
-    @field_validator("jwt_secret")
+    @field_validator("secrets_encryption_key", mode="before")
+    @classmethod
+    def _empty_encryption_key_is_unset(cls, value: object) -> object:
+        return None if isinstance(value, str) and not value.strip() else value
+
+    @field_validator("jwt_secret", "secrets_encryption_key")
     @classmethod
     def _secret_length(cls, value: SecretStr | None) -> SecretStr | None:
         if value is not None and len(value.get_secret_value()) < JWT_SECRET_MIN_LENGTH:
@@ -201,12 +212,21 @@ class Settings(DatabaseSettings, AiContextSettings):
             if self.app_env in _SECRET_REQUIRED_ENVS:
                 raise ValueError(f"JWT_SECRET 在 {self.app_env} 環境必填")
             self.jwt_secret = SecretStr(secrets.token_urlsafe(48))
+        if self.secrets_encryption_key is None:
+            if self.app_env in _SECRET_REQUIRED_ENVS:
+                raise ValueError(f"SECRETS_ENCRYPTION_KEY 在 {self.app_env} 環境必填")
+            self.secrets_encryption_key = SecretStr(secrets.token_urlsafe(48))
         return self
 
     @property
     def jwt_secret_value(self) -> str:
         assert self.jwt_secret is not None  # noqa: S101 - model validator 保證有值
         return self.jwt_secret.get_secret_value()
+
+    @property
+    def secrets_encryption_key_value(self) -> str:
+        assert self.secrets_encryption_key is not None  # noqa: S101 - model validator 保證有值
+        return self.secrets_encryption_key.get_secret_value()
 
 
 def _describe(error: ValidationError) -> str:

@@ -18,7 +18,7 @@
 
 ```bash
 cp .env.example .env   # 改密碼：POSTGRES_PASSWORD、REDIS_PASSWORD，以及 DATABASE_URL、REDIS_URL 裡的同一組密碼
-make up                # docker compose up -d --build：postgres、redis、api、worker、web
+make up                # docker compose up -d --build：postgres、redis、api、worker、web、gitea、registry
 make migrate           # alembic upgrade head（在 api container）
 make seed              # 冪等 seed（含 12 個 Agent；有設定 SEED_ADMIN_* 時建立初始 System Admin）
 curl -s http://127.0.0.1:8000/health/ready
@@ -31,6 +31,8 @@ curl -s http://127.0.0.1:8000/health/ready
 | web | `127.0.0.1:3000` | Next.js |
 | postgres | `127.0.0.1:5432` | 只在開發 override 綁本機 |
 | redis | `127.0.0.1:6379` | 只在開發 override 綁本機 |
+| gitea | `127.0.0.1:3001` | 內部 Gitea（應用 repo）；首次啟動要設定管理 token，見下方 |
+| registry | `127.0.0.1:5001` | 內部 image registry（Phase 4 的 build 才會用到） |
 
 `make down` 停止服務（保留資料 volume），`make logs`、`make ps` 看狀態，`make config` 驗證 compose 檔，`make help` 列出全部指令。`make up` 會把目前的 git commit 當 `ENGINE_VERSION` 傳給 image，`agent_executions.engine_version` 才記得到是哪一版 prompt 跑的。
 
@@ -50,6 +52,30 @@ curl -s http://127.0.0.1:8000/health/ready
 | `SSE_TICKET_TTL_SECONDS`、`SSE_HEARTBEAT_SECONDS` | 60、15 | SSE ticket 與心跳 |
 
 驗證整條流程：`scripts/ai-smoke.py`（見下方「ai-smoke」）。
+
+### Gitea 首次設定（應用 repo，P4-a #47）
+
+建立 Project 時平台會在 Gitea 建一個應用 repo（ADR-0006）。**沒有設定 `GITEA_ADMIN_TOKEN` 時 Project 照樣建立**，只是應用 repo 記為失敗（`GIT_NOT_CONFIGURED`），設定好之後再補建。
+
+1. `make up` 啟動後等 gitea 變成 healthy（`make ps`）。compose 已設定 `INSTALL_LOCK=true`，不會出現網頁安裝精靈；內部金鑰首次啟動時自動產生並存在 volume `gitea-config`。
+2. 建立管理員並產生管理 token（已有同名管理員時只產生 token）：
+
+   ```bash
+   make gitea-admin-token                       # 預設管理員帳號 jb-one-admin
+   # 等同於：
+   # docker compose exec gitea gitea admin user create --admin --username jb-one-admin \
+   #   --email jb-one-admin@jb-one.local --random-password --must-change-password=false
+   # docker compose exec gitea gitea admin user generate-access-token --username jb-one-admin \
+   #   --token-name jb-one-platform --scopes all --raw
+   ```
+
+   第一次執行會印出管理員的隨機密碼（登入 <http://127.0.0.1:3001> 用）與 token；**token 只顯示這一次**。
+3. 把 token 貼進 `.env` 的 `GITEA_ADMIN_TOKEN=`，`make up` 讓 api 與 worker 重新讀取。`GITEA_URL` 在 compose 裡預設 `http://gitea:3000`，不用改。
+4. 之前建立、還沒有 repo 的 Project（包括 migration 0009 回填的）：以 Project owner 或 IT Admin 呼叫 `POST /api/v1/applications/{id}/repo/provision` 補建（application id 用 `GET /api/v1/projects/{id}/application` 查）。
+
+平台會在 organization `GITEA_ORG`（預設 `jb-one-apps`，不存在時自動建立）底下建私有 repo、設定 main 分支保護（禁止直接 push、合併前要通過 `jb-one/checks`），並為每個 repo 建一個 `app-<代碼>` 的受限 Agent 帳號與 token（加密存在平台，見 `SECURITY.md`）。正式環境另外要在 `.env` 設 `GITEA_ROOT_URL`（Gitea 對外網址）與 `SECRETS_ENCRYPTION_KEY`。
+
+Gitea 的資料（repo 與 SQLite）在 volume `gitea-data`、設定在 `gitea-config`，`make down` 不會刪；兩個都要納入備份。測試一律用 `jb_one_git.testing.FakeGitClient`，不需要 Gitea。
 
 ### 不用 docker 跑應用
 
@@ -83,7 +109,8 @@ Python 的檢查都從 `apps/api` 執行（共用同一個 uv 環境），`make 
 |---|---|---|---|---|
 | api | `apps/api` | `.` | `mypy .` | `tests/` |
 | database | `database/` | `../../database` | `mypy ../../database/seeds ../../database/migrations/env.py ../../database/migrations/versions` | `tests/test_migrations_and_seed.py` 等（在 api 的 tests 裡） |
-| AI Gateway | `integrations/llm` | `../../integrations/llm` | `mypy ../../integrations/llm ../agent-engine ../worker` | `tests/test_llm_*.py`（在 api 的 tests 裡） |
+| AI Gateway | `integrations/llm` | `../../integrations/llm` | `mypy ../../integrations/llm ../../integrations/git ../agent-engine ../worker` | `tests/test_llm_*.py`（在 api 的 tests 裡） |
+| Gitea client | `integrations/git` | `../../integrations/git` | 同上 | `tests/test_git_client.py`、`tests/test_applications*.py`（在 api 的 tests 裡） |
 | agent-engine | `apps/agent-engine` | `../agent-engine` | 同上 | `../agent-engine/tests` |
 | worker | `apps/worker` | `../worker` | 同上 | `../worker/tests` |
 

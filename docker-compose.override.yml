@@ -34,6 +34,8 @@ services:
       - --reload-dir
       - /srv/packages/application-dsl/jb_one_dsl
       - --reload-dir
+      - /srv/integrations/git/jb_one_git
+      - --reload-dir
       - /srv/apps/agent-engine/jb_one_agents
       - --reload-dir
       - /srv/apps/worker/jb_one_worker
@@ -41,6 +43,8 @@ services:
       APP_ENV: development
       # 開發用金鑰：.env 沒設 JWT_SECRET 時用這個固定值（至少 32 字元），只限本機開發，正式環境見 prod
       JWT_SECRET: ${JWT_SECRET:-dev-only-jwt-secret-do-not-use-in-production}
+      # 加密應用 repo Agent token 的金鑰（同上，只限本機開發；worker 也要同一把）
+      SECRETS_ENCRYPTION_KEY: ${SECRETS_ENCRYPTION_KEY:-dev-only-secrets-encryption-key-do-not-use-in-production}
       # 本機是 http://，瀏覽器不會接受 Secure cookie（Safari 連 127.0.0.1 也不行）；正式環境固定 true
       AUTH_COOKIE_SECURE: ${AUTH_COOKIE_SECURE:-false}
       # 開發預設不開 SSO；要開請在 .env 設 SSO_ENABLED=true 與 ENTRA_*／SSO_REDIRECT_URI
@@ -52,6 +56,7 @@ services:
       - ./database:/srv/database:ro
       - ./integrations/llm/jb_one_llm:/srv/integrations/llm/jb_one_llm:ro
       - ./packages/application-dsl/jb_one_dsl:/srv/packages/application-dsl/jb_one_dsl:ro
+      - ./integrations/git/jb_one_git:/srv/integrations/git/jb_one_git:ro
       - ./apps/agent-engine/jb_one_agents:/srv/apps/agent-engine/jb_one_agents:ro
       - ./apps/worker/jb_one_worker:/srv/apps/worker/jb_one_worker:ro
     ports:
@@ -75,15 +80,28 @@ services:
       - /srv/apps/worker/jb_one_worker
       - /srv/integrations/llm/jb_one_llm
       - /srv/packages/application-dsl/jb_one_dsl
+      - /srv/integrations/git/jb_one_git
     environment:
       APP_ENV: development
       WATCHFILES_FORCE_POLLING: "true"
+      SECRETS_ENCRYPTION_KEY: ${SECRETS_ENCRYPTION_KEY:-dev-only-secrets-encryption-key-do-not-use-in-production}
     volumes:
       - ./apps/api/app:/srv/apps/api/app:ro
       - ./integrations/llm/jb_one_llm:/srv/integrations/llm/jb_one_llm:ro
       - ./packages/application-dsl/jb_one_dsl:/srv/packages/application-dsl/jb_one_dsl:ro
+      - ./integrations/git/jb_one_git:/srv/integrations/git/jb_one_git:ro
       - ./apps/agent-engine/jb_one_agents:/srv/apps/agent-engine/jb_one_agents:ro
       - ./apps/worker/jb_one_worker:/srv/apps/worker/jb_one_worker:ro
+
+  gitea:
+    # 管理介面：http://127.0.0.1:3001（首次設定管理 token 見 docs/DEVELOPMENT.md）
+    ports:
+      - "127.0.0.1:${GITEA_HOST_PORT:-3001}:3000"
+
+  registry:
+    # 開發時可從主機 docker push 127.0.0.1:5001/...（5000 常被 macOS AirPlay 佔用）
+    ports:
+      - "127.0.0.1:${REGISTRY_HOST_PORT:-5001}:5000"
 
   web:
     build:

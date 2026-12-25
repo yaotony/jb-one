@@ -125,6 +125,15 @@ services:
       AI_CONTEXT_MAX_MESSAGES: ${AI_CONTEXT_MAX_MESSAGES:-30}
       AI_CONTEXT_MAX_TOKENS: ${AI_CONTEXT_MAX_TOKENS:-60000}
       AI_CONTEXT_SUMMARY_MAX_TOKENS: ${AI_CONTEXT_SUMMARY_MAX_TOKENS:-800}
+      # ---- 內部 Gitea（ADR-0006；只有 integrations/git 的 GiteaSettings 讀這些值）----
+      # 管理 token 留空時不建立應用 repo（應用記為待重試），首次設定方式見 docs/DEVELOPMENT.md
+      GITEA_URL: ${GITEA_URL:-http://gitea:3000}
+      GITEA_ADMIN_TOKEN: ${GITEA_ADMIN_TOKEN:-}
+      GITEA_ORG: ${GITEA_ORG:-jb-one-apps}
+      GITEA_TIMEOUT_SECONDS: ${GITEA_TIMEOUT_SECONDS:-10}
+      GITEA_PROVISION_TIMEOUT_SECONDS: ${GITEA_PROVISION_TIMEOUT_SECONDS:-30}
+      GITEA_REQUIRED_STATUS_CONTEXT: ${GITEA_REQUIRED_STATUS_CONTEXT:-jb-one/checks}
+      GITEA_AGENT_EMAIL_DOMAIN: ${GITEA_AGENT_EMAIL_DOMAIN:-agents.jb-one.local}
     volumes:
       # 容器是 read_only，附件只能寫在這個 volume
       - attachments:/data/attachments
@@ -191,6 +200,62 @@ services:
       - no-new-privileges:true
     restart: unless-stopped
 
+  gitea:
+    # 內部 Gitea（ADR-0006）：每個 Application 一個 repo，放 AI 寫的程式碼服務。
+    # rootless image（uid 1000，沒有 SSH）；資料（repo 與 SQLite）在 gitea-data，設定檔在 gitea-config，
+    # 兩個 volume 都要納入備份。api 不依賴它啟動：Gitea 不可用時應用 repo 記為待重試。
+    image: gitea/gitea:28.5.0-rootless
+    environment:
+      GITEA__database__DB_TYPE: sqlite3
+      # 跳過網頁安裝精靈；SECRET_KEY 等內部金鑰首次啟動時自動產生並寫進 gitea-config
+      GITEA__security__INSTALL_LOCK: "true"
+      GITEA__server__ROOT_URL: ${GITEA_ROOT_URL:-http://127.0.0.1:3001/}
+      GITEA__server__HTTP_PORT: "3000"
+      GITEA__server__DISABLE_SSH: "true"
+      # 不開放註冊、未登入看不到任何內容；帳號只由平台（管理 token）建立
+      GITEA__service__DISABLE_REGISTRATION: "true"
+      GITEA__service__REQUIRE_SIGNIN_VIEW: "true"
+      GITEA__repository__DEFAULT_PRIVATE: private
+      # 建置與檢查由平台 worker 在 Docker Sandbox 執行（ADR-0006），不用 Gitea Actions
+      GITEA__actions__ENABLED: "false"
+    volumes:
+      - gitea-data:/var/lib/gitea
+      - gitea-config:/etc/gitea
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:3000/api/healthz > /dev/null"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+
+  registry:
+    # 內部 image registry：程式碼服務 build 出來的 image（Phase 4 的 worker 推送與部署時拉取）。
+    # 只在 compose 內部網路可連（registry:5000），正式環境不對主機開 port；目前沒有帳密（見 docs/SECURITY.md）。
+    image: registry:3.1.5
+    environment:
+      REGISTRY_STORAGE_DELETE_ENABLED: "true"
+      REGISTRY_LOG_LEVEL: info
+      # registry 3 預設會嘗試送 OpenTelemetry trace，關掉
+      OTEL_TRACES_EXPORTER: none
+    volumes:
+      - registry-data:/var/lib/registry
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:5000/v2/"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+
   web:
     # image 由 override（開發：本機 build）或 prod（固定版本 tag）決定
     image: ${WEB_IMAGE:-jb-one-web}:${WEB_IMAGE_TAG:-dev}
@@ -218,3 +283,6 @@ volumes:
   postgres-data:
   redis-data:
   attachments:
+  gitea-data:
+  gitea-config:
+  registry-data:

@@ -99,12 +99,10 @@ class AuditQueryService:
         return [_to_item(log, actor) for log, actor in rows], total
 
     async def list_actions(self) -> list[str]:
-        statement = (
-            select(AuditLog.action)
-            .where(*self._scope_filter())
-            .distinct()
-            .order_by(AuditLog.action)
-        )
+        # 用位元組順序（COLLATE "C"）排序：資料庫預設定序（例如 en_US.utf8）比較時會忽略 `.`、`_`，
+        # 讓 `project_context.refresh` 排在 `project.create` 前面，和程式裡的字串排序不一致。
+        action = AuditLog.action.collate("C")
+        statement = select(action).where(*self._scope_filter()).distinct().order_by(action)
         return list((await self._session.scalars(statement)).all())
 
 

@@ -32,7 +32,7 @@ _避免使用_：extension、plugin、自訂程式。
 
 ## Application（應用程式）
 
-Project 的產出物：一份 Application DSL 加上零到多個程式碼服務，有自己的版本與部署。
+Project 的產出物：一份 Application DSL 加上零到多個程式碼服務，有自己的版本與部署。建立 Project 時自動建立（`applications`），有一個應用代碼（`code`，例如 `it_request_a1b2c3`），同時是應用 repo 的名稱。
 
 _避免使用_：系統、App（「App ID」這類固定欄位名稱除外）。
 
@@ -57,6 +57,10 @@ Orchestrator 分派給某個 Agent 的一件工作（`agent_tasks`），一次�
 ## 應用 repo
 
 內部 Gitea 上存放某個 Application 程式碼服務的 Git repo，一個應用一個。和平台本身在 GitHub 上的 repo 是不同的東西。見 ADR-0006。
+
+## Agent token
+
+平台為某個應用 repo 產生、只能存取那一個 repo 的 Gitea 憑證（repo 專屬的受限帳號＋`write:repository`、`write:issue` scope），加密存在平台，只給 worker 使用。和平台用來建 repo 的「Gitea 管理 token」不同。
 
 ## 發布
 

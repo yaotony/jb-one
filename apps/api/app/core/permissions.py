@@ -32,6 +32,14 @@ PERMISSIONS: dict[str, str] = {
     "agents.manage": "調整 Agent 執行設定、測試模型連線",
     "ai.usage.read": "檢視 AI 用量與成本",
     "ai.tasks.manage": "取消、重新執行任何人的 AI 任務，人工接管任務",
+    # ---- Application 與程式碼服務（Phase 3 #44、Phase 4 #40／#47）----
+    # Project 成員看自己專案的 Application 不需要這個碼（走 ADR-0010 的 Project 可見性）；
+    # 有這個碼的人看得到全部 Application。#40 的 code_services.read 併入這個碼。
+    "applications.read": "檢視全部 Application、版本、部署與程式碼服務",
+    # Project Owner 對自己的 Project 自動擁有，不需要這個碼（見 services/applications.py）
+    "applications.manage": "管理任何 Application（重建應用 repo、部署、切版本、應用角色指派）",
+    "contracts.confirm": "確認程式碼服務合約",
+    "gitea.admin": "檢視 Gitea 設定與備份狀態",
 }
 
 READ_PERMISSIONS: frozenset[str] = frozenset(code for code in PERMISSIONS if code.endswith(".read"))
@@ -63,7 +71,13 @@ AUDITOR = "auditor"
 # - Project Owner：專案與需求管理；需要查使用者才能加專案成員。
 # - Developer：開發專案與程式檢視，可建立專案，不能改別人的專案設定。
 # - General User：提出需求，只有專案的最小權限（看得到自己參與的專案、建立專案）。
-# - Auditor：只有各資源的 read（含 agents.read、ai.usage.read，沒有 agents.manage）。
+# - Auditor：只有各資源的 read（含 agents.read、ai.usage.read、applications.read，
+#   沒有 agents.manage）。
+# - applications.read／applications.manage／gitea.admin：System Admin、IT Admin
+#   （依上面的「全部扣掉」規則）；
+#   Auditor 有 applications.read。Project Owner 對自己 Project 的 Application 自動有管理權，
+#   不靠權限碼（ADR-0010 的 owner 成員）。
+# - contracts.confirm：Project Owner 角色（另外 System Admin、IT Admin 依上面規則也有）。
 # - conversations.read／write：除 Auditor（只有 read）外每個角色都有；實際能看、能寫哪些
 #   Project 的對話由 Project 可見性過濾器決定（ADR-0010，services/conversation_access.py）。
 _CONVERSATIONS = ("conversations.read", "conversations.write")
@@ -103,6 +117,7 @@ ROLES: tuple[RoleDefinition, ...] = (
                 "projects.read",
                 "projects.create",
                 "projects.manage",
+                "contracts.confirm",
                 *_CONVERSATIONS,
             }
         ),

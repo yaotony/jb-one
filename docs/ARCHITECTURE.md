@@ -19,7 +19,11 @@ flowchart LR
     K -->|"agent_tasks、task_events、specifications"| P
     K -->|"PUBLISH project:id"| R
     A -->|"測試連線、專案摘要重新整理"| GW
+    A -->|"建立應用 repo（integrations/git）"| G["gitea（內部 Gitea）"]
+    RG["registry（內部 image registry）"]
 ```
+
+P4-a（#47）先把 Phase 4 的基礎放進來：`gitea`、`registry` 兩個 compose 服務，`integrations/git` 的 Gitea client，以及 `applications` 等資料表與唯讀 API。`registry` 目前還沒有程序使用（Phase 4 的 build／部署才推拉 image）。
 
 - **agent-engine 與 AI Gateway 不是獨立服務**，而是以 path dependency 安裝的 Python 套件。`worker` 程序載入它們執行 Agent；`api` 程序也載入 Gateway（模型管理頁的「測試連線」、`POST /projects/{id}/context/refresh`）。
 - 長任務的狀態一律寫 PostgreSQL；Redis 只做 Celery 佇列、SSE 的 pub/sub、同時執行名額、熔斷與月用量快取、一次性 ticket、rate limit。
@@ -32,10 +36,13 @@ flowchart LR
 | worker | `apps/worker`（`jb_one_worker`） | Celery worker，queue `agents`。`TaskRunner` 逐階段執行任務、寫 `task_events` 並推播；`DbAgentRuntime` 是 agent-engine 要求的 `AgentRuntime` 的資料庫實作；`concurrency` 管全平台同時執行名額 |
 | agent-engine | `apps/agent-engine`（`jb_one_agents`） | A01 Orchestrator 的階段與狀態機（純邏輯）、A02 Requirement Agent（prompt、工具、LangGraph 圖）；不碰資料庫，只依賴 `AgentRuntime` 介面 |
 | AI Gateway | `integrations/llm`（`jb_one_llm`） | 唯一能呼叫模型的出口：遮罩、預算、熔斷、重試、`llm_calls`、成本；Provider：Anthropic 已實作，OpenAI 與本地模型只有骨架（ADR-0014） |
+| Gitea client | `integrations/git`（`jb_one_git`） | `GitClient` 介面（`create_repo`、`get_tree`、`read_file`、`commit_files`、`open_pr`、`get_diff`、`comment_pr`、`merge_pr`、`set_status`、`protect_branch`、`create_repo_token`）、HTTP 實作 `GiteaClient`（Gitea API v1）、記憶體假實作 `testing.FakeGitClient`（測試注入 `app.state.git_client`） |
 | shared-types | `packages/shared-types` | 前後端共用型別（含 SSE 事件型別），對齊 `apps/api/app/schemas/` |
 | application-dsl | `packages/application-dsl` | Python 套件 `jb_one_dsl`：Application DSL 的 JSON Schema（`dsl_version` 1.0）、Pydantic 模型、`validate()`／`load_dsl()`、MVP 範例 DSL；api 與 agent-engine 以 path dependency 安裝。TypeScript 型別在 `packages/shared-types`。見 [APPLICATION_DSL.md](APPLICATION_DSL.md) |
-| database | `database/` | Alembic migration `0001`～`0007`、冪等 seed（含 12 個 Agent）、`vector` 擴充初始化 |
+| database | `database/` | Alembic migration `0001`～`0007`、`0009`、冪等 seed（含 12 個 Agent）、`vector` 擴充初始化 |
 | postgres、redis | `docker-compose.yml` | 只在 compose 內部網路；開發 override 才綁 `127.0.0.1` |
+| gitea | `docker-compose.yml`（`gitea/gitea:28.5.0-rootless`） | 內部 Gitea（ADR-0006），每個 Application 一個私有 repo（org `jb-one-apps`）。SQLite，資料在 volume `gitea-data`、設定在 `gitea-config`；不開註冊、未登入看不到內容、沒有 SSH、不用 Gitea Actions。開發綁 `127.0.0.1:3001` |
+| registry | `docker-compose.yml`（`registry:3.1.5`） | 內部 image registry（`registry:5000`），資料在 volume `registry-data`；正式環境不對主機開 port，開發綁 `127.0.0.1:5001` |
 | attachments volume | compose volume `attachments` | 對話附件原檔；api 可寫，worker 唯讀（讀圖片附件辨識） |
 
 ### 依賴方向
@@ -45,6 +52,7 @@ flowchart TB
     API["apps/api"] --> WK["apps/worker"]
     API --> AE["apps/agent-engine"]
     API --> LLM["integrations/llm"]
+    API --> GITC["integrations/git"]
     WK --> AE
     WK --> LLM
     AE --> LLM
@@ -147,11 +155,12 @@ middleware/   Request ID 與存取日誌
 - 設定一律由環境變數讀取（`core/config.py`），缺值時啟動失敗；Gateway 與 worker 各有自己的設定類別（`GatewaySettings`、`WorkerSettings`），讀同一組環境變數。
 - 所有回應用統一格式，見 `API_SPEC.md`。
 - 應用啟動**不會**執行 migration。
-- 專案可見性（ADR-0010）一律走 `services/project_scope.visible_projects`：看不到的專案回 404。
+- 專案可見性（ADR-0010）一律走 `services/project_scope.visible_projects`：看不到的專案回 404。Application 的可見性也從這裡延伸（`services/applications.visible_application`）。
+- 建立 Project 時同一個交易建立 Application（ADR-0003）；commit 之後才呼叫 Gitea 建應用 repo（repo → main 分支保護 → 限定 repo 的 Agent token），Gitea 失敗只把 `app_repositories.status` 記成 `failed`，用 `POST /applications/{id}/repo/provision` 重試。Agent token 用 `core/crypto.SecretCipher`（Fernet，金鑰 `SECRETS_ENCRYPTION_KEY`）加密存放，只有 `services/applications.load_repo_token`（給 worker）會解密。
 
 ### 尚未建立的目錄
 
-`apps/generator`、`apps/runtime`、`integrations/{entra-id,git,n8n,storage}`（Entra ID 的 SSO 實作在 `apps/api/app/services/sso.py`，不在這個目錄）、`packages/{ui-components,api-client,config}`、`infrastructure/*` 目前只有 README。前端的 API client 在 `apps/web/lib/api-client.ts`，不在 `packages/api-client`。
+`apps/generator`、`apps/runtime`、`integrations/{entra-id,n8n,storage}`（Entra ID 的 SSO 實作在 `apps/api/app/services/sso.py`，不在這個目錄）、`packages/{ui-components,api-client,config}`、`infrastructure/*` 目前只有 README。前端的 API client 在 `apps/web/lib/api-client.ts`，不在 `packages/api-client`。
 
 ## 二、目標架構（已決定，尚未全部實作）
 
@@ -169,16 +178,16 @@ flowchart TB
     RT -.引用.-> CS["程式碼服務 container"]
 ```
 
-上圖中 API、Redis／Celery、agent-engine、AI Gateway、雲端模型已在 Phase 2 實作；Gitea、Metadata Runtime、各應用 schema、n8n、程式碼服務尚未。
+上圖中 API、Redis／Celery、agent-engine、AI Gateway、雲端模型已在 Phase 2 實作；Gitea 服務、Gitea client 與「建立 Application 時建應用 repo」在 P4-a（#47）實作，但 agent-engine 還沒有 repo 工具；Metadata Runtime、各應用 schema、n8n、程式碼服務尚未。
 
 | 決策 | 內容 | 影響 |
 |---|---|---|
 | [ADR-0001](adr/0001-metadata-apps-run-on-shared-runtime.md) | Metadata 應用由共用的 Metadata Runtime 讀 Application DSL 執行 | 不產生程式碼、不各自部署；發布＝切換版本指標；每個應用獨立 schema 與 DB Role |
 | [ADR-0002](adr/0002-code-services-attach-to-metadata-apps.md) | DSL 做不到的部分寫成附掛的程式碼服務 | 沒有 `generation_mode`；版本同時鎖 DSL 與 image digest |
-| [ADR-0003](adr/0003-one-project-one-application.md) | 一個 Project 一個 Application | `applications.project_id` unique |
+| [ADR-0003](adr/0003-one-project-one-application.md) | 一個 Project 一個 Application | `applications.project_id` unique；**已實作**（#47，建立 Project 時自動建立） |
 | [ADR-0004](adr/0004-cloud-models-agents-never-see-production-data.md) | 雲端模型為主，Agent 不接觸正式資料 | 模型呼叫只能經 AI Gateway（遮罩、稽核、成本）；**已實作**，見 `SECURITY.md`、`AGENT_RULES.md` |
 | [ADR-0005](adr/0005-agents-defined-in-code.md) | Agent 的 prompt、工具、流程定義在程式碼 | DB 只存執行設定；沒有「建立 Agent」；**已實作** |
-| [ADR-0006](adr/0006-app-code-in-internal-gitea.md) | 應用程式碼放內部 Gitea | 一個應用一個 repo；build 在 Docker Sandbox；Gitea 要備份 |
+| [ADR-0006](adr/0006-app-code-in-internal-gitea.md) | 應用程式碼放內部 Gitea | 一個應用一個 repo；build 在 Docker Sandbox；Gitea 要備份；**部分實作**（#47：Gitea 服務、repo 與分支保護、限定 repo 的 token） |
 | [ADR-0007](adr/0007-trunk-based-with-autopilot.md) | 平台 repo 用 trunk-based，由 autopilot 派工 | `main` 隨時可部署 |
 | [ADR-0008](adr/0008-production-publish-requires-human-approval.md) | 正式發布一律人工核准，回復可自動 | 需要發布申請與稽核 |
 | [ADR-0009](adr/0009-single-organization.md) | 單一公司 | 權限邊界是部門；查詢不帶 organization 條件 |
@@ -195,4 +204,4 @@ flowchart TB
 
 On-Premise 放平台、資料庫、Redis、Gitea、Sandbox、應用執行環境、n8n 與日誌；雲端只提供模型 API。雲端服務不得直接連內部資料庫（規格書 4.1）。
 
-正式環境 compose：`docker-compose.yml` ＋ `docker-compose.prod.yml`（api、worker 用同一個固定版本 image）。Nginx 反向代理與 HTTPS 尚未建立。
+正式環境 compose：`docker-compose.yml` ＋ `docker-compose.prod.yml`（api、worker 用同一個固定版本 image；gitea、registry 也是固定版本）。Nginx 反向代理與 HTTPS 尚未建立。

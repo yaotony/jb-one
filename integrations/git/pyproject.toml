@@ -1,0 +1,29 @@
+[project]
+name = "jb-one-git"
+version = "0.1.0"
+description = "內部 Gitea client（ADR-0006）：應用 repo、分支保護、PR、狀態檢查、限定 repo 的 Agent token"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "httpx>=0.29.0",
+    "pydantic>=2.14.4,<3",
+    "pydantic-settings>=2.16.4,<3",
+]
+
+[build-system]
+requires = ["hatchling>=1.33.0"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["jb_one_git"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "N", "S", "ASYNC", "RUF", "SIM"]
+# 中文全形標點
+ignore = ["RUF001", "RUF002", "RUF003"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["jb_one_git"]

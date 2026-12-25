@@ -631,10 +631,12 @@ dependencies = [
     { name = "alembic" },
     { name = "argon2-cffi" },
     { name = "asyncpg" },
+    { name = "cryptography" },
     { name = "fastapi" },
     { name = "httpx" },
     { name = "jb-one-agents" },
     { name = "jb-one-dsl" },
+    { name = "jb-one-git" },
     { name = "jb-one-llm" },
     { name = "jb-one-worker" },
     { name = "openpyxl" },
@@ -668,10 +670,12 @@ requires-dist = [
     { name = "alembic", specifier = ">=1.20.1,<2" },
     { name = "argon2-cffi", specifier = ">=25.1.0,<26" },
     { name = "asyncpg", specifier = ">=0.32.0" },
+    { name = "cryptography", specifier = ">=46.0.0" },
     { name = "fastapi", specifier = ">=0.168.4,<0.169" },
     { name = "httpx", specifier = ">=0.29.0" },
     { name = "jb-one-agents", editable = "../agent-engine" },
     { name = "jb-one-dsl", editable = "../../packages/application-dsl" },
+    { name = "jb-one-git", editable = "../../integrations/git" },
     { name = "jb-one-llm", editable = "../../integrations/llm" },
     { name = "jb-one-worker", editable = "../worker" },
     { name = "openpyxl", specifier = ">=3.1.5" },
@@ -713,6 +717,23 @@ dependencies = [
 requires-dist = [
     { name = "jsonschema", specifier = ">=4.25.0,<5" },
     { name = "pydantic", specifier = ">=2.14.4,<3" },
+]
+
+[[package]]
+name = "jb-one-git"
+version = "0.1.0"
+source = { editable = "../../integrations/git" }
+dependencies = [
+    { name = "httpx" },
+    { name = "pydantic" },
+    { name = "pydantic-settings" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "httpx", specifier = ">=0.29.0" },
+    { name = "pydantic", specifier = ">=2.14.4,<3" },
+    { name = "pydantic-settings", specifier = ">=2.16.4,<3" },
 ]
 
 [[package]]

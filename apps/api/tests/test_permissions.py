@@ -177,3 +177,23 @@ def test_role_mapping_matches_decisions() -> None:
     assert "conversations.read" in ROLES_BY_CODE[AUDITOR].permissions
     assert "conversations.write" not in ROLES_BY_CODE[AUDITOR].permissions
     assert len(ROLES) == 7
+
+
+def test_application_permission_codes_follow_phase_3_and_4_decisions() -> None:
+    # #44：applications.read／manage；#40：contracts.confirm、gitea.admin（code_services.read 併入
+    # applications.read，所以不另外定義）
+    assert {"applications.read", "applications.manage", "contracts.confirm", "gitea.admin"} <= (
+        PERMISSIONS.keys()
+    )
+    assert "code_services.read" not in PERMISSIONS
+    for code in (SYSTEM_ADMIN, IT_ADMIN):
+        assert {"applications.read", "applications.manage", "gitea.admin"} <= ROLES_BY_CODE[
+            code
+        ].permissions
+    assert "applications.read" in ROLES_BY_CODE[AUDITOR].permissions
+    assert "applications.manage" not in ROLES_BY_CODE[AUDITOR].permissions
+    assert "contracts.confirm" in ROLES_BY_CODE[PROJECT_OWNER].permissions
+    # Project Owner 對自己專案的 Application 自動有管理權，不靠平台權限碼
+    for code in (PROJECT_OWNER, DEPARTMENT_ADMIN, DEVELOPER, GENERAL_USER):
+        permissions = ROLES_BY_CODE[code].permissions
+        assert not {"applications.read", "applications.manage", "gitea.admin"} & permissions

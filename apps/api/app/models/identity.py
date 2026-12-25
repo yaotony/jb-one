@@ -37,6 +37,10 @@ class Department(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     )
     name: Mapped[str] = mapped_column(String(150), nullable=False)
     code: Mapped[str] = mapped_column(String(50), nullable=False)
+    # 部門主管（Phase 3 簽核的「申請人部門主管」；#44）。users 也參照 departments，所以 use_alter
+    manager_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL", use_alter=True), nullable=True, index=True
+    )
 
 
 class User(UUIDPrimaryKeyMixin, TimestampMixin, Base):

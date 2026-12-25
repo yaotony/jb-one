@@ -8,10 +8,12 @@ dependencies = [
     "alembic>=1.20.1,<2",
     "argon2-cffi>=25.1.0,<26",
     "asyncpg>=0.32.0",
+    "cryptography>=46.0.0",
     "fastapi>=0.168.4,<0.169",
     "httpx>=0.29.0",
     "jb-one-agents",
     "jb-one-dsl",
+    "jb-one-git",
     "jb-one-llm",
     "jb-one-worker",
     "openpyxl>=3.1.5",
@@ -45,6 +47,7 @@ dev = [
 jb-one-agents = { path = "../agent-engine", editable = true }
 jb-one-dsl = { path = "../../packages/application-dsl", editable = true }
 jb-one-llm = { path = "../../integrations/llm", editable = true }
+jb-one-git = { path = "../../integrations/git", editable = true }
 jb-one-worker = { path = "../worker", editable = true }
 
 [build-system]
@@ -65,7 +68,7 @@ select = ["E", "F", "W", "I", "B", "UP", "N", "S", "ASYNC", "RUF", "SIM"]
 ignore = ["RUF001", "RUF002", "RUF003"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["app", "jb_one_agents", "jb_one_dsl", "jb_one_llm", "jb_one_worker"]
+known-first-party = ["app", "jb_one_agents", "jb_one_dsl", "jb_one_git", "jb_one_llm", "jb_one_worker"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101", "S105", "S106"]

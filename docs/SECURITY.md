@@ -97,11 +97,21 @@
 
 **附件。** 白名單（PDF、docx、xlsx、PNG、JPEG、WebP、txt、md、csv）以副檔名＋宣告 MIME＋檔頭三者核對，單檔上限 `ATTACHMENT_MAX_BYTES`（預設 20 MB）；檔名不用在儲存路徑（`<aa>/<bb>/<uuid>`）；下載一律 `Content-Disposition: attachment`。**沒有病毒掃描**（第一版刻意不做）。
 
+### 內部 Gitea 與應用 repo 的憑證（P4-a #47，ADR-0006）
+
+- **管理 token**（`GITEA_ADMIN_TOKEN`，scope all）只由 `integrations/git` 的 `GiteaSettings`（`SecretStr`）讀取，放在 HTTP header，不出現在網址、錯誤訊息、日誌、稽核或 API 回應。和 Anthropic key 一樣在 api 與 worker 的 container 環境變數裡（見風險表）。
+- **Agent token 限定單一 repo**：每個應用 repo 建一個 Gitea 受限（restricted）帳號，只被加為該 repo 的 write 協作者，token scope 只有 `write:repository`、`write:issue`（PR 留言）。受限帳號看不到它沒有被加入的 repo（2026-12-25 以 Gitea 28.5.0 實測：讀其他 repo 回 404）。帳號密碼每次隨機產生、只在產 token 的那次呼叫裡用到，不存。產生新 token 前會撤銷同帳號先前的 Agent token（重試或逾時留下、平台沒存到的那把也會被撤銷；實測舊 token 之後回 401）；帳號已存在時先比對 full_name 標記，不是平台建立的同名帳號不會被重設密碼。
+- **main 分支保護**：禁止直接 push（含 Agent 帳號；實測直接寫入回 403）、合併前必須通過狀態檢查 `GITEA_REQUIRED_STATUS_CONTEXT`（實測未通過時合併回 405）。
+- **Agent token 加密存放**：`app_repositories.token_ciphertext`，Fernet（AES-128-CBC＋HMAC-SHA256，`cryptography`），金鑰由 `SECRETS_ENCRYPTION_KEY` 經 HKDF-SHA256 推導（`app/core/crypto.py`）；staging／production 沒設定就啟動失敗。只有 `services/applications.load_repo_token`（給 worker）會解密；API 回應只有 repo 建立狀態，不含帳號、token 名稱或密文。獨立成一張表，是為了之後 Phase 3 的 `runtime` 資料庫角色只 GRANT `applications`、碰不到它。
+- Gitea 回應不是預期格式（例如 `GITEA_URL` 指到回 HTML 的反向代理）或其他意外例外，一律記成應用 repo 建立失敗；Project 建立不會因此變成 500，錯誤說明只有例外類別，不帶 URL 等內部資訊。
+- 稽核：`application.repo.create`、`application.repo.token_create`（只記 repo、Agent 帳號、憑證名稱、scope）、`application.repo.provision_failed`。
+- Gitea 本身：不開放註冊、未登入看不到任何內容、沒有 SSH、不用 Gitea Actions（build 由平台 worker 做）；rootless image、`cap_drop: ALL`、`no-new-privileges`。
+
 ### CI 與供應鏈
 
 - 第三方 GitHub Actions 鎖完整 commit SHA；workflow 權限只有 `contents: read`；不用任何 secret。
 - 相依套件鎖在 `uv.lock`、`pnpm-lock.yaml`；pnpm 只允許 `sharp`、`unrs-resolver` 執行 install script。
-- pip-audit 掃 Python 相依套件（`uv export` 後掃，排除本地套件 `jb-one-llm`、`jb-one-agents`、`jb-one-worker`）。
+- pip-audit 掃 Python 相依套件（`uv export` 後掃，排除本地套件 `jb-one-llm`、`jb-one-git`、`jb-one-agents`、`jb-one-worker`）。
 - **pip-audit 例外：pillow 的 CVE-2026-137940**（`.github/workflows/ci.yml` 以 `--ignore-vuln CVE-2026-137940` 排除，workflow 註解有同樣的說明）：
   - 原因：`pillow 13.0.0`（附件縮圖用）有這個 CVE，截至 2026-12-25 **沒有已發布的修正版本**，不排除的話 infrastructure job 會永遠紅燈，其他真正的新漏洞反而被忽略。
   - 暴露面：只有「已登入且有 `conversations.write` 的專案成員」上傳的圖片（PNG／JPEG／WebP，通過副檔名、MIME、檔頭核對，≤20 MB）會進 Pillow 產縮圖；api 容器非 root、唯讀檔案系統、`cap_drop: ALL`。
@@ -118,7 +128,10 @@
 | 沒有 HTTPS 與反向代理 | Nginx 尚未建立 | 部署前 |
 | 反向代理後的來源 IP | api 的 Dockerfile 以 `--proxy-headers` 啟動，但 uvicorn 預設只信任 `127.0.0.1` 的 `X-Forwarded-For`；Nginx 在另一個 container 時，rate limit 與稽核的 IP 會是 Nginx 的位址 | 建立 Nginx 時設定 `--forwarded-allow-ips`（限 Nginx 位址，不用 `*`）並驗證稽核 IP |
 | 平台用 PostgreSQL 超級使用者連線 | api 與 worker 使用 `POSTGRES_USER`（image 建立的是超級使用者），違反規格書 5.4「不得使用最高權限帳號」 | Phase 3 建立應用 schema 時一併建立受限 DB Role |
-| API key 在 api 與 worker 的環境變數 | 能進 container 或 `docker inspect` 的人看得到 | 改用 Secret Manager 或唯讀掛載的 secret 檔；至少限制誰能登入主機 |
+| API key 在 api 與 worker 的環境變數 | 能進 container 或 `docker inspect` 的人看得到（`ANTHROPIC_API_KEY`、`GITEA_ADMIN_TOKEN`、`SECRETS_ENCRYPTION_KEY` 都是） | 改用 Secret Manager 或唯讀掛載的 secret 檔；至少限制誰能登入主機 |
+| `SECRETS_ENCRYPTION_KEY` 沒有輪替機制 | 換金鑰後既有 Agent token 解不開；金鑰外洩時要換金鑰並重建所有 token | 之後改用 `MultiFernet` 支援新舊金鑰並存；目前換金鑰後逐一呼叫 `POST /applications/{id}/repo/provision` 重新產生（現行程式對已 ready 的應用不會重建，需要先把 `app_repositories.status` 改回 `failed`） |
+| registry 沒有帳密 | compose 內部網路的任何服務都能推拉 image；正式環境不對主機開 port | Phase 4 的 build／部署上線前加 htpasswd 或 token 認證 |
+| Gitea 用 SQLite、資料在 volume | 備份要包含 `gitea-data`、`gitea-config` 兩個 volume | 建立備份流程時一併處理（ADR-0006 後果） |
 | 遮罩涵蓋有限 | 不含姓名、地址、護照、生日；圖片像素不遮罩 | 之後評估更多規則或本地模型（ADR-0004 後果）；使用說明要提醒不要上傳含個資的截圖 |
 | 附件沒有病毒掃描 | 只限制類型、檔頭、大小 | 之後評估 |
 | worker 掛掉時 running 任務會卡住 | 取消旗標不會被處理，任務停在 running／queued | 由 IT Admin「人工接管」（`ai.tasks.manage`）收尾；之後可加逾時回收 |
@@ -134,7 +147,7 @@
 - Agent 讀不到任何應用的正式資料；模型呼叫只能經 AI Gateway，送出前遮罩並稽核（ADR-0004；Phase 2 已落實，新增 Agent 與工具時要維持）。
 - Agent 的工具權限定義在程式碼，不能用 API 放大（ADR-0005）。新增任何能讀取資料的工具都要先更新 `AGENT_RULES.md` 並經 review。
 - 第一版只有 Anthropic Provider；新增 Provider 要走同一個 Gateway、同一套遮罩與 `llm_calls`（ADR-0014）。
-- Agent 對 Gitea 的權限限縮到單一應用 repo，不能直接 push `main`（ADR-0006）。
+- Agent 對 Gitea 的權限限縮到單一應用 repo，不能直接 push `main`（ADR-0006；#47 已落實在 token 與分支保護，之後新增 Agent 的 repo 工具時只能用該應用的 Agent token，不能用管理 token）。
 - 正式環境發布一律人工核准（ADR-0008）。
 - Project 相關 API（含 Agent 任務、日誌、SSE）套用同一套可見性檢查，且要有權限測試（ADR-0010）。
 - SSO 不自動建立帳號（ADR-0013）。
