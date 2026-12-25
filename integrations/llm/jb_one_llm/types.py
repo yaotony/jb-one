@@ -90,6 +90,18 @@ class ToolDefinition(BaseModel):
     input_schema: dict[str, Any]
 
 
+class ToolChoice(BaseModel):
+    """工具選擇：`auto`（模型決定）、`any`（一定要呼叫某個工具）、`tool`（一定要呼叫 `name`）。
+
+    Agent 要求結構化輸出時用 `ToolChoice(type="tool", name="submit_…")` 強制呼叫。
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    type: Literal["auto", "any", "tool"] = "auto"
+    name: str | None = None
+
+
 class RequestMetadata(BaseModel):
     """追溯用的上下文，寫進 `llm_calls`。
 
@@ -116,6 +128,7 @@ class GatewayRequest(BaseModel):
     system: str | None = None
     messages: list[Message] = Field(min_length=1)
     tools: list[ToolDefinition] = Field(default_factory=list)
+    tool_choice: ToolChoice | None = None
     max_tokens: int = Field(default=4096, ge=1)
     temperature: float | None = Field(default=None, ge=0, le=1)
     metadata: RequestMetadata = Field(default_factory=RequestMetadata)

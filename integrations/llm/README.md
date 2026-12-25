@@ -1,7 +1,7 @@
 # integrations/llm — AI Gateway（`jb-one-llm`）
 
 平台唯一能呼叫模型的出口（ADR-0004、0014）。apps/api 以 path dependency 引用（`apps/api/pyproject.toml` 的 `[tool.uv.sources]`），
-之後 `apps/agent-engine`、`apps/worker` 也照同樣方式引用，所以獨立成套件，不放在 apps/api 裡。
+`apps/agent-engine`、`apps/worker` 也照同樣方式引用（worker 程序內執行 Gateway），所以獨立成套件，不放在 apps/api 裡。
 
 | 模組 | 內容 |
 |---|---|
@@ -37,6 +37,9 @@ async for event in gateway.stream(request):
     else:
         final = event.response  # StreamDone
 ```
+
+強制工具呼叫（結構化輸出）用 `tool_choice=ToolChoice(type="tool", name="submit_…")`；
+要存檔的模型回傳文字（例如圖片辨識結果）用 `gateway.mask_text(text)` 套同一套遮罩規則。
 
 失敗一律丟 `GatewayError` 的子類，`code`（例如 `AI_BUDGET_EXCEEDED`、`AI_CIRCUIT_OPEN`、`AI_PROVIDER_TIMEOUT`）
 與 `http_status` 固定，`message` 可直接給使用者看。

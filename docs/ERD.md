@@ -144,7 +144,7 @@ Project 底下的對話（migration 0004）。
 | `author_id` | uuid | 可 NULL，FK → `users.id`（SET NULL），索引 |
 | `content` | text | NOT NULL |
 | `attachments` | jsonb | NOT NULL，預設 `[]`，附件 id 清單 |
-| `task_id` | uuid | 可 NULL，索引；`agent_tasks` 建立後再補 FK |
+| `task_id` | uuid | 可 NULL，FK → `agent_tasks.id`（SET NULL），索引；需求訊息與 Agent 回覆都指向父任務 |
 | `created_at` | timestamptz | NOT NULL（沒有 `updated_at`） |
 
 索引 `(conversation_id, created_at)`。
@@ -166,6 +166,41 @@ Project 底下的對話（migration 0004）。
 | `created_by` | uuid | NOT NULL，FK → `users.id`（RESTRICT），索引 |
 | `created_at` | timestamptz | NOT NULL |
 
+## agent_tasks（0006）
+
+Orchestrator 的任務樹：父任務（`agent_code` A01、`task_type` generate、`parent_task_id` NULL）代表整次生成，子任務對應各階段。
+
+| 欄位 | 型別 | 限制 |
+|---|---|---|
+| `project_id` | uuid | NOT NULL，FK → `projects.id`（CASCADE） |
+| `conversation_id` | uuid | 可 NULL，FK → `conversations.id`（SET NULL），索引 |
+| `parent_task_id` | uuid | 可 NULL，FK → `agent_tasks.id`（CASCADE），索引 |
+| `agent_id` | uuid | 可 NULL，FK → `agents.id`（SET NULL），索引 |
+| `agent_code` | varchar(50) | NOT NULL |
+| `created_by` | uuid | 可 NULL，FK → `users.id`（SET NULL），索引 |
+| `task_type`、`stage`、`name` | varchar | 子任務的 `stage`：requirement、architecture… |
+| `order_index` | int | 階段順序 |
+| `implemented` | bool | false 時 status 只能是 `not_implemented` |
+| `status` | varchar(30) | queued／running／waiting_user／succeeded／failed／cancelled／handed_over／not_implemented |
+| `input`、`result`、`error` | jsonb | `error`＝{code, message, stage}（失敗時 `result.error` 同一份） |
+| `budget_tokens`、`timeout_seconds`、`max_retries`、`retry_count` | int | 建立時取自 `agents` |
+| `cancel_requested` | bool | 取消請求（後續票） |
+| `started_at`、`completed_at` | timestamptz | 可 NULL |
+
+索引 `(project_id, created_at)`。
+
+## agent_executions（0006）
+
+`task_id`（FK CASCADE）、`attempt`（與 task_id unique）、`agent_code`、`model_name`、`token_input`、`token_output`、`cost_twd` numeric(14,4)、`engine_version`（git commit，ADR-0005）、`log` jsonb（`{at, type, ...}` 清單：status／step／llm_call／llm_error／tool／warning）、`status`（running／succeeded／failed／cancelled）、`started_at`、`completed_at`。
+
+## task_events（0006）
+
+SSE 的來源：`id` bigint identity（SSE event id）、`task_id`（FK CASCADE）、`project_id`（FK CASCADE）、`event_type`、`payload` jsonb、`created_at`。索引 `(project_id, id)`、`(task_id, id)`。
+
+## specifications（0006）
+
+`project_id`（FK CASCADE）、`conversation_id`（FK SET NULL）、`source_task_id`（FK → agent_tasks，SET NULL）、`document_type`（prd／srs／user_stories／acceptance_criteria／business_rules／structured）、`content` text（Markdown）或 `structured` jsonb（只有 structured 類型，CHECK）、`version`（> 0）、`status`（draft／confirmed）。`(conversation_id, document_type, version)` unique。
+
 ## 與規格書 5.1、5.2 的差異
 
 - 連結表（`user_roles`、`role_permissions`）另有自己的 `id` 與時間欄位。
@@ -175,6 +210,6 @@ Project 底下的對話（migration 0004）。
 
 ## 尚未建立
 
-`audit_logs` 已在 migration 0002 建立，以下尚未建立：需求與規格、Agent 任務、應用與版本（含 `applications.project_id` unique，ADR-0003）、測試與部署、知識庫等表。`agents` 不含 `system_prompt`、`tool_permissions`（ADR-0005）。
+`audit_logs` 已在 migration 0002 建立，Agent 任務與規格文件在 0006 建立，以下尚未建立：需求（requirements）、專案上下文（project_context）、應用與版本（含 `applications.project_id` unique，ADR-0003）、測試與部署、知識庫等表。`agents` 不含 `system_prompt`、`tool_permissions`（ADR-0005）。
 
 平台資料表目前建在 PostgreSQL 預設的 `public` schema；各應用獨立 schema 與 DB Role（規格書 5.4、ADR-0001）尚未實作。

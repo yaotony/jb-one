@@ -175,6 +175,31 @@ OIDC Authorization Code Flow + PKCE。兩個端點都是瀏覽器整頁導向，
 - PDF（pypdf）、Word（python-docx）、Excel（openpyxl，每個工作表前 200 列）、純文字抽出文字存 `attachments.extracted_text`；加密或損壞的檔案 422。圖片只產縮圖，辨識由之後的 AI Gateway 處理。
 - 存放在 `ATTACHMENT_ROOT`（compose volume `attachments`），路徑 `<aa>/<bb>/<uuid>`，不用原檔名。
 
+## AI 任務、SSE、規格文件（`/api/v1`，#27）
+
+| Method | Path | 說明 | 權限 |
+|---|---|---|---|
+| POST | `/ai/generate` | `{project_id, conversation_id?, request, attachment_ids?}`：寫入使用者訊息（沒給對話就新建）、建立父任務＋全部階段子任務（只有需求分析執行，其餘 `not_implemented`），交給 Celery worker；回 202 `{task_id, conversation_id, message, estimated_steps, task}`。對話已有進行中任務 409；需求分析 Agent 停用 409；佇列無法使用 503（任務記為 failed） | `conversations.write`＋可寫入 |
+| GET | `/ai/tasks/{id}` | 任務樹（children 為各階段）、status、error、累計 usage（Token／成本）、`last_event_id` | `conversations.read`＋看得到 |
+| GET | `/ai/tasks/{id}/logs` | 每次執行：模型、Token、成本、`engine_version`、`log`（不含 prompt 原文） | 同上 |
+| POST | `/ai/events/ticket` | `{project_id}` → `{ticket, expires_in: 60}`：一次性（Redis GETDEL）、綁使用者與專案 | `conversations.read`＋看得到 |
+| GET | `/projects/{id}/events?ticket=` | 整個專案的任務事件（`text/event-stream`）。帶 `Last-Event-ID` header 或 `last_event_id` query 時先補發資料庫內較新的事件；沒帶只送新事件 | ticket |
+| GET | `/ai/tasks/{id}/events?ticket=` | 單一任務（含子任務）事件；沒帶 Last-Event-ID 時從頭補發，任務結束（succeeded／failed…）後關閉串流 | ticket |
+| GET | `/projects/{id}/specifications` | 文件列表（不含內容）；`conversation_id`、`document_type`、`latest`（預設 true：每段對話每種文件只回最新版本） | `conversations.read`＋看得到 |
+| GET | `/specifications/{id}` | 文件內容：Markdown `content` 或結構化 `structured` | 同上 |
+
+SSE：ticket 無效／已用過／過期 401；ticket 不是這個專案或使用者已看不到該專案 404。事件 `id` 是 `task_events.id`；沒有事件時每 15 秒送 `event: heartbeat`（不帶 id）。事件型別與 payload：
+
+| event | payload |
+|---|---|
+| `task.status` | `task_id`、`parent_task_id`（父任務為 null）、`conversation_id`、`stage`、`status`、`error` |
+| `stage.started`／`stage.completed`／`stage.failed` | 子任務的 `task_id`、`stage`、`agent_code`、`name`、`order_index`、`status`、`error`；started 另帶 `steps`、`execution_id`、`engine_version`；completed 帶 `result` |
+| `message.created` | `message`（同訊息 API 格式） |
+| `document.created` | `specification`（同文件列表格式；只有五份 Markdown 會推） |
+| `usage.updated` | `step`、本次 `input_tokens`／`output_tokens`／`cost_twd`、整個任務累計 `total_*`、`budget_tokens`、`used_tokens` |
+
+一次到底的事件順序：`message.created`（使用者）→ `task.status` queued → running → `stage.started` → `usage.updated` → `document.created` ×5 → `message.created`（Agent 摘要）→ `stage.completed` → `task.status` succeeded。失敗時改為 `stage.failed` → `task.status` failed，`error.message` 是給使用者看的原因。
+
 ## Request ID
 
 每個回應都帶 `X-Request-ID`。請求帶了合法值（`A-Z a-z 0-9 . _ : -`，最長 128 字元）就沿用，否則產生 UUID。同一個值會出現在該請求的日誌 `request_id` 欄位。

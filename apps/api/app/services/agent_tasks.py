@@ -1,0 +1,307 @@
+"""Agent 任務：建立任務樹、狀態轉換、序列化。api（建立）與 worker（執行）共用。
+
+狀態轉換一律經 `transition()`（依 `jb_one_agents.orchestrator.TRANSITIONS` 檢查），呼叫端在同一個
+交易裡用 `task_events.record_event` 寫事件，commit 後 `publish_events` 推播。
+"""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Sequence
+from datetime import UTC, datetime
+from decimal import ROUND_HALF_UP, Decimal
+from typing import Any
+
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models import Agent, AgentExecution, AgentTask, Specification, TaskEvent
+from app.schemas.tasks import (
+    ExecutionData,
+    SpecificationData,
+    SpecificationItem,
+    TaskData,
+    TaskError,
+    TaskUsage,
+)
+from jb_one_agents.agents import DOCUMENT_FILENAMES, agent_for_stage
+from jb_one_agents.orchestrator import (
+    TERMINAL_STATUSES,
+    TaskPlan,
+    check_transition,
+)
+
+DEFAULT_BUDGET_TOKENS = 100_000
+DEFAULT_TIMEOUT_SECONDS = 600
+
+
+def money(value: Decimal | None) -> float:
+    return float((value or Decimal(0)).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP))
+
+
+def now() -> datetime:
+    return datetime.now(UTC)
+
+
+# ---- 建立 ----
+
+
+def estimated_steps(plan: TaskPlan) -> int:
+    total = 0
+    for stage in plan.runnable_stages:
+        definition = agent_for_stage(stage.stage)
+        total += len(definition.steps) if definition else 1
+    return total
+
+
+async def agents_by_code(session: AsyncSession, codes: Sequence[str]) -> dict[str, Agent]:
+    rows = await session.scalars(select(Agent).where(Agent.code.in_(list(codes))))
+    return {agent.code: agent for agent in rows}
+
+
+def build_task_tree(
+    plan: TaskPlan,
+    agents: dict[str, Agent],
+    *,
+    project_id: uuid.UUID,
+    conversation_id: uuid.UUID,
+    created_by: uuid.UUID,
+    task_input: dict[str, Any],
+) -> tuple[AgentTask, list[AgentTask]]:
+    """依計畫建父任務與全部階段子任務（尚未 add 到 session）。
+
+    預算、逾時、重試取自 `agents` 設定。
+    """
+    children: list[AgentTask] = []
+    parent_id = uuid.uuid4()
+    for stage in plan.stages:
+        agent = agents.get(stage.agent_code)
+        children.append(
+            AgentTask(
+                id=uuid.uuid4(),
+                project_id=project_id,
+                conversation_id=conversation_id,
+                parent_task_id=parent_id,
+                agent_id=agent.id if agent else None,
+                agent_code=stage.agent_code,
+                created_by=created_by,
+                task_type=stage.stage,
+                stage=stage.stage,
+                name=stage.name,
+                order_index=stage.order_index,
+                implemented=stage.implemented,
+                status=stage.initial_status,
+                input={"stage": stage.stage},
+                budget_tokens=agent.token_budget if agent else DEFAULT_BUDGET_TOKENS,
+                timeout_seconds=agent.timeout_seconds if agent else DEFAULT_TIMEOUT_SECONDS,
+                max_retries=agent.max_retries if agent else 0,
+                retry_count=0,
+                cancel_requested=False,
+            )
+        )
+    orchestrator = agents.get(plan.agent_code)
+    runnable = [c for c in children if c.implemented]
+    parent = AgentTask(
+        id=parent_id,
+        project_id=project_id,
+        conversation_id=conversation_id,
+        parent_task_id=None,
+        agent_id=orchestrator.id if orchestrator else None,
+        agent_code=plan.agent_code,
+        created_by=created_by,
+        task_type=plan.task_type,
+        stage=None,
+        name="AI 生成",
+        order_index=0,
+        implemented=True,
+        status="queued",
+        input=task_input,
+        budget_tokens=sum(c.budget_tokens for c in runnable) or DEFAULT_BUDGET_TOKENS,
+        timeout_seconds=sum(c.timeout_seconds for c in runnable) or DEFAULT_TIMEOUT_SECONDS,
+        max_retries=orchestrator.max_retries if orchestrator else 0,
+        retry_count=0,
+        cancel_requested=False,
+    )
+    return parent, children
+
+
+# ---- 狀態 ----
+
+
+def transition(
+    task: AgentTask,
+    target: str,
+    *,
+    at: datetime | None = None,
+    error: dict[str, Any] | None = None,
+    result: dict[str, Any] | None = None,
+) -> str:
+    """檢查並套用狀態轉換；回傳原狀態。失敗原因同時寫 `error` 與 `result.error`。"""
+    previous = task.status
+    check_transition(previous, target)
+    moment = at or now()
+    task.status = target
+    if target == "running" and task.started_at is None:
+        task.started_at = moment
+    if target in TERMINAL_STATUSES:
+        task.completed_at = moment
+    if result is not None:
+        task.result = result
+    if error is not None:
+        task.error = error
+        task.result = {**(task.result or {}), "error": error}
+    return previous
+
+
+def task_status_payload(task: AgentTask) -> dict[str, Any]:
+    return {
+        "task_id": task.id,
+        "parent_task_id": task.parent_task_id,
+        "conversation_id": task.conversation_id,
+        "stage": task.stage,
+        "status": task.status,
+        "error": task.error,
+    }
+
+
+def stage_payload(task: AgentTask) -> dict[str, Any]:
+    return {
+        "task_id": task.id,
+        "parent_task_id": task.parent_task_id,
+        "conversation_id": task.conversation_id,
+        "stage": task.stage,
+        "agent_code": task.agent_code,
+        "name": task.name,
+        "order_index": task.order_index,
+        "status": task.status,
+        "error": task.error,
+    }
+
+
+# ---- 查詢與序列化 ----
+
+
+async def load_children(session: AsyncSession, parent_id: uuid.UUID) -> list[AgentTask]:
+    rows = await session.scalars(
+        select(AgentTask)
+        .where(AgentTask.parent_task_id == parent_id)
+        .order_by(AgentTask.order_index, AgentTask.created_at)
+    )
+    return list(rows)
+
+
+async def usage_by_task(
+    session: AsyncSession, task_ids: Sequence[uuid.UUID]
+) -> dict[uuid.UUID, tuple[int, int, Decimal]]:
+    if not task_ids:
+        return {}
+    rows = await session.execute(
+        select(
+            AgentExecution.task_id,
+            func.coalesce(func.sum(AgentExecution.token_input), 0),
+            func.coalesce(func.sum(AgentExecution.token_output), 0),
+            func.coalesce(func.sum(AgentExecution.cost_twd), 0),
+        )
+        .where(AgentExecution.task_id.in_(list(task_ids)))
+        .group_by(AgentExecution.task_id)
+    )
+    return {
+        task_id: (int(tokens_in), int(tokens_out), Decimal(cost))
+        for task_id, tokens_in, tokens_out, cost in rows.all()
+    }
+
+
+async def last_event_id(session: AsyncSession, task_ids: Sequence[uuid.UUID]) -> int | None:
+    value = await session.scalar(
+        select(func.max(TaskEvent.id)).where(TaskEvent.task_id.in_(list(task_ids)))
+    )
+    return None if value is None else int(value)
+
+
+def _task_data(
+    task: AgentTask, usage: tuple[int, int, Decimal], children: list[TaskData]
+) -> TaskData:
+    return TaskData(
+        id=task.id,
+        project_id=task.project_id,
+        conversation_id=task.conversation_id,
+        parent_task_id=task.parent_task_id,
+        agent_code=task.agent_code,
+        task_type=task.task_type,
+        stage=task.stage,
+        name=task.name,
+        order_index=task.order_index,
+        implemented=task.implemented,
+        status=task.status,
+        error=TaskError.model_validate(task.error) if task.error else None,
+        result=task.result,
+        budget_tokens=task.budget_tokens,
+        timeout_seconds=task.timeout_seconds,
+        max_retries=task.max_retries,
+        retry_count=task.retry_count,
+        cancel_requested=task.cancel_requested,
+        created_by=task.created_by,
+        created_at=task.created_at,
+        started_at=task.started_at,
+        completed_at=task.completed_at,
+        usage=TaskUsage(input_tokens=usage[0], output_tokens=usage[1], cost_twd=money(usage[2])),
+        children=children,
+    )
+
+
+async def serialize_tree(session: AsyncSession, task: AgentTask) -> TaskData:
+    """任務與其子任務；父任務的 usage 是自己加全部子任務的合計。"""
+    children = await load_children(session, task.id)
+    ids = [task.id, *(c.id for c in children)]
+    usage = await usage_by_task(session, ids)
+    zero = (0, 0, Decimal(0))
+    child_data = [_task_data(c, usage.get(c.id, zero), []) for c in children]
+    total = (
+        sum(usage.get(i, zero)[0] for i in ids),
+        sum(usage.get(i, zero)[1] for i in ids),
+        sum((usage.get(i, zero)[2] for i in ids), Decimal(0)),
+    )
+    data = _task_data(task, total, child_data)
+    data.last_event_id = await last_event_id(session, ids)
+    return data
+
+
+def serialize_execution(execution: AgentExecution, stage: str | None) -> ExecutionData:
+    return ExecutionData(
+        id=execution.id,
+        task_id=execution.task_id,
+        stage=stage,
+        agent_code=execution.agent_code,
+        attempt=execution.attempt,
+        model_name=execution.model_name,
+        token_input=execution.token_input,
+        token_output=execution.token_output,
+        cost_twd=money(execution.cost_twd),
+        engine_version=execution.engine_version,
+        status=execution.status,
+        log=list(execution.log or []),
+        started_at=execution.started_at,
+        completed_at=execution.completed_at,
+    )
+
+
+def specification_item(spec: Specification) -> SpecificationItem:
+    return SpecificationItem(
+        id=spec.id,
+        project_id=spec.project_id,
+        conversation_id=spec.conversation_id,
+        source_task_id=spec.source_task_id,
+        document_type=spec.document_type,
+        filename=DOCUMENT_FILENAMES.get(spec.document_type, spec.document_type),
+        version=spec.version,
+        status=spec.status,
+        created_at=spec.created_at,
+    )
+
+
+def specification_data(spec: Specification) -> SpecificationData:
+    return SpecificationData(
+        **specification_item(spec).model_dump(),
+        content=spec.content,
+        structured=spec.structured,
+    )

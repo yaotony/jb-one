@@ -4,7 +4,7 @@
   多 `implemented`：程式碼還沒實作的 Agent 只能是 disabled（CHECK 約束）。
   資料由 `database/seeds/seed.py` 依 `jb_one_llm.agents_catalog` 同步。
 - `llm_calls`：AI Gateway 每次 Provider 呼叫（含重試）一筆；不存 prompt 或回應原文，
-  只存遮罩後內容的 SHA-256 與遮罩命中類型／數量。`task_id` 先不加 FK（`agent_tasks` 在 #27 建立）。
+  只存遮罩後內容的 SHA-256 與遮罩命中類型／數量。`task_id` 指向 `agent_tasks`（0006 補 FK）。
 """
 
 from __future__ import annotations
@@ -21,7 +21,6 @@ from sqlalchemy import (
     Integer,
     Numeric,
     String,
-    Uuid,
     func,
     text,
 )
@@ -88,7 +87,9 @@ class LlmCall(UUIDPrimaryKeyMixin, Base):
         JSONB, nullable=False, server_default=text("'{}'::jsonb")
     )
     masked_prompt_hash: Mapped[str] = mapped_column(String(64), nullable=False)
-    task_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True, index=True)
+    task_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("agent_tasks.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     agent_code: Mapped[str | None] = mapped_column(String(50), nullable=True, index=True)
     project_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("projects.id", ondelete="SET NULL"), nullable=True, index=True

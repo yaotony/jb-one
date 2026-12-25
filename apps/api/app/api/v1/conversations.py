@@ -44,6 +44,7 @@ from app.schemas.conversation import (
 from app.services import attachment_files as files
 from app.services.audit import AuditRecorder, get_audit_recorder
 from app.services.conversation_access import (
+    claim_attachments,
     ensure_writable,
     not_found,
     serialize_attachment,
@@ -256,19 +257,7 @@ async def create_message(
     if conversation.status == "archived":
         raise AppError(409, ErrorCode.CONFLICT, "已封存的對話不能再發言，請先取消封存")
 
-    attachments: list[Attachment] = []
-    if payload.attachment_ids:
-        rows = await session.scalars(
-            select(Attachment).where(Attachment.id.in_(payload.attachment_ids)).with_for_update()
-        )
-        found = {row.id: row for row in rows}
-        for attachment_id in payload.attachment_ids:
-            attachment = found.get(attachment_id)
-            if attachment is None or attachment.project_id != project.id:
-                raise AppError(422, ErrorCode.VALIDATION_ERROR, "附件不存在或不屬於這個專案")
-            if attachment.message_id is not None:
-                raise AppError(422, ErrorCode.VALIDATION_ERROR, "附件已經用在其他訊息")
-            attachments.append(attachment)
+    attachments = await claim_attachments(session, project, payload.attachment_ids)
 
     message = Message(
         conversation_id=conversation.id,

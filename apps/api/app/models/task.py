@@ -1,0 +1,199 @@
+"""Agent 任務、執行紀錄、任務事件、規格文件（Phase 2，#27）。
+
+- `agent_tasks`：Orchestrator 建立的任務樹（規格書 5.2 C 調整）。父任務（A01，task_type=generate）
+  代表整次生成；子任務對應各階段（`stage`、`order_index`），尚未實作的階段固定 `not_implemented`。
+  `result` 取代規格的 output；失敗時 `error`＝{code, message, stage}，`result.error` 同步一份。
+- `agent_executions`：一次階段執行（含模型、Token、成本、engine 版本、`log` 步驟清單）。
+- `task_events`：SSE 的來源。事件先寫這張表（`id` 是 SSE 的 event id）再經 Redis pub/sub 推播，
+  斷線重連時以 `Last-Event-ID` 從這裡補發。
+- `specifications`：Requirement Agent 產出的文件（規格書 5.2 B 調整）：五份 Markdown 存 `content`，
+  結構化 JSON 存 `structured`；同一對話每次產出 version +1。
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime
+from decimal import Decimal
+from typing import Any
+
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Identity,
+    Index,
+    Integer,
+    Numeric,
+    String,
+    Text,
+    UniqueConstraint,
+    func,
+    text,
+)
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.models.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
+
+TASK_STATUSES = (
+    "queued",
+    "running",
+    "waiting_user",
+    "succeeded",
+    "failed",
+    "cancelled",
+    "handed_over",
+    "not_implemented",
+)
+EXECUTION_STATUSES = ("running", "succeeded", "failed", "cancelled")
+DOCUMENT_TYPES = (
+    "prd",
+    "srs",
+    "user_stories",
+    "acceptance_criteria",
+    "business_rules",
+    "structured",
+)
+SPECIFICATION_STATUSES = ("draft", "confirmed")
+
+
+def _in(column: str, values: tuple[str, ...]) -> str:
+    return f"{column} IN ({', '.join(repr(v) for v in values)})"
+
+
+class AgentTask(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    __tablename__ = "agent_tasks"
+    __table_args__ = (
+        CheckConstraint(_in("status", TASK_STATUSES), name="status_valid"),
+        CheckConstraint("budget_tokens > 0", name="budget_positive"),
+        CheckConstraint("timeout_seconds > 0", name="timeout_positive"),
+        CheckConstraint(
+            "max_retries >= 0 AND retry_count >= 0 AND retry_count <= max_retries + 1",
+            name="retry_range",
+        ),
+        CheckConstraint("implemented OR status = 'not_implemented'", name="unimplemented_status"),
+        Index("ix_agent_tasks_project_id_created_at", "project_id", "created_at"),
+    )
+
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), nullable=False
+    )
+    conversation_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("conversations.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    parent_task_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("agent_tasks.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    agent_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("agents.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    agent_code: Mapped[str] = mapped_column(String(50), nullable=False)
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    task_type: Mapped[str] = mapped_column(String(50), nullable=False)
+    stage: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    name: Mapped[str] = mapped_column(String(100), nullable=False)
+    order_index: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
+    implemented: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
+    status: Mapped[str] = mapped_column(String(30), nullable=False, server_default="queued")
+    input: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'{}'::jsonb")
+    )
+    result: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+    error: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+    budget_tokens: Mapped[int] = mapped_column(Integer, nullable=False)
+    timeout_seconds: Mapped[int] = mapped_column(Integer, nullable=False)
+    max_retries: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
+    retry_count: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
+    cancel_requested: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("false")
+    )
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class AgentExecution(UUIDPrimaryKeyMixin, Base):
+    __tablename__ = "agent_executions"
+    __table_args__ = (
+        CheckConstraint(_in("status", EXECUTION_STATUSES), name="status_valid"),
+        CheckConstraint("token_input >= 0 AND token_output >= 0", name="tokens_non_negative"),
+        UniqueConstraint("task_id", "attempt"),
+    )
+
+    task_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("agent_tasks.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    attempt: Mapped[int] = mapped_column(Integer, nullable=False)
+    agent_code: Mapped[str] = mapped_column(String(50), nullable=False)
+    model_name: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    token_input: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
+    token_output: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
+    cost_twd: Mapped[Decimal] = mapped_column(
+        Numeric(14, 4), nullable=False, server_default=text("0")
+    )
+    engine_version: Mapped[str] = mapped_column(String(64), nullable=False)
+    log: Mapped[list[Any]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'[]'::jsonb")
+    )
+    status: Mapped[str] = mapped_column(String(20), nullable=False, server_default="running")
+    started_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class TaskEvent(Base):
+    __tablename__ = "task_events"
+    __table_args__ = (
+        Index("ix_task_events_project_id_id", "project_id", "id"),
+        Index("ix_task_events_task_id_id", "task_id", "id"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(always=False), primary_key=True)
+    task_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("agent_tasks.id", ondelete="CASCADE"), nullable=False
+    )
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), nullable=False
+    )
+    event_type: Mapped[str] = mapped_column(String(50), nullable=False)
+    payload: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'{}'::jsonb")
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class Specification(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    __tablename__ = "specifications"
+    __table_args__ = (
+        CheckConstraint(_in("document_type", DOCUMENT_TYPES), name="document_type_valid"),
+        CheckConstraint(_in("status", SPECIFICATION_STATUSES), name="status_valid"),
+        CheckConstraint("version > 0", name="version_positive"),
+        CheckConstraint(
+            "(document_type = 'structured') = (structured IS NOT NULL AND content IS NULL)",
+            name="content_matches_type",
+        ),
+        UniqueConstraint("conversation_id", "document_type", "version"),
+        Index("ix_specifications_project_id_created_at", "project_id", "created_at"),
+    )
+
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), nullable=False
+    )
+    conversation_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("conversations.id", ondelete="SET NULL"), nullable=True
+    )
+    source_task_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("agent_tasks.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    document_type: Mapped[str] = mapped_column(String(30), nullable=False)
+    content: Mapped[str | None] = mapped_column(Text, nullable=True)
+    structured: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, server_default="draft")

@@ -1,0 +1,101 @@
+"""任務事件：先寫 PostgreSQL（`task_events`），commit 後再 PUBLISH 到 Redis（SSE 推播）。
+
+事件型別（SSE 的 `event:`）：
+
+| 型別 | payload 重點 |
+|---|---|
+| `task.status` | task_id、parent_task_id、status、error（失敗時） |
+| `stage.started`／`.completed`／`.failed` | task_id（子任務）、stage、name；failed 帶 error |
+| `message.created` | message（與 `GET /conversations/{id}/messages` 同格式） |
+| `document.created` | specification（id、document_type、filename、version、status） |
+| `usage.updated` | step、本次與累計 Token、成本、預算 |
+| `heartbeat` | 只在 SSE 串流裡送，不寫資料庫 |
+
+Redis channel：`project:{project_id}`；訊息內容是 `serialize_event()` 的 JSON。
+SSE 斷線重連以 `task_events.id` 補發（`Last-Event-ID`），
+所以 Redis 只是「即時通知」，漏掉也不會遺失。
+"""
+
+from __future__ import annotations
+
+import json
+import uuid
+from collections.abc import Sequence
+from typing import Any, Literal
+
+from redis.asyncio import Redis
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.logging import get_logger
+from app.models import TaskEvent
+
+logger = get_logger(__name__)
+
+EventType = Literal[
+    "task.status",
+    "stage.started",
+    "stage.completed",
+    "stage.failed",
+    "message.created",
+    "document.created",
+    "usage.updated",
+    "heartbeat",
+]
+EVENT_TYPES: tuple[str, ...] = (
+    "task.status",
+    "stage.started",
+    "stage.completed",
+    "stage.failed",
+    "message.created",
+    "document.created",
+    "usage.updated",
+    "heartbeat",
+)
+
+
+def channel(project_id: uuid.UUID | str) -> str:
+    return f"project:{project_id}"
+
+
+def _jsonable(value: Any) -> Any:
+    return json.loads(json.dumps(value, default=str, ensure_ascii=False))
+
+
+async def record_event(
+    session: AsyncSession,
+    *,
+    task_id: uuid.UUID,
+    project_id: uuid.UUID,
+    event_type: EventType,
+    payload: dict[str, Any],
+) -> TaskEvent:
+    """在呼叫端的交易裡新增事件（flush 取得 id）；commit 後再呼叫 `publish_events`。"""
+    event = TaskEvent(
+        task_id=task_id, project_id=project_id, event_type=event_type, payload=_jsonable(payload)
+    )
+    session.add(event)
+    await session.flush()
+    await session.refresh(event)
+    return event
+
+
+def serialize_event(event: TaskEvent) -> dict[str, Any]:
+    return {
+        "id": event.id,
+        "task_id": str(event.task_id),
+        "project_id": str(event.project_id),
+        "event_type": event.event_type,
+        "payload": event.payload,
+        "created_at": event.created_at.isoformat(),
+    }
+
+
+async def publish_events(redis: Redis, events: Sequence[TaskEvent]) -> None:
+    """已 commit 的事件推到 Redis；推播失敗只記日誌（前端重連時會從資料庫補發）。"""
+    for event in events:
+        try:
+            await redis.publish(
+                channel(event.project_id), json.dumps(serialize_event(event), ensure_ascii=False)
+            )
+        except Exception:
+            logger.warning("task_event_publish_failed", event_id=event.id, exc_info=True)

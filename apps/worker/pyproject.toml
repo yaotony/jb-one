@@ -1,0 +1,37 @@
+[project]
+name = "jb-one-worker"
+version = "0.1.0"
+description = "背景 worker（Celery）：執行 Agent 任務，狀態寫 PostgreSQL、事件經 Redis 推播"
+requires-python = ">=3.13,<3.14"
+# 執行時與 apps/api 共用同一個環境與 image（需要 app.models、app.services），
+# 所以不在這裡宣告 jb-one-api（避免循環相依）；由 apps/api 以 path dependency 安裝本套件。
+dependencies = [
+    "celery[redis]>=5.7.0,<6",
+    "jb-one-agents",
+    "jb-one-llm",
+]
+
+[tool.uv.sources]
+jb-one-agents = { path = "../agent-engine", editable = true }
+jb-one-llm = { path = "../../integrations/llm", editable = true }
+
+[build-system]
+requires = ["hatchling>=1.33.0"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["jb_one_worker"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "N", "S", "ASYNC", "RUF", "SIM"]
+ignore = ["RUF001", "RUF002", "RUF003"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["app", "jb_one_agents", "jb_one_llm", "jb_one_worker"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101"]

@@ -83,6 +83,11 @@ def build_params(request: GatewayRequest) -> dict[str, Any]:
             {"name": t.name, "description": t.description, "input_schema": t.input_schema}
             for t in request.tools
         ]
+    if request.tool_choice is not None:
+        choice: dict[str, Any] = {"type": request.tool_choice.type}
+        if request.tool_choice.type == "tool":
+            choice["name"] = request.tool_choice.name
+        params["tool_choice"] = choice
     if request.temperature is not None:
         params["temperature"] = request.temperature
     return params

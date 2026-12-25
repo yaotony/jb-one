@@ -10,6 +10,7 @@ import type {
 import { authFetch, refreshAccessToken, type ApiClientOptions, type ApiResult } from "./api-client";
 import { getAccessToken } from "./auth/session";
 import { API_URL } from "./config";
+import type { EventSourceFactory } from "./tasks-api";
 
 /**
  * 上傳進度回呼：0～100。
@@ -19,6 +20,8 @@ export type ProgressHandler = (percent: number) => void;
 
 export interface WorkspaceClientOptions extends ApiClientOptions {
   uploadFetch?: (onProgress: ProgressHandler) => typeof fetch;
+  /** SSE 連線（測試注入假的 EventSource）；預設用瀏覽器的 EventSource */
+  eventSource?: EventSourceFactory;
 }
 
 function jsonFetch<T>(path: string, init: RequestInit = {}, options: ApiClientOptions = {}) {

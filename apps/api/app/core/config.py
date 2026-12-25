@@ -108,6 +108,11 @@ class Settings(DatabaseSettings):
     )
     attachment_max_bytes: int = Field(default=20 * 1024 * 1024, ge=1, le=200 * 1024 * 1024)
 
+    # ---- AI 任務進度 SSE（P2-c）----
+    sse_ticket_ttl_seconds: int = Field(default=60, ge=5, le=600)
+    sse_heartbeat_seconds: float = Field(default=15.0, gt=0, le=120)
+    sse_redis_key_prefix: str = "jb-one:sse"
+
     @field_validator("redis_url")
     @classmethod
     def _require_redis_scheme(cls, value: str) -> str:

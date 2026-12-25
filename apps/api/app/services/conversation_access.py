@@ -100,6 +100,27 @@ async def visible_attachment(
     return attachment
 
 
+async def claim_attachments(
+    session: AsyncSession, project: Project, attachment_ids: Sequence[uuid.UUID]
+) -> list[Attachment]:
+    """鎖定並檢查要掛到新訊息的附件：同一專案、還沒掛到其他訊息。不合格回 422。"""
+    if not attachment_ids:
+        return []
+    rows = await session.scalars(
+        select(Attachment).where(Attachment.id.in_(list(attachment_ids))).with_for_update()
+    )
+    found = {row.id: row for row in rows}
+    attachments: list[Attachment] = []
+    for attachment_id in attachment_ids:
+        attachment = found.get(attachment_id)
+        if attachment is None or attachment.project_id != project.id:
+            raise AppError(422, ErrorCode.VALIDATION_ERROR, "附件不存在或不屬於這個專案")
+        if attachment.message_id is not None:
+            raise AppError(422, ErrorCode.VALIDATION_ERROR, "附件已經用在其他訊息")
+        attachments.append(attachment)
+    return attachments
+
+
 # ---- 序列化 ----
 
 

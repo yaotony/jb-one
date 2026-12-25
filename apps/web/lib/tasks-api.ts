@@ -1,0 +1,163 @@
+import type {
+  AgentTask,
+  EventTicket,
+  GenerateRequest,
+  GenerateResult,
+  Specification,
+  SpecificationItem,
+  TaskEvent,
+  TaskEventType,
+} from "@jb-one/shared-types";
+
+import { authFetch, type ApiClientOptions } from "./api-client";
+import { API_URL } from "./config";
+
+const enc = encodeURIComponent;
+
+function jsonFetch<T>(path: string, init: RequestInit = {}, options: ApiClientOptions = {}) {
+  const headers = init.body !== undefined ? { "Content-Type": "application/json" } : undefined;
+  return authFetch<T>(path, { ...init, headers }, options);
+}
+
+/** 一句話需求 → 任務（後端寫入使用者訊息、建任務樹、交給 worker）。 */
+export function generate(body: GenerateRequest, options?: ApiClientOptions) {
+  return jsonFetch<GenerateResult>("/api/v1/ai/generate", { method: "POST", body: JSON.stringify(body) }, options);
+}
+
+export function getTask(taskId: string, options?: ApiClientOptions) {
+  return jsonFetch<AgentTask>(`/api/v1/ai/tasks/${enc(taskId)}`, {}, options);
+}
+
+export function createEventTicket(projectId: string, options?: ApiClientOptions) {
+  return jsonFetch<EventTicket>(
+    "/api/v1/ai/events/ticket",
+    { method: "POST", body: JSON.stringify({ project_id: projectId }) },
+    options,
+  );
+}
+
+/** 每段對話每種文件的最新版本（不含內容）。 */
+export function listSpecifications(projectId: string, conversationId: string | null, options?: ApiClientOptions) {
+  const query = new URLSearchParams();
+  if (conversationId) query.set("conversation_id", conversationId);
+  return jsonFetch<SpecificationItem[]>(`/api/v1/projects/${enc(projectId)}/specifications?${query}`, {}, options);
+}
+
+export function getSpecification(id: string, options?: ApiClientOptions) {
+  return jsonFetch<Specification>(`/api/v1/specifications/${enc(id)}`, {}, options);
+}
+
+// ---- SSE ----
+
+/** EventSource 需要的最小介面（測試注入假的實作）。 */
+export interface EventSourceLike {
+  addEventListener(type: string, listener: (event: MessageEvent<string>) => void): void;
+  close(): void;
+  onerror: ((event: Event) => void) | null;
+  onopen: ((event: Event) => void) | null;
+}
+
+export type EventSourceFactory = (url: string) => EventSourceLike;
+
+export const TASK_EVENT_TYPES: Exclude<TaskEventType, "heartbeat">[] = [
+  "task.status",
+  "stage.started",
+  "stage.completed",
+  "stage.failed",
+  "message.created",
+  "document.created",
+  "usage.updated",
+];
+
+export interface ProjectEventsOptions extends ApiClientOptions {
+  /** 預設用瀏覽器的 EventSource；沒有（例如測試環境）時不連線。 */
+  eventSource?: EventSourceFactory;
+  /** 重連等待的最短與最長毫秒數（指數退避） */
+  retryDelayMs?: number;
+  maxRetryDelayMs?: number;
+}
+
+export function projectEventsUrl(projectId: string, ticket: string, lastEventId: number | null, baseUrl?: string) {
+  const query = new URLSearchParams({ ticket });
+  if (lastEventId !== null) query.set("last_event_id", String(lastEventId));
+  const base = (baseUrl ?? API_URL).replace(/\/+$/, "");
+  return `${base}/api/v1/projects/${enc(projectId)}/events?${query}`;
+}
+
+function defaultFactory(): EventSourceFactory | null {
+  if (typeof window === "undefined" || typeof window.EventSource === "undefined") return null;
+  return (url) => new window.EventSource(url) as unknown as EventSourceLike;
+}
+
+/**
+ * 訂閱整個 Project 的任務事件。EventSource 不能帶 Authorization header，所以每次連線前先用
+ * `POST /ai/events/ticket` 換一次性 ticket 放在 query。ticket 只能用一次，瀏覽器內建的自動重連
+ * 會被拒絕，所以出錯時自己關掉、換新 ticket，帶 `last_event_id` 重連（伺服器從資料庫補發）。
+ * 回傳取消訂閱的函式。
+ */
+export function subscribeProjectEvents(
+  projectId: string,
+  onEvent: (event: TaskEvent) => void,
+  options: ProjectEventsOptions = {},
+): () => void {
+  const factory = options.eventSource ?? defaultFactory();
+  if (!factory) return () => {};
+  const minDelay = options.retryDelayMs ?? 1000;
+  const maxDelay = options.maxRetryDelayMs ?? 30000;
+  let lastEventId: number | null = null;
+  let source: EventSourceLike | null = null;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let delay = minDelay;
+  let closed = false;
+
+  const schedule = () => {
+    if (closed) return;
+    timer = setTimeout(() => void connect(), delay);
+    delay = Math.min(delay * 2, maxDelay);
+  };
+
+  const connect = async () => {
+    timer = null;
+    if (closed) return;
+    const ticket = await createEventTicket(projectId, options);
+    if (closed) return;
+    if (!ticket.ok) {
+      schedule();
+      return;
+    }
+    const current = factory(projectEventsUrl(projectId, ticket.data.ticket, lastEventId, options.baseUrl));
+    source = current;
+    current.onopen = () => {
+      delay = minDelay;
+    };
+    current.onerror = () => {
+      current.close();
+      if (source === current) source = null;
+      schedule();
+    };
+    for (const type of TASK_EVENT_TYPES) {
+      current.addEventListener(type, (message) => {
+        let event: TaskEvent;
+        try {
+          event = JSON.parse(message.data) as TaskEvent;
+        } catch {
+          return;
+        }
+        if (typeof event.id === "number") {
+          if (lastEventId !== null && event.id <= lastEventId) return;
+          lastEventId = event.id;
+        }
+        delay = minDelay;
+        onEvent(event);
+      });
+    }
+  };
+
+  void connect();
+  return () => {
+    closed = true;
+    if (timer) clearTimeout(timer);
+    source?.close();
+    source = null;
+  };
+}
