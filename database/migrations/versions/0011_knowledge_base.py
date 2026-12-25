@@ -11,7 +11,7 @@
   且移除 extension 需要超級使用者）。
 
 Revision ID: 0011
-Revises: 0008（#61／#62 的 0009、0010 合併時再調整鏈）
+Revises: 0009
 Create Date: 2026-12-25 12:00:00.000000+00:00
 """
 
@@ -23,7 +23,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision: str = "0011"
-down_revision: str | Sequence[str] | None = "0008"
+down_revision: str | Sequence[str] | None = "0009"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

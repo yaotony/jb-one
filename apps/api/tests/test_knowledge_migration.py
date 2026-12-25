@@ -23,7 +23,7 @@ async def _indexes(url: str, table: str) -> dict[str, str]:
 
 async def test_migration_0011_upgrades_and_downgrades(scratch_database: str) -> None:
     url = scratch_database
-    _ok(alembic_args("upgrade", "0008"), url)
+    _ok(alembic_args("upgrade", "0009"), url)
     assert "knowledge_documents" not in await _tables(url)
     _ok(alembic_args("upgrade", "head"), url)
 
@@ -60,7 +60,7 @@ async def test_migration_0011_upgrades_and_downgrades(scratch_database: str) -> 
             "mime_type, size_bytes) VALUES ('x', 'x.md', 'secret', 'a/b', 'text/plain', 1)",
         )
 
-    _ok(alembic_args("downgrade", "0008"), url)
+    _ok(alembic_args("downgrade", "0009"), url)
     tables = await _tables(url)
     assert "knowledge_documents" not in tables and "knowledge_chunks" not in tables
     assert not await _fetch(

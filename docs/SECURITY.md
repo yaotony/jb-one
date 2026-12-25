@@ -13,7 +13,7 @@
 
 ### Container 與網路
 
-- api、worker、sandbox-worker、web 以非 root（uid 10001）執行，`cap_drop: ALL`；api、worker、sandbox-worker 另外是唯讀檔案系統（附件寫在 volume `attachments`，worker 以唯讀掛載；建置日誌寫在 volume `build-logs`，api 以唯讀掛載）。
+- api、worker、sandbox-worker、web 以非 root（uid 10001）執行，`cap_drop: ALL`；api、worker、sandbox-worker 另外是唯讀檔案系統（附件寫在 volume `attachments`、知識文件寫在 volume `knowledge`，worker 都以唯讀掛載；建置日誌寫在 volume `build-logs`，api 以唯讀掛載）。
 - 所有服務 `no-new-privileges`；沒有 `privileged`。**只有 sandbox-worker 掛 Docker socket**（見下方「Docker Sandbox 與 sandbox-worker」），api、worker、web 都不掛。
 - worker 沒有對外 port。PostgreSQL、Redis 在基底與正式組合不發布 port；開發 override 的 port 只綁 `127.0.0.1`。
 - Redis 需要密碼。
@@ -44,7 +44,7 @@
 - 前端與 API 要同站（same-site），`/auth/refresh` 的 Strict refresh cookie 才帶得到。
 - 不自動建立帳號：先以 `<tid>:<oid>` 比對，再以 email（只看 `email` claim，不用 `preferred_username`）找啟用中且尚未綁定的帳號。
 
-### AI Gateway 與 Agent 的資料保護（Phase 2，ADR-0004、0005、0014）
+### AI Gateway 與 Agent 的資料保護（Phase 2，ADR-0004、0005、0014、0015）
 
 **模型呼叫只有一個出口。** 所有對模型的呼叫都經 `integrations/llm` 的 `AIGateway`；Agent 程式碼（`apps/agent-engine`）只能透過 `AgentRuntime.complete()`／`stream_complete()` 發請求，沒有任何 HTTP 或 SDK 直連。`openai`、`local` Provider 只有骨架（呼叫丟 `NotImplementedError`／回 501）。
 
@@ -64,12 +64,13 @@
 - 統編與銀行帳號要求前面有關鍵字，避免誤殺訂單編號與一般 8 位數字；可用 `AI_MASK_EXTRA_RULES_JSON` 追加規則。
 - **限制**：遮罩是規則式，**不涵蓋姓名、地址、護照、生日、自由文字描述的個資**；**圖片附件的像素不會被遮罩**——圖片以 base64 經 Gateway 送給 Anthropic 辨識，只有辨識回傳的文字會再套同一套遮罩（`AIGateway.mask_text`）後才寫回資料庫或進入後續上下文。所以不要上傳含個資的截圖。
 - 工具定義與模型自己產生的 `tool_use` 不遮罩。
+- **embedding 同樣先遮罩**：`AIGateway.embed()`（ADR-0015）對每一段文字套同一套規則，只有遮罩後的文字會送到 embedding 供應商（Voyage）；查詢句也一樣。
 
-**Gateway 紀錄不含原文。** 每次 Provider 呼叫寫一筆 `llm_calls`：provider、模型、Token、延遲、成本、任務與 Agent、遮罩命中的**類型與數量**、遮罩後內容的 SHA-256。不存 prompt、回應原文，也不存遮罩前的文字——稽核資料本身不成為新的外洩點。
+**Gateway 紀錄不含原文。** 每次 Provider 呼叫（對話與 embedding；`call_type` 區分）寫一筆 `llm_calls`：provider、模型、Token、延遲、成本、任務與 Agent、遮罩命中的**類型與數量**、遮罩後內容的 SHA-256。不存 prompt、回應原文，也不存遮罩前的文字（embedding 呼叫同樣只存遮罩後內容的雜湊，不存送出的文字與向量）——稽核資料本身不成為新的外洩點。
 
 **API key 隔離。**
 
-- `ANTHROPIC_API_KEY` 只由 `GatewaySettings`（`SecretStr`）讀取；`repr`、序列化、日誌、錯誤訊息、稽核、任何 API 回應都只會看到遮蔽值。`GET /ai/providers` 只回 `configured`（有沒有設定）。
+- `ANTHROPIC_API_KEY`、`VOYAGE_API_KEY`（embedding，ADR-0015）只由 `GatewaySettings`（`SecretStr`）讀取；`repr`、序列化、日誌、錯誤訊息、稽核、任何 API 回應都只會看到遮蔽值。`GET /ai/providers` 只回 `configured`（有沒有設定）。
 - agent-engine 的程式碼不讀這個變數、拿不到 key 的原文（程式碼層面的隔離：Gateway 與 Agent 在同一個 worker 程序內執行，程序環境變數裡有 key，沒有自動測試強制這點，靠 review 把關）。
 - **key 在哪些程序**：Gateway 在 `api` 程序與 `worker` 程序內執行（api：測試連線、專案摘要重新整理；worker：Agent 任務），所以這兩個 container 的環境變數都有它（compose 以 YAML anchor 共用同一組環境）。web、postgres、redis 沒有。已知限制：能進 api／worker container 或 `docker inspect` 的人看得到 key（見下方風險表）。
 - 測試用 `FakeProvider`，CI 不連真模型、不需要 key。
@@ -94,6 +95,18 @@
 - Agent 的 prompt、工具清單、流程在程式碼裡（ADR-0005）；沒有 API 能新增 Agent、改 prompt 或放大工具權限。`PATCH /agents/{id}` 只能改模型（限允許清單）、Token 預算、逾時、重試與啟停，且需 `agents.manage`；每次變更寫稽核。
 - 目前沒有任何工具能讀應用的正式資料（也還沒有應用）。Agent 只讀得到本任務對話的訊息、附件與文件、專案摘要（`DbAgentRuntime` 以任務限縮查詢範圍）。
 - 取消、重新執行、人工接管都檢查發起人或 `ai.tasks.manage`，並寫稽核。
+
+**知識庫的資料分級與雲端（P6-f，#70；ADR-0015）。** 知識文件的內文會切段後，**遮罩過**再送 Voyage 產生向量，所以要控制哪些分級可以出雲端：
+
+- 每份文件有資料分級 `public`／`internal`／`confidential`。環境變數 `KNOWLEDGE_CLOUD_BLOCKED_CLASSIFICATIONS`（逗號分隔，預設空＝都允許；例如 `confidential`）列出**不送雲端**的分級。
+- `knowledge_documents.cloud_allowed` 是快照：建立、分級變更、每次處理時依上述設定重算。`cloud_allowed = false` 的文件**不產生向量**（已有的立即刪除）、標示「不可被 AI 使用」（`ai_usable = false`），原檔仍可管理。
+- **改設定後**要對既有文件執行 reprocess（`POST /knowledge/documents/{id}/reprocess`）才會依新設定清除或補上向量；但**檢索時會即時排除目前被封鎖的分級**，所以新封鎖的分級在 reprocess 前就不會被命中。
+- 沒有本地 embedding：被封鎖的分級就是不能被 AI 檢索，不是改用本地處理（ADR-0015）。
+- **部門範圍在 SQL 層過濾**：檢索一次在查詢裡限制「啟用中、`cloud_allowed`、段落版本等於 `indexed_version`、分級未被封鎖、部門為全公司或在使用者部門含下層」（System Admin、IT Admin 不限；Auditor 依一般規則），不是撈出後再過濾，所以沒有權限的段落不會進到記憶體或回應。Agent 代使用者檢索（`principal_for_user`）走同一套範圍。
+- **管理範圍**：`knowledge.manage` 的 Department Admin 只能管本部門含下層的文件，不能指定全公司、也看不到全公司文件；範圍外的文件回 404（不洩漏是否存在）；每次上傳、改分級、改部門、停用、刪除都寫稽核（`knowledge_document.*`）。
+- **段落原文**（`knowledge_chunks.content`）以未遮罩的原文存在資料庫，因為檢索結果要回給有權限的使用者；只有送出的 embedding 請求被遮罩。因此資料庫與備份要當作含公司內部文件保護，真正機敏的文件要設成被封鎖的分級。
+- **檔案存放**：原檔放 compose volume `knowledge`（容器內 `KNOWLEDGE_ROOT`，預設 `/data/knowledge`），路徑 `<aa>/<bb>/<uuid>`，不用使用者提供的檔名，讀取前驗證路徑不離開根目錄；api 可寫、worker 唯讀。類型只收 PDF、docx、xlsx、txt、md、csv，副檔名＋檔頭核對，單檔上限 `KNOWLEDGE_MAX_BYTES`；**沒有病毒掃描**（同附件）。
+- **API key**：`VOYAGE_API_KEY` 只由 `GatewaySettings` 讀取，規則同 `ANTHROPIC_API_KEY`（不進回應、日誌、稽核）；未設定時知識庫處理失敗並標示原因，不會回退到其他供應商。
 
 **附件。** 白名單（PDF、docx、xlsx、PNG、JPEG、WebP、txt、md、csv）以副檔名＋宣告 MIME＋檔頭三者核對，單檔上限 `ATTACHMENT_MAX_BYTES`（預設 20 MB）；檔名不用在儲存路徑（`<aa>/<bb>/<uuid>`）；下載一律 `Content-Disposition: attachment`。**沒有病毒掃描**（第一版刻意不做）。
 
@@ -325,6 +338,8 @@ Metadata Runtime（#82）不用平台擁有者帳號連線，而是用兩個受�
 | registry 沒有帳密 | compose 內部網路的任何服務都能推拉 image；正式環境不對主機開 port | Phase 4 的 build／部署上線前加 htpasswd 或 token 認證 |
 | Gitea 用 SQLite、資料在 volume | 備份要包含 `gitea-data`、`gitea-config` 兩個 volume | 建立備份流程時一併處理（ADR-0006 後果） |
 | 遮罩涵蓋有限 | 不含姓名、地址、護照、生日；圖片像素不遮罩 | 之後評估更多規則或本地模型（ADR-0004 後果）；使用說明要提醒不要上傳含個資的截圖 |
+| 知識庫檢索 API 沒有速率限制（#70） | `POST /knowledge/search` 每次查詢都會呼叫 embedding 供應商（花錢、占用熔斷額度）；任何有 `knowledge.read` 的人（七個內建角色）可以大量呼叫。目前只有每月成本上限（`AI_MONTHLY_BUDGET_TWD`）兜底，用完會連對話一起停 | 建立 Nginx 時加 rate limit，或在 api 加每使用者的查詢上限；需 owner 決定額度 |
+| 子部門看不到上層部門的文件（#70） | 檢索範圍是「使用者部門含下層＋全公司」，所以掛在上層部門的文件，子部門的人查不到（反向才行）。是否合理要看公司的文件放法 | **待 owner 決定**：維持現況，或改成「本部門＋所有上層＋全公司」 |
 | 附件沒有病毒掃描 | 只限制類型、檔頭、大小 | 之後評估 |
 | worker 掛掉時 running 任務會卡住 | 取消旗標不會被處理，任務停在 running／queued | 由 IT Admin「人工接管」（`ai.tasks.manage`）收尾；之後可加逾時回收 |
 | Nginx access log 會記 SSE ticket | ticket 一次性、60 秒，風險低，但仍不該進日誌 | 建立 Nginx 時設定（見上） |
@@ -354,7 +369,7 @@ Metadata Runtime（#82）不用平台擁有者帳號連線，而是用兩個受�
 
 - Agent 讀不到任何應用的正式資料；模型呼叫只能經 AI Gateway，送出前遮罩並稽核（ADR-0004；Phase 2 已落實，新增 Agent 與工具時要維持）。
 - Agent 的工具權限定義在程式碼，不能用 API 放大（ADR-0005）。新增任何能讀取資料的工具都要先更新 `AGENT_RULES.md` 並經 review。
-- 第一版只有 Anthropic Provider；新增 Provider 要走同一個 Gateway、同一套遮罩與 `llm_calls`（ADR-0014）。
+- 第一版對話只有 Anthropic Provider、embedding 只有 Voyage；新增 Provider 要走同一個 Gateway、同一套遮罩與 `llm_calls`（ADR-0014、0015）。
 - Agent 對 Gitea 的權限限縮到單一應用 repo，不能直接 push `main`（ADR-0006；#47 已落實在 token 與分支保護，之後新增 Agent 的 repo 工具時只能用該應用的 Agent token，不能用管理 token）。
 - 正式環境發布一律人工核准（ADR-0008）。
 - Project 相關 API（含 Agent 任務、日誌、SSE）套用同一套可見性檢查，且要有權限測試（ADR-0010）。

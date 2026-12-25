@@ -29,6 +29,7 @@
 | Maintenance Agent 與白名單修復 | `/ops/incidents/{id}/diagnose`、`/ops/incidents/{id}/actions`、`/ops/settings` | 異常紀錄與告警 › Maintenance Agent |
 | 維運報告 | `/ops/reports` | 維運報告 |
 | 平台內通知 | `/notifications` | 平台內通知 |
+| 知識庫 | `/knowledge` | 知識庫 |
 
 ## 統一回應格式
 
@@ -600,6 +601,35 @@ waiting_human → diagnosing（重新診斷）／auto_fixing（執行建議的�
 
 欄位：`id`、`category`（目前只有 `incident`）、`severity`、`title`、`body`、`resource_type`、`resource_id`、`link`（前端路由，例如 `/ops/incidents/{id}`）、`read_at`、`created_at`。
 
+## 知識庫（`/api/v1/knowledge`，P6-f，#70）
+
+公司知識文件的管理與檢索（ADR-0015；分級與雲端規則見 `SECURITY.md`）。上傳後由 worker 任務 `jb_one.process_knowledge_document` 切段、經 AI Gateway `embed()` 產生向量；處理是非同步的，上傳端點回 201 時 `processing_status` 是 `pending`。
+
+權限碼：管理端點需 `knowledge.manage`（System Admin、IT Admin 管全部；Department Admin 只限本部門含下層，看不到也不能指定全公司，範圍外的文件回 404）；檢索 `POST /knowledge/search` 需 `knowledge.read`（七個內建角色都有）。未登入 401，沒有權限碼 403。
+
+| Method | Path | 說明 | 權限 | 失敗 |
+|---|---|---|---|---|
+| GET | `/knowledge/options` | 上傳表單用：`departments`（可指定的部門，含 `depth`）、`allow_company_wide`、`classifications`、`cloud_blocked_classifications`（目前不送雲端的分級）、`max_upload_bytes`、`accepted_extensions` | manage | 401、403 |
+| GET | `/knowledge/documents` | 文件列表（不含已刪除），最後更新在前；`page`、`page_size`（≤100）、`status`（`active`／`disabled`）、`classification`、`processing_status`、`q`（標題或檔名關鍵字，≤100 字）；`meta`：`page`、`page_size`、`total` | manage | 401、403 |
+| POST | `/knowledge/documents` | multipart：`file`、`title`（1～200 字）、`classification`（`public`／`internal`／`confidential`）、`department_id`（空字串＝全公司）。回 201，排入 worker 處理。寫稽核 `knowledge_document.uploaded` | manage | 401、403、422 |
+| GET | `/knowledge/documents/{id}` | 單一文件 | manage | 401、403、404 |
+| PATCH | `/knowledge/documents/{id}` | 可改 `title`、`department_id`（`null`＝全公司）、`classification`、`status`（`active`／`disabled`）。分級改成不送雲端 → 立即刪除向量；改回允許 → 自動重新處理；停用 → 立即不再被檢索 | manage | 401、403、404、422 |
+| DELETE | `/knowledge/documents/{id}` | 軟刪除（`status=deleted`），並刪除所有段落與向量；原檔保留。之後列表與檢索都看不到 | manage | 401、403、404 |
+| POST | `/knowledge/documents/{id}/versions` | multipart：`file`。`version`+1 並重新處理；新版處理完成（`ready`）前檢索仍用舊版段落，完成後才切換並刪除舊版段落；舊檔在新版上傳後刪除。寫稽核 `knowledge_document.version_uploaded` | manage | 401、403、404、422 |
+| POST | `/knowledge/documents/{id}/reprocess` | 重新處理目前版本（失敗後重試，或改了切段設定後重建向量）。寫稽核 `knowledge_document.reprocess_requested` | manage | 401、403、404 |
+| GET | `/knowledge/stats` | `total_documents`、`by_status`、`by_processing_status`、`never_hit_documents`（從未被命中）、`ai_unusable_documents`（`cloud_allowed=false`）、`top_documents`（最常被命中前 10）；範圍同上 | manage | 401、403 |
+| POST | `/knowledge/search` | 請求 `{query, project_id?, limit?}`：`query` 1～2000 字，`limit` 1～100（預設 8，實際上限是 `KNOWLEDGE_SEARCH_MAX_LIMIT`，預設 20，超過時以上限為準）。查詢句經 Gateway 遮罩後 embed（`input_type=query`），`llm_calls` 記 `user_id` 與 `project_id`。`data` 是命中清單 `hits[]`（依 cosine 相似度由高到低，沒有命中為空陣列） | read | 401、403、422，以及 Gateway 錯誤 402、429、501、502、503、504 |
+
+**上傳規則**：類型是附件白名單去掉圖片，即 `.pdf`、`.docx`、`.xlsx`、`.txt`、`.md`、`.markdown`、`.csv`；以副檔名決定類型並檢查檔頭；單檔上限 `KNOWLEDGE_MAX_BYTES`（預設 20 MB）；不符或檔案是空的回 422。檔案存在 `KNOWLEDGE_ROOT`（compose volume `knowledge`），路徑 `<aa>/<bb>/<uuid>`，不用原檔名。
+
+**文件欄位**：`id`、`title`、`filename`、`department_id`、`department_name`、`classification`、`status`（`active`／`disabled`／`deleted`）、`version`、`indexed_version`（目前可被檢索的段落版本，沒有則 null）、`mime_type`、`size_bytes`、`processing_status`（`pending`／`processing`／`ready`／`failed`）、`processing_error`（給人看的原因）、`chunk_count`、`hit_count`、`last_hit_at`、`cloud_allowed`、`ai_usable`（同 `cloud_allowed`；false 表示該分級不送雲端、沒有向量）、`searchable`（啟用中且有向量）、`created_by`、`created_at`、`updated_at`。
+
+**檢索命中欄位**（`hits[]`）：`chunk_id`、`document_id`、`document_title`、`document_version`、`ordinal`、`content`、`score`（cosine 相似度）、`classification`、`department_id`。範圍在 SQL 一次過濾：文件啟用中、`cloud_allowed`、有 `indexed_version` 且段落版本相符、分級不在目前不送雲端的清單、部門為全公司或在使用者部門含下層（System Admin、IT Admin 不限；Auditor 依一般規則）。命中的文件 `hit_count`+1、更新 `last_hit_at`。
+
+**錯誤**：範圍外（或已刪除）的文件 404；指定範圍外的部門、或 Department Admin 指定全公司 403；指定不存在的部門 422。Gateway 錯誤沿用既有對應（見「AI Gateway」錯誤碼）。
+
+**稽核**（`resource_type` 為 `knowledge_document`）：`knowledge_document.uploaded`、`.version_uploaded`、`.updated`（標題）、`.classification_changed`、`.department_changed`、`.disabled`、`.enabled`、`.deleted`、`.reprocess_requested`。
+
 ## 自動化：n8n 編輯器反向代理（`/api/v1/automation`，#69）
 
 n8n 只在 compose 內部網路；IT Admin 經這裡打開 n8n 編輯器。權限碼：`automation.manage`（System Admin、
@@ -722,13 +752,13 @@ signature = hmac.new(secret.encode(), message.encode(), hashlib.sha256).hexdiges
 |---|---|---|
 | 402 | `AI_BUDGET_EXCEEDED` | 單次呼叫會超過任務剩餘預算，或本月上限已達 |
 | 422 | `AI_MAX_TOKENS_EXCEEDED` | `max_tokens` 超過 `AI_MAX_TOKENS_PER_CALL` |
-| 503 | `AI_PROVIDER_NOT_CONFIGURED` | Provider 沒有設定（例如缺 `ANTHROPIC_API_KEY`） |
-| 501 | `AI_PROVIDER_NOT_IMPLEMENTED` | OpenAI、Local 只有骨架 |
+| 503 | `AI_PROVIDER_NOT_CONFIGURED` | Provider 沒有設定（例如缺 `ANTHROPIC_API_KEY`、embedding 缺 `VOYAGE_API_KEY`） |
+| 501 | `AI_PROVIDER_NOT_IMPLEMENTED` | OpenAI、Local 只有骨架（embedding 的 OpenAI 也是） |
 | 503 | `AI_CIRCUIT_OPEN` | 熔斷中，回應帶 `Retry-After` |
 | 429 | `AI_PROVIDER_RATE_LIMITED` | 供應商 429 且重試耗盡 |
 | 502 | `AI_PROVIDER_UNAVAILABLE` | 供應商 5xx 或連線失敗且重試耗盡 |
 | 504 | `AI_PROVIDER_TIMEOUT` | 供應商逾時（不重試，但計入熔斷） |
-| 502 | `AI_PROVIDER_REJECTED` | 供應商拒絕請求（4xx） |
+| 502 | `AI_PROVIDER_REJECTED` | 供應商拒絕請求（4xx）；embedding 回傳的向量數量或維度與 `AI_EMBEDDING_DIMENSIONS` 不符也是這個碼（不重試） |
 
 ### 程式碼服務代理（`api/v1/service_proxy.py`，#49）
 

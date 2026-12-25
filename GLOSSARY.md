@@ -149,6 +149,29 @@ IT Admin 在「自動化中心 › API 整合」維護的外部系統連線（`e
 
 _避免使用_：Credential 管理（那是 n8n 自己的概念）、整合帳號。
 
+## 知識文件
+
+公司內部、供 AI 與員工查詢的文件（`knowledge_documents`，由 `knowledge.manage` 的人上傳）。屬於某個部門或全公司，有資料分級與版本，處理成段落與向量後才能被檢索。和 Project 的「規格文件」（`specifications`）、對話「附件」不同。見 ADR-0015。
+
+_避免使用_：知識條目、wiki 文章。
+
+## 段落（chunk）
+
+知識文件切成的檢索單位（`knowledge_chunks`），每段保存原文與向量。一份文件每個版本有自己的一批段落，檢索只用目前可用版本（`indexed_version`）的段落。
+
+## 知識檢索
+
+把查詢句經 AI Gateway 轉成向量，在使用者有權限的知識文件段落中依 cosine 相似度找出最相近的幾段（`search_knowledge`、`POST /knowledge/search`）。部門範圍與資料分級在查詢時過濾。
+
+_避免使用_：搜尋（容易和列表的關鍵字篩選混淆）、RAG（只在談實作手法時用）。
+
+## 資料分級
+
+知識文件的機敏程度：`public`、`internal`、`confidential`。設定 `KNOWLEDGE_CLOUD_BLOCKED_CLASSIFICATIONS` 可指定哪些分級不送雲端：這些文件不產生向量、不可被 AI 使用（`ai_usable = false`）。見 ADR-0004、0015。
+
+## Embedding
+
+文字轉成向量的呼叫，由 AI Gateway 的 `embed()` 執行：先遮罩、只送遮罩後文字，並寫 `llm_calls`（`call_type = embedding`）。Provider 與對話的 Provider 分開（第一版 Voyage AI）。見 ADR-0015。
 
 ## 異常紀錄
 
