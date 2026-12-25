@@ -8,24 +8,18 @@ import type {
   UpdateProjectRequest,
 } from "@jb-one/shared-types";
 
-import { getAccessToken } from "./access-token";
-import { apiFetch, type ApiClientOptions, type ApiResult } from "./api-client";
+import { authFetch, type ApiClientOptions, type ApiResult } from "./api-client";
 
-export interface AuthedClientOptions extends ApiClientOptions {
-  /** 預設取 `lib/access-token.ts` 的值；測試可直接傳入。 */
-  getAccessToken?: () => string | null;
-}
+/** 需要登入的呼叫：Bearer、401 時 refresh 一次再重試，都由 `authFetch` 處理。 */
+export type AuthedClientOptions = ApiClientOptions;
 
 function authedFetch<T>(
   path: string,
   init: RequestInit = {},
   options: AuthedClientOptions = {},
 ): Promise<ApiResult<T>> {
-  const token = (options.getAccessToken ?? getAccessToken)();
-  const headers: Record<string, string> = {};
-  if (token) headers.Authorization = `Bearer ${token}`;
-  if (init.body !== undefined) headers["Content-Type"] = "application/json";
-  return apiFetch<T>(path, { ...init, headers }, { baseUrl: options.baseUrl, fetchImpl: options.fetchImpl });
+  const headers = init.body !== undefined ? { "Content-Type": "application/json" } : undefined;
+  return authFetch<T>(path, { ...init, headers }, options);
 }
 
 export interface ListProjectsParams {

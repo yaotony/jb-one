@@ -1,3 +1,4 @@
+import { setAccessToken } from "@/lib/auth/session";
 import type { ApiSuccess, DashboardSummary, Project, ProjectMember } from "@jb-one/shared-types";
 
 export function makeProject(overrides: Partial<Project> = {}): Project {
@@ -51,9 +52,11 @@ export const errorBody = (code: string, message: string) => ({
   error: { code, message, details: [] },
 });
 
-/** 測試用 client 設定：固定 baseUrl 與 token。 */
-export const clientOptions = (fetchImpl: typeof fetch) => ({
-  baseUrl: "http://api.test",
-  fetchImpl,
-  getAccessToken: () => "test-token",
-});
+/**
+ * 測試用 client 設定：固定 baseUrl，並把 access token 設成 "test-token"（authFetch 從 session 取）。
+ * `onSessionExpired` 換成 no-op，401 後 refresh 失敗時不會真的導頁。
+ */
+export const clientOptions = (fetchImpl: typeof fetch) => {
+  setAccessToken("test-token");
+  return { baseUrl: "http://api.test", fetchImpl, onSessionExpired: () => {} };
+};

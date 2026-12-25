@@ -1,6 +1,6 @@
 /**
  * 前後端共用型別。
- * 後端對應：apps/api/app/schemas/common.py、apps/api/app/schemas/health.py。
+ * 後端對應：apps/api/app/schemas/common.py、health.py、auth.py。
  * 兩邊欄位必須一致；改任何一邊都要同步另一邊。
  */
 
@@ -16,6 +16,11 @@ export interface ApiSuccess<T> {
 /** 錯誤代碼常數，與後端 `ErrorCode` 一致。 */
 export const ErrorCode = {
   VALIDATION_ERROR: "VALIDATION_ERROR",
+  UNAUTHORIZED: "UNAUTHORIZED",
+  FORBIDDEN: "FORBIDDEN",
+  INVALID_CREDENTIALS: "INVALID_CREDENTIALS",
+  INVALID_CURRENT_PASSWORD: "INVALID_CURRENT_PASSWORD",
+  RATE_LIMITED: "RATE_LIMITED",
   NOT_FOUND: "NOT_FOUND",
   METHOD_NOT_ALLOWED: "METHOD_NOT_ALLOWED",
   HTTP_ERROR: "HTTP_ERROR",
@@ -68,6 +73,58 @@ export interface ReadyStatus {
 export interface HealthStatus extends ReadyStatus {
   version: string;
   environment: string;
+}
+
+// ---- 登入（後端 schemas/auth.py） ----
+
+/** POST /api/v1/auth/login 的請求。`identifier` 是員工編號或 email。 */
+export interface LoginRequest {
+  identifier: string;
+  password: string;
+}
+
+/** POST /api/v1/auth/login、/auth/refresh 的 data；refresh token 只在 httpOnly cookie，不在 body。 */
+export interface TokenData {
+  access_token: string;
+  token_type: "bearer";
+  /** access token 有效秒數。 */
+  expires_in: number;
+}
+
+/** POST /api/v1/auth/change-password 的請求。新密碼 12～128 字元。 */
+export interface ChangePasswordRequest {
+  current_password: string;
+  new_password: string;
+}
+
+export interface DepartmentSummary {
+  id: string;
+  code: string;
+  name: string;
+}
+
+export interface RoleSummary {
+  code: string;
+  name: string;
+}
+
+/** GET /api/v1/auth/me 的 data。 */
+export interface MeData {
+  id: string;
+  employee_no: string;
+  username: string;
+  email: string;
+  status: string;
+  password_login_enabled: boolean;
+  sso_bound: boolean;
+  department: DepartmentSummary;
+  roles: RoleSummary[];
+  permissions: string[];
+}
+
+/** POST /auth/logout、/auth/change-password 的 data。 */
+export interface MessageData {
+  message: string;
 }
 
 export * from "./projects";

@@ -29,6 +29,10 @@ services:
       - /srv/apps/api/app
     environment:
       APP_ENV: development
+      # 開發用金鑰：.env 沒設 JWT_SECRET 時用這個固定值（至少 32 字元），只限本機開發，正式環境見 prod
+      JWT_SECRET: ${JWT_SECRET:-dev-only-jwt-secret-do-not-use-in-production}
+      # 本機是 http://，瀏覽器不會接受 Secure cookie（Safari 連 127.0.0.1 也不行）；正式環境固定 true
+      AUTH_COOKIE_SECURE: ${AUTH_COOKIE_SECURE:-false}
       # macOS／Windows 的 bind mount 收不到檔案事件，改用輪詢
       WATCHFILES_FORCE_POLLING: "true"
     volumes:

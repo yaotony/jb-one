@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { clientOptions, errorBody, listBody, makeProject, ok } from "@/test/project-fixtures";
+import { clearSession } from "@/lib/auth/session";
 import { jsonResponse } from "@/test/helpers";
 import {
   addMember,
@@ -35,7 +36,8 @@ describe("projects-api", () => {
 
   it("沒有 token 就不送 Authorization", async () => {
     const fetchImpl = stub(listBody([]));
-    await listProjects({}, { baseUrl: "http://api.test", fetchImpl, getAccessToken: () => null });
+    clearSession();
+    await listProjects({}, { baseUrl: "http://api.test", fetchImpl, onSessionExpired: () => {} });
     expect(lastCall(fetchImpl).headers.Authorization).toBeUndefined();
     expect(lastCall(fetchImpl).url).toBe("http://api.test/api/v1/projects?page=1&page_size=20");
   });
@@ -71,6 +73,21 @@ describe("projects-api", () => {
     }
   });
 
+  it("401：refresh 一次再重試（authFetch）", async () => {
+    const calls: string[] = [];
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      const path = new URL(String(input)).pathname;
+      calls.push(path);
+      if (path === "/api/v1/auth/refresh") return jsonResponse(ok({ access_token: "fresh", token_type: "bearer", expires_in: 900 }));
+      return calls.filter((p) => p === "/api/v1/projects").length === 1
+        ? jsonResponse(errorBody("UNAUTHORIZED", "請先登入"), 401)
+        : jsonResponse(listBody([makeProject()]));
+    }) as unknown as typeof fetch;
+    const result = await listProjects({}, clientOptions(fetchImpl));
+    expect(result.ok).toBe(true);
+    expect(calls).toEqual(["/api/v1/projects", "/api/v1/auth/refresh", "/api/v1/projects"]);
+  });
+
   it("describeFailure：401、403、404、網路錯誤", async () => {
     const make = async (status: number, code: string, message: string) => {
       const result = await getDashboardSummary(clientOptions(stub(errorBody(code, message), status)));
@@ -83,7 +100,7 @@ describe("projects-api", () => {
 
     const network = await getDashboardSummary({
       baseUrl: "http://api.test",
-      getAccessToken: () => "t",
+      onSessionExpired: () => {},
       fetchImpl: vi.fn(async () => {
         throw new TypeError("Failed to fetch");
       }) as unknown as typeof fetch,

@@ -108,12 +108,17 @@ describe("ProjectsList", () => {
     await screen.findByText("專案第2頁");
   });
 
-  it("401：顯示請重新登入；按重試再打一次", async () => {
+  it("401（refresh 也失敗）：顯示請重新登入；按重試再打一次", async () => {
+    let listCalls = 0;
     const fetchImpl = asFetch(
-      vi
-        .fn()
-        .mockResolvedValueOnce(jsonResponse(errorBody("UNAUTHORIZED", "請先登入"), 401))
-        .mockResolvedValueOnce(jsonResponse(listBody([makeProject()]))),
+      vi.fn(async (input: RequestInfo | URL) => {
+        const path = new URL(String(input)).pathname;
+        if (path === "/api/v1/auth/refresh") return jsonResponse(errorBody("UNAUTHORIZED", "登入已失效"), 401);
+        listCalls += 1;
+        return listCalls === 1
+          ? jsonResponse(errorBody("UNAUTHORIZED", "請先登入"), 401)
+          : jsonResponse(listBody([makeProject()]));
+      }),
     );
     render(<ProjectsList clientOptions={clientOptions(fetchImpl)} />);
     const alert = await screen.findByRole("alert");
@@ -122,7 +127,7 @@ describe("ProjectsList", () => {
 
     await userEvent.click(screen.getByRole("button", { name: "重試" }));
     expect(await screen.findByRole("link", { name: "請假系統" })).toBeInTheDocument();
-    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(listCalls).toBe(2);
   });
 
   it("網路錯誤與格式錯誤都顯示錯誤狀態", async () => {

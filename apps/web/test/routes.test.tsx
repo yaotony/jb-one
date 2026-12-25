@@ -16,8 +16,10 @@ import { errorBody, listBody, makeMember, makeProject, ok, summaryAdmin } from "
 let pathname = "/";
 vi.mock("next/navigation", () => ({
   usePathname: () => pathname,
-  useRouter: () => ({ push: vi.fn() }),
+  useRouter: () => ({ replace: vi.fn(), push: vi.fn() }),
+  useSearchParams: () => new URLSearchParams(),
 }));
+
 
 /** 各頁會打不同端點；依路徑回應，沒有對應的回 404。 */
 function routeFetch() {
@@ -121,9 +123,9 @@ describe("頁面內容", () => {
   it("login 有帳密表單與 Microsoft 登入按鈕", () => {
     pathname = "/login";
     render(<LoginPage />);
-    expect(screen.getByLabelText("電子郵件")).toBeInTheDocument();
+    expect(screen.getByLabelText("員工編號或電子郵件")).toBeInTheDocument();
     expect(screen.getByLabelText("密碼")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "使用 Microsoft 公司帳號登入" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "使用 Microsoft 公司帳號登入" })).toBeInTheDocument();
   });
 
   it("projects 沒有資料時顯示空狀態而不是假資料", async () => {

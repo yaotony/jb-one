@@ -3,19 +3,23 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
+import { useAuth } from "@/components/auth/auth-provider";
 import { cn } from "@/lib/utils";
 import { filterNavByPermissions } from "./filter-nav";
 import { isActive, NAV_ITEMS } from "./nav-items";
+import { UserPanel } from "./user-panel";
 
 /**
  * 側欄：筆墨底、232px；目前頁白底。窄於 820px 變成頂部橫列。
- * 底部使用者區：Phase 0 尚未登入，如實顯示「尚未登入」。
- * 傳入 `permissionCodes`（`/auth/me` 的權限碼）時，選單只顯示有權限的項目。
+ * 底部使用者區見 `UserPanel`（姓名、部門、角色、登出；未登入如實顯示「尚未登入」）。
+ * 已登入時，選單依 `/auth/me` 的權限碼過濾（`filterNavByPermissions`）；未登入或尚在載入時維持原狀。
  */
 export function Sidebar({ permissionCodes }: { permissionCodes?: readonly string[] }) {
   const pathname = usePathname() ?? "/";
-  // 權限碼還沒取得（尚未接上登入）時不過濾；取得後只顯示有權限的項目
-  const items = permissionCodes ? filterNavByPermissions(NAV_ITEMS, permissionCodes) : NAV_ITEMS;
+  const { status, me } = useAuth();
+  // 明確傳入的權限碼優先；否則用登入者的權限碼。都沒有（未登入、載入中）時不過濾。
+  const codes = permissionCodes ?? (status === "authenticated" && me ? me.permissions : undefined);
+  const items = codes ? filterNavByPermissions(NAV_ITEMS, codes) : NAV_ITEMS;
 
   return (
     <aside
@@ -49,10 +53,7 @@ export function Sidebar({ permissionCodes }: { permissionCodes?: readonly string
         })}
       </nav>
 
-      <div className="border-t border-dashed border-white/25 px-4 py-3 max-tablet:hidden">
-        <p className="text-[12.5px] opacity-70">使用者</p>
-        <p className="font-medium">尚未登入</p>
-      </div>
+      <UserPanel />
     </aside>
   );
 }
