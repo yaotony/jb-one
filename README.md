@@ -2,16 +2,16 @@
 
 企業內用自然語言提出需求、由 AI Agent 團隊完成開發與部署的平台。產品定位見 `PRODUCT.md`，術語見 `GLOSSARY.md`，架構決策見 `docs/adr/`（與規格書衝突時以 ADR 為準）。
 
-目前進度：**Phase 0 工程底座**（後端、資料庫、Docker Compose、CI）。前端由 #4、開發文件由 #5 補上。
+目前進度：**Phase 0 工程底座**（後端、前端、資料庫、Docker Compose、CI）。開發文件由 #5 補上。
 
 ## 目錄
 
 ```
 apps/
   api/            FastAPI 後端（已實作）
-  web/            Next.js 前端（#4）
+  web/            Next.js 前端
   agent-engine/   generator/   runtime/   worker/     之後的 Phase，目前只有 README
-packages/         shared-types、ui-components、application-dsl、api-client、config（目前只有 README）
+packages/         shared-types（已實作）、ui-components、application-dsl、api-client、config（目前只有 README）
 database/         Alembic migration、seed、PostgreSQL 初始化 SQL
 integrations/     Entra ID、n8n、Git、LLM、Storage（之後的 Phase）
 infrastructure/   docker、nginx、monitoring、ci-cd、deployment 說明
@@ -25,12 +25,13 @@ docs/             ADR、agent 設定與開發文件
 - Docker Desktop（或 Docker Engine）與 Docker Compose v2
 - GNU Make
 - [uv](https://docs.astral.sh/uv/)（只有在主機上直接跑後端、測試、lint 時需要）
+- Node.js 24（見 `.nvmrc`）與 [pnpm](https://pnpm.io/) 10（只有在主機上直接跑前端、測試、lint 時需要；版本由根 `package.json` 的 `packageManager` 指定）
 
 ## 啟動
 
 ```bash
 cp .env.example .env      # 修改裡面的 change-me 密碼
-make up                   # docker compose up -d --build：postgres、redis、api
+make up                   # docker compose up -d --build：postgres、redis、api、web
 make migrate              # 建立資料表（應用啟動不會自動 migrate）
 make seed                 # 建立 organization、預設部門、7 個角色、權限碼（可重複執行）
 curl -s http://127.0.0.1:8000/health/ready
@@ -45,10 +46,11 @@ curl -s http://127.0.0.1:8000/health/ready
 | 服務 | 開發時主機位址 | 說明 |
 |---|---|---|
 | api | `127.0.0.1:8000` | FastAPI，`apps/api/app` 改了會自動重新載入 |
+| web | `127.0.0.1:3000` | Next.js（production build，改程式碼要重新 `make up`） |
 | postgres | `127.0.0.1:5432` | PostgreSQL 18＋pgvector，只在開發 override 綁本機 |
 | redis | `127.0.0.1:6379` | Redis 8（有密碼），只在開發 override 綁本機 |
 
-正式環境用 `docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d`：PostgreSQL、Redis 不開 port，api 必須指定固定版本的 image tag。
+正式環境用 `docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d`：PostgreSQL、Redis 不開 port，api、web 必須指定固定版本的 image tag（`WEB_IMAGE_TAG`；web image 建置時要帶 `NEXT_PUBLIC_API_URL`）。
 
 ## 測試與檢查
 
@@ -66,7 +68,17 @@ make test
 make migrate-local seed-verify   # 在主機跑 migration，並驗證 seed 冪等（需要 psql）
 ```
 
-CI（`.github/workflows/ci.yml`）在每個 PR 與 push 到 main 時執行 backend 與 infrastructure 兩個 job，整合測試一定會真的連 PostgreSQL 與 Redis（`REQUIRE_SERVICES=1`）。
+### 前端（apps/web）
+
+```bash
+pnpm install --frozen-lockfile                 # 安裝整個 workspace（依 pnpm-lock.yaml）
+pnpm --filter @jb-one/web dev                  # 開發伺服器 http://localhost:3000（要 hot reload 用這個）
+pnpm lint && pnpm typecheck && pnpm test && pnpm build
+```
+
+前端用 `NEXT_PUBLIC_API_URL`（預設 `http://127.0.0.1:8000`）呼叫後端；它在 build 時寫進前端，改了要重新 build。五個頁面：`/`、`/login`、`/dashboard`（後端健康狀態卡片）、`/projects`、`/settings`。細節見 `apps/web/README.md`。
+
+CI（`.github/workflows/ci.yml`）在每個 PR 與 push 到 main 時執行 frontend、backend 與 infrastructure 三個 job，整合測試一定會真的連 PostgreSQL 與 Redis（`REQUIRE_SERVICES=1`）。
 
 ## 分支與合併
 
@@ -86,8 +98,8 @@ CI（`.github/workflows/ci.yml`）在每個 PR 與 push 到 main 時執行 backe
 **資料表不存在**
 應用啟動不會自動 migrate，需要執行 `make migrate`。
 
-**5432／6379／8000 port 被占用**
-在 `.env` 改 `POSTGRES_HOST_PORT`、`REDIS_HOST_PORT`、`API_HOST_PORT`。
+**5432／6379／8000／3000 port 被占用**
+在 `.env` 改 `POSTGRES_HOST_PORT`、`REDIS_HOST_PORT`、`API_HOST_PORT`、`WEB_HOST_PORT`。
 
 **密碼有特殊字元連不上**
 密碼會直接組進連線 URL，請只用英數字與 `-`、`_`。

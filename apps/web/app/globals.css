@@ -1,0 +1,313 @@
+@import "tailwindcss";
+
+/*
+ * Design tokens：三聯單視覺（DESIGN.md，正本為設計稿 Artifact）。
+ * 淺色為預設；深色靠 prefers-color-scheme 或 [data-theme="dark"]，
+ * 使用者明確選淺色時 [data-theme="light"] 蓋過系統深色。
+ */
+:root {
+  --bg: #f3f1ec;
+  --paper: #ffffff;
+  --copy2: #fbe9ec;
+  --copy3: #fff6d6;
+  --copy4: #e8f0f9;
+  --ink: #1b2a4a;
+  --ink-2: #4b4e9b;
+  --ink-3: #7a7f99;
+  --rule: #c9c6d6;
+  --rule-2: #e4e2ea;
+  --stamp: #c8322b;
+  --ok: #2f7d4f;
+  --ok-bg: #e3f2e8;
+  --warn: #a96a0a;
+  --warn-bg: #fdf0d2;
+  --bad: #c8322b;
+  --bad-bg: #fbe3e1;
+  --info: #2c62a6;
+  --info-bg: #e0ebf8;
+  --on-ink: #ffffff;
+  --radius: 4px;
+  --radius-sm: 3px;
+  --shadow-float: 0 8px 24px rgb(27 42 74 / 0.16);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #12151f;
+    --paper: #1b2030;
+    --copy2: #2a2129;
+    --copy3: #2b2820;
+    --copy4: #1e2636;
+    --ink: #edebf4;
+    --ink-2: #b9b6e6;
+    --ink-3: #8b90ad;
+    --rule: #3b4157;
+    --rule-2: #2b3043;
+    --stamp: #e3574e;
+    --ok: #5fc08a;
+    --ok-bg: #1b2e25;
+    --warn: #e0a84a;
+    --warn-bg: #33291a;
+    --bad: #ef7a72;
+    --bad-bg: #36201f;
+    --info: #7fb0ea;
+    --info-bg: #1c2b40;
+    --on-ink: #12151f;
+    --shadow-float: 0 8px 24px rgb(0 0 0 / 0.5);
+  }
+}
+
+:root[data-theme="dark"] {
+  --bg: #12151f;
+  --paper: #1b2030;
+  --copy2: #2a2129;
+  --copy3: #2b2820;
+  --copy4: #1e2636;
+  --ink: #edebf4;
+  --ink-2: #b9b6e6;
+  --ink-3: #8b90ad;
+  --rule: #3b4157;
+  --rule-2: #2b3043;
+  --stamp: #e3574e;
+  --ok: #5fc08a;
+  --ok-bg: #1b2e25;
+  --warn: #e0a84a;
+  --warn-bg: #33291a;
+  --bad: #ef7a72;
+  --bad-bg: #36201f;
+  --info: #7fb0ea;
+  --info-bg: #1c2b40;
+  --on-ink: #12151f;
+  --shadow-float: 0 8px 24px rgb(0 0 0 / 0.5);
+}
+
+/* Tailwind v4 主題：全部引用上面的 CSS 變數，深淺色切換時自動跟著變 */
+@theme inline {
+  --color-bg: var(--bg);
+  --color-paper: var(--paper);
+  --color-copy2: var(--copy2);
+  --color-copy3: var(--copy3);
+  --color-copy4: var(--copy4);
+  --color-ink: var(--ink);
+  --color-ink-2: var(--ink-2);
+  --color-ink-3: var(--ink-3);
+  --color-rule: var(--rule);
+  --color-rule-2: var(--rule-2);
+  --color-stamp: var(--stamp);
+  --color-ok: var(--ok);
+  --color-ok-bg: var(--ok-bg);
+  --color-warn: var(--warn);
+  --color-warn-bg: var(--warn-bg);
+  --color-bad: var(--bad);
+  --color-bad-bg: var(--bad-bg);
+  --color-info: var(--info);
+  --color-info-bg: var(--info-bg);
+  --color-on-ink: var(--on-ink);
+
+  /* shadcn/ui 語意色對應到同一組 token */
+  --color-background: var(--bg);
+  --color-foreground: var(--ink);
+  --color-card: var(--paper);
+  --color-card-foreground: var(--ink);
+  --color-primary: var(--ink);
+  --color-primary-foreground: var(--on-ink);
+  --color-secondary: var(--paper);
+  --color-secondary-foreground: var(--ink);
+  --color-muted: var(--copy4);
+  --color-muted-foreground: var(--ink-3);
+  --color-accent: var(--copy4);
+  --color-accent-foreground: var(--ink);
+  --color-destructive: var(--stamp);
+  --color-border: var(--rule);
+  --color-input: var(--rule);
+  --color-ring: var(--ink);
+
+  --radius-sm: 3px;
+  --radius-md: 4px;
+  --radius-lg: 4px;
+
+  --font-sans: var(--font-noto-sans-tc), "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", sans-serif;
+  --font-mono: var(--font-plex-mono), "IBM Plex Mono", ui-monospace, monospace;
+
+  --breakpoint-tablet: 820px;
+  --breakpoint-wide: 1100px;
+}
+
+@layer base {
+  * {
+    border-color: var(--rule);
+  }
+
+  html {
+    background: var(--bg);
+  }
+
+  body {
+    background: var(--bg);
+    color: var(--ink);
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 1.6;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--stamp);
+    outline-offset: 2px;
+  }
+
+  h1 {
+    font-size: 22px;
+    font-weight: 700;
+    line-height: 1.4;
+  }
+
+  h2 {
+    font-size: 17px;
+    font-weight: 700;
+    line-height: 1.4;
+  }
+
+  h3 {
+    font-size: 14px;
+    font-weight: 700;
+  }
+}
+
+/* 資料字體：編號、時間、Token、金額、程式碼，不當裝飾 */
+.data {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 區域層級的紙色（第 1～4 聯），不在卡片上疊卡片 */
+.copy {
+  background: var(--paper);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius);
+  padding: 16px;
+}
+.copy[data-paper="white"] { background: var(--paper); }
+.copy[data-paper="pink"] { background: var(--copy2); }
+.copy[data-paper="yellow"] { background: var(--copy3); }
+.copy[data-paper="blue"] { background: var(--copy4); }
+
+/* 撕線：區域之間用虛線 */
+.tear {
+  border: 0;
+  border-top: 1px dashed var(--rule);
+}
+
+/* 工單 .order：每格一個經手人與工作；doing 底部虛線在走（唯一的動態效果） */
+.order {
+  display: flex;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius);
+  background: var(--paper);
+  overflow: hidden;
+}
+.order-cell {
+  position: relative;
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 10px 12px 12px;
+  border-right: 1px dashed var(--rule);
+}
+.order-cell:last-child { border-right: 0; }
+.order-cell[data-stage="done"] { background: var(--copy3); }
+.order-cell[data-stage="doing"] { background: var(--copy2); }
+.order-cell[data-stage="pending"] { background: var(--paper); }
+.order-cell[data-stage="doing"]::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background-image: repeating-linear-gradient(
+    90deg,
+    var(--stamp) 0 8px,
+    transparent 8px 14px
+  );
+  background-size: 28px 2px;
+  animation: order-march 1.2s linear infinite;
+}
+@keyframes order-march {
+  to { background-position-x: 28px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .order-cell[data-stage="doing"]::after { animation: none; }
+}
+.order-who {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  color: var(--ink-2);
+}
+.order-what {
+  margin-top: 2px;
+  font-weight: 500;
+}
+
+/* 印章 .stamp：全站只有這一處允許傾斜（1.5deg） */
+.stamp {
+  display: inline-block;
+  padding: 1px 8px;
+  border: 1.5px solid currentColor;
+  border-radius: var(--radius-sm);
+  font-size: 12.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  line-height: 1.5;
+  transform: rotate(1.5deg);
+  background: transparent;
+}
+.stamp[data-tone="ok"] { color: var(--ok); }
+.stamp[data-tone="warn"] { color: var(--warn); }
+.stamp[data-tone="bad"] { color: var(--bad); }
+.stamp[data-tone="red"] { color: var(--stamp); }
+.stamp[data-tone="flat"] { color: var(--ink-2); transform: none; }
+
+/* 膠囊 .pill：系統狀態，前面一個圓點；形狀（實心／空心／虛線）也帶資訊 */
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 1px 9px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  line-height: 1.6;
+  white-space: nowrap;
+}
+.pill::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.pill[data-tone="ok"] { color: var(--ok); background: var(--ok-bg); }
+.pill[data-tone="warn"] { color: var(--warn); background: var(--warn-bg); }
+.pill[data-tone="warn"]::before { background: transparent; border: 1.5px solid currentColor; }
+.pill[data-tone="bad"] { color: var(--bad); background: var(--bad-bg); }
+.pill[data-tone="bad"]::before { border-radius: 1px; }
+.pill[data-tone="info"] { color: var(--info); background: var(--info-bg); }
+.pill[data-tone="gray"] { color: var(--ink-3); background: var(--rule-2); }
+.pill[data-tone="gray"]::before { background: transparent; border: 1.5px dashed currentColor; }
+
+/* 表單焦點：筆墨框＋第 4 聯藍光暈 */
+.field-input {
+  width: 100%;
+  background: var(--paper);
+  color: var(--ink);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius);
+  padding: 7px 10px;
+  font: inherit;
+}
+.field-input::placeholder { color: var(--ink-3); }
+.field-input:focus-visible {
+  outline: none;
+  border-color: var(--ink);
+  box-shadow: 0 0 0 3px var(--copy4);
+}
