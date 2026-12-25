@@ -12,6 +12,7 @@ import type {
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
+import { useAuth } from "@/components/auth/auth-provider";
 import { PageHeader } from "@/components/layout/page-header";
 import { Copy } from "@/components/ui/copy";
 import { Pill } from "@/components/ui/pill";
@@ -26,11 +27,20 @@ import {
   type WorkspaceClientOptions,
 } from "@/lib/conversations-api";
 import { describeFailure, getProject } from "@/lib/projects-api";
-import { generate, getTask, listSpecifications, subscribeProjectEvents } from "@/lib/tasks-api";
+import {
+  cancelTask,
+  generate,
+  getTask,
+  handoverTask,
+  listSpecifications,
+  retryTask,
+  subscribeProjectEvents,
+} from "@/lib/tasks-api";
 import { Composer } from "./composer";
 import { ConversationList } from "./conversation-list";
 import { MessageThread, type ThreadMessage } from "./message-thread";
 import { ProgressPanel } from "./progress-panel";
+import type { TaskActions } from "./task-controls";
 import { TaskProgress, type TaskView } from "./task-progress";
 import { CONVERSATION_STATUS } from "./workspace-format";
 
@@ -76,6 +86,23 @@ function upsertDocument(list: SpecificationItem[], doc: SpecificationItem): Spec
 
 const DOC_ORDER = ["prd", "srs", "user_stories", "acceptance_criteria", "business_rules", "structured"];
 
+/** task.status 帶的排隊位置（#29）寫回 `result.queue_position`。 */
+function withQueuePosition(task: AgentTask, position: number | null | undefined): AgentTask["result"] {
+  if (position === undefined) return task.result;
+  const rest = { ...(task.result ?? {}) };
+  delete rest.queue_position;
+  if (position === null) return Object.keys(rest).length ? rest : null;
+  return { ...rest, queue_position: position };
+}
+
+/** 任務控制的操作者：Workspace 預設取自登入資訊（`/auth/me`），測試可直接給。 */
+export interface TaskViewer {
+  id: string;
+  permissions: string[];
+}
+
+type TaskActionKind = "cancel" | "retry" | "handover";
+
 function patchChild(task: AgentTask, childId: string, patch: Partial<AgentTask>): AgentTask {
   return { ...task, children: task.children.map((c) => (c.id === childId ? { ...c, ...patch } : c)) };
 }
@@ -98,16 +125,25 @@ function byActivity(a: Conversation, b: Conversation): number {
  * `message.created` 補進中欄、`document.created` 更新產出文件、其餘更新右欄工單。
  *
  * `renderProgress`：右欄內容的掛載點；不給就用 `TaskProgress`（工單、細項、Token、產出文件）。
+ *
+ * 任務控制（#29）：發起人或有 `ai.tasks.manage` 可取消、重新執行；有 `ai.tasks.manage` 可人工接管。
+ * `viewer` 不給時取自登入資訊。
  */
 export function Workspace({
   projectId,
   clientOptions,
   renderProgress,
+  viewer,
 }: {
   projectId: string;
   clientOptions?: WorkspaceClientOptions;
   renderProgress?: (context: ProgressContext) => ReactNode;
+  viewer?: TaskViewer | null;
 }) {
+  const { me } = useAuth();
+  const actor: TaskViewer | null = viewer !== undefined ? viewer : me;
+  const [pendingAction, setPendingAction] = useState<TaskActionKind | null>(null);
+  const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [state, setState] = useState<LoadState>({ phase: "loading" });
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -278,7 +314,12 @@ export function Workspace({
           if (known) {
             updateView(conversationId, (view) => ({
               ...view,
-              task: { ...view.task, status: payload.status, error: payload.error },
+              task: {
+                ...view.task,
+                status: payload.status,
+                error: payload.error,
+                result: withQueuePosition(view.task, payload.queue_position),
+              },
             }));
           } else {
             void getTask(payload.task_id, clientOptions).then((result) => {
@@ -490,8 +531,46 @@ export function Workspace({
     else replaceConversation(result.data);
   };
 
+  // ---- 任務控制：取消、重新執行、人工接管（#29） ----
+  const runTaskAction = async (kind: TaskActionKind, conversationId: string, taskId: string) => {
+    setPendingAction(kind);
+    setActionNotice(null);
+    const call = kind === "cancel" ? cancelTask : kind === "retry" ? retryTask : handoverTask;
+    const result = await call(taskId, clientOptions);
+    setPendingAction(null);
+    if (!result.ok) {
+      setActionNotice(describeFailure(result));
+      return;
+    }
+    setTaskViews((current) => {
+      const view = current[conversationId];
+      return view ? { ...current, [conversationId]: { ...view, task: result.data } } : current;
+    });
+  };
+
+  const taskActions = (context: ProgressContext): TaskActions | undefined => {
+    const task = context.task?.task;
+    const conversationId = context.conversation?.id;
+    if (!task || !conversationId || !actor) return undefined;
+    const canHandover = actor.permissions.includes("ai.tasks.manage");
+    return {
+      canControl: canHandover || task.created_by === actor.id,
+      canHandover,
+      onCancel: () => void runTaskAction("cancel", conversationId, task.id),
+      onRetry: () => void runTaskAction("retry", conversationId, task.id),
+      onHandover: () => void runTaskAction("handover", conversationId, task.id),
+      pending: pendingAction,
+      notice: actionNotice,
+    };
+  };
+
   const defaultProgress = (context: ProgressContext) => (
-    <TaskProgress view={context.task} documents={context.documents} clientOptions={clientOptions} />
+    <TaskProgress
+      view={context.task}
+      documents={context.documents}
+      clientOptions={clientOptions}
+      actions={taskActions(context)}
+    />
   );
 
   const select = (id: string) => {

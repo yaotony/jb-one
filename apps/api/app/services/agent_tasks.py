@@ -154,6 +154,14 @@ def transition(
     return previous
 
 
+def queue_position(task: AgentTask) -> int | None:
+    """併發上限排隊中的位置（#29，worker 寫在 `result.queue_position`）；沒有在排隊時為 None。"""
+    if task.status != "queued" or not task.result:
+        return None
+    value = task.result.get("queue_position")
+    return value if isinstance(value, int) else None
+
+
 def task_status_payload(task: AgentTask) -> dict[str, Any]:
     return {
         "task_id": task.id,
@@ -162,6 +170,7 @@ def task_status_payload(task: AgentTask) -> dict[str, Any]:
         "stage": task.stage,
         "status": task.status,
         "error": task.error,
+        "queue_position": queue_position(task),
     }
 
 

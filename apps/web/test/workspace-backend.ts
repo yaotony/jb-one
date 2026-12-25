@@ -20,6 +20,8 @@ export interface World {
   /** 產出文件列表與內容 */
   specs: SpecificationItem[];
   specContents: Record<string, Specification>;
+  /** 任務控制（cancel／retry／handover）要回的錯誤；沒有就照狀態機更新任務（#29） */
+  taskActionError?: { status: number; code: string; message: string };
 }
 
 export const newWorld = (overrides: Partial<World> = {}): World => ({
@@ -148,6 +150,26 @@ export function fakeBackend(world: World) {
     if (taskMatch && method === "GET") {
       const task = world.tasks[taskMatch[1]!];
       return task ? jsonResponse(ok(task)) : jsonResponse(errorBody("NOT_FOUND", "找不到這個任務"), 404);
+    }
+    const actionMatch = /^\/api\/v1\/ai\/tasks\/([^/]+)\/(cancel|retry|handover)$/.exec(path);
+    if (actionMatch && method === "POST") {
+      const task = world.tasks[actionMatch[1]!];
+      if (!task) return jsonResponse(errorBody("NOT_FOUND", "找不到這個任務"), 404);
+      if (world.taskActionError) {
+        const { status, code, message } = world.taskActionError;
+        return jsonResponse(errorBody(code, message), status);
+      }
+      const action = actionMatch[2];
+      const next: AgentTask =
+        action === "cancel"
+          ? task.status === "running"
+            ? { ...task, cancel_requested: true }
+            : { ...task, status: "cancelled", cancel_requested: true }
+          : action === "retry"
+            ? { ...task, status: "queued", error: null, retry_count: task.retry_count + 1 }
+            : { ...task, status: "handed_over", cancel_requested: true };
+      world.tasks[task.id] = next;
+      return jsonResponse(ok(next), 202);
     }
     if (path === "/api/v1/ai/events/ticket" && method === "POST") {
       serverSeq += 1;

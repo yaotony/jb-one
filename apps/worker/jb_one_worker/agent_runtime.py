@@ -4,6 +4,8 @@
   task_budget_remaining_tokens），經 AI Gateway；
   Token／成本累加到 `agent_executions` 並推 `usage.updated`。
 - 只讀寫本任務的對話、附件與規格文件（ADR-0004：沒有任何讀正式資料的能力）。
+- 每次模型呼叫前檢查取消／接管（`TaskCancelledError`）與 Token 預算；呼叫後已用量超過預算也
+  停止（`BudgetExceededError`）。Gateway 回報每月上限時改丟 `AgentError(MONTHLY_BUDGET_CODE)`。
 - 每個操作用獨立的 session 立即 commit，事件 commit 後才 PUBLISH。
 """
 
@@ -28,6 +30,7 @@ from app.services.attachment_files import resolve_stored
 from app.services.conversation_access import serialize_messages
 from app.services.task_events import EventType, publish_events, record_event
 from jb_one_agents.agents import (
+    AgentError,
     AttachmentInput,
     ConversationMessage,
     DocumentRef,
@@ -46,6 +49,13 @@ from jb_one_llm import (
 from jb_one_worker.runtime import WorkerResources
 
 _NOBODY = uuid.UUID(int=0)
+
+MONTHLY_BUDGET_CODE = "AI_MONTHLY_BUDGET_EXCEEDED"
+ATTACHMENT_UNREADABLE = "AI_ATTACHMENT_UNREADABLE"
+
+
+class TaskCancelledError(Exception):
+    """任務已要求取消或已被接管：在下一個步驟邊界停止，不再呼叫 Provider。"""
 
 
 def _jsonable(value: Any) -> Any:
@@ -141,7 +151,27 @@ class DbAgentRuntime:
             }
         )
 
+    async def _check_cancelled(self) -> None:
+        async with self._res.session_factory() as session:
+            row = (
+                await session.execute(
+                    select(AgentTask.cancel_requested, AgentTask.status).where(
+                        AgentTask.id == self._task.parent_task_id
+                    )
+                )
+            ).one_or_none()
+        if row is None or row.cancel_requested or row.status not in ("queued", "running"):
+            raise TaskCancelledError(str(self._task.id))
+
+    async def _monthly_budget_reached(self) -> bool:
+        try:
+            summary = await self._res.gateway.monthly_usage(fresh=True)
+        except Exception:
+            return False
+        return summary.usage.cost_twd >= summary.budget_twd
+
     async def _call(self, request: GatewayRequest, step: str, *, stream: bool) -> GatewayResponse:
+        await self._check_cancelled()
         prepared = self._prepare(request)
         try:
             if stream:
@@ -154,9 +184,16 @@ class DbAgentRuntime:
                 response = await self._res.gateway.complete(prepared)
         except GatewayError as exc:
             await self.log("llm_error", step=step, code=exc.code, message=exc.message)
+            if isinstance(exc, BudgetExceededError) and await self._monthly_budget_reached():
+                raise AgentError(MONTHLY_BUDGET_CODE, exc.message) from None
             raise
         self._used += response.usage.input_tokens + response.usage.output_tokens
         await self._record_usage(response, step, stream=stream)
+        if self._used > self._task.budget_tokens:
+            raise BudgetExceededError(
+                f"{self._task.name}已用 {self._used} Token，超過預算 {self._task.budget_tokens}，"
+                "任務停止"
+            )
         return response
 
     async def complete(self, request: GatewayRequest, *, step: str) -> GatewayResponse:
@@ -286,8 +323,13 @@ class DbAgentRuntime:
 
     async def read_attachment_bytes(self, attachment_id: uuid.UUID) -> bytes:
         attachment = await self._attachment(attachment_id)
-        path = resolve_stored(Path(self._res.settings.attachment_root), attachment.storage_path)
-        return await asyncio.to_thread(path.read_bytes)
+        try:
+            path = resolve_stored(Path(self._res.settings.attachment_root), attachment.storage_path)
+            return await asyncio.to_thread(path.read_bytes)
+        except (OSError, ValueError):
+            raise AgentError(
+                ATTACHMENT_UNREADABLE, f"附件「{attachment.filename}」無法讀取"
+            ) from None
 
     async def save_attachment_text(self, attachment_id: uuid.UUID, text: str) -> None:
         async with self._res.session_factory() as session:

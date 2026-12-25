@@ -79,6 +79,8 @@ def agent_worker(
     database_url: str,
     redis_url: str,
     attachment_root: Path,
+    max_concurrent_tasks: int = 10,
+    task_key_prefix: str | None = None,
     **gateway_settings: object,
 ) -> Iterator[None]:
     def gateway_factory(factory: async_sessionmaker[AsyncSession], redis: Redis) -> AIGateway:
@@ -98,6 +100,9 @@ def agent_worker(
         database_url=database_url,
         redis_url=redis_url,
         attachment_root=str(attachment_root),
+        ai_max_concurrent_tasks=max_concurrent_tasks,
+        # 每個測試用自己的併發名額集合，互不影響
+        task_redis_key_prefix=task_key_prefix or f"jb-one-test:tasks:{uuid.uuid4().hex}",
     )
     previous = celery_app.conf.task_always_eager
     celery_app.conf.task_always_eager = True

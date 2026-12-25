@@ -23,10 +23,11 @@ from app.models import AgentTask, Conversation, Message, TaskEvent
 from app.schemas.common import ErrorCode
 from app.services import agent_tasks as tasks
 from app.services.task_events import publish_events, record_event
+from app.services.task_failures import QUEUE_UNAVAILABLE, failure
 
 logger = get_logger(__name__)
 
-QUEUE_UNAVAILABLE = "背景工作佇列暫時無法使用，AI 沒有接著處理你的回覆；請稍後重新送出需求"
+QUEUE_UNAVAILABLE_MESSAGE = "背景工作佇列暫時無法使用，AI 沒有接著處理你的回覆"
 
 
 def enqueue_agent_task(request: Request, task_id: uuid.UUID) -> None:
@@ -85,7 +86,9 @@ async def resume(request: Request, session: AsyncSession, parent_id: uuid.UUID) 
 async def _mark_queue_failure(
     request: Request, session: AsyncSession, parent_id: uuid.UUID
 ) -> None:
-    error = {"code": "AI_QUEUE_UNAVAILABLE", "message": QUEUE_UNAVAILABLE, "stage": None}
+    error = failure(
+        QUEUE_UNAVAILABLE, QUEUE_UNAVAILABLE_MESSAGE, detail_code="AI_QUEUE_UNAVAILABLE"
+    )
     parent = await session.get(AgentTask, parent_id, with_for_update=True)
     if parent is None or parent.status != "waiting_user":
         return

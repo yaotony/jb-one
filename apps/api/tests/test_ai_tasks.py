@@ -148,7 +148,7 @@ async def world(
         )
 
 
-def _worker(world: World, fake: FakeProvider, **settings: object) -> Any:
+def _worker(world: World, fake: FakeProvider, **settings: Any) -> Any:
     return agent_worker(
         fake,
         database_url=world.database_url,
@@ -478,7 +478,8 @@ async def test_busy_conversation_and_queue_failure(world: World) -> None:
         .order_by(AgentTask.created_at.desc())
         .limit(1),
     )
-    assert row.status == "failed" and row.error["code"] == "AI_QUEUE_UNAVAILABLE"
+    assert row.status == "failed" and row.error["code"] == "queue_unavailable"
+    assert row.error["detail_code"] == "AI_QUEUE_UNAVAILABLE" and row.error["suggestion"]
 
 
 # ---- 失敗 ----
@@ -491,7 +492,9 @@ async def test_provider_error_marks_task_failed_with_reason(world: World) -> Non
     assert response.status_code == 202, response.text
     task = response.json()["data"]["task"]
     assert task["status"] == "failed"
-    assert task["result"]["error"]["code"] == "AI_PROVIDER_UNAVAILABLE"
+    assert task["result"]["error"]["code"] == "provider_unavailable"
+    assert task["result"]["error"]["detail_code"] == "AI_PROVIDER_UNAVAILABLE"
+    assert "重新執行" in task["result"]["error"]["suggestion"]
     message = task["result"]["error"]["message"]
     assert message.startswith("需求分析失敗：") and "模型供應商暫時無法使用" in message
     assert task["error"]["stage"] == "requirement"

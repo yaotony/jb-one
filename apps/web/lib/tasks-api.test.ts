@@ -45,6 +45,44 @@ describe("subscribeProjectEvents", () => {
     expect(sources.latest()!.closed).toBe(true);
   });
 
+  it("連續斷線時指數退避（加倍、有上限），連上後重設；每次都帶最後的 event id", async () => {
+    vi.useFakeTimers();
+    try {
+      const backend = ticketBackend();
+      const sources = fakeEventSources();
+      const stop = subscribeProjectEvents("p-1", () => {}, {
+        baseUrl: "http://api.test",
+        fetchImpl: backend.fetchImpl,
+        eventSource: sources.factory,
+        retryDelayMs: 100,
+        maxRetryDelayMs: 400,
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sources.instances).toHaveLength(1);
+      const event = sse("task.status", { task_id: "t", parent_task_id: null, conversation_id: "c", stage: null, status: "running", error: null });
+      sources.latest()!.emit(event);
+
+      // 斷線 → 100ms → 200ms → 400ms → 400ms（上限）
+      for (const [index, wait] of [100, 200, 400, 400].entries()) {
+        sources.latest()!.fail();
+        await vi.advanceTimersByTimeAsync(wait - 1);
+        expect(sources.instances).toHaveLength(index + 1);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(sources.instances).toHaveLength(index + 2);
+        expect(sources.latest()!.url).toContain(`last_event_id=${event.id}`);
+      }
+
+      // 連上（onopen）後退避重設為最短間隔
+      sources.latest()!.onopen?.(new Event("open"));
+      sources.latest()!.fail();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(sources.instances).toHaveLength(6);
+      stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("沒有 EventSource 的環境不連線", () => {
     const backend = ticketBackend();
     const stop = subscribeProjectEvents("p-1", () => {}, { fetchImpl: backend.fetchImpl });

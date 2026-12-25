@@ -97,6 +97,10 @@ export const AiErrorCode = {
   AI_PROVIDER_UNAVAILABLE: "AI_PROVIDER_UNAVAILABLE",
   AI_PROVIDER_TIMEOUT: "AI_PROVIDER_TIMEOUT",
   AI_PROVIDER_REJECTED: "AI_PROVIDER_REJECTED",
+  /** 本月成本已達上限，`POST /ai/generate` 回 429（#29） */
+  AI_MONTHLY_BUDGET_EXCEEDED: "AI_MONTHLY_BUDGET_EXCEEDED",
+  /** 任務重新執行次數已達 max_retries，回 409（#29） */
+  AI_RETRY_LIMIT_REACHED: "AI_RETRY_LIMIT_REACHED",
 } as const;
 
 export type AiErrorCode = (typeof AiErrorCode)[keyof typeof AiErrorCode];

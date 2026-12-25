@@ -8,6 +8,7 @@ it_admin（具 projects.manage 的管理者）。
 from __future__ import annotations
 
 import asyncio
+import time
 import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
@@ -16,6 +17,7 @@ from typing import Any
 
 import pytest
 from fastapi import FastAPI
+from redis.asyncio import Redis
 from sqlalchemy import insert, select, update
 from sqlalchemy.ext.asyncio import create_async_engine
 
@@ -522,3 +524,38 @@ async def test_documents_table_rejects_two_confirmed(world: World) -> None:
                 )
     finally:
         await engine.dispose()
+
+
+async def test_reply_without_free_slot_queues_then_resumes(world: World) -> None:
+    """接續執行也要取執行名額（#29）：滿了父任務改回 queued 排隊，有名額後從 checkpoint 接續。"""
+    prefix = f"jb-one-test:tasks:{uuid.uuid4().hex}"
+    running_key = f"{prefix}:running"
+    fake = FakeProvider([ask_step(QUESTIONS[:2]), submit_step(), summary_step()])
+    redis = Redis.from_url(world.redis_url, decode_responses=True)
+    try:
+        with world.worker(fake, max_concurrent_tasks=1, task_key_prefix=prefix):
+            data = (await world.generate()).json()["data"]
+            task_id = data["task_id"]
+            assert data["task"]["status"] == "waiting_user"
+            await redis.zadd(running_key, {str(uuid.uuid4()): time.time() + 3600})  # 名額被占滿
+            reply = await world.say(data["conversation_id"], "1. 筆電 2. 主管")
+            assert reply.status_code == 201
+            queued = (await world.member.get(f"{TASKS}/{task_id}")).json()["data"]
+            assert queued["status"] == "queued" and queued["result"]["queue_position"] == 1
+            assert queued["children"][0]["status"] == "queued"
+            assert fake.calls == 1
+            [row] = await _rows(
+                world.database_url,
+                select(Conversation.status).where(
+                    Conversation.id == uuid.UUID(data["conversation_id"])
+                ),
+            )
+            assert row.status == "open"
+
+            await redis.delete(running_key)
+            assert await run_task(uuid.UUID(task_id)) == "succeeded"
+    finally:
+        await redis.delete(running_key)
+        await redis.aclose()
+    assert fake.calls == 3
+    assert "1. 筆電 2. 主管" in _prompt(fake, 1)
