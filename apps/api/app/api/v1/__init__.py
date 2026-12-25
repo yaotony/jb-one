@@ -13,6 +13,7 @@ from app.api.v1 import (
     conversations,
     dashboard,
     departments,
+    ops_backups,
     project_documents,
     projects,
     roles,
@@ -36,3 +37,4 @@ router.include_router(ai_task_admin.router)
 router.include_router(ai_task_controls.router)
 router.include_router(project_documents.router)
 router.include_router(agents.router)
+router.include_router(ops_backups.router)

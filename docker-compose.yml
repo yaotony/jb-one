@@ -132,6 +132,13 @@ services:
       # ---- 對話附件（存在 volume `attachments`；單檔上限位元組，預設 20 MB）----
       ATTACHMENT_ROOT: /data/attachments
       ATTACHMENT_MAX_BYTES: ${ATTACHMENT_MAX_BYTES:-20971520}
+      # ---- 資料庫備份（#46；只有 ops-worker 真的執行，api 用逾時判斷是否已有備份在跑）----
+      BACKUP_ENABLED: ${BACKUP_ENABLED:-true}
+      BACKUP_DIR: /data/backups
+      BACKUP_SCHEDULE: ${BACKUP_SCHEDULE:-02:30}
+      BACKUP_TIMEZONE: ${BACKUP_TIMEZONE:-Asia/Taipei}
+      BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-14}
+      BACKUP_TIMEOUT_SECONDS: ${BACKUP_TIMEOUT_SECONDS:-3600}
       # ---- AI 任務進度 SSE（一次性 ticket、心跳）----
       SSE_TICKET_TTL_SECONDS: ${SSE_TICKET_TTL_SECONDS:-60}
       SSE_HEARTBEAT_SECONDS: ${SSE_HEARTBEAT_SECONDS:-15}
@@ -217,6 +224,93 @@ services:
       - no-new-privileges:true
     logging: *default-logging
     restart: unless-stopped
+
+  # ======================= 維運：資料庫備份與還原演練（#46） =======================
+  # 說明見 docs/OPERATIONS.md「備份與還原」。
+
+  ops-worker:
+    # Celery worker＋內嵌 beat：只消費 `ops` 佇列（資料庫備份），beat 依 BACKUP_SCHEDULE 每日排程。
+    # beat 內嵌在這個服務，只能跑一個實例（不要 scale，否則會重複排程）。與 api 同 image（含 pg_dump 18）。
+    image: ${API_IMAGE:-jb-one-api}:${API_IMAGE_TAG:-dev}
+    command:
+      - celery
+      - -A
+      - jb_one_worker.celery_app
+      - worker
+      - --beat
+      - --schedule=/tmp/celerybeat-schedule
+      - --loglevel=INFO
+      - --queues=ops
+      - --concurrency=1
+    environment: *api-environment
+    volumes:
+      # 備份檔（pg_dump 與 manifest）；只有這個服務可寫
+      - backups:/data/backups
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - celery -A jb_one_worker.celery_app inspect ping --timeout 5 -d "celery@$${HOSTNAME}" | grep -q pong
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+    restart: unless-stopped
+
+  restore-db:
+    # 還原演練用的臨時 PostgreSQL（profile restore-drill，平常不啟動）：只在 compose 內部網路、
+    # 不對主機開 port，資料放匿名 volume，演練腳本結束時連同 volume 刪除。
+    image: pgvector/pgvector:0.8.7-pg18-trixie
+    profiles: [restore-drill]
+    environment:
+      POSTGRES_DB: restore_drill
+      POSTGRES_USER: restore
+      # 拋棄式資料庫、不對外，免密碼（不需要在 .env 多一組密碼）
+      POSTGRES_HOST_AUTH_METHOD: trust
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U restore -d restore_drill"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+
+  restore-drill:
+    # 還原演練（profile restore-drill）：把備份 volume 裡最新的備份還原到 restore-db，比對資料表數與
+    # 每表筆數並輸出報告。由 infrastructure/deployment/restore-drill.sh 以 `run --rm` 執行。
+    image: ${API_IMAGE:-jb-one-api}:${API_IMAGE_TAG:-dev}
+    profiles: [restore-drill]
+    command: ["python", "-m", "jb_one_worker.backups", "drill"]
+    environment:
+      BACKUP_DIR: /data/backups
+      BACKUP_TIMEOUT_SECONDS: ${BACKUP_TIMEOUT_SECONDS:-3600}
+      RESTORE_DATABASE_URL: postgresql://restore@restore-db:5432/restore_drill
+    volumes:
+      - backups:/data/backups:ro
+    depends_on:
+      restore-db:
+        condition: service_healthy
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
 
   web:
     # image 由 override（開發：本機 build）或 prod（固定版本 tag）決定
@@ -426,6 +520,8 @@ configs:
     content: ${METRICS_TOKEN:-}
 
 volumes:
+  # 資料庫備份（#46）；正式環境建議改成掛到另一顆磁碟或 NAS（見 docs/OPERATIONS.md）
+  backups:
   postgres-data:
   redis-data:
   attachments:

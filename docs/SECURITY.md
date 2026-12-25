@@ -116,6 +116,13 @@
 - 日誌集中到 Loki 之後，能進 Grafana 的人就看得到所有服務的日誌：Grafana 只給 IT Admin；應用日誌本來就不寫密碼、token 與原文 prompt（稽核與 Gateway 只存雜湊）。
 - postgres-exporter 目前沿用 `POSTGRES_USER` 連線（與平台相同的超級使用者，見下方已知風險），之後建立受限 DB Role 時一併改成唯讀監控帳號（`pg_monitor`）。
 
+### 資料庫備份（Phase 7，#46）
+
+- 備份檔是整個平台資料庫（含密碼雜湊、稽核、對話內容），只存在 volume `backups`，只有 ops-worker 掛載可寫、還原演練容器唯讀掛載；api、worker 都沒有掛。備份檔沒有另外加密，主機與備份磁碟的存取權限要和資料庫同等級（移到 NAS 或異地時同樣適用）。
+- 連線密碼只經 `PGPASSWORD` 環境變數傳給 pg_dump，不在指令列、日誌、錯誤訊息或稽核；錯誤訊息另外把密碼字串換成 `***`。
+- 還原演練的臨時 PostgreSQL（`restore-db`）只在 compose 內部網路、不對主機開 port、用 trust 認證，演練結束連同 volume 刪除；它不連正式資料庫。
+- 查看紀錄需 `ops.backups.read`、手動觸發需 `ops.backups.manage`；手動觸發與備份失敗都寫稽核。
+
 ### CI 與供應鏈
 
 - 第三方 GitHub Actions 鎖完整 commit SHA；workflow 權限只有 `contents: read`；不用任何 secret。

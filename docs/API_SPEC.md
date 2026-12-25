@@ -1,6 +1,6 @@
 # API 規格
 
-反映 `apps/api` 目前（Phase 2 結束）的實作；端點清單與 FastAPI 實際註冊的路由逐一核對過。開發環境可看互動文件 <http://127.0.0.1:8000/docs>（`/openapi.json`）；`APP_ENV=production` 時兩者都關閉。
+反映 `apps/api` 目前（Phase 2 結束，加上 Phase 7 的資料庫備份 #46）的實作；端點清單與 FastAPI 實際註冊的路由逐一核對過。開發環境可看互動文件 <http://127.0.0.1:8000/docs>（`/openapi.json`）；`APP_ENV=production` 時兩者都關閉。
 
 ## 總覽
 
@@ -23,6 +23,7 @@
 | AI 任務與 SSE | `/ai/generate`、`/ai/tasks`、`/ai/events/ticket`、`/projects/{id}/events` | AI 任務與 SSE |
 | 規格文件與專案上下文 | `/projects/{id}/specifications`、`/specifications`、`/projects/{id}/context` | 規格文件與專案上下文 |
 | Agent 管理 | `/agents` | Agent 管理 |
+| 資料庫備份 | `/ops/backups` | 資料庫備份 |
 
 ## 統一回應格式
 
@@ -152,6 +153,7 @@ OIDC Authorization Code Flow + PKCE。兩個端點都是瀏覽器整頁導向，
 | `conversations_waiting_me` | `conversations.read` | 我是專案成員、狀態為 `waiting_user` 的對話數 |
 | `ai_cost_month_twd`、`ai_budget_pct` | `ai.usage.read` | 本月（UTC）模型成本（NT$）與佔每月上限的百分比（Gateway 用量；Redis 暫時不可用時整組不出現） |
 | `ai_tasks_7d` | `ai.usage.read` | `{succeeded, failed}`：近 7 日結束的父任務數（取消、接管不計）；全平台 |
+| `last_backup` | `ops.backups.read` 且至少有一筆結束的備份 | 最後結束（成功或失敗）的一次資料庫備份：`{id, kind, status, started_at, finished_at, size_bytes}`；進行中的不算（#46） |
 
 ## 使用者、部門、角色（`/api/v1`）
 
@@ -336,6 +338,21 @@ ADR-0005：Agent 的 prompt、工具與流程在程式碼裡，**沒有 `POST /a
 - **模型**不在允許清單回 422（`VALIDATION_ERROR`）。
 - **稽核**：`agent.updated`、`agent.enabled`、`agent.disabled`；`resource_type` 為 `agent`、`resource_id` 為 Agent id，`details` 為 `{code, changes: [{field, from, to}]}`。沒有實際變更（值相同、已是目標狀態）不寫稽核。`changes` 用清單，因為稽核會遮蔽名稱含 `token` 的 key（`token_budget`）。
 
+## 資料庫備份（`/api/v1/ops/backups`）
+
+維運中心（Phase 7，#46）。運作方式、設定值與還原步驟見 `docs/OPERATIONS.md`〈備份與還原〉。
+
+權限碼：讀取 `ops.backups.read`（System Admin、IT Admin、Auditor）；手動觸發 `ops.backups.manage`（System Admin、IT Admin）。Auditor 讀 200、觸發 403；其他角色一律 403；未登入 401。
+
+| Method | Path | 說明 | 失敗 |
+|---|---|---|---|
+| GET | `/ops/backups` | 備份紀錄，依建立時間新到舊。查詢參數：`page`（預設 1）、`page_size`（1～200，預設 20）、`status`（queued／running／succeeded／failed）、`kind`（postgres／gitea）。`meta`：`page`、`page_size`、`total` | 401、403、422 |
+| POST | `/ops/backups/run` | 手動觸發一次平台資料庫備份：建一筆 `queued` 紀錄、交給 ops-worker（Celery 佇列 `ops`），回 **202** 與該筆紀錄；結果之後看 `GET /ops/backups` | 401、403、409（已有 queued／running 的備份）、503（佇列不可用，該筆改為 failed） |
+
+- 每筆欄位：`id`、`kind`、`status`、`trigger`（scheduled／manual）、`requested_by`（手動觸發的人，排程為 null）、`size_bytes`、`location`（備份檔在 ops-worker 裡的路徑；成功才有）、`started_at`、`finished_at`、`error`（失敗原因）、`details`（成功時 `tables`、`rows`、`pruned`）、`created_at`。
+- 409 的 `details`：`[{backup_run_id, status}]`（進行中的那筆）。「進行中」只算建立時間在 `BACKUP_TIMEOUT_SECONDS` 以內的紀錄，更舊的視為中斷，下一次備份時改為 failed。
+- **稽核**：手動觸發 `ops.backup.requested`（操作者為觸發的人，`resource_type` 為 `backup_run`）；備份失敗 `ops.backup.failed`（操作者為系統，`details` 含 `kind`、`trigger`、`error`、`requested_by`）。備份成功不寫稽核，只寫 `backup_runs`。
+
 ## 錯誤碼
 
 統一格式見上方「統一回應格式」。`code` 一律是下列字串之一；前端依 `code` 判斷，`message` 是給人看的繁體中文。
@@ -350,10 +367,10 @@ ADR-0005：Agent 的 prompt、工具與流程在程式碼裡，**沒有 `POST /a
 | 403 | `FORBIDDEN` | 沒有權限碼、不是專案 owner／管理者、超出部門範圍 |
 | 404 | `NOT_FOUND` | 路徑或資源不存在；**看不到的專案、任務、文件也回 404**（不洩漏是否存在） |
 | 405 | `METHOD_NOT_ALLOWED` | 方法不允許（例如 `POST /agents`，ADR-0005） |
-| 409 | `CONFLICT` | 重複（員工編號、email、部門代碼、角色代碼、專案成員）、內建角色唯讀、角色仍有使用者指派、不能停用自己或最後一位 System Admin、已封存的專案或對話不能寫入、已結束的任務不能取消、同一對話已有進行中任務、Agent 停用或未實作；`details` 可帶 `{row, field, message}` |
+| 409 | `CONFLICT` | 重複（員工編號、email、部門代碼、角色代碼、專案成員）、內建角色唯讀、角色仍有使用者指派、不能停用自己或最後一位 System Admin、已封存的專案或對話不能寫入、已結束的任務不能取消、同一對話已有進行中任務、Agent 停用或未實作、已有進行中的資料庫備份；`details` 可帶 `{row, field, message}` |
 | 422 | `VALIDATION_ERROR` | 請求驗證失敗；`details` 是 `{loc, msg, type}`，不回傳輸入值；附件類型、大小、檔頭、解析失敗也是 422 |
 | 429 | `RATE_LIMITED` | 登入、refresh、SSO 超過限流 |
-| 503 | `SERVICE_UNAVAILABLE` | 依賴服務不可用（健康檢查）；任務佇列不可用（`POST /ai/generate`，任務記為 failed）；專案摘要重新整理時模型失敗 |
+| 503 | `SERVICE_UNAVAILABLE` | 依賴服務不可用（健康檢查）；任務佇列不可用（`POST /ai/generate`，任務記為 failed；`POST /ops/backups/run`，備份紀錄記為 failed）；專案摘要重新整理時模型失敗 |
 | 其他 4xx／5xx | `HTTP_ERROR` | 其他 `HTTPException` |
 | 500 | `INTERNAL_ERROR` | 未預期例外；不含 stack trace，完整內容只寫進伺服器日誌 |
 

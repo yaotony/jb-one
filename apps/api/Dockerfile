@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-# 平台後端 image（api 與 worker 共用，worker 只換 command）。
+# 平台後端 image（api、worker、ops-worker 共用，worker 只換 command）。
 # build context 是 repo 根目錄（需要 apps/api、apps/agent-engine、apps/worker、integrations/llm 與 database/）：
 #   docker build -f apps/api/Dockerfile .
 # 以非 root 使用者執行；不需要也不應掛載 Docker socket。
@@ -46,11 +46,28 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PATH="/opt/venv/bin:${PATH}" \
     ENGINE_VERSION=${ENGINE_VERSION}
 
+# PostgreSQL client（pg_dump／pg_restore，#46 資料庫備份與還原演練）。版本必須 >= 伺服器
+# （pgvector pg18），Debian trixie 內建的是 17，所以從 PostgreSQL 官方 apt repository（PGDG）安裝。
+ARG PG_CLIENT_MAJOR=18
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl \
+    && install -d /usr/share/postgresql-common/pgdg \
+    && curl -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc \
+        https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+    && . /etc/os-release \
+    && echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt ${VERSION_CODENAME}-pgdg main" \
+        > /etc/apt/sources.list.d/pgdg.list \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends postgresql-client-${PG_CLIENT_MAJOR} \
+    && apt-get purge -y --auto-remove curl \
+    && rm -rf /var/lib/apt/lists/*
+
 RUN groupadd --system --gid 10001 app \
     && useradd --system --uid 10001 --gid app --home-dir /srv --shell /usr/sbin/nologin app \
     # 附件目錄（compose volume `attachments` 掛在這裡）；先建好並交給 app，新 volume 會沿用這個擁有者
-    && mkdir -p /data/attachments \
-    && chown app:app /data/attachments
+    # 備份目錄（compose volume `backups`，只有 ops-worker 掛載，#46）同理
+    && mkdir -p /data/attachments /data/backups \
+    && chown app:app /data/attachments /data/backups
 
 WORKDIR /srv/apps/api
 COPY --from=builder --chown=app:app /opt/venv /opt/venv

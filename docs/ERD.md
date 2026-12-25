@@ -1,6 +1,6 @@
 # 資料庫 ERD
 
-反映 Alembic migration `0001`～`0007`（`database/migrations/versions/`）與 ORM（`apps/api/app/models/`）。目前共 **21 張資料表**（不含 Alembic 自己的 `alembic_version`），以 PostgreSQL 15 實際 `alembic upgrade head` 後的結構核對過。改 schema 一律新增 migration，並同步本文件。
+反映 Alembic migration `0001`～`0008`（`database/migrations/versions/`）與 ORM（`apps/api/app/models/`）。目前共 **22 張資料表**（不含 Alembic 自己的 `alembic_version`），以 PostgreSQL 15 實際 `alembic upgrade head` 後的結構核對過。改 schema 一律新增 migration，並同步本文件。
 
 | migration | 新增 |
 |---|---|
@@ -11,6 +11,7 @@
 | `0005` | `agents`、`llm_calls` |
 | `0006` | `agent_tasks`、`agent_executions`、`task_events`、`specifications`；`messages.task_id`、`llm_calls.task_id` 補 FK |
 | `0007` | `project_context`；`specifications` 加 `superseded` 狀態、`supersedes_id`、`confirmed_at`、`confirmed_by` 與「同專案同類型只有一份已確認」的唯一索引 |
+| `0008` | `backup_runs`（資料庫備份紀錄，Phase 7） |
 
 ```mermaid
 erDiagram
@@ -49,6 +50,7 @@ erDiagram
     specifications |o--o{ specifications : "supersedes_id"
     projects ||--|| project_context : "project_id"
     agent_tasks |o--o{ project_context : "source_task_id"
+    users |o--o{ backup_runs : "requested_by"
 ```
 
 ## 共通欄位
@@ -115,7 +117,7 @@ seed 的內建角色代碼：`system_admin`、`it_admin`、`department_admin`、
 | `code` | varchar(100) | NOT NULL，unique，格式 `<資源>.<動作>` |
 | `description` | text | 可 NULL |
 
-seed 的 **18 個**權限碼（定義在 `apps/api/app/core/permissions.py`）：`users.read`、`users.manage`、`departments.read`、`departments.manage`、`roles.read`、`roles.manage`、`projects.read`、`projects.create`、`projects.manage`、`conversations.read`、`conversations.write`、`audit_logs.read`、`settings.manage`、`system.health.read`，以及 Phase 2 的 `agents.read`、`agents.manage`、`ai.usage.read`、`ai.tasks.manage`。
+seed 的 **20 個**權限碼（定義在 `apps/api/app/core/permissions.py`）：`users.read`、`users.manage`、`departments.read`、`departments.manage`、`roles.read`、`roles.manage`、`projects.read`、`projects.create`、`projects.manage`、`conversations.read`、`conversations.write`、`audit_logs.read`、`settings.manage`、`system.health.read`，以及 Phase 2 的 `agents.read`、`agents.manage`、`ai.usage.read`、`ai.tasks.manage`，Phase 7 的 `ops.backups.read`、`ops.backups.manage`。
 
 ## user_roles
 
@@ -311,11 +313,29 @@ SSE 的來源（事件先寫這張表、commit 後才經 Redis 推播）；沒�
 
 每個專案一筆 AI 專案摘要：`project_id`（FK CASCADE，unique）、`summary` text、`token_estimate`（>= 0）、`source_task_id`（FK → agent_tasks，SET NULL；最後一次由任務更新）、`updated_by`（FK → users，SET NULL；手動重新整理的人）、`created_at`、`updated_at`。
 
+## backup_runs（0008）
+
+資料庫備份紀錄（#46），每次備份（排程或手動）一筆；寫入者是 ops-worker（`jb_one_worker.backups`），api 只建手動觸發的 queued 紀錄。說明見 `docs/OPERATIONS.md`〈備份與還原〉。
+
+| 欄位 | 型別 | 說明 |
+|---|---|---|
+| `kind` | varchar(20)，預設 `postgres` | 種類，CHECK `postgres`／`gitea`；目前只有 `postgres`（平台庫 pg_dump），`gitea` 為母單 #43 預留 |
+| `status` | varchar(20) | CHECK `queued`／`running`／`succeeded`／`failed` |
+| `trigger` | varchar(20) | CHECK `scheduled`（beat）／`manual`（API 或 `make backup-now`） |
+| `requested_by` | uuid，FK → users（SET NULL） | 手動觸發的人；排程與 `make backup-now` 為 NULL |
+| `size_bytes` | bigint | 備份檔大小（成功才有；CHECK >= 0） |
+| `location` | varchar(1024) | 備份檔在 ops-worker 裡的路徑（成功才有；保留天數到期的檔案會被刪，紀錄保留） |
+| `started_at`、`finished_at` | timestamptz | 可 NULL；`finished_at` 有索引（Dashboard 取最後結束的一筆） |
+| `error` | text | 失敗原因（給人看，最多 2000 字；失敗另寫稽核 `ops.backup.failed`） |
+| `details` | jsonb，預設 `{}` | 成功時的摘要：`tables`（資料表數）、`rows`（總筆數）、`pruned`（這次清除的過期檔名）、清除失敗時 `prune_error` |
+
+另有 `created_at`（索引，列表排序）、`updated_at`。
+
 ## 與規格書 5.1、5.2 的差異
 
 - 連結表（`user_roles`、`role_permissions`）另有自己的 `id` 與時間欄位。
 - 規格書 5.1 列的 `created_by`、`deleted_at`：只有部分表有 `created_by`（`conversations`、`attachments`、`agent_tasks`），沒有任何表有 `deleted_at`；Project 與對話用 `status = archived` 封存，不實體刪除。
-- `status` 只有 `organizations`、`users`、`projects`、`conversations`、`agents`、`agent_tasks`、`agent_executions`、`specifications` 有。
+- `status` 只有 `organizations`、`users`、`projects`、`conversations`、`agents`、`agent_tasks`、`agent_executions`、`specifications`、`backup_runs` 有。
 - `projects` 多了 `department_id`（ADR-0010 的部門可見範圍需要）。
 - `agents` 沒有 `system_prompt`、`tool_permissions`（ADR-0005），多 `implemented`，`model_provider` 只允許 `anthropic`（ADR-0014）。
 - 任務表的 `output` 改為 `result`（jsonb）；新增 `task_events`、`llm_calls`、`project_context`（Phase 2 決定）。

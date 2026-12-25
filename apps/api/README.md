@@ -142,6 +142,17 @@ Gateway 錯誤由 `core/errors.py` 轉成統一錯誤格式（`AI_BUDGET_EXCEEDE
 
 測試注入假 Provider：`app.state.ai_gateway.set_provider(FakeProvider(...))`（`jb_one_llm.testing`，見 `tests/test_ai_api.py`）。
 
+## 資料庫備份（#46）
+
+| 端點 | 權限碼 |
+|---|---|
+| `GET /api/v1/ops/backups` | `ops.backups.read`（System Admin、IT Admin、Auditor） |
+| `POST /api/v1/ops/backups/run` | `ops.backups.manage`（System Admin、IT Admin） |
+
+手動觸發建 queued 紀錄後交給 ops-worker（`jb_one_worker.backups.tasks.enqueue_backup`）；測試用
+`app.state.enqueue_backup` 換掉（與 AI 任務的 `enqueue_agent_task` 相同做法）。設定 `BACKUP_*` 由
+`app/core/backup_config.py` 讀取，說明見 `docs/OPERATIONS.md`〈備份與還原〉。
+
 ## 健康檢查
 
 - `GET /health/live`：不碰任何依賴，永遠 200。

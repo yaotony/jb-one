@@ -23,9 +23,16 @@ def _env_flag(name: str) -> bool:
 
 
 def create_celery_app() -> Celery:
+    # 備份（#46）：路由到 `ops` 佇列與每日 beat 排程，設定見 backups/schedule.py
+    from app.core.backup_config import load_backup_config
+    from jb_one_worker.backups.schedule import backup_celery_settings
+
     redis_url = os.environ.get("REDIS_URL", "redis://127.0.0.1:6379/0")
     app = Celery(
-        "jb_one_worker", broker=redis_url, backend=redis_url, include=["jb_one_worker.tasks"]
+        "jb_one_worker",
+        broker=redis_url,
+        backend=redis_url,
+        include=["jb_one_worker.tasks", "jb_one_worker.backups.tasks"],
     )
     app.conf.update(
         task_default_queue=TASK_QUEUE,
@@ -41,6 +48,7 @@ def create_celery_app() -> Celery:
         task_eager_propagates=True,
         worker_hijack_root_logger=False,
     )
+    app.conf.update(backup_celery_settings(load_backup_config()))
     return app
 
 

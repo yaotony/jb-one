@@ -36,3 +36,6 @@ next-env.d.ts
 
 # 本機工具
 .codegraph/
+
+# 還原演練報告（make restore-drill，#46）
+restore-drill-reports/

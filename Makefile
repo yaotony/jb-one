@@ -78,3 +78,12 @@ lint: ## ruff check、ruff format --check、mypy（api、database、integrations
 format: ## 自動排版
 	$(UV_RUN) ruff format $(PY_PATHS)
 	$(UV_RUN) ruff check --fix $(PY_PATHS)
+
+# ---- 資料庫備份與還原演練（#46，說明見 docs/OPERATIONS.md「備份與還原」） ----
+.PHONY: backup-now restore-drill
+
+backup-now: ## 立即備份一次平台資料庫（在 ops-worker container 同步執行，寫 backup_runs）
+	$(COMPOSE) run --rm ops-worker python -m jb_one_worker.backups run
+
+restore-drill: ## 還原演練：臨時 PostgreSQL 還原最近一次備份、比對資料表與筆數，報告存到 restore-drill-reports/
+	./infrastructure/deployment/restore-drill.sh

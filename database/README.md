@@ -91,3 +91,9 @@ organizations、departments（`parent_id` 自參照）、users、roles、permiss
 - `specifications`：五份 Markdown 存 `content`、結構化 JSON 存 `structured`（CHECK 二選一）；`(conversation_id, document_type, version)` unique。
 - 補 FK：`messages.task_id`、`llm_calls.task_id` → `agent_tasks.id`（SET NULL）；升級時先把 0006 之前的孤兒 task_id 清成 NULL。
 - 降級刪四張表並移除兩個 FK（任務、事件、文件會遺失）。
+
+## 資料庫備份紀錄（0008）
+
+- `backup_runs`：每次備份（排程或手動）一筆，`kind`（postgres；gitea 預留）、`status`（queued／running／succeeded／failed）、`trigger`（scheduled／manual）、`requested_by`（FK users，SET NULL）、`size_bytes`、`location`、`started_at`、`finished_at`、`error`、`details`。欄位見 `docs/ERD.md`，運作方式見 `docs/OPERATIONS.md`〈備份與還原〉。
+- 權限碼 `ops.backups.read`、`ops.backups.manage` 由 seed 寫入（不在 migration）；既有資料庫升級後要重跑 `make seed`，IT Admin、Auditor 才會拿到新權限。
+- 降級直接刪表（備份紀錄會遺失；備份 volume 裡的檔案不受影響）。
