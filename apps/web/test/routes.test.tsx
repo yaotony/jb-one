@@ -173,6 +173,7 @@ describe("側欄選單", () => {
       "/ops/rules",
       "/ops/settings",
       "/automation/integrations",
+      "/automation/flows",
       "/settings",
       "/settings/audit",
       "/settings/knowledge",

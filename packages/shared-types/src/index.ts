@@ -31,6 +31,11 @@ export const ErrorCode = {
   GIT_PROVISION_FAILED: "GIT_PROVISION_FAILED",
   /** Application DSL 驗證失敗（#81）；`details` 是 `{path, code, message}`，path 為 JSON 路徑。 */
   DSL_INVALID: "DSL_INVALID",
+  // 自動化流程（#62；說明見 automation.ts 的 AutomationErrorCode）
+  AUTOMATION_NODE_NOT_ALLOWED: "AUTOMATION_NODE_NOT_ALLOWED",
+  AUTOMATION_DEFINITION_INVALID: "AUTOMATION_DEFINITION_INVALID",
+  N8N_SYNC_FAILED: "N8N_SYNC_FAILED",
+  N8N_NOT_CONFIGURED: "N8N_NOT_CONFIGURED",
 } as const;
 
 export type ErrorCode = (typeof ErrorCode)[keyof typeof ErrorCode];
@@ -142,6 +147,7 @@ export * from "./applications";
 export * from "./code-services";
 export * from "./integrations";
 export * from "./knowledge";
+export * from "./automation";
 
 // Application DSL（#87）：名稱較泛用（App、Role、Page…），以命名空間匯出避免和平台型別混淆
 export * as Dsl from "./application-dsl";

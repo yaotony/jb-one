@@ -8,12 +8,12 @@ import {
   Home,
   LayoutDashboard,
   LogIn,
-  Plug,
   ScrollText,
   Settings,
   SlidersHorizontal,
   Activity,
   Wrench,
+  Workflow,
   type LucideIcon,
 } from "lucide-react";
 
@@ -43,8 +43,8 @@ export const NAV_ITEMS: readonly NavItem[] = [
   { href: "/ops/reports", label: "維運報告", icon: FileText, permission: "ops.reports.read", group: "維運中心" },
   { href: "/ops/rules", label: "告警規則", icon: SlidersHorizontal, permission: "ops.rules.manage", group: "維運中心" },
   { href: "/ops/settings", label: "維運設定", icon: Wrench, permission: "ops.settings.manage", group: "維運中心" },
-  // 自動化中心（#61）：目前只有 API 整合，P6-b 會把這裡改成 `/automation`（分頁：流程、API 整合…）。
-  { href: "/automation/integrations", label: "自動化中心", icon: Plug, permission: "integrations.manage" },
+  // 自動化中心（#61／#62）：工作流程、排程管理、API 整合三個分頁（automation-center-tabs）；API 整合分頁只對 integrations.manage 顯示。
+  { href: "/automation/flows", label: "自動化中心", icon: Workflow, permission: "automation.read" },
   { href: "/settings", label: "設定", icon: Settings, permission: "settings.manage" },
   // Auditor、Department Admin 沒有 settings.manage，所以操作稽核獨立列一項，依 audit_logs.read 顯示。
   { href: "/settings/audit", label: "操作稽核", icon: ScrollText, permission: "audit_logs.read" },
