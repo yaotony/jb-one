@@ -1,0 +1,62 @@
+"""統一錯誤處理：所有錯誤都轉成 {success: false, error: {code, message, details}}。"""
+
+from __future__ import annotations
+
+from http import HTTPStatus
+
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+from app.core.logging import get_logger
+from app.core.responses import error_response
+from app.schemas.common import ErrorCode
+
+logger = get_logger(__name__)
+
+_HTTP_ERROR_CODES: dict[int, str] = {
+    404: ErrorCode.NOT_FOUND,
+    405: ErrorCode.METHOD_NOT_ALLOWED,
+    503: ErrorCode.SERVICE_UNAVAILABLE,
+}
+
+
+async def _validation_error_handler(request: Request, exc: Exception) -> JSONResponse:
+    assert isinstance(exc, RequestValidationError)  # noqa: S101 - 由 FastAPI 依型別分派
+    # 不回傳 input 欄位，避免把使用者送來的敏感值原樣反射回去。
+    details = [
+        {
+            "loc": list(error.get("loc", ())),
+            "msg": error.get("msg", ""),
+            "type": error.get("type", ""),
+        }
+        for error in exc.errors()
+    ]
+    return error_response(422, ErrorCode.VALIDATION_ERROR, "請求資料驗證失敗", details)
+
+
+async def _http_error_handler(request: Request, exc: Exception) -> JSONResponse:
+    assert isinstance(exc, StarletteHTTPException)  # noqa: S101 - 由 FastAPI 依型別分派
+    status_code = exc.status_code
+    code = _HTTP_ERROR_CODES.get(status_code, ErrorCode.HTTP_ERROR)
+    if status_code == 404:
+        message = "找不到請求的資源"
+    elif isinstance(exc.detail, str) and exc.detail:
+        message = exc.detail
+    else:
+        message = HTTPStatus(status_code).phrase
+    headers = dict(exc.headers) if exc.headers else None
+    return error_response(status_code, code, message, headers=headers)
+
+
+async def _unhandled_error_handler(request: Request, exc: Exception) -> JSONResponse:
+    # 一般情況下 RequestContextMiddleware 已經先攔下；這裡是最後一道防線。
+    logger.exception("unhandled_exception", path=request.url.path)
+    return error_response(500, ErrorCode.INTERNAL_ERROR, "伺服器發生未預期的錯誤")
+
+
+def register_exception_handlers(app: FastAPI) -> None:
+    app.add_exception_handler(RequestValidationError, _validation_error_handler)
+    app.add_exception_handler(StarletteHTTPException, _http_error_handler)
+    app.add_exception_handler(Exception, _unhandled_error_handler)
