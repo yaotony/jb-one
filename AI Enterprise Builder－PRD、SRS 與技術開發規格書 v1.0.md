@@ -32,8 +32,10 @@
 | 第九章 Phase 3 範圍與預計週數（第 9～12 週）、第十一章 MVP 驗證時點 | [ADR-0012](docs/adr/0012-mvp-at-end-of-phase-3.md) | Phase 3 擴大（含簽核、Dashboard、權限綁定）、約 6 週，MVP 在 Phase 3 結束時驗證；Phase 4 之後順延 |
 | 5.2 A 段 `users.auth_provider`、6.2 的「帳密與 SSO 統一使用者識別」 | [ADR-0013](docs/adr/0013-sso-binds-to-pre-provisioned-users.md) | 一人一個帳號、兩種登入方式；SSO 只認預先建立的帳號，首次用 email 綁定 `external_subject`（`tid`＋`oid`）；`auth_provider` 的語意不再適用 |
 | 4.2（AI Model：GPT API）、4.2 外部整合的「GPT API」、Phase 2 的 LLM Gateway | [ADR-0014](docs/adr/0014-anthropic-primary-model-provider.md) | 第一版 AI Gateway 以 Anthropic Claude 為主要供應商（預設 `claude-sonnet-5-5`，深度推理的 Agent 可設 `claude-opus-5-5`）；OpenAI 與本地模型只保留 provider 介面與未實作的佔位；`agents.model_provider` 第一版只有 `anthropic`；成本以 Anthropic 價格表計算，價格放設定 |
+| 4.2（Vector Search：pgvector）、5.2 G 段 `knowledge_chunks.embedding`、Phase 6 知識庫（規格書沒有指定 embedding 供應商） | [ADR-0015](docs/adr/0015-embedding-provider.md) | embedding 一律經 AI Gateway 的 `embed()`（先遮罩、只送遮罩後文字、寫 `llm_calls`），第一版用 Voyage AI（`voyage-3.5`、1024 維）；OpenAI 只有骨架、本地 embedding 不做；向量維度寫死在 migration |
+| 2.2 M07（n8n 負責執行核准的自動化流程）、5.2 F 段 `workflows`、6.8 `/applications/{id}/workflows`、Phase 6 | [ADR-0016](docs/adr/0016-n8n-as-controlled-executor.md) | n8n 只是受控執行器：流程定義由平台保管並為唯一真實來源（啟用時覆寫）、事件只由平台 outbox 送出、每條流程獨立 webhook、不保存業務狀態、不碰憑證、停用以平台為準；表名與 API 改為 `automation_flows`、`/automation-flows`（見 GLOSSARY「自動化流程」） |
 
-Phase 0～2 的實作與這張表的對應見 `docs/ARCHITECTURE.md`、`docs/ERD.md`、`docs/API_SPEC.md`、`docs/AGENTS_CATALOG.md`。
+Phase 0～2 與 Phase 6 已完成部分的實作與這張表的對應見 `docs/ARCHITECTURE.md`、`docs/ERD.md`、`docs/API_SPEC.md`、`docs/AGENTS_CATALOG.md`。
 
 ---
 
