@@ -78,10 +78,37 @@
 |---|---|---|
 | 422 | `VALIDATION_ERROR` | 請求驗證失敗；`details` 是 `{loc, msg, type}`，不回傳輸入值 |
 | 404 | `NOT_FOUND` | 路徑不存在 |
+| 409 | `CONFLICT` | 重複（員工編號、email、部門代碼、角色代碼）、內建角色唯讀、角色仍有使用者指派、不能停用自己或最後一位 System Admin；`details` 可帶 `{row, field, message}` |
 | 405 | `METHOD_NOT_ALLOWED` | 方法不允許 |
 | 503 | `SERVICE_UNAVAILABLE` | 依賴不可用 |
 | 其他 4xx／5xx | `HTTP_ERROR` | 其他 `HTTPException` |
 | 500 | `INTERNAL_ERROR` | 未預期例外；不含 stack trace，完整內容只寫進伺服器日誌 |
+
+## 使用者、部門、角色管理（`/api/v1`）
+
+權限碼：讀取 `users.read`／`departments.read`／`roles.read`；寫入 `users.manage`／`departments.manage`／`roles.manage`。成功回 `{success, data, meta}`；列表的 `meta` 有 `page`、`page_size`、`total`。
+
+**部門範圍**（`app/services/scope.py`）：System Admin、IT Admin、Auditor 不受限；其他人只能看／改自己部門含下層（以 `departments.parent_id` 遞迴）。範圍外的使用者與部門回 403。Department Admin 另外不能：建立頂層部門、把部門或使用者移出自己的範圍、指派或管理權限比自己高的角色與使用者（避免提權）。
+
+| Method | Path | 說明 |
+|---|---|---|
+| GET | `/users` | `page`、`page_size`（≤100）、`sort`（`-` 開頭為遞減；`employee_no`、`username`、`email`、`status`、`department`、`created_at`、`last_login_at`）、`q`（姓名、員工編號、email）、`department_id`（含下層）、`status`（`active`／`disabled`） |
+| POST | `/users` | 建立；`password` 選填，未設定時不能用帳密登入；email 一律存小寫 |
+| GET | `/users/{id}` | 明細（含部門、角色、`sso_bound`） |
+| PATCH | `/users/{id}` | 只更新有帶的欄位：`username`、`email`、`department_id`、`status`、`password_login_enabled`、`role_codes`（整組取代）、`password`（管理者重設）。停用或重設密碼會撤銷該使用者所有 refresh token；不能停用自己或改自己的角色 |
+| POST | `/users/import` | 本文直接是 CSV（`Content-Type: text/csv`，UTF-8，上限 1 MB／5000 筆）。欄位 `employee_no,username,email,department_code,roles`，`roles` 用分號分隔、留空為 `general_user`。整批成功或整批失敗：欄位缺漏、格式錯誤、找不到部門或角色回 422；員工編號、帳號名稱或 email 重複（含檔案內重複）回 409；`error.details` 為 `[{row, field, message}]`，`row` 是檔案行號（標題列為 1）。匯入的帳號沒有密碼且不能帳密登入，等 SSO 首次登入綁定（ADR-0013） |
+| POST | `/users/{id}/unbind-sso` | 解除 SSO 綁定並寫入稽核；未綁定回 409 |
+| GET | `/departments` | 依階層深度優先排序的扁平清單，每筆有 `depth`、`parent_id`、`user_count`、`child_count` |
+| POST | `/departments` | `code`、`name`、`parent_id`（null 為頂層，只有不受限的角色可建） |
+| PATCH | `/departments/{id}` | `code`、`name`、`parent_id`；上層不能是自己或下層（409） |
+| GET | `/permissions` | 全部權限碼與說明 |
+| GET | `/roles` | 角色、`builtin`、權限碼、`user_count` |
+| POST | `/roles` | 自訂角色：`code`（小寫英數底線）、`name`、`permission_codes` |
+| PATCH | `/roles/{id}` | 只能改 `name`；內建角色 409 |
+| DELETE | `/roles/{id}` | 內建角色或仍有使用者指派回 409；成功 204 |
+| POST | `/roles/{id}/permissions` | `{permission_codes: [...]}` 取代全部權限；只能授予自己擁有的權限碼；內建角色 409 |
+
+稽核 action：`user.created`、`user.updated`、`user.disabled`、`user.enabled`、`user.roles_changed`、`user.credential_reset`、`user.sso_unbound`、`user.imported`、`department.created`、`department.updated`、`role.created`、`role.updated`、`role.permissions_changed`、`role.deleted`。
 
 ## Request ID
 
