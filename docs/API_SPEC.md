@@ -1,11 +1,11 @@
 # API 規格
 
-反映 `apps/api` 目前（Phase 2 結束，加上 Phase 7 的資料庫備份 #46）的實作；端點清單與 FastAPI 實際註冊的路由逐一核對過。開發環境可看互動文件 <http://127.0.0.1:8000/docs>（`/openapi.json`）；`APP_ENV=production` 時兩者都關閉。
+反映 `apps/api` 目前（Phase 2 結束，加上 Phase 7 的監控底座 #45、資料庫備份 #46、異常紀錄核心 #48）的實作；端點清單與 FastAPI 實際註冊的路由逐一核對過。開發環境可看互動文件 <http://127.0.0.1:8000/docs>（`/openapi.json`）；`APP_ENV=production` 時兩者都關閉。
 
 ## 總覽
 
 - **Base path**：`/api/v1`（健康檢查例外，在 `/health*`）。
-- **認證**：除健康檢查、`/auth/login`、`/auth/refresh`、`/auth/logout`、SSO 兩個端點外，全部需要 `Authorization: Bearer <access token>`；沒帶或無效回 401。SSE 端點是例外，改用一次性 ticket（見「SSE 事件表」）。
+- **認證**：除健康檢查、`/auth/login`、`/auth/refresh`、`/auth/logout`、SSO 兩個端點、Alertmanager 告警 webhook（共享密鑰，見「異常紀錄與告警」）外，全部需要 `Authorization: Bearer <access token>`；沒帶或無效回 401。SSE 端點是例外，改用一次性 ticket（見「SSE 事件表」）。
 - **授權**：權限碼（`core/permissions.py`）決定能不能呼叫；Project 相關資源另外套用可見性（ADR-0010）：看不到所屬專案一律 404，看得到但不能寫回 403。部門範圍見「使用者、部門、角色」。
 - **資料格式**：JSON、UTF-8；時間為 ISO 8601（含時區）；ID 為 UUID。金額欄位 `cost_twd` 以 float（小數 4 位）回傳，只供顯示，資料庫存 `NUMERIC(14,4)`。
 - **端點分組**：
@@ -24,6 +24,8 @@
 | 規格文件與專案上下文 | `/projects/{id}/specifications`、`/specifications`、`/projects/{id}/context` | 規格文件與專案上下文 |
 | Agent 管理 | `/agents` | Agent 管理 |
 | 資料庫備份 | `/ops/backups` | 資料庫備份 |
+| 異常紀錄與告警 | `/ops/alerts/webhook`、`/ops/incidents`、`/ops/events/ticket`、`/ops/alert-rules`、`/ops/silences`、`/ops/overview` | 異常紀錄與告警 |
+| 平台內通知 | `/notifications` | 平台內通知 |
 
 ## 統一回應格式
 
@@ -292,6 +294,18 @@ SSE 事件的 wire 格式：`id: <task_events.id>`、`event: <event_type>`、`da
 
 `task_events.event_type` 只有前七種；`heartbeat` 只在串流中產生。
 
+### 維運中心（異常紀錄，#48）
+
+`POST /ops/events/ticket` 換 ticket，再連 `GET /ops/incidents/events?ticket=…`。wire 格式相同（`id: <incident_events.id>`、`event:`、`data:`、`retry: 3000`、每 `SSE_HEARTBEAT_SECONDS` 一次 `heartbeat`）；`data` 是時間軸事件（同 `GET /ops/incidents/{id}/events` 的一筆）再加 `incident`（當下的摘要：`id`、`rule_code`、`title`、`severity`、`status`、`service`、`application_id`、`occurrence_count`、`last_seen`、`assigned_to`、`source_recovered_at`）。Redis 推播之外，串流每 5 秒從資料庫補抓一次，推播失敗也不會漏。型別：`packages/shared-types/src/incidents.ts`（`IncidentStreamEvent`）。
+
+| `event` | `payload.kind` |
+|---|---|
+| `incident.created` | `created`（新的一筆異常） |
+| `incident.updated` | `merged`（同指紋再次觸發）、`recovered`（來源已恢復）、`status_change`、`assigned` |
+| `incident.action` | `note`、`notified`、`silenced`；P7-d 起另有診斷、修復動作、驗證 |
+
+一筆告警從建立到關閉：`incident.created` → `incident.action`（notified 或 silenced，只有 critical／high）→ `incident.updated`（status_change open→acknowledged）→ `incident.updated`（assigned）→ … → `incident.updated`（status_change → resolved）。
+
 ### AI 任務規則
 
 釐清問答與修改指令（#28）：
@@ -353,6 +367,117 @@ ADR-0005：Agent 的 prompt、工具與流程在程式碼裡，**沒有 `POST /a
 - 409 的 `details`：`[{backup_run_id, status}]`（進行中的那筆）。「進行中」只算建立時間在 `BACKUP_TIMEOUT_SECONDS` 以內的紀錄，更舊的視為中斷，下一次備份時改為 failed。
 - **稽核**：手動觸發 `ops.backup.requested`（操作者為觸發的人，`resource_type` 為 `backup_run`）；備份失敗 `ops.backup.failed`（操作者為系統，`details` 含 `kind`、`trigger`、`error`、`requested_by`）。備份成功不寫稽核，只寫 `backup_runs`。
 
+## 異常紀錄與告警（`/api/v1/ops`）
+
+維運中心（Phase 7，#48）。每一個告警都變成一筆可以追蹤到關閉的「異常紀錄」（incident）：Alertmanager 經 webhook 送進來的告警、與 worker 偵測到的平台內部事件（任務卡住、同一個 Agent 連續失敗、AI Gateway 熔斷、備份失敗）都走同一個建立／合併邏輯（`app/services/incidents.py`）。運作方式、設定值與 runbook 見 `docs/OPERATIONS.md`〈異常紀錄與告警〉。
+
+### 權限
+
+| 權限碼 | 角色 | 端點 |
+|---|---|---|
+| `ops.incidents.read` | System Admin、IT Admin、Auditor | 異常列表、詳情、時間軸、SSE ticket 與串流、規則列表、靜音時段列表 |
+| `ops.incidents.manage` | System Admin、IT Admin | 確認、轉人工、解決、誤報、指派、備註 |
+| `ops.rules.manage` | System Admin、IT Admin | 改規則閾值／嚴重度、啟用停用、靜音時段新增修改刪除 |
+| `ops.overview.read` | System Admin、IT Admin、Auditor | 系統監控彙總 |
+
+其他角色一律 403；未登入 401。
+
+### 告警 webhook
+
+| Method | Path | 說明 | 失敗 |
+|---|---|---|---|
+| POST | `/ops/alerts/webhook` | Alertmanager 專用（webhook version 4）。`Authorization: Bearer <OPS_ALERT_WEBHOOK_TOKEN>`；一次最多 1000 則、1 MB。回 `{received, created, merged, repeated, recovered, ignored}` | 401（沒帶、帶錯、伺服器沒設定密鑰；先驗密鑰才解析內容）、413、422 |
+
+每則告警的處理：
+
+- **規則代碼**＝label `rule_code`（平台產生的規則都有），沒有時用 `alertname`；**目標**＝label `target`，沒有時由 `instance`／`job`／`provider`／`queue`／`datname`／`mountpoint` 依序以 `/` 串起來。**指紋**＝`<規則代碼>:<目標>`（超過 255 字元時改用雜湊）。
+- `firing`：同指紋有未關閉（open／acknowledged／diagnosing／auto_fixing／waiting_human）的異常就合併：`startsAt` 與上次相同（Alertmanager 的重複通知）只更新 `last_seen`（`repeated`）；不同則 `occurrence_count + 1`（`merged`）。沒有就建立新的一筆（`created`）。關閉（resolved／false_positive）後再觸發一律開新的一筆。規則停用時忽略（`ignored`）。
+- `resolved`：只把未關閉異常的 `source_recovered_at` 設為 `endsAt` 並寫事件（`recovered`），**不會自動關閉**；沒有未關閉的異常時 `ignored`。
+- 嚴重度：有對應規則時用規則表的嚴重度；沒有時依 label `severity`（critical／page → critical、high／error → high、warning／medium → medium、info／low → low，其他 medium）。服務取 label `service`，沒有時用 `job`，再沒有時用規則的預設服務。
+
+### 異常紀錄
+
+| Method | Path | 說明 | 失敗 |
+|---|---|---|---|
+| GET | `/ops/incidents` | 列表，依 `last_seen` 新到舊。查詢參數：`severity`、`status`（皆可重複）、`open_only`、`service`、`application_id`、`rule_code`、`source`、`assigned_to`、`from`（`last_seen` ≥）、`to`（`first_seen` ≤，兩者一起＝與區間重疊）、`page`、`page_size`（1～200，預設 20）。`meta`：`page`、`page_size`、`total` | 401、403、422 |
+| GET | `/ops/incidents/{id}` | 詳情：列表欄位＋`diagnosis`（P7-d）、`allowed_transitions`、`created_at`、`updated_at` | 401、403、404 |
+| GET | `/ops/incidents/{id}/events` | 時間軸（依事件 id，最多 1000 筆） | 401、403、404 |
+| POST | `/ops/incidents/{id}/acknowledge` | 確認：open → acknowledged；還沒有負責人時指派給確認的人。body 可省略或 `{note}` | 401、403、404、409、422 |
+| POST | `/ops/incidents/{id}/escalate` | 轉人工處理：acknowledged／diagnosing／auto_fixing → waiting_human | 同上 |
+| POST | `/ops/incidents/{id}/resolve` | 解決：auto_fixing／waiting_human → resolved（寫 `resolved_at`） | 同上 |
+| POST | `/ops/incidents/{id}/false-positive` | 誤報：任一狀態（已是誤報除外）→ false_positive（寫 `resolved_at`） | 同上 |
+| POST | `/ops/incidents/{id}/assign` | `{assignee_id, note?}`；`assignee_id` 要是有 `ops.incidents.manage` 的啟用中使用者，`null`＝取消指派。已關閉回 409 | 401、403、404、409、422 |
+| POST | `/ops/incidents/{id}/notes` | `{note}`（1～2000 字）人工備註，回 **201** 與該筆事件 | 401、403、404、422 |
+
+- 列表與詳情欄位：`id`、`rule_code`、`target`、`fingerprint`、`severity`（critical／high／medium／low）、`status`、`source`（alertmanager／internal）、`service`、`application_id`、`title`、`summary`、`first_seen`、`last_seen`、`resolved_at`、`source_recovered_at`、`occurrence_count`、`assigned_to`。
+- **狀態機**（非法轉換回 409，`details` 為 `[{status, allowed}]`）：
+
+```
+open → acknowledged → diagnosing → auto_fixing → resolved
+                    │            │             └→ waiting_human
+                    │            └→ waiting_human → resolved
+                    └→ waiting_human（人工直接接手）
+任一狀態（false_positive 除外）→ false_positive
+```
+
+  `diagnosing`、`auto_fixing` 只由 Maintenance Agent（P7-d）經 `app.services.incidents.transition` 進入，沒有人工端點。`acknowledged → waiting_human` 讓 Agent 停用時人也能把異常處理到關閉。
+- **時間軸事件**：`{id, incident_id, event_type, type, actor, actor_user_id, task_id, payload, created_at}`。`type`：alert／diagnosis／action／verification／note／status_change；`actor`：system／agent／user。`payload.kind`：`created`（建立，含 `source`、`rule_code`、`target`、`severity`、`occurrence_key`、`details`：告警的 labels／annotations 或內部事件的細節）、`merged`（`occurrence_count`，嚴重度升高時另帶 `severity_from`／`severity_to`）、`recovered`、`status_change`（`from`、`to`、`note`）、`assigned`（`from`、`to`、`note`）、`note`、`notified`（`channels`、`recipients`）、`silenced`（`silence_id`、`silence_ends_at`、`reason`）。
+- **通知**：critical／high 的異常**建立**時，寄平台內通知給所有有 `ops.incidents.manage` 的啟用中使用者（時間軸記 `notified`）；在該規則的靜音時段內只記錄不通知（時間軸記 `silenced`）。合併、medium／low 不通知。Teams／Email 在 Phase 6。
+- **稽核**：`ops.incident.acknowledged`、`.escalated`、`.resolved`、`.false_positive`（`details`：`from`、`to`、`note`、`rule_code`）、`ops.incident.assigned`（`from`、`to`、`note`）；`resource_type` 為 `incident`。webhook 與內部事件不寫稽核（時間軸就是紀錄）。
+
+### 異常的 SSE
+
+| Method | Path | 說明 | 失敗 |
+|---|---|---|---|
+| POST | `/ops/events/ticket` | 換一次性 ticket（綁使用者、不綁 Project，60 秒、`GETDEL`） | 401、403 |
+| GET | `/ops/incidents/events?ticket=…` | 全域串流；`incident_id=` 只看一筆；`Last-Event-ID`（header 或 `last_event_id`）補發較新的事件，沒帶時只送連線之後的事件 | 401（ticket 無效、已用過、過期，或是 Project 的 ticket）、403（連線當下已沒有 `ops.incidents.read`）、422 |
+
+事件型別見「SSE 事件表」的維運中心部分。
+
+### 告警規則
+
+| Method | Path | 說明 | 失敗 |
+|---|---|---|---|
+| GET | `/ops/alert-rules` | 12 條預設規則：`code`、`name`、`description`、`source`（prometheus／internal）、`severity`、`enabled`、`thresholds`（生效值，含預設值）、`threshold_specs`（`key`、`label`、`unit`、`default`、`minimum`、`maximum`、`integer`）、`silences`（尚未結束的靜音時段）、`updated_by`、`updated_at` | 401、403 |
+| PATCH | `/ops/alert-rules/{code}` | `{thresholds?, severity?}`（至少一個；`thresholds` 只給要改的鍵）。沒有這個閾值、不是數字、超出範圍、該是整數卻有小數回 422 | 401、403、404、422 |
+| POST | `/ops/alert-rules/{code}/enable`、`/disable` | 啟用／停用；停用後 Prometheus 規則從規則檔移除、內部事件不再建立異常（已有的異常不受影響） | 401、403、404 |
+
+- 回應 `{rule, rules_sync}`：Prometheus 規則有變更時交給 ops-worker 重新產生規則檔並 reload（`queued`）；佇列不可用回 `failed`（ops-worker 每 `OPS_RULES_SYNC_INTERVAL_SECONDS` 的定期同步會補上）；沒有變更或內部事件規則回 `not_needed`。
+- 規則集合固定在程式碼（`app/services/alert_rule_catalog.py`），沒有新增、刪除規則的 API。
+- **稽核**：`ops.alert_rule.updated`／`.enabled`／`.disabled`（`details`：`code`、`changes: [{field, from, to}]`）；沒有實際變更不寫。
+
+### 靜音時段
+
+| Method | Path | 說明 | 失敗 |
+|---|---|---|---|
+| GET | `/ops/silences` | 依開始時間排序；`rule_code`、`include_expired`（含結束 30 天內的） | 401、403、422 |
+| POST | `/ops/silences` | `{rule_code, starts_at, ends_at, reason}`，回 **201**。結束須晚於開始、須在未來、最長 31 天 | 401、403、404（沒有這條規則）、422 |
+| PATCH | `/ops/silences/{id}` | `{starts_at?, ends_at?, reason?}`，驗證同上 | 401、403、404、422 |
+| DELETE | `/ops/silences/{id}` | 刪除（提前結束），回 200 與被刪除的那筆 | 401、403、404 |
+
+- 欄位：`id`、`rule_code`、`starts_at`、`ends_at`、`reason`、`created_by`、`created_at`、`updated_at`、`active`（現在是否在時段內）。存在 `alert_rules.silence_windows`。
+- **稽核**：`ops.silence.created`、`.updated`、`.deleted`（`resource_type` 為 `alert_rule`）。
+
+### 系統監控彙總
+
+| Method | Path | 說明 | 失敗 |
+|---|---|---|---|
+| GET | `/ops/overview` | 系統監控頁的彙總 | 401、403 |
+
+`data`：`generated_at`；`prometheus`、`alertmanager`（`{available, error}`）；`active_alerts`；`services`（Prometheus `up`：`{name, status: up／down／degraded, instances_up, instances_total}`）；`dependencies`（api 自己檢查的 database、redis）；`http`（最近 24 小時 `requests_24h`、`error_ratio_24h`（%）、`p95_ms_24h`）；`queues`（Celery `agents`、`ops` 的長度，直接讀 Redis）；`ai_gateway`（`{provider, configured, circuit_open, circuit_open_seconds}`）；`disks`（`{instance, mountpoint, usage_percent}`）；`last_backup`（最近一次結束的備份，含 `error`）；`incidents`（`{open_total, by_severity}`）；`links.grafana`（`OPS_GRAFANA_URL`）。Prometheus／Alertmanager 查不到時對應欄位為 `null` 或空清單、`available=false`，其餘照常回 200。
+
+## 平台內通知（`/api/v1/notifications`）
+
+#48 的最小版本（Teams／Email 在 Phase 6）。登入即可使用，只看得到、改得到自己的通知（別人的回 404）。
+
+| Method | Path | 說明 | 失敗 |
+|---|---|---|---|
+| GET | `/notifications` | 新到舊；`unread_only`、`page`、`page_size`（1～100）。`meta`：`page`、`page_size`、`total`、`unread`（未讀總數） | 401、422 |
+| POST | `/notifications/{id}/read` | 標記已讀（已讀過不變），回該筆 | 401、404 |
+| POST | `/notifications/read-all` | 全部標記已讀，回 `{updated}` | 401 |
+
+欄位：`id`、`category`（目前只有 `incident`）、`severity`、`title`、`body`、`resource_type`、`resource_id`、`link`（前端路由，例如 `/ops/incidents/{id}`）、`read_at`、`created_at`。
+
 ## 錯誤碼
 
 統一格式見上方「統一回應格式」。`code` 一律是下列字串之一；前端依 `code` 判斷，`message` 是給人看的繁體中文。
@@ -361,13 +486,13 @@ ADR-0005：Agent 的 prompt、工具與流程在程式碼裡，**沒有 `POST /a
 
 | HTTP | `code` | 情境 |
 |---|---|---|
-| 401 | `UNAUTHORIZED` | 沒帶、過期或無效的 access／refresh token |
+| 401 | `UNAUTHORIZED` | 沒帶、過期或無效的 access／refresh token；SSE ticket 無效；告警 webhook 的共享密鑰沒帶、錯誤或未設定 |
 | 401 | `INVALID_CREDENTIALS` | 帳號或密碼錯誤（不區分原因） |
 | 400 | `INVALID_CURRENT_PASSWORD` | 改密碼時目前密碼不正確 |
 | 403 | `FORBIDDEN` | 沒有權限碼、不是專案 owner／管理者、超出部門範圍 |
 | 404 | `NOT_FOUND` | 路徑或資源不存在；**看不到的專案、任務、文件也回 404**（不洩漏是否存在） |
 | 405 | `METHOD_NOT_ALLOWED` | 方法不允許（例如 `POST /agents`，ADR-0005） |
-| 409 | `CONFLICT` | 重複（員工編號、email、部門代碼、角色代碼、專案成員）、內建角色唯讀、角色仍有使用者指派、不能停用自己或最後一位 System Admin、已封存的專案或對話不能寫入、已結束的任務不能取消、同一對話已有進行中任務、Agent 停用或未實作、已有進行中的資料庫備份；`details` 可帶 `{row, field, message}` |
+| 409 | `CONFLICT` | 重複（員工編號、email、部門代碼、角色代碼、專案成員）、內建角色唯讀、角色仍有使用者指派、不能停用自己或最後一位 System Admin、已封存的專案或對話不能寫入、已結束的任務不能取消、同一對話已有進行中任務、Agent 停用或未實作、已有進行中的資料庫備份、異常紀錄的狀態轉換不合法（`details`：`[{status, allowed}]`）或已關閉不能再指派；`details` 可帶 `{row, field, message}` |
 | 422 | `VALIDATION_ERROR` | 請求驗證失敗；`details` 是 `{loc, msg, type}`，不回傳輸入值；附件類型、大小、檔頭、解析失敗也是 422 |
 | 429 | `RATE_LIMITED` | 登入、refresh、SSO 超過限流 |
 | 503 | `SERVICE_UNAVAILABLE` | 依賴服務不可用（健康檢查）；任務佇列不可用（`POST /ai/generate`，任務記為 failed；`POST /ops/backups/run`，備份紀錄記為 failed）；專案摘要重新整理時模型失敗 |

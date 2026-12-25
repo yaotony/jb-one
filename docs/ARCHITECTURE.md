@@ -166,7 +166,8 @@ flowchart LR
     PR[Prometheus] -->|"bearer token＋來源網段"| A
     PR -->|"bearer token＋來源網段"| W
     PR --> PE & RE & NE
-    PR --> AM["Alertmanager（目前只收不送）"]
+    PR --> AM["Alertmanager"]
+    AM -->|"告警 webhook（Bearer 共享密鑰，#48）"| A
     A & W -->|"JSON 日誌（stdout）"| D[("Docker json-file")]
     PT[promtail] -->|"讀檔，不掛 Docker socket"| D
     PT --> L[Loki]
@@ -183,7 +184,41 @@ flowchart LR
 | 解耦 | api／worker 不 `depends_on` 監控服務、啟動時不連 Prometheus／Loki（指標被動讓人抓、日誌寫 stdout）；監控元件停掉平台照常運作 |
 | 儀表板 | Grafana provisioning：平台總覽、AI 任務、資料庫與 Redis、容量 |
 
-告警規則與 Alertmanager 的平台 webhook、異常紀錄（incident）在 P7-c；Maintenance Agent 讀 Prometheus／Loki 的查詢介面在 P7-d。
+Maintenance Agent 讀 Prometheus／Loki 的查詢介面在 P7-d。
+
+## 異常紀錄（#48，Phase 7 P7-c）
+
+所有異常都是一筆 incident，不管來源：
+
+```mermaid
+flowchart LR
+    subgraph 來源
+      AM["Alertmanager<br/>（Prometheus 規則）"]
+      RUN["worker runner<br/>階段失敗後"]
+      SCAN["ops-worker beat<br/>每 60 秒掃描"]
+      BK["ops-worker 備份<br/>（與 api 的 503 路徑）"]
+    end
+    AM -->|"POST /ops/alerts/webhook"| RI
+    RUN -->|"Agent 連續失敗、熔斷"| RI
+    SCAN -->|"任務卡住、熔斷"| RI
+    BK -->|"備份失敗"| RI
+    RI["incidents.report_incident<br/>指紋＝規則＋目標<br/>未關閉就合併"] --> DB[("incidents<br/>incident_events")]
+    RI -->|"critical／high、不在靜音時段"| N[("notifications")]
+    DB -->|"commit 後 PUBLISH ops:incidents"| SSE["GET /ops/incidents/events（SSE）"]
+    UI["維運人員（API）"] -->|"確認、轉人工、解決、誤報、指派、備註"| ST["incidents.transition"] --> DB
+    RULES[(alert_rules)] --> SYNC["ops-worker<br/>產生 rules 檔＋reload"] --> PROM[Prometheus] --> AM
+```
+
+| 項目 | 做法 |
+|---|---|
+| 單一入口 | `app/services/incidents.py`：`report_incident`（建立或合併）、`mark_recovered`（來源恢復，不關閉）、`transition`（狀態機）、`assign`、`add_note`。api 與 worker 共用；內部事件的偵測在 `app/services/internal_incidents.py`（savepoint 包住，失敗不影響原本流程） |
+| 去重 | 指紋＝規則代碼＋目標；advisory lock 串行化同指紋，partial unique index 保證只有一筆未關閉；`occurrence_key`（Alertmanager 的 startsAt、內部事件的執行或備份 id）相同的重複訊號只更新 `last_seen` |
+| 狀態機 | `open → acknowledged → diagnosing → auto_fixing → resolved`；`diagnosing／auto_fixing → waiting_human → resolved`；`acknowledged → waiting_human`（人工直接接手）；任一 → `false_positive`。非法轉換 409。關閉後同指紋再觸發開新的一筆 |
+| 事件與 SSE | 每次建立、合併、恢復、轉換、指派、備註、通知都寫 `incident_events`，commit 後 PUBLISH `ops:incidents`；SSE 沿用 Phase 2 的格式、心跳與 Last-Event-ID，另外每 5 秒從資料庫補抓。ticket 改用不綁 Project 的範圍 ticket（`scope=ops`） |
+| 告警規則 | 規則集合固定在 `app/services/alert_rule_catalog.py`（12 條，8 條 Prometheus、4 條內部事件）；`alert_rules` 只存可調參數。ops-worker 依表產生 rules 檔到 volume `prometheus-rules` 並 `POST /-/reload`；API 改規則後立刻排一次，beat 也定期同步（reload 失敗會重試） |
+| 靜音 | 每條規則的靜音時段（`alert_rules.silence_windows`）；期間內照常記錄、不建立通知 |
+| 通知 | `app/services/notifications.py`：`NotificationChannel` 介面，目前只有平台內通知（`notifications` 表），Phase 6 加 Teams／Email |
+| 外部系統 | Prometheus、Alertmanager、備份狀態查詢是介面（`app/services/ops_clients.py`），有假實作（`ops_testing.py`）；查不到時系統監控彙總降級，不影響平台 |
 
 ## 二、目標架構（已決定，尚未全部實作）
 

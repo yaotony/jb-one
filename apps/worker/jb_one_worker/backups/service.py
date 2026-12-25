@@ -7,15 +7,17 @@
    排隊超過 `BACKUP_TIMEOUT_SECONDS` 就直接 failed，否則轉 running。
 3. `BackupCommands.dump()` → 成功：寫大小、位置、表數與筆數，再清除超過
    `BACKUP_RETENTION_DAYS` 的舊檔（只在成功後清，連續失敗時不會把僅存的好備份刪光；
-   剛產生的檔案永遠保留）。失敗：`app.services.backups.mark_failed`（error＋稽核）。
+   剛產生的檔案永遠保留）。失敗：`app.services.backups.mark_failed`（error＋稽核），並建立
+   異常紀錄（規則 `backup_failed`，#48；同一個交易，建立失敗不影響備份紀錄），commit 後推 SSE。
 
 測試用 `override_backups(commands=FakeBackupCommands(), settings=..., clock=...)` 注入假命令。
 """
 
 from __future__ import annotations
 
+import os
 import uuid
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -28,6 +30,8 @@ from app.core.database import create_engine, create_session_factory
 from app.core.logging import get_logger
 from app.models import BackupRun
 from app.services.backups import find_active_run, lock_backup_runs, mark_failed, stale_runs
+from app.services.incidents import PendingEvent, publish_events_to
+from app.services.internal_incidents import report_backup_failure
 from jb_one_worker.backups.commands import (
     BackupCommands,
     BackupError,
@@ -39,6 +43,7 @@ from jb_one_worker.backups.settings import BackupSettings, load_backup_settings
 logger = get_logger(__name__)
 
 Clock = Callable[[], datetime]
+Publisher = Callable[[Sequence[PendingEvent]], Awaitable[None]]
 
 SKIPPED = "skipped"
 SUCCEEDED = "succeeded"
@@ -50,6 +55,14 @@ def _utcnow() -> datetime:
     return datetime.now(UTC)
 
 
+async def _publish_via_env(events: Sequence[PendingEvent]) -> None:
+    """異常紀錄的 SSE 推播：ops-worker 的環境有 REDIS_URL；推播失敗只記日誌（串流會補抓）。"""
+    try:
+        await publish_events_to(os.environ.get("REDIS_URL"), events)
+    except Exception:
+        logger.warning("backup_incident_publish_failed", exc_info=True)
+
+
 class BackupService:
     def __init__(
         self,
@@ -58,11 +71,17 @@ class BackupService:
         settings: BackupSettings,
         *,
         clock: Clock | None = None,
+        publish: Publisher | None = None,
     ) -> None:
         self._factory = session_factory
         self._commands = commands
         self._settings = settings
         self._now = clock or _utcnow
+        self._publisher = publish or _publish_via_env
+
+    async def _publish_events(self, events: Sequence[PendingEvent]) -> None:
+        if events:
+            await self._publisher(events)
 
     async def run_scheduled(self) -> str:
         run = await self.run_new("scheduled")
@@ -76,17 +95,19 @@ class BackupService:
         async with self._factory() as session:
             now = self._now()
             await lock_backup_runs(session)
-            await self._fail_stale(session, now)
+            stale_events = await self._fail_stale(session, now)
             active = await find_active_run(
                 session, now=now, timeout_seconds=self._settings.backup_timeout_seconds
             )
             if active is not None:
                 await session.commit()
+                await self._publish_events(stale_events)
                 logger.warning("backup_skipped_active_run", run_id=str(active.id))
                 return None
             run = BackupRun(kind="postgres", status="running", trigger=trigger, started_at=now)
             session.add(run)
             await session.commit()
+            await self._publish_events(stale_events)
             await self._execute(session, run)
             return run
 
@@ -100,13 +121,16 @@ class BackupService:
             timeout = self._settings.backup_timeout_seconds
             if run.created_at < now - timedelta(seconds=timeout):
                 mark_failed(session, run, _STALE_ERROR.format(seconds=timeout), now=now)
+                events = await report_backup_failure(session, run)
                 await session.commit()
+                await self._publish_events(events)
                 return FAILED
             run.status = "running"
             run.started_at = now
             await session.commit()
-            await self._fail_stale(session, now)
+            events = await self._fail_stale(session, now)
             await session.commit()
+            await self._publish_events(events)
             return await self._execute(session, run)
 
     async def prune(self, *, keep: str | None = None) -> list[str]:
@@ -122,11 +146,15 @@ class BackupService:
             logger.info("backup_pruned", files=removed)
         return removed
 
-    async def _fail_stale(self, session: AsyncSession, now: datetime) -> None:
+    async def _fail_stale(self, session: AsyncSession, now: datetime) -> list[PendingEvent]:
+        """逾時的 queued／running 改 failed 並建立異常；回傳要在 commit 後推播的事件。"""
         timeout = self._settings.backup_timeout_seconds
+        events: list[PendingEvent] = []
         for run in await stale_runs(session, now=now, timeout_seconds=timeout):
             mark_failed(session, run, _STALE_ERROR.format(seconds=timeout), now=now)
+            events += await report_backup_failure(session, run)
             logger.error("backup_marked_stale", run_id=str(run.id))
+        return events
 
     async def _execute(self, session: AsyncSession, run: BackupRun) -> str:
         started = run.started_at or self._now()
@@ -145,7 +173,9 @@ class BackupService:
             error = f"備份時發生未預期的錯誤（{type(exc).__name__}），詳見 ops-worker 日誌"
         if error is not None:
             mark_failed(session, run, error, now=self._now())
+            events = await report_backup_failure(session, run)
             await session.commit()
+            await self._publish_events(events)
             logger.error("backup_failed", run_id=str(run.id), error=error)
             return FAILED
 

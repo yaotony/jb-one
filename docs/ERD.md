@@ -1,6 +1,6 @@
 # 資料庫 ERD
 
-反映 Alembic migration `0001`～`0008`（`database/migrations/versions/`）與 ORM（`apps/api/app/models/`）。目前共 **22 張資料表**（不含 Alembic 自己的 `alembic_version`），以 PostgreSQL 15 實際 `alembic upgrade head` 後的結構核對過。改 schema 一律新增 migration，並同步本文件。
+反映 Alembic migration `0001`～`0009`（`database/migrations/versions/`）與 ORM（`apps/api/app/models/`）。目前共 **26 張資料表**（不含 Alembic 自己的 `alembic_version`），以 PostgreSQL 15 實際 `alembic upgrade head` 後的結構核對過。改 schema 一律新增 migration，並同步本文件。
 
 | migration | 新增 |
 |---|---|
@@ -12,6 +12,7 @@
 | `0006` | `agent_tasks`、`agent_executions`、`task_events`、`specifications`；`messages.task_id`、`llm_calls.task_id` 補 FK |
 | `0007` | `project_context`；`specifications` 加 `superseded` 狀態、`supersedes_id`、`confirmed_at`、`confirmed_by` 與「同專案同類型只有一份已確認」的唯一索引 |
 | `0008` | `backup_runs`（資料庫備份紀錄，Phase 7） |
+| `0009` | `incidents`、`incident_events`、`alert_rules`、`notifications`（異常紀錄、告警規則、平台內通知，Phase 7 #48） |
 
 ```mermaid
 erDiagram
@@ -51,6 +52,12 @@ erDiagram
     projects ||--|| project_context : "project_id"
     agent_tasks |o--o{ project_context : "source_task_id"
     users |o--o{ backup_runs : "requested_by"
+    incidents ||--o{ incident_events : "incident_id"
+    users |o--o{ incidents : "assigned_to"
+    users |o--o{ incident_events : "actor_user_id"
+    agent_tasks |o--o{ incident_events : "task_id"
+    users |o--o{ alert_rules : "updated_by"
+    users ||--o{ notifications : "user_id"
 ```
 
 ## 共通欄位
@@ -117,7 +124,7 @@ seed 的內建角色代碼：`system_admin`、`it_admin`、`department_admin`、
 | `code` | varchar(100) | NOT NULL，unique，格式 `<資源>.<動作>` |
 | `description` | text | 可 NULL |
 
-seed 的 **20 個**權限碼（定義在 `apps/api/app/core/permissions.py`）：`users.read`、`users.manage`、`departments.read`、`departments.manage`、`roles.read`、`roles.manage`、`projects.read`、`projects.create`、`projects.manage`、`conversations.read`、`conversations.write`、`audit_logs.read`、`settings.manage`、`system.health.read`，以及 Phase 2 的 `agents.read`、`agents.manage`、`ai.usage.read`、`ai.tasks.manage`，Phase 7 的 `ops.backups.read`、`ops.backups.manage`。
+seed 的 **24 個**權限碼（定義在 `apps/api/app/core/permissions.py`）：`users.read`、`users.manage`、`departments.read`、`departments.manage`、`roles.read`、`roles.manage`、`projects.read`、`projects.create`、`projects.manage`、`conversations.read`、`conversations.write`、`audit_logs.read`、`settings.manage`、`system.health.read`，以及 Phase 2 的 `agents.read`、`agents.manage`、`ai.usage.read`、`ai.tasks.manage`，Phase 7 的 `ops.backups.read`、`ops.backups.manage`、`ops.incidents.read`、`ops.incidents.manage`、`ops.rules.manage`、`ops.overview.read`。
 
 ## user_roles
 
@@ -331,11 +338,60 @@ SSE 的來源（事件先寫這張表、commit 後才經 Redis 推播）；沒�
 
 另有 `created_at`（索引，列表排序）、`updated_at`。
 
+## incidents（0009）
+
+異常紀錄（#48）：一筆可以追蹤到關閉的異常，來源是 Alertmanager 告警或 worker 偵測到的內部事件。狀態機與合併規則見 `docs/API_SPEC.md`〈異常紀錄與告警〉。
+
+| 欄位 | 型別 | 說明 |
+|---|---|---|
+| `rule_code` | varchar(100)，索引 | 告警規則代碼（沒有對應規則的告警是 alertname） |
+| `target` | varchar(255)，預設 `''` | 目標（服務、佇列、掛載點、任務 id、agent_code…） |
+| `fingerprint` | varchar(255) | `<rule_code>:<target>`（太長時改雜湊）；partial unique index `uq_incidents_open_fingerprint`（WHERE `status` 不是 resolved／false_positive）保證同指紋只有一筆未關閉 |
+| `severity` | varchar(20) | CHECK `critical`／`high`／`medium`／`low` |
+| `status` | varchar(30)，預設 `open` | CHECK `open`／`acknowledged`／`diagnosing`／`auto_fixing`／`waiting_human`／`resolved`／`false_positive` |
+| `source` | varchar(20) | CHECK `alertmanager`／`internal` |
+| `service` | varchar(100)，索引 | 受影響的服務 |
+| `application_id` | uuid，索引 | 受影響的 Application；**暫無 FK**（`applications` 在 Phase 3 建立後補上） |
+| `title`、`summary` | varchar(200)、text | 標題與說明 |
+| `first_seen`、`last_seen` | timestamptz | CHECK `last_seen >= first_seen`；`last_seen` 有索引，另有 `(status, last_seen)` 索引 |
+| `resolved_at` | timestamptz | 關閉時間（resolved 與 false_positive 都寫） |
+| `source_recovered_at` | timestamptz | Alertmanager 回報已恢復的時間（不代表關閉；再次觸發時清掉） |
+| `occurrence_count` | integer，預設 1 | CHECK >= 1；同指紋未關閉時每次新的觸發 +1 |
+| `diagnosis` | jsonb | Maintenance Agent 的診斷（P7-d） |
+| `assigned_to` | uuid，FK → users（SET NULL），索引 | 負責人 |
+
+另有 `id`、`created_at`、`updated_at`。
+
+## incident_events（0009）
+
+異常的時間軸，也是維運中心 SSE 的來源（先寫這張表、commit 後才經 Redis 推播）；沒有 `updated_at`、主鍵 `id` bigint identity（SSE event id）。`incident_id`（FK CASCADE）、`type`（CHECK `alert`／`diagnosis`／`action`／`verification`／`note`／`status_change`）、`actor`（CHECK `system`／`agent`／`user`）、`actor_user_id`（FK → users，SET NULL）、`payload` jsonb（`kind` 細分：created、merged、recovered、status_change、assigned、note、notified、silenced…）、`task_id`（FK → agent_tasks，SET NULL，索引）、`created_at`。索引 `(incident_id, id)`。
+
+## alert_rules（0009）
+
+平台可調的告警規則參數（#48）。規則集合固定在 `apps/api/app/services/alert_rule_catalog.py`，seed 寫入 12 條預設規則（已存在時只更新 `description`）；Prometheus 規則檔由 ops-worker 依這張表產生。
+
+| 欄位 | 型別 | 說明 |
+|---|---|---|
+| `code` | varchar(100)，unique | 規則代碼 |
+| `enabled` | boolean，預設 true | 停用時 Prometheus 規則從規則檔移除、內部事件不建立異常 |
+| `thresholds` | jsonb，預設 `{}` | 閾值（鍵與範圍由規則目錄決定；缺的鍵用預設值） |
+| `severity` | varchar(20) | CHECK `critical`／`high`／`medium`／`low` |
+| `silence_windows` | jsonb，預設 `[]` | 靜音時段 `[{id, starts_at, ends_at, reason, created_by, created_at, updated_at}]`；結束 30 天以上的在下次寫入時清掉 |
+| `description` | text | 說明（seed 依規則目錄更新） |
+| `updated_by` | uuid，FK → users（SET NULL） | 最後調整的人 |
+
+另有 `id`、`created_at`、`updated_at`。
+
+## notifications（0009）
+
+平台內通知（#48 的最小版本；Teams／Email 在 Phase 6）：`user_id`（FK CASCADE）、`category`（目前只有 `incident`）、`severity`（可 NULL，CHECK 四種嚴重度）、`title` varchar(200)、`body` text、`resource_type`、`resource_id`、`link`（前端路由）、`read_at`、`created_at`；沒有 `updated_at`。索引 `(user_id, created_at)`、partial index `(user_id)` WHERE `read_at IS NULL`（未讀數）。
+
 ## 與規格書 5.1、5.2 的差異
 
 - 連結表（`user_roles`、`role_permissions`）另有自己的 `id` 與時間欄位。
 - 規格書 5.1 列的 `created_by`、`deleted_at`：只有部分表有 `created_by`（`conversations`、`attachments`、`agent_tasks`），沒有任何表有 `deleted_at`；Project 與對話用 `status = archived` 封存，不實體刪除。
-- `status` 只有 `organizations`、`users`、`projects`、`conversations`、`agents`、`agent_tasks`、`agent_executions`、`specifications`、`backup_runs` 有。
+- `status` 只有 `organizations`、`users`、`projects`、`conversations`、`agents`、`agent_tasks`、`agent_executions`、`specifications`、`backup_runs`、`incidents` 有。
+- 母單 #43 的 `incidents` 另加 `rule_code`、`target`（組成指紋）、`title`、`summary`、`source_recovered_at`；`incident_events` 另加 `actor_user_id`；`alert_rules` 另加 `description`、`updated_by`（#48）。
 - `projects` 多了 `department_id`（ADR-0010 的部門可見範圍需要）。
 - `agents` 沒有 `system_prompt`、`tool_permissions`（ADR-0005），多 `implemented`，`model_provider` 只允許 `anthropic`（ADR-0014）。
 - 任務表的 `output` 改為 `result`（jsonb）；新增 `task_events`、`llm_calls`、`project_context`（Phase 2 決定）。

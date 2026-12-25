@@ -1,49 +1,17 @@
-# 基本告警規則（#45 監控底座）。P7-c 會改成由平台依 `alert_rules` 表產生（閾值可在平台調整），
-# 在那之前先放幾條固定規則，Alertmanager 目前只收不送（見 alertmanager/alertmanager.yml）。
+# 固定的告警規則（#45 建立）。平台本身的規則（服務不健康、5xx、P95、佇列、慢查詢、連線數、磁碟、
+# 成本異常…）自 #48 起由 ops-worker 依 alert_rules 表產生到 /etc/prometheus-generated，閾值與開關
+# 在平台調整（PATCH /api/v1/ops/alert-rules/{code}），這裡不再重複定義。
+# 這裡只留監控元件自己的健康檢查：沒有對應的平台規則（rule_code），平台收到後以 alertname 建立異常紀錄，
+# label severity=low。
 groups:
-  - name: jb-one-platform
+  - name: jb-one-monitoring
     rules:
-      - alert: JbOneTargetDown
-        expr: up{job=~"api|worker|postgres|redis"} == 0
-        for: 2m
-        labels:
-          severity: critical
-        annotations:
-          summary: "{{ $labels.job }}（{{ $labels.instance }}）超過 2 分鐘抓不到指標"
-
-      - alert: JbOneApiHigh5xxRatio
-        expr: |
-          sum(rate(jb_one_http_requests_total{status=~"5.."}[5m]))
-            / clamp_min(sum(rate(jb_one_http_requests_total[5m])), 1e-9) > 0.05
+      - alert: JbOneMonitoringTargetDown
+        expr: up{job=~"node|alertmanager|loki|promtail"} == 0
         for: 5m
         labels:
-          severity: warning
+          severity: low
+          service: monitoring
         annotations:
-          summary: "平台 API 5xx 比例超過 5%"
-
-      - alert: JbOneApiHighP95Latency
-        expr: |
-          histogram_quantile(0.95,
-            sum by (le) (rate(jb_one_http_request_duration_seconds_bucket{route!~"/metrics|.*/events.*"}[5m]))
-          ) > 0.5
-        for: 10m
-        labels:
-          severity: warning
-        annotations:
-          summary: "平台 API P95 延遲超過 500 ms（規格書 3.2）"
-
-      - alert: JbOneCeleryQueueBacklog
-        expr: max(jb_one_celery_queue_length) > 20
-        for: 10m
-        labels:
-          severity: warning
-        annotations:
-          summary: "Celery 佇列積壓超過 20 則"
-
-      - alert: JbOneAiCircuitOpen
-        expr: max by (provider) (jb_one_ai_circuit_open) == 1
-        for: 1m
-        labels:
-          severity: warning
-        annotations:
-          summary: "AI Gateway 對 {{ $labels.provider }} 熔斷中"
+          summary: "監控元件 {{ $labels.job }}（{{ $labels.instance }}）超過 5 分鐘抓不到指標"
+          description: "監控元件停止不影響平台運作，但對應的指標、日誌或告警會中斷"

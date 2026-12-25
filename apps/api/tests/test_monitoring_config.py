@@ -47,12 +47,22 @@ def test_compose_defines_monitoring_services_in_profile(compose: dict[str, Any])
         assert ":" in services[name]["image"] and not services[name]["image"].endswith(":latest")
 
 
+# 只在需要時查詢、有逾時的位址（#48：系統監控彙總、規則 reload）；查不到時降級，不是啟動依賴
+ON_DEMAND_MONITORING_ENV = {"OPS_PROMETHEUS_URL", "OPS_ALERTMANAGER_URL"}
+
+
 def test_platform_does_not_depend_on_monitoring(compose: dict[str, Any]) -> None:
-    """監控元件停掉時 api／worker 照常運作：不 depends_on，也沒有指向監控服務的設定。"""
+    """監控元件停掉時 api／worker 照常運作：不 depends_on，也沒有指向監控服務的啟動設定。"""
     for name in ("api", "worker"):
         service = compose["services"][name]
         assert not (set(service.get("depends_on", {})) & MONITORING_SERVICES), name
-        environment = json.dumps(service.get("environment", {}))
+        environment = json.dumps(
+            {
+                key: value
+                for key, value in service.get("environment", {}).items()
+                if key not in ON_DEMAND_MONITORING_ENV
+            }
+        )
         for host in ("prometheus", "loki", "alertmanager", "grafana", "promtail"):
             assert f"{host}:" not in environment, (name, host)
     worker_env = compose["services"]["worker"]["environment"]
@@ -129,3 +139,63 @@ def test_dashboards_cover_required_metrics() -> None:
         "request_id",
     ):
         assert metric in text, metric
+
+
+# ---- 異常紀錄與告警（#48） ----
+
+
+def test_alertmanager_sends_to_platform_webhook_with_token_file(compose: dict[str, Any]) -> None:
+    config = _yaml(MONITORING / "alertmanager" / "alertmanager.yml")
+    receivers = {receiver["name"]: receiver for receiver in config["receivers"]}
+    assert config["route"]["receiver"] == "jb-one-platform"
+    [webhook] = receivers["jb-one-platform"]["webhook_configs"]
+    assert webhook["url"] == "http://api:8000/api/v1/ops/alerts/webhook"
+    assert webhook["send_resolved"] is True
+    auth = webhook["http_config"]["authorization"]
+    assert auth == {"type": "Bearer", "credentials_file": "/etc/alertmanager-auth/webhook_token"}
+    alertmanager = compose["services"]["alertmanager"]
+    assert alertmanager["configs"] == [
+        {"source": "alert_webhook_token", "target": "/etc/alertmanager-auth/webhook_token"}
+    ]
+    assert compose["configs"]["alert_webhook_token"]["content"] == "${OPS_ALERT_WEBHOOK_TOKEN:-}"
+    text = (REPO_ROOT / "docker-compose.prod.yml").read_text(encoding="utf-8")
+    assert "${OPS_ALERT_WEBHOOK_TOKEN:?" in text
+
+
+def test_prometheus_reads_rules_generated_by_ops_worker(compose: dict[str, Any]) -> None:
+    config = _yaml(MONITORING / "prometheus" / "prometheus.yml")
+    assert "/etc/prometheus-generated/*.yml" in config["rule_files"]
+    prometheus = compose["services"]["prometheus"]
+    assert "prometheus-rules:/etc/prometheus-generated:ro" in prometheus["volumes"]
+    ops_worker = compose["services"]["ops-worker"]
+    assert "prometheus-rules:/data/prometheus-rules" in ops_worker["volumes"]
+    assert (
+        ops_worker["environment"]["OPS_RULES_FILE"]
+        == "/data/prometheus-rules/jb-one-alert-rules.yml"
+    )
+
+
+def test_generated_default_rules_match_generator() -> None:
+    """`generated-default/` 是所有規則用預設值時的輸出。
+
+    check-monitoring.sh 用 promtool 驗證它，等於驗證了產生器的輸出格式。
+    """
+    from app.models import AlertRule
+    from app.services.alert_rule_catalog import RULES
+    from app.services.alert_rules import render_prometheus_rules, stored_thresholds
+
+    rules = [
+        AlertRule(
+            code=rule.code,
+            enabled=True,
+            thresholds=stored_thresholds(rule.default_thresholds()),
+            severity=rule.severity,
+            silence_windows=[],
+            description=rule.description,
+        )
+        for rule in RULES
+    ]
+    path = MONITORING / "prometheus" / "generated-default" / "jb-one-alert-rules.yml"
+    assert path.read_text(encoding="utf-8") == render_prometheus_rules(rules), (
+        "規則目錄或產生器改了：重新產生 generated-default/jb-one-alert-rules.yml"
+    )

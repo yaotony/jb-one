@@ -14,7 +14,14 @@ celery -A jb_one_worker.celery_app worker --loglevel=INFO --queues=agents
   `commands.BackupCommands` 是外部命令介面（pg_dump、列檔、刪檔），測試用 `testing.FakeBackupCommands`
   與 `service.override_backups(...)` 注入；`python -m jb_one_worker.backups run|drill` 立即備份／還原演練。
   環境變數 `BACKUP_ENABLED`、`BACKUP_DIR`、`BACKUP_SCHEDULE`、`BACKUP_TIMEZONE`、`BACKUP_RETENTION_DAYS`、
-  `BACKUP_TIMEOUT_SECONDS`，說明見 `docs/OPERATIONS.md`〈備份與還原〉。
+  `BACKUP_TIMEOUT_SECONDS`，說明見 `docs/OPERATIONS.md`〈備份與還原〉。備份失敗時同時建立異常紀錄（#48）。
+- `ops_monitor/`（#48）：異常紀錄的 worker 端，同樣走 `ops` 佇列（`ops-worker` 內嵌 beat）。
+  `monitor.scan_once`（每 `OPS_MONITOR_INTERVAL_SECONDS`）偵測 Agent 任務卡住（執行超過逾時 × 倍數）與
+  AI Gateway 熔斷；`monitor.after_stage_failure` 由 runner 在階段失敗後呼叫（同一個 Agent 連續失敗、熔斷）；
+  `rules_sync.sync_alert_rules`（每 `OPS_RULES_SYNC_INTERVAL_SECONDS`，以及 API 改規則後立即）依
+  `alert_rules` 產生 Prometheus rules 檔並 reload。規則檔寫入（`RulesWriter`）與 Prometheus
+  （`app.services.ops_clients.PrometheusClient`）都是介面，測試用 `testing.FakeRulesWriter`、
+  `app.services.ops_testing.FakePrometheus` 與 `tasks.override_ops_monitor(...)` 注入。
 - `runner.TaskRunner`：父任務 queued → running → 逐階段跑 Agent → 依子任務彙總成 succeeded／failed；
   每次轉換寫 `task_events` 並 `PUBLISH project:{id}`（SSE）。
 - `agent_runtime.DbAgentRuntime`：`AgentRuntime` 的資料庫實作；模型呼叫補上 metadata 與任務預算，

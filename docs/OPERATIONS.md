@@ -1,6 +1,6 @@
 # 維運手冊
 
-平台上線後的日常維運：備份與還原。之後的票會再補上 runbook、災難復原手冊、壓力測試與上線檢查清單（母單 #43）。
+平台上線後的日常維運：備份與還原、異常紀錄與告警。之後的票會再補上 runbook、災難復原手冊、壓力測試與上線檢查清單（母單 #43）。
 
 ## 備份與還原
 
@@ -110,3 +110,74 @@ pg_dump 版本必須不低於資料庫。image 內建 PostgreSQL 18 client（`ap
 
 **磁碟快滿**
 調小 `BACKUP_RETENTION_DAYS`，下一次成功備份後會清掉超過天數的檔案；或把 volume `backups` 移到較大的磁碟。
+
+## 異常紀錄與告警
+
+每一個告警都變成一筆可以追蹤到關閉的「異常紀錄」（#48）。來源有兩種，最後都走同一個建立／合併邏輯：
+
+| 來源 | 規則 | 誰偵測 |
+|---|---|---|
+| Prometheus → Alertmanager → 平台 webhook | 服務不健康、API 5xx 比例、API P95、佇列積壓、慢查詢、連線數、磁碟、AI 成本異常；監控元件自己的 `JbOneMonitoringTargetDown` | Prometheus 依 ops-worker 產生的規則檔評估 |
+| 平台內部事件 | Agent 任務卡住（同一階段執行超過逾時 × 2）、同一個 Agent 連續失敗 3 次、AI Gateway 熔斷、備份失敗 | worker（runner 階段失敗後、ops-worker 每 60 秒掃描、備份服務） |
+
+### 運作方式
+
+- **合併**：同一條規則、同一個目標（例如同一個佇列、同一個掛載點、同一個 Agent）在異常還沒關閉前再次觸發，合併到同一筆並把「次數」加一；Alertmanager 對同一次觸發的重複通知只更新「最近一次」時間。異常關閉（已解決或誤報）後再觸發，開新的一筆。
+- **恢復不等於關閉**：Alertmanager 回報告警恢復時，平台只標記「來源已恢復」並寫進時間軸，**異常紀錄要人確認後關閉**。
+- **狀態**：`open`（新）→ `acknowledged`（已確認，自動指派給確認的人）→ `waiting_human`（人工處理中）→ `resolved`（已解決）。`diagnosing`、`auto_fixing` 是 Maintenance Agent（P7-d）用的狀態。任何狀態都可以標成 `false_positive`（誤報）。不合法的轉換 API 回 409。
+- **通知**：critical、high 的異常**建立**時，平台內通知寄給所有 System Admin、IT Admin（有 `ops.incidents.manage` 的人），`GET /api/v1/notifications` 讀取。Teams、Email 在 Phase 6。medium、low 只記錄。
+- **時間軸**：建立、合併、恢復、狀態轉換、指派、備註、通知或靜音都寫一筆事件（`GET /api/v1/ops/incidents/{id}/events`），並即時推到 SSE（`GET /api/v1/ops/incidents/events`）。
+
+### 日常處理
+
+| 動作 | API（需 `ops.incidents.manage`） |
+|---|---|
+| 看未關閉的異常 | `GET /api/v1/ops/incidents?open_only=true`（可加 `severity`、`service`、`application_id`、`from`、`to`） |
+| 確認（我來看） | `POST /api/v1/ops/incidents/{id}/acknowledge` |
+| 轉人工處理 | `POST /api/v1/ops/incidents/{id}/escalate` |
+| 留備註 | `POST /api/v1/ops/incidents/{id}/notes`，`{"note": "..."}` |
+| 改負責人 | `POST /api/v1/ops/incidents/{id}/assign`，`{"assignee_id": "..."}` |
+| 已解決 | `POST /api/v1/ops/incidents/{id}/resolve`（要先確認並轉人工處理） |
+| 誤報 | `POST /api/v1/ops/incidents/{id}/false-positive`，誤報多的規則請調整閾值 |
+
+系統監控頁的彙總（服務健康、24 小時 5xx 比例與 P95、佇列、AI Gateway、磁碟、最近一次備份、未關閉異常數）：`GET /api/v1/ops/overview`（需 `ops.overview.read`，Auditor 也有）。
+
+### 調整告警規則與靜音
+
+- **閾值、嚴重度**：`GET /api/v1/ops/alert-rules` 看目前的值與可調範圍；`PATCH /api/v1/ops/alert-rules/{code}`，例如 `{"thresholds": {"ratio_percent": 5}}`（需 `ops.rules.manage`）。超出範圍回 422。
+- **啟用／停用**：`POST /api/v1/ops/alert-rules/{code}/enable`、`/disable`。停用後 Prometheus 不再評估、內部事件不再建立異常（已有的異常不受影響）。
+- **生效方式**：Prometheus 規則改了之後，API 立刻交給 ops-worker 重新產生規則檔（volume `prometheus-rules`，Prometheus 讀 `/etc/prometheus-generated/jb-one-alert-rules.yml`）並呼叫 Prometheus reload。佇列不可用或 Prometheus 沒開時，ops-worker 每 `OPS_RULES_SYNC_INTERVAL_SECONDS` 的定期同步會補上（reload 失敗會一直重試到成功）。內部事件規則（任務卡住、Agent 連續失敗、熔斷、備份失敗）下一次偵測就用新值。
+- **靜音時段**（排程維護）：`POST /api/v1/ops/silences`，`{"rule_code": "service_unhealthy", "starts_at": "...", "ends_at": "...", "reason": "系統維護"}`。每個時段屬於一條規則、最長 31 天；期間內異常照常記錄（時間軸標「靜音中」），但不建立通知。維護涉及多條規則時各建一筆。提前結束用 `DELETE /api/v1/ops/silences/{id}`。
+
+### 設定值
+
+| 變數 | 預設 | 說明 |
+|---|---|---|
+| `OPS_ALERT_WEBHOOK_TOKEN` | （無；開發 override 有固定開發值） | Alertmanager 呼叫平台 webhook 的共享密鑰，至少 16 字元；**prod 必填**。api 讀環境變數、Alertmanager 由 compose config `alert_webhook_token` 掛成檔案，兩邊同一個值 |
+| `OPS_PROMETHEUS_URL` | `http://prometheus:9090` | 系統監控彙總查詢、規則 reload |
+| `OPS_ALERTMANAGER_URL` | `http://alertmanager:9093` | 系統監控彙總（觸發中的告警數） |
+| `OPS_QUERY_TIMEOUT_SECONDS` | `3` | 查 Prometheus／Alertmanager 的逾時 |
+| `OPS_GRAFANA_URL` | 空 | 系統監控頁的 Grafana 連結（瀏覽器開得到的網址） |
+| `OPS_RULES_FILE` | `/data/prometheus-rules/jb-one-alert-rules.yml` | 規則檔位置；compose 固定，不從 `.env` 讀 |
+| `OPS_MONITOR_INTERVAL_SECONDS` | `60` | ops-worker 偵測任務卡住與熔斷的間隔 |
+| `OPS_RULES_SYNC_INTERVAL_SECONDS` | `300` | ops-worker 定期重新產生規則檔的間隔 |
+
+輪替 webhook 密鑰：改 `.env` 的 `OPS_ALERT_WEBHOOK_TOKEN` 後 `docker compose up -d api alertmanager`（重建兩個容器）；切換那幾秒的告警會被 401，Alertmanager 會重送。
+
+### 常見問題
+
+**告警沒有變成異常紀錄**
+
+1. `docker compose logs api | grep alert_webhook`：看到 `alert_webhook_rejected` 表示密鑰不一致或沒設定（`reason` 會寫 `invalid_token`／`token_not_configured`）。
+2. `docker compose logs alertmanager`：webhook 連不到 api（例如 api 沒啟動）時 Alertmanager 會記錄並重試。
+3. 規則被停用了（`GET /api/v1/ops/alert-rules`），平台會忽略該規則的告警。
+
+**改了閾值，Prometheus 沒生效**
+
+- `docker compose logs ops-worker | grep alert_rules`：`alert_rules_reloaded` 表示成功；`alert_rules_reload_failed` 表示 Prometheus 沒開或連不到（之後會重試）；`alert_rules_file_write_failed` 表示規則檔寫不進 volume。
+- 寫不進 volume 的常見原因：volume `prometheus-rules` 是 Prometheus 先建立的（擁有者是 root，ops-worker 以 uid 10001 執行）。compose 已讓 Prometheus 在 ops-worker 之後啟動；如果是舊環境，停掉兩個服務後 `docker volume rm jb-one_prometheus-rules` 再 `make up`（規則檔會重新產生，不會遺失設定）。
+- `docker compose exec prometheus cat /etc/prometheus-generated/jb-one-alert-rules.yml` 看目前的規則檔；Prometheus 介面的 Status → Rules 看實際載入的規則。
+
+**同一個問題一直開新的異常**
+
+指紋是「規則代碼＋目標」。告警的 `target` label 會變（例如 instance 每次重建都換 IP）時會被當成不同目標；平台產生的規則都帶固定的 `target` 樣板，自訂規則請也加上 `target` label。

@@ -14,6 +14,7 @@ from app.models.identity import (
     User,
     UserRole,
 )
+from app.models.incidents import AlertRule, Incident, IncidentEvent, Notification
 from app.models.ops import BackupRun
 from app.models.project import Project, ProjectMember
 from app.models.task import (
@@ -28,14 +29,18 @@ __all__ = [
     "Agent",
     "AgentExecution",
     "AgentTask",
+    "AlertRule",
     "Attachment",
     "AuditLog",
     "BackupRun",
     "Base",
     "Conversation",
     "Department",
+    "Incident",
+    "IncidentEvent",
     "LlmCall",
     "Message",
+    "Notification",
     "Organization",
     "Permission",
     "Project",

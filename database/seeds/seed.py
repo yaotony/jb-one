@@ -5,6 +5,7 @@
 - 1 個預設部門
 - 7 個內建角色與權限碼，以及角色的權限對應（定義在 app/core/permissions.py）
 - 12 個 Agent（定義在 integrations/llm 的 jb_one_llm/agents_catalog.py；ADR-0005）
+- 12 條預設告警規則（定義在 app/services/alert_rule_catalog.py；#48）
 - 初始 System Admin（只有設定 SEED_ADMIN_EMAIL 與 SEED_ADMIN_PASSWORD 時才建立）
 
 初始 System Admin：
@@ -17,6 +18,8 @@
 
 Agent：已存在時只更新程式碼決定的 name、agent_type、implemented；IT Admin 可調的模型、
 Token 預算、逾時、重試與啟用狀態不覆寫（未實作的 Agent 例外：一律維持 disabled）。
+
+告警規則：已存在時只更新說明；IT Admin 可調的閾值、嚴重度、開關與靜音時段不覆寫。
 
 執行：DATABASE_URL=postgresql+asyncpg://... python database/seeds/seed.py
 （需要 apps/api 的 Python 環境；見 Makefile 的 seed／seed-local）
@@ -40,6 +43,7 @@ from app.core.permissions import PERMISSIONS, ROLES, SYSTEM_ADMIN
 from app.core.security import hash_password
 from app.models import (
     Agent,
+    AlertRule,
     Department,
     Organization,
     Permission,
@@ -49,6 +53,8 @@ from app.models import (
     UserRole,
 )
 from app.schemas.auth import PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH
+from app.services.alert_rule_catalog import RULES as ALERT_RULES
+from app.services.alert_rules import stored_thresholds
 from jb_one_llm.agents_catalog import AGENTS
 
 ORGANIZATION_CODE = "jb"
@@ -223,6 +229,29 @@ async def _seed_agents(conn: AsyncConnection) -> None:
     await conn.execute(stmt)
 
 
+async def _seed_alert_rules(conn: AsyncConnection) -> None:
+    stmt = insert(AlertRule).values(
+        [
+            {
+                "code": rule.code,
+                "enabled": True,
+                "thresholds": stored_thresholds(rule.default_thresholds()),
+                "severity": rule.severity,
+                "description": rule.description,
+            }
+            for rule in ALERT_RULES
+        ]
+    )
+    excluded = stmt.excluded
+    # 閾值、嚴重度、開關、靜音時段不在 set_ 裡：IT Admin 調過的值保留。
+    stmt = stmt.on_conflict_do_update(
+        index_elements=[AlertRule.code],
+        set_={"description": excluded.description, "updated_at": func.now()},
+        where=AlertRule.description.is_distinct_from(excluded.description),
+    )
+    await conn.execute(stmt)
+
+
 async def _seed_admin(conn: AsyncConnection, admin: AdminSeed, department_id: uuid.UUID) -> str:
     user_id = await conn.scalar(
         select(User.id).where(
@@ -267,6 +296,7 @@ async def seed(database_url: str, admin: AdminSeed | None = None) -> SeedResult:
             await _seed_permissions(conn)
             await _seed_role_permissions(conn)
             await _seed_agents(conn)
+            await _seed_alert_rules(conn)
             admin_outcome = "skipped"
             if admin is not None:
                 admin_outcome = await _seed_admin(conn, admin, department_id)
@@ -300,7 +330,7 @@ def main() -> int:
     result = asyncio.run(seed(settings.database_url, admin))
     print(
         f"seed 完成：organization 1、部門 1、角色 {len(ROLES)}、權限碼 {len(PERMISSIONS)}、"
-        f"Agent {len(AGENTS)}",
+        f"Agent {len(AGENTS)}、告警規則 {len(ALERT_RULES)}",
     )
     print(_ADMIN_MESSAGES[result.admin])
     return 0

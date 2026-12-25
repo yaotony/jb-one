@@ -97,3 +97,12 @@ organizations、departments（`parent_id` 自參照）、users、roles、permiss
 - `backup_runs`：每次備份（排程或手動）一筆，`kind`（postgres；gitea 預留）、`status`（queued／running／succeeded／failed）、`trigger`（scheduled／manual）、`requested_by`（FK users，SET NULL）、`size_bytes`、`location`、`started_at`、`finished_at`、`error`、`details`。欄位見 `docs/ERD.md`，運作方式見 `docs/OPERATIONS.md`〈備份與還原〉。
 - 權限碼 `ops.backups.read`、`ops.backups.manage` 由 seed 寫入（不在 migration）；既有資料庫升級後要重跑 `make seed`，IT Admin、Auditor 才會拿到新權限。
 - 降級直接刪表（備份紀錄會遺失；備份 volume 裡的檔案不受影響）。
+
+## 異常紀錄、告警規則、平台內通知（0009）
+
+- `incidents`：異常紀錄（severity、status 狀態機、source、fingerprint、service、application_id（暫無 FK）、first_seen／last_seen、resolved_at、source_recovered_at、occurrence_count、diagnosis、assigned_to）；partial unique index `uq_incidents_open_fingerprint` 保證同指紋只有一筆未關閉。
+- `incident_events`：時間軸與 SSE 來源（bigint identity 當 event id）。
+- `alert_rules`：可調的告警規則參數；**12 條預設規則由 seed 寫入**（`app/services/alert_rule_catalog.py`，已存在時只更新說明，保留 IT Admin 的調整）。
+- `notifications`：平台內通知。
+- 權限碼 `ops.incidents.read`、`ops.incidents.manage`、`ops.rules.manage`、`ops.overview.read` 由 seed 寫入；既有資料庫升級後要重跑 `make seed`。
+- 欄位見 `docs/ERD.md`；降級直接刪四張表（異常紀錄、規則調整、通知會遺失）。

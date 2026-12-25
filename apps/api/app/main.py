@@ -19,10 +19,12 @@ from app.core.database import create_engine, create_session_factory
 from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging, get_logger
 from app.core.metrics import MetricsAccess
+from app.core.ops_config import OpsConfig, load_ops_config
 from app.core.redis import RedisManager
 from app.middleware.request_context import REQUEST_ID_HEADER, RequestContextMiddleware
 from app.services.llm_calls import SqlCallLogStore
 from app.services.oidc import EntraProvider, OidcProvider
+from app.services.ops_clients import build_ops_clients
 from jb_one_llm import (
     AIGateway,
     GatewayConfigurationError,
@@ -53,9 +55,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 
 def create_app(
-    settings: Settings | None = None, gateway_settings: GatewaySettings | None = None
+    settings: Settings | None = None,
+    gateway_settings: GatewaySettings | None = None,
+    ops_config: OpsConfig | None = None,
 ) -> FastAPI:
     settings = settings or load_settings()
+    ops_config = ops_config or load_ops_config()
     if gateway_settings is None:
         try:
             gateway_settings = load_gateway_settings()
@@ -98,6 +103,11 @@ def create_app(
     app.state.metrics_access = MetricsAccess.from_settings(settings)
     if not app.state.metrics_access.enabled:
         logger.info("metrics_endpoint_disabled", reason="METRICS_TOKEN 未設定，/metrics 一律 403")
+
+    # 異常紀錄與告警（#48）：webhook 密鑰、Prometheus／Alertmanager 查詢介面（測試換成
+    # `app.services.ops_testing` 的假實作）；不在啟動時連線，監控元件停掉不影響平台。
+    app.state.ops_config = ops_config
+    app.state.ops_clients = build_ops_clients(ops_config)
 
     register_exception_handlers(app)
     # 後加的 middleware 在外層：RequestContext 包住 CORS，preflight 回應也帶 X-Request-ID。

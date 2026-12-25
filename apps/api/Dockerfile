@@ -66,8 +66,9 @@ RUN groupadd --system --gid 10001 app \
     && useradd --system --uid 10001 --gid app --home-dir /srv --shell /usr/sbin/nologin app \
     # 附件目錄（compose volume `attachments` 掛在這裡）；先建好並交給 app，新 volume 會沿用這個擁有者
     # 備份目錄（compose volume `backups`，只有 ops-worker 掛載，#46）同理
-    && mkdir -p /data/attachments /data/backups \
-    && chown app:app /data/attachments /data/backups
+    # 告警規則檔目錄（compose volume `prometheus-rules`，ops-worker 寫、Prometheus 讀，#48）同理
+    && mkdir -p /data/attachments /data/backups /data/prometheus-rules \
+    && chown app:app /data/attachments /data/backups /data/prometheus-rules
 
 WORKDIR /srv/apps/api
 COPY --from=builder --chown=app:app /opt/venv /opt/venv

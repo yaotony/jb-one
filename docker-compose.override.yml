@@ -47,6 +47,8 @@ services:
       WATCHFILES_FORCE_POLLING: "true"
       # 開發用指標 token：.env 沒設 METRICS_TOKEN 時用這個固定值，只限本機開發（prod 必填）
       METRICS_TOKEN: ${METRICS_TOKEN:-dev-only-metrics-token-change-me}
+      # 開發用告警 webhook 密鑰（#48）：.env 沒設時用這個固定值，只限本機開發（prod 必填）
+      OPS_ALERT_WEBHOOK_TOKEN: ${OPS_ALERT_WEBHOOK_TOKEN:-dev-only-alert-webhook-token}
     volumes:
       - ./apps/api/app:/srv/apps/api/app:ro
       - ./database:/srv/database:ro
@@ -101,6 +103,7 @@ services:
     environment:
       APP_ENV: development
       WATCHFILES_FORCE_POLLING: "true"
+      OPS_ALERT_WEBHOOK_TOKEN: ${OPS_ALERT_WEBHOOK_TOKEN:-dev-only-alert-webhook-token}
     volumes:
       - ./apps/api/app:/srv/apps/api/app:ro
       - ./apps/worker/jb_one_worker:/srv/apps/worker/jb_one_worker:ro
@@ -143,3 +146,5 @@ services:
 configs:
   metrics_token:
     content: ${METRICS_TOKEN:-dev-only-metrics-token-change-me}
+  alert_webhook_token:
+    content: ${OPS_ALERT_WEBHOOK_TOKEN:-dev-only-alert-webhook-token}

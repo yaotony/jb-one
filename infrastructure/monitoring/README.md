@@ -6,8 +6,9 @@
 
 ```
 prometheus/prometheus.yml      抓取目標（api、worker、exporter、監控元件本身）
-prometheus/rules/platform.yml  基本告警規則（P7-c 會改成由平台產生）
-alertmanager/alertmanager.yml  目前只收不送（null 接收者；P7-c 接平台 webhook）
+prometheus/rules/platform.yml  固定規則：只有監控元件自己的健康檢查（平台規則由 ops-worker 產生，#48）
+prometheus/generated-default/  alert_rules 全用預設值時產生的規則檔（參考與 promtool 驗證用，不會被載入）
+alertmanager/alertmanager.yml  全部送平台告警 webhook（Bearer 共享密鑰，#48）
 loki/loki.yml                  單機 Loki、檔案系統儲存、保留 LOKI_RETENTION_PERIOD
 promtail/promtail.yml          讀 Docker json-file 日誌送 Loki，以 compose 服務名稱當 service 標籤
 grafana/provisioning/          資料來源（Prometheus、Loki、Alertmanager）與儀表板 provider
@@ -106,9 +107,31 @@ promtail 恢復後會從 `positions.yaml` 記錄的位置接著送。
 
 ## 告警
 
-`prometheus/rules/platform.yml` 先放幾條固定規則（目標抓不到、API 5xx 比例、P95 延遲、佇列積壓、AI 熔斷），
-Alertmanager 目前只收不送。P7-c 會改成由平台依 `alert_rules` 表產生規則檔並呼叫 Prometheus `/-/reload`
-（已開 `--web.enable-lifecycle`），Alertmanager 改送平台的告警 webhook 建立異常紀錄。
+自 #48 起，告警規則的閾值與開關在平台調整（`PATCH /api/v1/ops/alert-rules/{code}`），不改這個目錄：
+
+```mermaid
+flowchart LR
+    T[(alert_rules)] --> OW["ops-worker<br/>產生規則檔"]
+    OW -->|"寫 volume prometheus-rules"| F["/etc/prometheus-generated/<br/>jb-one-alert-rules.yml"]
+    OW -->|"POST /-/reload"| P[Prometheus]
+    F --> P
+    P --> AM[Alertmanager]
+    AM -->|"POST /api/v1/ops/alerts/webhook<br/>Bearer OPS_ALERT_WEBHOOK_TOKEN"| API[api → 異常紀錄]
+```
+
+- **平台規則**（服務不健康、5xx 比例、P95、佇列積壓、慢查詢、連線數、磁碟、成本異常）：ops-worker 依
+  `alert_rules` 產生到 volume `prometheus-rules`（Prometheus 唯讀掛在 `/etc/prometheus-generated`），
+  內容有變就 `POST /-/reload`（已開 `--web.enable-lifecycle`）；每 `OPS_RULES_SYNC_INTERVAL_SECONDS` 也會
+  重新產生一次，reload 失敗會在下一次重試。`generated-default/` 是預設值的輸出，只供參考與
+  `make monitoring-check`（promtool）驗證，Prometheus 不會載入它。
+- **固定規則**（`rules/platform.yml`）：只剩監控元件（node-exporter、Alertmanager、Loki、promtail）自己的
+  `JbOneMonitoringTargetDown`（severity low），平台以 alertname 建立異常紀錄。
+- **Alertmanager**：全部送平台的告警 webhook（`send_resolved: true`），bearer token 由 compose config
+  `alert_webhook_token`（＝`OPS_ALERT_WEBHOOK_TOKEN`）掛成檔案。平台負責去重、合併與通知；告警恢復只標記
+  「來源已恢復」，異常紀錄要人關閉。靜音請用平台的靜音時段（`/api/v1/ops/silences`），Alertmanager 自己的
+  silence 也可以用，但平台就不會收到、也不會留下紀錄。
+- 內部事件（Agent 任務卡住、同一個 Agent 連續失敗、AI Gateway 熔斷、備份失敗）不經 Prometheus，由 worker 直接
+  建立異常紀錄。說明見 `docs/OPERATIONS.md`〈異常紀錄與告警〉。
 
 ## 修改儀表板
 

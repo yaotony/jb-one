@@ -153,6 +153,26 @@ Gateway 錯誤由 `core/errors.py` 轉成統一錯誤格式（`AI_BUDGET_EXCEEDE
 `app.state.enqueue_backup` 換掉（與 AI 任務的 `enqueue_agent_task` 相同做法）。設定 `BACKUP_*` 由
 `app/core/backup_config.py` 讀取，說明見 `docs/OPERATIONS.md`〈備份與還原〉。
 
+## 異常紀錄與告警（#48）
+
+| 端點 | 權限碼 |
+|---|---|
+| `POST /api/v1/ops/alerts/webhook` | 不需登入；`Authorization: Bearer <OPS_ALERT_WEBHOOK_TOKEN>`（Alertmanager 專用） |
+| `GET /api/v1/ops/incidents`、`/{id}`、`/{id}/events`、`POST /api/v1/ops/events/ticket` | `ops.incidents.read` |
+| `GET /api/v1/ops/incidents/events?ticket=`（SSE） | 一次性 ticket（範圍 `ops`） |
+| `POST /api/v1/ops/incidents/{id}/acknowledge`、`escalate`、`resolve`、`false-positive`、`assign`、`notes` | `ops.incidents.manage` |
+| `GET /api/v1/ops/alert-rules`、`GET /api/v1/ops/silences` | `ops.incidents.read` |
+| `PATCH /api/v1/ops/alert-rules/{code}`、`enable`、`disable`、靜音時段新增／修改／刪除 | `ops.rules.manage` |
+| `GET /api/v1/ops/overview` | `ops.overview.read` |
+| `GET /api/v1/notifications`、`POST .../{id}/read`、`.../read-all` | 登入即可（只限自己的通知） |
+
+- 狀態機、建立與合併：`app/services/incidents.py`；內部事件：`app/services/internal_incidents.py`；
+  規則目錄：`app/services/alert_rule_catalog.py`；規則檔產生：`app/services/alert_rules.py`。
+- 外部監控系統（Prometheus、Alertmanager、備份狀態）是介面（`app/services/ops_clients.py`），測試用
+  `app.state.ops_clients = fake_ops_clients(...)`（`app/services/ops_testing.py`）；規則同步用
+  `app.state.enqueue_rules_sync` 換掉；設定 `OPS_*` 由 `app/core/ops_config.py` 讀取（`app.state.ops_config`）。
+- 說明見 `docs/API_SPEC.md`〈異常紀錄與告警〉、`docs/OPERATIONS.md`〈異常紀錄與告警〉。
+
 ## 健康檢查
 
 - `GET /health/live`：不碰任何依賴，永遠 200。

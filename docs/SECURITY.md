@@ -123,6 +123,16 @@
 - 還原演練的臨時 PostgreSQL（`restore-db`）只在 compose 內部網路、不對主機開 port、用 trust 認證，演練結束連同 volume 刪除；它不連正式資料庫。
 - 查看紀錄需 `ops.backups.read`、手動觸發需 `ops.backups.manage`；手動觸發與備份失敗都寫稽核。
 
+### 告警 webhook 與異常紀錄（Phase 7，#48）
+
+- **告警 webhook**（`POST /api/v1/ops/alerts/webhook`）是唯一不用使用者登入就能寫資料的業務端點，只給 Alertmanager 用：必須帶 `Authorization: Bearer <OPS_ALERT_WEBHOOK_TOKEN>`（至少 16 字元，常數時間比較）。沒帶、帶錯，或伺服器沒設定密鑰，一律 401（統一錯誤格式、`WWW-Authenticate: Bearer`），而且**先驗密鑰才解析內容**，未認證的請求不會進到 JSON 解析或資料庫。內容上限 1 MB、1000 則；label／annotation 值截斷到 500 字、最多 50 個，避免灌爆時間軸。
+- **密鑰的位置**：api 由環境變數讀（`OPS_ALERT_WEBHOOK_TOKEN`，`SecretStr`，不出現在日誌與錯誤訊息；設定錯誤只列變數名稱）；Alertmanager 由 compose config `alert_webhook_token` 掛成檔案（`credentials_file`），不寫進 `alertmanager.yml`。prod compose 必填（`${OPS_ALERT_WEBHOOK_TOKEN:?…}`），開發 override 有固定的開發值，`.env.example` 是假值。輪替：改 `.env` 後重建 api 與 alertmanager（兩邊同時換，中間幾秒的告警會 401，Alertmanager 會重送）。
+- **暴露面**：webhook 與 API 同一個 port。Alertmanager 在 compose 內部網路呼叫 `http://api:8000`；反向代理（Nginx，之後的票）**不應把 `/api/v1/ops/alerts/webhook` 對外公開**，只讓內部網段呼叫。知道密鑰的人可以偽造告警（只會建立異常與通知，不會執行任何動作）。
+- **權限**：讀異常、規則、靜音時段需 `ops.incidents.read`（Auditor 也有）；處置需 `ops.incidents.manage`；改規則與靜音需 `ops.rules.manage`；系統監控彙總需 `ops.overview.read`。一般成員一律 403。處置、規則與靜音的變更都寫稽核。
+- **SSE**：`GET /ops/incidents/events` 用「範圍 ticket」（`scope=ops`，綁使用者、60 秒、一次性）；Project 的 ticket 不能拿來連，反之亦然；連線當下重新檢查 `ops.incidents.read`。
+- **資料內容**：異常與時間軸只存告警的 labels／annotations、內部事件的 id 與錯誤訊息（例如備份失敗原因、任務名稱與 agent_code），不存 prompt、正式資料或連線字串（備份錯誤訊息在 #46 已遮蔽密碼）。平台內通知只寄給有 `ops.incidents.manage` 的人。
+- **Prometheus reload**：ops-worker 呼叫 Prometheus 的 `POST /-/reload`（`--web.enable-lifecycle`）。這個 lifecycle API 沒有認證，任何能連到 Prometheus 的容器都能叫它 reload 或 `/-/quit`；Prometheus 只在 compose 內部網路、prod 不對主機開 port（見下方已知風險）。規則檔只由平台依規則目錄＋數字閾值產生，沒有使用者輸入的自由文字。
+
 ### CI 與供應鏈
 
 - 第三方 GitHub Actions 鎖完整 commit SHA；workflow 權限只有 `contents: read`；不用任何 secret。
@@ -154,6 +164,8 @@
 | 範例密碼可用於正式環境 | 後端不會拒絕 `change-me` 開頭的密碼 | 部署前 |
 | Redis 密碼出現在行程參數與 container 環境變數 | 能進 container 或 `docker inspect` 的人看得到 | 可改用設定檔或 Secret Manager |
 | 沒有 Idempotency Key | 規格書 6.11 | 之後 |
+| 告警 webhook 只靠共享密鑰 | 沒有來源 IP 限制；密鑰外洩可偽造告警（建立異常與通知，不會執行動作） | 反向代理建立時擋掉外部對 `/api/v1/ops/alerts/webhook` 的存取 |
+| Prometheus lifecycle API 沒有認證 | ops-worker 需要 `/-/reload`；能進 compose 網路的人也能 reload 或關掉 Prometheus | 有需要時在 Prometheus 前加反向代理認證 |
 | Prometheus／Alertmanager／Loki 沒有認證 | 只靠不對主機開 port 與 compose 內部網路隔離；能進 compose 網路的人可以讀全部指標與日誌 | 有需要時加反向代理認證 |
 | Grafana 沒有 HTTPS、沒有 MFA | 只綁 127.0.0.1；對外要等 Nginx＋HTTPS | 部署前（Nginx） |
 | postgres-exporter 用超級使用者連線 | 同「平台用 PostgreSQL 超級使用者連線」 | 改成 `pg_monitor` 唯讀帳號 |

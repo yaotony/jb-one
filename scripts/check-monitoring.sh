@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 用各元件自己的檢查工具驗證 infrastructure/monitoring 的設定（#45），image 版本與 compose 相同：
-#   1. promtool check config／rules（Prometheus 設定與告警規則）
+#   1. promtool check config／rules（Prometheus 設定、固定規則、平台預設值產生的規則 #48）
 #   2. amtool check-config（Alertmanager）
 #   3. loki -verify-config
 #   4. Grafana 儀表板 JSON 格式（jq）
@@ -22,15 +22,21 @@ chmod 0755 "$token_dir"
 
 docker run --rm --entrypoint promtool \
   -v "$dir/prometheus:/etc/prometheus:ro" \
+  -v "$dir/prometheus/generated-default:/etc/prometheus-generated:ro" \
   -v "$token_dir:/etc/prometheus-auth:ro" \
   "$PROMETHEUS_IMAGE" check config /etc/prometheus/prometheus.yml
+# generated-default/ 是 alert_rules 全部用預設值時產生的規則檔（pytest 確認與產生器輸出一致）
 docker run --rm --entrypoint promtool \
   -v "$dir/prometheus:/etc/prometheus:ro" \
-  "$PROMETHEUS_IMAGE" check rules /etc/prometheus/rules/platform.yml
+  "$PROMETHEUS_IMAGE" check rules /etc/prometheus/rules/platform.yml \
+  /etc/prometheus/generated-default/jb-one-alert-rules.yml
 echo "Prometheus 設定與告警規則通過 promtool"
 
+printf 'check-only-token-not-secret' >"$token_dir/webhook_token"
+chmod 0644 "$token_dir/webhook_token"
 docker run --rm --entrypoint amtool \
   -v "$dir/alertmanager:/etc/alertmanager:ro" \
+  -v "$token_dir:/etc/alertmanager-auth:ro" \
   "$ALERTMANAGER_IMAGE" check-config /etc/alertmanager/alertmanager.yml
 echo "Alertmanager 設定通過 amtool"
 

@@ -7,7 +7,7 @@
 
 手動觸發：建一筆 queued 紀錄、寫稽核 `ops.backup.requested`，交給 `ops-worker`（Celery 佇列
 `ops`）執行；已有進行中的備份回 409。佇列不可用時紀錄改 failed（寫稽核 `ops.backup.failed`）
-並回 503。
+並回 503；備份失敗同時建立異常紀錄（規則 `backup_failed`，#48）。
 """
 
 from __future__ import annotations
@@ -35,6 +35,8 @@ from app.services.backups import (
     lock_backup_runs,
     mark_failed,
 )
+from app.services.incidents import publish_events
+from app.services.internal_incidents import report_backup_failure
 
 logger = get_logger(__name__)
 
@@ -130,7 +132,9 @@ async def run_backup(
         await session.refresh(run)
         if run.status == "queued":
             mark_failed(session, run, _QUEUE_UNAVAILABLE, now=datetime.now(UTC))
+            events = await report_backup_failure(session, run)  # 異常紀錄（#48）
             await session.commit()
+            await publish_events(request.app.state.redis.client, events)
         raise AppError(503, ErrorCode.SERVICE_UNAVAILABLE, _QUEUE_UNAVAILABLE) from None
 
     # eager 模式（測試）下任務已在同一個請求裡跑完，重新讀取最新狀態

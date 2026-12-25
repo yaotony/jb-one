@@ -154,6 +154,21 @@ services:
       METRICS_ALLOWED_CIDRS: ${METRICS_ALLOWED_CIDRS:-127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7}
       # worker 主程序的指標 server（api 不使用）；0＝關閉
       WORKER_METRICS_PORT: ${WORKER_METRICS_PORT:-9808}
+      # ---- 異常紀錄與告警（#48）----
+      # Alertmanager 呼叫 POST /api/v1/ops/alerts/webhook 的共享密鑰（未設定時 webhook 一律 401；
+      # 開發 override 給固定的開發值，prod 必填）；Alertmanager 以 config `alert_webhook_token` 讀同一個值
+      OPS_ALERT_WEBHOOK_TOKEN: ${OPS_ALERT_WEBHOOK_TOKEN:-}
+      # 系統監控彙總（GET /ops/overview）與規則 reload 用：只在需要時查詢、有逾時，啟動時不連線，
+      # 監控元件沒開時對應欄位顯示「暫時無法取得」，平台照常運作
+      OPS_PROMETHEUS_URL: ${OPS_PROMETHEUS_URL:-http://prometheus:9090}
+      OPS_ALERTMANAGER_URL: ${OPS_ALERTMANAGER_URL:-http://alertmanager:9093}
+      OPS_QUERY_TIMEOUT_SECONDS: ${OPS_QUERY_TIMEOUT_SECONDS:-3}
+      # 系統監控頁的 Grafana 連結（瀏覽器開的網址；空字串＝不顯示連結）
+      OPS_GRAFANA_URL: ${OPS_GRAFANA_URL:-}
+      # ops-worker 產生的 Prometheus rules 檔（volume `prometheus-rules`）與偵測間隔
+      OPS_RULES_FILE: /data/prometheus-rules/jb-one-alert-rules.yml
+      OPS_MONITOR_INTERVAL_SECONDS: ${OPS_MONITOR_INTERVAL_SECONDS:-60}
+      OPS_RULES_SYNC_INTERVAL_SECONDS: ${OPS_RULES_SYNC_INTERVAL_SECONDS:-300}
     volumes:
       # 容器是 read_only，附件只能寫在這個 volume
       - attachments:/data/attachments
@@ -230,6 +245,8 @@ services:
 
   ops-worker:
     # Celery worker＋內嵌 beat：只消費 `ops` 佇列（資料庫備份），beat 依 BACKUP_SCHEDULE 每日排程。
+    # 異常紀錄（#48）：beat 定期偵測任務卡住與 Gateway 熔斷、依 alert_rules 產生 Prometheus rules 檔
+    # （volume `prometheus-rules`）並呼叫 Prometheus reload。
     # beat 內嵌在這個服務，只能跑一個實例（不要 scale，否則會重複排程）。與 api 同 image（含 pg_dump 18）。
     image: ${API_IMAGE:-jb-one-api}:${API_IMAGE_TAG:-dev}
     command:
@@ -246,6 +263,8 @@ services:
     volumes:
       # 備份檔（pg_dump 與 manifest）；只有這個服務可寫
       - backups:/data/backups
+      # 告警規則檔（#48）：這個服務寫、Prometheus 唯讀掛載
+      - prometheus-rules:/data/prometheus-rules
     depends_on:
       postgres:
         condition: service_healthy
@@ -346,16 +365,24 @@ services:
       - --config.file=/etc/prometheus/prometheus.yml
       - --storage.tsdb.path=/prometheus
       - --storage.tsdb.retention.time=${PROMETHEUS_RETENTION:-15d}
-      # P7-c 產生告警規則後以 POST /-/reload 重新載入
+      # ops-worker 產生告警規則後以 POST /-/reload 重新載入（#48）
       - --web.enable-lifecycle
     volumes:
       - ./infrastructure/monitoring/prometheus:/etc/prometheus:ro
       - prometheus-data:/prometheus
+      # ops-worker 依 alert_rules 產生的規則檔（#48，唯讀）
+      - prometheus-rules:/etc/prometheus-generated:ro
     configs:
       - source: metrics_token
         target: /etc/prometheus-auth/metrics_token
     depends_on:
-      - alertmanager
+      alertmanager:
+        condition: service_started
+      # 讓 ops-worker 先建立 volume `prometheus-rules`（擁有者沿用 image 裡的 uid 10001，它才寫得進去）；
+      # 只是啟動順序，ops-worker 之後停掉不影響 Prometheus
+      ops-worker:
+        condition: service_started
+        required: false
     # 不設 read_only：compose 以 content 定義的 config 要在啟動時寫進容器，唯讀檔案系統不允許
     cap_drop:
       - ALL
@@ -373,7 +400,11 @@ services:
     volumes:
       - ./infrastructure/monitoring/alertmanager:/etc/alertmanager:ro
       - alertmanager-data:/alertmanager
-    read_only: true
+    # 告警 webhook 的共享密鑰（#48）：以檔案讀取，不寫進設定檔
+    configs:
+      - source: alert_webhook_token
+        target: /etc/alertmanager-auth/webhook_token
+    # 不設 read_only：compose 以 content 定義的 config 要在啟動時寫進容器（與 prometheus 相同）
     cap_drop:
       - ALL
     security_opt:
@@ -518,10 +549,15 @@ configs:
   # Prometheus 抓 api／worker 指標用的 bearer token（與 api、worker 的 METRICS_TOKEN 相同）
   metrics_token:
     content: ${METRICS_TOKEN:-}
+  # Alertmanager 呼叫平台告警 webhook 的 bearer token（與 api 的 OPS_ALERT_WEBHOOK_TOKEN 相同，#48）
+  alert_webhook_token:
+    content: ${OPS_ALERT_WEBHOOK_TOKEN:-}
 
 volumes:
   # 資料庫備份（#46）；正式環境建議改成掛到另一顆磁碟或 NAS（見 docs/OPERATIONS.md）
   backups:
+  # ops-worker 產生的 Prometheus 告警規則檔（#48）
+  prometheus-rules:
   postgres-data:
   redis-data:
   attachments:

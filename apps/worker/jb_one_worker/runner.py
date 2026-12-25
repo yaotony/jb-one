@@ -23,6 +23,9 @@
   （`DbAgentRuntime._check_cancelled`）檢查，停止後整棵任務樹轉 cancelled（接管時 API 已轉
   handed_over），之後不再呼叫 Provider。
 - 失敗原因一律用 `app.services.task_failures.failure()`（人話對照表）。
+
+異常紀錄（#48）：階段失敗後檢查同一個 Agent 是否連續失敗達門檻、Gateway 是否熔斷
+（`ops_monitor.monitor.after_stage_failure`），達到就建立異常紀錄；檢查失敗不影響任務。
 """
 
 from __future__ import annotations
@@ -61,6 +64,7 @@ from jb_one_worker.agent_runtime import (
     log_entry,
 )
 from jb_one_worker.concurrency import acquire_slot, release_and_dispatch
+from jb_one_worker.ops_monitor.monitor import after_stage_failure
 from jb_one_worker.runtime import WorkerResources, open_resources
 
 logger = get_logger(__name__)
@@ -307,6 +311,8 @@ class TaskRunner:
             )
         await self._finish_stage(child_id, execution_id, result, error)
         if error is not None:
+            # 同一個 Agent 連續失敗、Gateway 熔斷 → 建立異常紀錄（#48）；失敗只記日誌
+            await after_stage_failure(self._res, snapshot.agent_code, error.get("detail_code"))
             return "failed"
         return "waiting_user" if result is not None and result.waiting_user else "succeeded"
 

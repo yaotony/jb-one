@@ -133,3 +133,4 @@ export * from "./audit";
 export * from "./ai";
 export * from "./conversations";
 export * from "./tasks";
+export * from "./incidents";

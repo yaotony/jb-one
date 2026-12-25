@@ -28,7 +28,7 @@ curl -s http://127.0.0.1:8000/health/ready
 |---|---|---|
 | api | `127.0.0.1:8000` | FastAPI |
 | worker | 無 | Celery worker（queue `agents`），執行 AI 任務；沒有對外 port |
-| ops-worker | 無 | Celery worker（queue `ops`）＋內嵌 beat：每日資料庫備份（#46，見 `docs/OPERATIONS.md`）；只能一個實例 |
+| ops-worker | 無 | Celery worker（queue `ops`）＋內嵌 beat：每日資料庫備份（#46）、偵測任務卡住與熔斷、產生告警規則檔（#48），見 `docs/OPERATIONS.md`；只能一個實例 |
 | web | `127.0.0.1:3000` | Next.js |
 | postgres | `127.0.0.1:5432` | 只在開發 override 綁本機 |
 | redis | `127.0.0.1:6379` | 只在開發 override 綁本機 |
@@ -211,10 +211,10 @@ uv run --frozen python ../../scripts/ai-smoke.py
 ```bash
 cd apps/api
 DATABASE_URL=postgresql+asyncpg://... uv run alembic -c ../../database/alembic.ini \
-  revision --autogenerate --rev-id 0008 -m "說明"
+  revision --autogenerate --rev-id 0010 -m "說明"
 ```
 
-目前最新是 `0008`，下一個用 `0009`。檢查產出的內容、把檔名改成英文 slug，更新 `docs/ERD.md`。應用啟動不會執行 migration。
+目前最新是 `0009`，下一個用 `0010`。檢查產出的內容、把檔名改成英文 slug，更新 `docs/ERD.md`。應用啟動不會執行 migration。
 
 ## CI
 

@@ -90,7 +90,11 @@ def test_celery_app_routes_backups_to_ops_queue(monkeypatch: pytest.MonkeyPatch)
     app = create_celery_app()
     assert app.conf.beat_schedule[BEAT_ENTRY]["schedule"] == crontab(hour=4, minute=5)
     assert str(app.conf.timezone) == "Asia/Tokyo"
-    assert app.conf.task_routes == {"jb_one.backup.*": {"queue": OPS_QUEUE}}
+    # 異常紀錄（#48）的 jb_one.ops.* 也走同一個佇列，兩邊的路由合併
+    assert app.conf.task_routes == {
+        "jb_one.backup.*": {"queue": OPS_QUEUE},
+        "jb_one.ops.*": {"queue": OPS_QUEUE},
+    }
 
 
 # ---- 檔名與連線資訊 ----

@@ -13,7 +13,12 @@ from app.api.v1 import (
     conversations,
     dashboard,
     departments,
+    notifications,
+    ops_alerts,
     ops_backups,
+    ops_incidents,
+    ops_overview,
+    ops_rules,
     project_documents,
     projects,
     roles,
@@ -38,3 +43,8 @@ router.include_router(ai_task_controls.router)
 router.include_router(project_documents.router)
 router.include_router(agents.router)
 router.include_router(ops_backups.router)
+router.include_router(ops_alerts.router)
+router.include_router(ops_incidents.router)
+router.include_router(ops_rules.router)
+router.include_router(ops_overview.router)
+router.include_router(notifications.router)
