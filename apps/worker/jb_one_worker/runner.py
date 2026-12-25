@@ -11,8 +11,15 @@
 後續票的掛勾：
 - `waiting_user`：Agent 丟出要求釐清的結果時，子任務 running → waiting_user，`aggregate_status` 會把
   父任務也彙總成 waiting_user（父任務 running → waiting_user 是合法轉換）；回覆後重新排入 queued。
-- 取消：API 設 `cancel_requested=True`；後續票在 `_start_stage` 前與
-  `DbAgentRuntime._prepare`（每次模型呼叫前）檢查，轉成 cancelled 並推 `task.status`。
+
+任務控制（#29）：
+- 同時執行上限：開始前向 Redis 取名額（`concurrency.acquire_slot`）；滿了任務留在 queued、
+  寫 `result.queue_position` 並推 `task.status`；任務結束（不論結果）釋放名額，
+  並派送下一個排隊的任務。
+- 取消／接管：API 設 `cancel_requested=True`；每個階段開始前、每次模型呼叫前
+  （`DbAgentRuntime._check_cancelled`）檢查，停止後整棵任務樹轉 cancelled（接管時 API 已轉
+  handed_over），之後不再呼叫 Provider。
+- 失敗原因一律用 `app.services.task_failures.failure()`（人話對照表）。
 """
 
 from __future__ import annotations
@@ -27,15 +34,37 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.logging import get_logger
 from app.models import Agent, AgentExecution, AgentTask, Conversation, TaskEvent
 from app.services import agent_tasks as tasks
+from app.services import task_controls as controls
 from app.services.task_events import EventType, publish_events, record_event
+from app.services.task_failures import (
+    AGENT_ERROR,
+    ATTACHMENT_PARSE_FAILED,
+    MONTHLY_BUDGET_EXCEEDED,
+    TIMEOUT,
+    failure,
+    reason_for_gateway_error,
+)
 from jb_one_agents import engine_version
 from jb_one_agents.agents import AgentError, AgentResult, agent_for_stage
 from jb_one_agents.orchestrator import TERMINAL_STATUSES, aggregate_status, next_runnable
 from jb_one_llm import GatewayError
-from jb_one_worker.agent_runtime import DbAgentRuntime, TaskSnapshot, log_entry
+from jb_one_worker.agent_runtime import (
+    ATTACHMENT_UNREADABLE,
+    MONTHLY_BUDGET_CODE,
+    DbAgentRuntime,
+    TaskCancelledError,
+    TaskSnapshot,
+    log_entry,
+)
+from jb_one_worker.concurrency import acquire_slot, release_and_dispatch
 from jb_one_worker.runtime import WorkerResources, open_resources
 
 logger = get_logger(__name__)
+
+_AGENT_REASONS = {
+    MONTHLY_BUDGET_CODE: MONTHLY_BUDGET_EXCEEDED,
+    ATTACHMENT_UNREADABLE: ATTACHMENT_PARSE_FAILED,
+}
 
 
 async def run_task(task_id: uuid.UUID) -> str:
@@ -72,25 +101,57 @@ class TaskRunner:
             if parent.parent_task_id is not None or parent.status != "queued":
                 logger.info("agent_task_skipped", task_id=str(task_id), status=parent.status)
                 return "skipped"
+            if not await acquire_slot(self._res, parent.id, parent.timeout_seconds):
+                await self._commit(session, await controls.mark_deferred(session, parent))
+                logger.info("agent_task_deferred", task_id=str(task_id))
+                return "queued"
+            controls.clear_deferred(parent)
             tasks.transition(parent, "running")
             event = await self._emit(
                 session, parent, "task.status", tasks.task_status_payload(parent)
             )
-            await self._commit(session, [event])
+            shifted = await controls.refresh_queue_positions(session)
+            await self._commit(session, [event, *shifted])
 
-        while True:
-            async with factory() as session:
-                child = next_runnable(await tasks.load_children(session, task_id))
-                child_id = None if child is None else child.id
-            if child_id is None:
-                break
-            await self._run_stage(child_id)
-        return await self._finish(task_id)
+        try:
+            while True:
+                async with factory() as session:
+                    if await self._cancel_requested(session, task_id):
+                        await self._stop_cancelled(task_id)
+                        break
+                    child = next_runnable(await tasks.load_children(session, task_id))
+                    child_id = None if child is None else child.id
+                if child_id is None:
+                    break
+                await self._run_stage(child_id)
+            return await self._finish(task_id)
+        finally:
+            await release_and_dispatch(self._res, task_id)
+
+    async def _cancel_requested(self, session: AsyncSession, task_id: uuid.UUID) -> bool:
+        parent = await session.get(AgentTask, task_id)
+        return parent is not None and (
+            parent.cancel_requested or parent.status in TERMINAL_STATUSES
+        )
+
+    async def _stop_cancelled(self, task_id: uuid.UUID) -> None:
+        """收到取消：整棵任務樹轉 cancelled（已被接管或已結束就不動）。"""
+        async with self._res.session_factory() as session:
+            parent = await session.get(AgentTask, task_id, with_for_update=True)
+            if parent is None or parent.status not in controls.ACTIVE_STATUSES:
+                return
+            children = await tasks.load_children(session, task_id)
+            events = await controls.stop_tree(
+                session, parent, children, "cancelled", reason={"by": "cancel_requested"}
+            )
+            await self._commit(session, events)
 
     async def _finish(self, task_id: uuid.UUID) -> str:
         async with self._res.session_factory() as session:
             parent = await session.get(AgentTask, task_id, with_for_update=True)
             assert parent is not None  # noqa: S101
+            if parent.status in TERMINAL_STATUSES:  # 已取消或已接管
+                return parent.status
             children = await tasks.load_children(session, task_id)
             final = aggregate_status([c.status for c in children])
             if final == parent.status:
@@ -134,7 +195,12 @@ class TaskRunner:
                     func.coalesce(
                         func.sum(AgentExecution.token_input + AgentExecution.token_output), 0
                     )
-                ).where(AgentExecution.task_id == child.id)
+                ).where(
+                    AgentExecution.task_id == child.id,
+                    # 重新執行後每次執行各有完整預算（#29）
+                    AgentExecution.attempt
+                    >= int((child.input or {}).get(controls.BUDGET_FROM_ATTEMPT_KEY, 1)),
+                )
             )
             tasks.transition(child, "running")
             definition = agent_for_stage(child.stage or "")
@@ -185,22 +251,32 @@ class TaskRunner:
             if definition is None:
                 raise AgentError("AI_AGENT_NOT_IMPLEMENTED", f"{snapshot.name}尚未提供")
             result = await asyncio.wait_for(definition.run(runtime), timeout=timeout)
+        except TaskCancelledError:
+            await runtime.log("status", status="cancel_requested", stage=snapshot.stage)
+            await self._stop_cancelled(snapshot.parent_task_id)
+            return
         except AgentError as exc:
-            error = {"code": exc.code, "message": exc.message}
+            reason = _AGENT_REASONS.get(exc.code, AGENT_ERROR)
+            error = failure(reason, exc.message, detail_code=exc.code)
         except GatewayError as exc:
-            error = {"code": exc.code, "message": f"{snapshot.name}失敗：{exc.message}"}
+            error = failure(
+                reason_for_gateway_error(exc),
+                f"{snapshot.name}失敗：{exc.message}",
+                detail_code=exc.code,
+            )
         except TimeoutError:
-            error = {
-                "code": "AI_TASK_TIMEOUT",
-                "message": f"{snapshot.name}超過 {timeout} 秒沒有完成，已停止；請稍後重新送出",
-            }
+            error = failure(
+                TIMEOUT,
+                f"{snapshot.name}超過 {timeout} 秒沒有完成，已停止",
+                detail_code="AI_TASK_TIMEOUT",
+            )
         except Exception:
             logger.exception("agent_stage_crashed", task_id=str(child_id), stage=snapshot.stage)
-            error = {
-                "code": "AI_AGENT_ERROR",
-                "message": f"{snapshot.name}發生未預期的錯誤，請稍後重新送出；"
-                "持續發生請聯絡資訊中心",
-            }
+            error = failure(
+                AGENT_ERROR,
+                f"{snapshot.name}發生未預期的錯誤",
+                detail_code="AI_AGENT_ERROR",
+            )
         await self._finish_stage(child_id, execution_id, result, error)
 
     async def _finish_stage(

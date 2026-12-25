@@ -182,9 +182,9 @@ Orchestrator 的任務樹：父任務（`agent_code` A01、`task_type` generate�
 | `order_index` | int | 階段順序 |
 | `implemented` | bool | false 時 status 只能是 `not_implemented` |
 | `status` | varchar(30) | queued／running／waiting_user／succeeded／failed／cancelled／handed_over／not_implemented |
-| `input`、`result`、`error` | jsonb | `error`＝{code, message, stage}（失敗時 `result.error` 同一份） |
-| `budget_tokens`、`timeout_seconds`、`max_retries`、`retry_count` | int | 建立時取自 `agents` |
-| `cancel_requested` | bool | 取消請求（後續票） |
+| `input`、`result`、`error` | jsonb | `error`＝{code, message, stage, suggestion, detail_code}（失敗時 `result.error` 同一份；`code` 是原因代碼，見 `app/services/task_failures.py`，#29）；因同時執行上限排隊時 `result.queue_position`＝第幾位；重新執行後子任務 `input.budget_from_attempt`＝Token 預算從第幾次執行起算 |
+| `budget_tokens`、`timeout_seconds`、`max_retries`、`retry_count` | int | 建立時取自 `agents`；`retry_count` 是父任務被重新執行的次數（`POST /ai/tasks/{id}/retry`，上限 `max_retries`） |
+| `cancel_requested` | bool | 取消／接管請求（#29）：worker 在階段開始前與每次模型呼叫前檢查後停止 |
 | `started_at`、`completed_at` | timestamptz | 可 NULL |
 
 索引 `(project_id, created_at)`。

@@ -13,8 +13,19 @@ celery -A jb_one_worker.celery_app worker --loglevel=INFO --queues=agents
   每次轉換寫 `task_events` 並 `PUBLISH project:{id}`（SSE）。
 - `agent_runtime.DbAgentRuntime`：`AgentRuntime` 的資料庫實作；模型呼叫補上 metadata 與任務預算，
   Token／成本累加到 `agent_executions` 並推 `usage.updated`。
+- `concurrency`（#29）：全平台同時執行上限 `AI_MAX_CONCURRENT_TASKS`（預設 10）。Redis sorted set
+  `{TASK_REDIS_KEY_PREFIX}:running`（成員＝執行中的父任務、分數＝過期時間：父任務逾時＋120 秒，worker
+  當掉沒釋放也會回收）；滿了任務留在 queued、`result.queue_position`＝第幾位並推 `task.status`；
+  任務結束（成功、失敗、取消、接管、等待回覆）釋放名額，依建立時間（FIFO）派送下一個排隊的任務。
+- 取消／接管（#29）：API 設 `cancel_requested`；runner 在每個階段開始前、`DbAgentRuntime` 在每次模型
+  呼叫前檢查，停止後整棵任務樹轉 cancelled（接管由 API 直接轉 handed_over），不再呼叫 Provider。
+- Token 預算與逾時（#29）：每次模型呼叫前把剩餘預算（`budget_tokens − 本次執行已用`）放進
+  `task_budget_remaining_tokens`；呼叫後超過預算、或 Gateway 回 `AI_BUDGET_EXCEEDED` → failed
+  `budget_exceeded`（每月上限 → `monthly_budget_exceeded`）；階段逾時＝子任務 `timeout_seconds`
+  （runner 自己計時）→ failed `timeout`。重新執行後每次執行各有完整預算。
+  失敗原因的人話與建議見 `app/services/task_failures.py`。
 - 測試：`CELERY_TASK_ALWAYS_EAGER=1`（或 `celery_app.conf.task_always_eager = True`）在呼叫端同步執行；
   `runtime.override_runtime(settings=…, gateway_factory=…)` 注入假 Provider（見 `apps/api/tests/task_helpers.py`）。
 
 環境變數：`DATABASE_URL`、`REDIS_URL`、`ATTACHMENT_ROOT`（讀圖片附件）、AI Gateway 的 `ANTHROPIC_*`／`AI_*`、
-`ENGINE_VERSION`（image build 時寫入）。
+`ENGINE_VERSION`（image build 時寫入）、`AI_MAX_CONCURRENT_TASKS`、`TASK_REDIS_KEY_PREFIX`（預設 `jb-one:tasks`）。

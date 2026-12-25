@@ -2,7 +2,7 @@
 
 | 端點 | 權限 |
 |---|---|
-| `POST /ai/generate` | `conversations.write`＋可寫入該專案（成員或管理者） |
+| `POST /ai/generate` | `conversations.write`＋可寫入該專案（成員或管理者）；本月成本達上限 429 |
 | `GET /ai/tasks/{id}`、`GET /ai/tasks/{id}/logs` | `conversations.read`＋看得到該專案 |
 | `POST /ai/events/ticket` | `conversations.read`＋看得到該專案（綁使用者與專案、60 秒、一次性） |
 | `GET /ai/tasks/{id}/events`、`GET /projects/{id}/events` | `?ticket=`（不收 Bearer） |
@@ -55,7 +55,9 @@ from app.services.identity import load_permission_codes, load_role_codes
 from app.services.project_scope import ProjectScope, build_scope, visible_projects
 from app.services.sse_tickets import consume_ticket, issue_ticket
 from app.services.task_events import publish_events, record_event
+from app.services.task_failures import QUEUE_UNAVAILABLE, failure
 from jb_one_agents.orchestrator import plan_generation
+from jb_one_llm import AIGateway
 
 logger = get_logger(__name__)
 
@@ -105,6 +107,33 @@ async def _visible_task(
     return task
 
 
+async def ensure_monthly_budget(
+    request: Request, audit: AuditRecorder, project_id: uuid.UUID
+) -> None:
+    """本月 AI 成本已達 `AI_MONTHLY_BUDGET_TWD`：拒絕新任務（429）並寫稽核（#29）。"""
+    gateway: AIGateway = request.app.state.ai_gateway
+    summary = await gateway.monthly_usage(fresh=True)
+    if summary.usage.cost_twd < summary.budget_twd:
+        return
+    await audit.record(
+        "ai.generate.rejected",
+        "project",
+        project_id,
+        {
+            "reason": "monthly_budget_exceeded",
+            "month": summary.month,
+            "cost_twd": str(summary.usage.cost_twd),
+            "budget_twd": str(summary.budget_twd),
+        },
+    )
+    raise AppError(
+        429,
+        ErrorCode.AI_MONTHLY_BUDGET_EXCEEDED,
+        f"本月 AI 成本已達上限 NT${summary.budget_twd}，暫停受理新的 AI 任務；"
+        "請聯絡資訊中心調整上限，或下個月再送出",
+    )
+
+
 def _enqueue(request: Request, task_id: uuid.UUID) -> None:
     """交給 Celery worker（`delay`）；測試可用 `app.state.enqueue_agent_task` 換掉。"""
     enqueue = getattr(request.app.state, "enqueue_agent_task", None)
@@ -122,7 +151,7 @@ def _enqueue(request: Request, task_id: uuid.UUID) -> None:
     "/ai/generate",
     status_code=202,
     response_model=SuccessResponse[GenerateResult],
-    responses=_errors(401, 403, 404, 409, 422, 503),
+    responses=_errors(401, 403, 404, 409, 422, 429, 503),
 )
 async def generate(
     request: Request,
@@ -139,6 +168,7 @@ async def generate(
     scope = await build_scope(session, current)
     project = await visible_project(session, scope, payload.project_id)
     await ensure_writable(session, scope, project)
+    await ensure_monthly_budget(request, audit, project.id)
 
     if payload.conversation_id is not None:
         conversation, owner = await visible_conversation(session, scope, payload.conversation_id)
@@ -243,7 +273,7 @@ async def generate(
     except Exception:
         logger.exception("agent_task_enqueue_failed", task_id=str(parent.id))
         reason = "背景工作佇列暫時無法使用，任務沒有開始執行；請稍後重新送出"
-        error = {"code": "AI_QUEUE_UNAVAILABLE", "message": reason, "stage": None}
+        error = failure(QUEUE_UNAVAILABLE, reason, detail_code="AI_QUEUE_UNAVAILABLE")
         await session.refresh(parent)
         if parent.status == "queued":
             tasks.transition(parent, "failed", error=error)

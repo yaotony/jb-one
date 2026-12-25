@@ -51,9 +51,14 @@ class GenerateRequest(BaseModel):
 
 
 class TaskError(BaseModel):
-    code: str
+    code: str = Field(
+        description="原因代碼（budget_exceeded、timeout、provider_unavailable、provider_error、"
+        "attachment_parse_failed、monthly_budget_exceeded、agent_error、queue_unavailable）"
+    )
     message: str = Field(description="給使用者看的原因")
     stage: str | None = None
+    suggestion: str | None = Field(default=None, description="下一步建議")
+    detail_code: str | None = Field(default=None, description="原始錯誤代碼（追查用）")
 
 
 class TaskUsage(BaseModel):

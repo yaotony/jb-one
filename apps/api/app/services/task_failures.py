@@ -1,0 +1,111 @@
+"""任務失敗原因的人話對照表（#29）。api 與 worker 共用；前端同一份在
+`packages/shared-types/src/tasks.ts` 的 `TASK_FAILURE_REASONS`（兩邊要一起改）。
+
+任務失敗時 `agent_tasks.error`（與 `result.error`）＝
+`{code, message, stage, suggestion, detail_code}`：
+
+- `code`：下表的原因代碼（budget_exceeded、timeout…），前端依它顯示標題與建議。
+- `message`：這次失敗的具體說明（人話，例如「需求分析超過 900 秒沒有完成」）。
+- `suggestion`：下一步建議（取自下表）。
+- `detail_code`：原始錯誤代碼（Gateway 的 `AI_PROVIDER_UNAVAILABLE`、Agent 的
+  `AI_OUTPUT_TRUNCATED`…），給資訊中心追查用。
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+from jb_one_llm import (
+    BudgetExceededError,
+    CircuitOpenError,
+    GatewayError,
+    ProviderNotConfiguredError,
+    ProviderRateLimitedError,
+    ProviderTimeoutError,
+    ProviderUnavailableError,
+)
+
+
+@dataclass(frozen=True)
+class FailureReason:
+    title: str
+    suggestion: str
+
+
+BUDGET_EXCEEDED = "budget_exceeded"
+TIMEOUT = "timeout"
+PROVIDER_UNAVAILABLE = "provider_unavailable"
+PROVIDER_ERROR = "provider_error"
+ATTACHMENT_PARSE_FAILED = "attachment_parse_failed"
+MONTHLY_BUDGET_EXCEEDED = "monthly_budget_exceeded"
+AGENT_ERROR = "agent_error"
+QUEUE_UNAVAILABLE = "queue_unavailable"
+
+FAILURE_REASONS: dict[str, FailureReason] = {
+    BUDGET_EXCEEDED: FailureReason(
+        "Token 預算用完",
+        "需求內容太多或來回修正太多次。請把需求拆小後重新送出；需要更多預算請聯絡資訊中心。",
+    ),
+    TIMEOUT: FailureReason(
+        "模型逾時",
+        "模型在時限內沒有完成。通常是暫時性的，請按「重新執行」；持續發生請聯絡資訊中心。",
+    ),
+    PROVIDER_UNAVAILABLE: FailureReason(
+        "供應商暫時不可用",
+        "模型供應商暫時無法使用，請稍等幾分鐘後按「重新執行」。",
+    ),
+    PROVIDER_ERROR: FailureReason(
+        "模型呼叫失敗",
+        "模型拒絕了這次請求，重新執行通常無效；請聯絡資訊中心檢查模型設定。",
+    ),
+    ATTACHMENT_PARSE_FAILED: FailureReason(
+        "文件解析失敗",
+        "附件無法讀取。請確認檔案沒有損壞或加密，改用 PDF、Word 或純文字重新上傳後再送出。",
+    ),
+    MONTHLY_BUDGET_EXCEEDED: FailureReason(
+        "本月成本已達上限",
+        "本月 AI 成本已達平台上限，新的任務暫停。請聯絡資訊中心調整上限，或下個月再送出。",
+    ),
+    AGENT_ERROR: FailureReason(
+        "Agent 無法完成",
+        "請依訊息調整需求後按「重新執行」；持續發生請聯絡資訊中心。",
+    ),
+    QUEUE_UNAVAILABLE: FailureReason(
+        "背景工作佇列無法使用",
+        "任務沒有開始執行，請稍後按「重新執行」；持續發生請聯絡資訊中心。",
+    ),
+}
+
+
+def failure(
+    code: str, message: str, *, stage: str | None = None, detail_code: str | None = None
+) -> dict[str, Any]:
+    """組任務的 error（`code` 不在對照表時當成 agent_error）。"""
+    reason = FAILURE_REASONS.get(code)
+    if reason is None:
+        code, reason = AGENT_ERROR, FAILURE_REASONS[AGENT_ERROR]
+    return {
+        "code": code,
+        "message": message,
+        "stage": stage,
+        "suggestion": reason.suggestion,
+        "detail_code": detail_code,
+    }
+
+
+def reason_for_gateway_error(exc: GatewayError) -> str:
+    """Gateway 錯誤 → 原因代碼。每月上限由呼叫端另外判斷（Gateway 對兩種預算用同一個錯誤）。"""
+    if isinstance(exc, BudgetExceededError):
+        return BUDGET_EXCEEDED
+    if isinstance(exc, ProviderTimeoutError):
+        return TIMEOUT
+    if isinstance(
+        exc,
+        ProviderUnavailableError
+        | CircuitOpenError
+        | ProviderRateLimitedError
+        | ProviderNotConfiguredError,
+    ):
+        return PROVIDER_UNAVAILABLE
+    return PROVIDER_ERROR

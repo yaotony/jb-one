@@ -108,6 +108,8 @@ OIDC Authorization Code Flow + PKCE。兩個端點都是瀏覽器整頁導向，
 | 503 | `SERVICE_UNAVAILABLE` | 依賴不可用 |
 | 其他 4xx／5xx | `HTTP_ERROR` | 其他 `HTTPException` |
 | 500 | `INTERNAL_ERROR` | 未預期例外；不含 stack trace，完整內容只寫進伺服器日誌 |
+| 429 | `AI_MONTHLY_BUDGET_EXCEEDED` | 本月 AI 成本已達 `AI_MONTHLY_BUDGET_TWD`，`POST /ai/generate` 拒絕新任務（寫稽核 `ai.generate.rejected`） |
+| 409 | `AI_RETRY_LIMIT_REACHED` | 任務的 `retry_count` 已達 `max_retries`，不能再重新執行 |
 
 ## 使用者、部門、角色管理（`/api/v1`）
 
@@ -179,12 +181,15 @@ OIDC Authorization Code Flow + PKCE。兩個端點都是瀏覽器整頁導向，
 
 | Method | Path | 說明 | 權限 |
 |---|---|---|---|
-| POST | `/ai/generate` | `{project_id, conversation_id?, request, attachment_ids?}`：寫入使用者訊息（沒給對話就新建）、建立父任務＋全部階段子任務（只有需求分析執行，其餘 `not_implemented`），交給 Celery worker；回 202 `{task_id, conversation_id, message, estimated_steps, task}`。對話已有進行中任務 409；需求分析 Agent 停用 409；佇列無法使用 503（任務記為 failed） | `conversations.write`＋可寫入 |
+| POST | `/ai/generate` | `{project_id, conversation_id?, request, attachment_ids?}`：寫入使用者訊息（沒給對話就新建）、建立父任務＋全部階段子任務（只有需求分析執行，其餘 `not_implemented`），交給 Celery worker；回 202 `{task_id, conversation_id, message, estimated_steps, task}`。對話已有進行中任務 409；需求分析 Agent 停用 409；佇列無法使用 503（任務記為 failed）；本月成本達上限 429 `AI_MONTHLY_BUDGET_EXCEEDED` | `conversations.write`＋可寫入 |
 | GET | `/ai/tasks/{id}` | 任務樹（children 為各階段）、status、error、累計 usage（Token／成本）、`last_event_id` | `conversations.read`＋看得到 |
 | GET | `/ai/tasks/{id}/logs` | 每次執行：模型、Token、成本、`engine_version`、`log`（不含 prompt 原文） | 同上 |
 | POST | `/ai/events/ticket` | `{project_id}` → `{ticket, expires_in: 60}`：一次性（Redis GETDEL）、綁使用者與專案 | `conversations.read`＋看得到 |
 | GET | `/projects/{id}/events?ticket=` | 整個專案的任務事件（`text/event-stream`）。帶 `Last-Event-ID` header 或 `last_event_id` query 時先補發資料庫內較新的事件；沒帶只送新事件 | ticket |
 | GET | `/ai/tasks/{id}/events?ticket=` | 單一任務（含子任務）事件；沒帶 Last-Event-ID 時從頭補發，任務結束（succeeded／failed…）後關閉串流 | ticket |
+| POST | `/ai/tasks/{id}/cancel` | 取消（#29）。queued／waiting_user 直接轉 cancelled；running 設 `cancel_requested`，worker 在下一個步驟邊界（階段開始前、每次模型呼叫前）停止後轉 cancelled。對話寫系統訊息「任務已取消」、狀態回 open。已結束 409。回 202 任務樹 | `conversations.read`＋看得到＋（發起人或 `ai.tasks.manage`），否則 403 |
+| POST | `/ai/tasks/{id}/retry` | 重新執行 failed 的任務（#29）：同一任務 `retry_count+1`、失敗的子任務回 queued、worker 建新的 `agent_executions`（attempt+1，各次執行有完整 Token 預算）。非 failed 409 `CONFLICT`；`retry_count >= max_retries` 409 `AI_RETRY_LIMIT_REACHED` | 同上 |
+| POST | `/ai/tasks/{id}/handover` | 人工接管（#29）：queued／running／waiting_user → handed_over、設 `cancel_requested`（worker 停止）、對話寫系統訊息「已由資訊中心接管」。已結束 409 | `ai.tasks.manage`＋看得到 |
 | GET | `/projects/{id}/specifications` | 文件列表（不含內容）；`conversation_id`、`document_type`、`latest`（預設 true：每段對話每種文件只回最新版本） | `conversations.read`＋看得到 |
 | GET | `/specifications/{id}` | 文件內容：Markdown `content` 或結構化 `structured` | 同上 |
 
@@ -192,13 +197,20 @@ SSE：ticket 無效／已用過／過期 401；ticket 不是這個專案或使�
 
 | event | payload |
 |---|---|
-| `task.status` | `task_id`、`parent_task_id`（父任務為 null）、`conversation_id`、`stage`、`status`、`error` |
+| `task.status` | `task_id`、`parent_task_id`（父任務為 null）、`conversation_id`、`stage`、`status`、`error`、`queue_position`（因同時執行上限排隊時為第幾位，否則 null） |
 | `stage.started`／`stage.completed`／`stage.failed` | 子任務的 `task_id`、`stage`、`agent_code`、`name`、`order_index`、`status`、`error`；started 另帶 `steps`、`execution_id`、`engine_version`；completed 帶 `result` |
 | `message.created` | `message`（同訊息 API 格式） |
 | `document.created` | `specification`（同文件列表格式；只有五份 Markdown 會推） |
 | `usage.updated` | `step`、本次 `input_tokens`／`output_tokens`／`cost_twd`、整個任務累計 `total_*`、`budget_tokens`、`used_tokens` |
 
 一次到底的事件順序：`message.created`（使用者）→ `task.status` queued → running → `stage.started` → `usage.updated` → `document.created` ×5 → `message.created`（Agent 摘要）→ `stage.completed` → `task.status` succeeded。失敗時改為 `stage.failed` → `task.status` failed，`error.message` 是給使用者看的原因。
+
+任務控制（#29）：`/ai/tasks/{id}/cancel|retry|handover` 的 `{id}` 可為父任務或子任務，一律作用在整棵任務樹，三者都寫稽核（`ai.task.cancel`／`ai.task.retry`／`ai.task.handover`）。
+
+- **失敗原因**：`error` ＝ `{code, message, stage, suggestion, detail_code}`。`code` 是原因代碼：`budget_exceeded`（Token 預算用完）、`timeout`（模型逾時）、`provider_unavailable`（供應商暫時不可用）、`provider_error`（模型拒絕請求）、`attachment_parse_failed`（文件解析失敗）、`monthly_budget_exceeded`（本月成本上限）、`agent_error`（Agent 無法完成）、`queue_unavailable`（佇列無法使用）；`suggestion` 是下一步建議，`detail_code` 是原始錯誤代碼（`AI_PROVIDER_UNAVAILABLE`、`AI_TASK_TIMEOUT`…）。對照表：`apps/api/app/services/task_failures.py`，前端同一份在 `packages/shared-types/src/tasks.ts` 的 `TASK_FAILURE_REASONS`。
+- **同時執行上限**：`AI_MAX_CONCURRENT_TASKS`（預設 10，全平台）。超過時任務維持 queued，`result.queue_position` 與 `task.status` 的 `queue_position` 為第幾位（依建立時間）；前面的任務結束後自動開始。
+- **預算與逾時**：建立任務時從 Agent 設定帶入 `budget_tokens`、`timeout_seconds`、`max_retries`；每次模型呼叫前傳 `task_budget_remaining_tokens` 給 Gateway，用量超過預算 → failed `budget_exceeded`；階段超過 `timeout_seconds` → failed `timeout`。
+- **SSE 重連**：前端 EventSource 出錯時關閉，指數退避（1 秒起、每次加倍、最多 30 秒）換新 ticket 並帶 `last_event_id` 重連；任務串流補發時以父任務目前狀態判斷是否結束（重新執行過的任務會補發到最新）。
 
 ## Agent 管理（`/api/v1/agents`，#30）
 

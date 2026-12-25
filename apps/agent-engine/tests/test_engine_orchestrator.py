@@ -80,7 +80,10 @@ def test_transitions() -> None:
     check_transition("running", "succeeded")
     check_transition("running", "waiting_user")
     check_transition("waiting_user", "running")
+    check_transition("failed", "queued")  # 重新執行
     for current, target in [
+        ("cancelled", "queued"),
+        ("handed_over", "queued"),
         ("succeeded", "running"),
         ("not_implemented", "running"),
         ("queued", "succeeded"),

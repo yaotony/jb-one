@@ -28,6 +28,21 @@ export function getTask(taskId: string, options?: ApiClientOptions) {
   return jsonFetch<AgentTask>(`/api/v1/ai/tasks/${enc(taskId)}`, {}, options);
 }
 
+/** 取消任務（發起人或 `ai.tasks.manage`）；執行中的任務回應時 `cancel_requested=true`，停下後由 SSE 通知。 */
+export function cancelTask(taskId: string, options?: ApiClientOptions) {
+  return jsonFetch<AgentTask>(`/api/v1/ai/tasks/${enc(taskId)}/cancel`, { method: "POST" }, options);
+}
+
+/** 重新執行失敗的任務（同一任務 retry_count+1；達上限回 409 `AI_RETRY_LIMIT_REACHED`）。 */
+export function retryTask(taskId: string, options?: ApiClientOptions) {
+  return jsonFetch<AgentTask>(`/api/v1/ai/tasks/${enc(taskId)}/retry`, { method: "POST" }, options);
+}
+
+/** 資訊中心人工接管（`ai.tasks.manage`）。 */
+export function handoverTask(taskId: string, options?: ApiClientOptions) {
+  return jsonFetch<AgentTask>(`/api/v1/ai/tasks/${enc(taskId)}/handover`, { method: "POST" }, options);
+}
+
 export function createEventTicket(projectId: string, options?: ApiClientOptions) {
   return jsonFetch<EventTicket>(
     "/api/v1/ai/events/ticket",

@@ -132,6 +132,9 @@ Gateway 錯誤由 `core/errors.py` 轉成統一錯誤格式（`AI_BUDGET_EXCEEDE
 | `GET /api/v1/ai/providers` | `agents.read` |
 | `POST /api/v1/ai/providers/{provider}/test` | `agents.manage` |
 | `GET /api/v1/agents` | `agents.read` |
+| `POST /api/v1/ai/tasks/{id}/cancel`、`/retry` | 發起人，或 `ai.tasks.manage`（System Admin、IT Admin） |
+| `POST /api/v1/ai/tasks/{id}/handover` | `ai.tasks.manage` |
+| `POST /api/v1/ai/generate` 本月成本達上限 | 429 `AI_MONTHLY_BUDGET_EXCEEDED`，寫稽核 `ai.generate.rejected` |
 
 測試注入假 Provider：`app.state.ai_gateway.set_provider(FakeProvider(...))`（`jb_one_llm.testing`，見 `tests/test_ai_api.py`）。
 

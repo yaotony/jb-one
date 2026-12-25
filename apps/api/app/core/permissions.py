@@ -31,6 +31,7 @@ PERMISSIONS: dict[str, str] = {
     "agents.read": "檢視 Agent 與模型設定",
     "agents.manage": "調整 Agent 執行設定、測試模型連線",
     "ai.usage.read": "檢視 AI 用量與成本",
+    "ai.tasks.manage": "取消、重新執行任何人的 AI 任務，人工接管任務",
 }
 
 READ_PERMISSIONS: frozenset[str] = frozenset(code for code in PERMISSIONS if code.endswith(".read"))
@@ -53,7 +54,7 @@ AUDITOR = "auditor"
 
 # 規格書 2.1 的七個內建角色。對應理由：
 # - System Admin：平台最高管理者，全部權限。
-# - IT Admin：技術、部署、模型與整合管理（含 agents.*、ai.usage.read）。
+# - IT Admin：技術、部署、模型與整合管理（含 agents.*、ai.usage.read、ai.tasks.manage）。
 #   不含使用者管理（users.manage）與角色指派
 #   （roles.manage，能指派角色就能把自己升成 System Admin，等同使用者管理）。
 # - Department Admin：部門使用者及應用管理（範圍限本部門含下層，由 services/scope.py 過濾）；
