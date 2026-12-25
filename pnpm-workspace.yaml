@@ -1,0 +1,8 @@
+packages:
+  - apps/web
+  - packages/shared-types
+
+# 只允許這些套件執行 install script（其餘一律不執行）
+onlyBuiltDependencies:
+  - sharp
+  - unrs-resolver

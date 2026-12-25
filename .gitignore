@@ -25,6 +25,7 @@ node_modules/
 out/
 .pnpm-store/
 *.tsbuildinfo
+next-env.d.ts
 .turbo/
 
 # 編輯器與系統

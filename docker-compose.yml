@@ -85,12 +85,28 @@ services:
       - no-new-privileges:true
     restart: unless-stopped
 
-  # web（Next.js）由 #4 補上；預計形式：
-  # web:
-  #   image: ${WEB_IMAGE:-jb-one-web}:${WEB_IMAGE_TAG:-dev}
-  #   depends_on:
-  #     api:
-  #       condition: service_healthy
+  web:
+    # image 由 override（開發：本機 build）或 prod（固定版本 tag）決定
+    image: ${WEB_IMAGE:-jb-one-web}:${WEB_IMAGE_TAG:-dev}
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3000/').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 15s
+    # 非 root（image 內 uid 10001）、不掛 Docker socket、不使用 privileged
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
 
 volumes:
   postgres-data:

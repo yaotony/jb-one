@@ -1,5 +1,6 @@
 # 開發用 override：`docker compose up` 會自動合併本檔。
 # - api 從原始碼 build，掛載程式碼並開啟 hot reload
+# - web 從原始碼 build（production build，改程式碼要重新 `make up`；要 hot reload 請在主機跑 `pnpm --filter @jb-one/web dev`）
 # - 對主機開放的 port 一律只綁 127.0.0.1，不對區網開放
 
 services:
@@ -35,3 +36,13 @@ services:
       - ./database:/srv/database:ro
     ports:
       - "127.0.0.1:${API_HOST_PORT:-8000}:8000"
+
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+      args:
+        # NEXT_PUBLIC_* 在 build 時寫進前端，位址是「瀏覽器」連得到的後端
+        NEXT_PUBLIC_API_URL: http://127.0.0.1:${API_HOST_PORT:-8000}
+    ports:
+      - "127.0.0.1:${WEB_HOST_PORT:-3000}:3000"

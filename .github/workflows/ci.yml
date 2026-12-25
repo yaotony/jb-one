@@ -1,7 +1,6 @@
 # 平台 CI（ADR-0007：PR 綠燈才能 squash 合併回 main）
 # - 第三方 action 一律鎖完整 commit SHA（註解標示對應版本）
 # - workflow 只有 contents: read；不使用任何 repository／environment secret
-# - frontend job 由 #4 加入
 name: CI
 
 on:
@@ -21,6 +20,46 @@ env:
   PYTHON_VERSION: "3.13"
 
 jobs:
+  frontend:
+    name: frontend
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      # build 時寫進前端的位址；CI 只驗證能 build，不會連線
+      NEXT_PUBLIC_API_URL: http://127.0.0.1:8000
+      NEXT_TELEMETRY_DISABLED: "1"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up pnpm（版本取自根 package.json 的 packageManager）
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+
+      - name: Install dependencies（pnpm install --frozen-lockfile）
+        run: pnpm install --frozen-lockfile
+
+      - name: Lint
+        run: pnpm lint
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Test
+        run: pnpm test
+
+      - name: Build
+        run: pnpm build
+
   backend:
     name: backend
     runs-on: ubuntu-24.04
