@@ -26,6 +26,9 @@ export const ErrorCode = {
   HTTP_ERROR: "HTTP_ERROR",
   SERVICE_UNAVAILABLE: "SERVICE_UNAVAILABLE",
   INTERNAL_ERROR: "INTERNAL_ERROR",
+  /** 應用 repo（Gitea）：尚未設定 Gitea、建立失敗（#47） */
+  GIT_NOT_CONFIGURED: "GIT_NOT_CONFIGURED",
+  GIT_PROVISION_FAILED: "GIT_PROVISION_FAILED",
 } as const;
 
 export type ErrorCode = (typeof ErrorCode)[keyof typeof ErrorCode];
@@ -133,6 +136,7 @@ export * from "./audit";
 export * from "./ai";
 export * from "./conversations";
 export * from "./tasks";
+export * from "./applications";
 
 // Application DSL（#87）：名稱較泛用（App、Role、Page…），以命名空間匯出避免和平台型別混淆
 export * as Dsl from "./application-dsl";

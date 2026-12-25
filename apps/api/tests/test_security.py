@@ -102,7 +102,17 @@ def test_sanitize_details_removes_sensitive_keys() -> None:
 def test_jwt_secret_required_in_production() -> None:
     with pytest.raises(ValidationError, match="JWT_SECRET"):
         build_settings(app_env="production")
-    assert build_settings(app_env="production", jwt_secret="z" * 32).jwt_secret_value == "z" * 32
+    settings = build_settings(
+        app_env="production", jwt_secret="z" * 32, secrets_encryption_key="k" * 32
+    )
+    assert settings.jwt_secret_value == "z" * 32
+
+
+def test_secrets_encryption_key_required_in_production() -> None:
+    with pytest.raises(ValidationError, match="SECRETS_ENCRYPTION_KEY"):
+        build_settings(app_env="production", jwt_secret="z" * 32)
+    with pytest.raises(ValidationError):
+        build_settings(secrets_encryption_key="short")
 
 
 def test_jwt_secret_too_short_is_rejected() -> None:

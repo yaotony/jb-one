@@ -8,6 +8,7 @@ from app.api.v1 import (
     ai_task_admin,
     ai_task_controls,
     ai_tasks,
+    applications,
     audit_logs,
     auth,
     conversations,
@@ -36,3 +37,4 @@ router.include_router(ai_task_admin.router)
 router.include_router(ai_task_controls.router)
 router.include_router(project_documents.router)
 router.include_router(agents.router)
+router.include_router(applications.router)

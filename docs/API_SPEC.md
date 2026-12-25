@@ -1,6 +1,6 @@
 # API 規格
 
-反映 `apps/api` 目前（Phase 2 結束）的實作；端點清單與 FastAPI 實際註冊的路由逐一核對過。開發環境可看互動文件 <http://127.0.0.1:8000/docs>（`/openapi.json`）；`APP_ENV=production` 時兩者都關閉。
+反映 `apps/api` 目前（Phase 2 結束，加上 P4-a #47 的 Application 端點）的實作；端點清單與 FastAPI 實際註冊的路由逐一核對過。開發環境可看互動文件 <http://127.0.0.1:8000/docs>（`/openapi.json`）；`APP_ENV=production` 時兩者都關閉。
 
 ## 總覽
 
@@ -23,6 +23,7 @@
 | AI 任務與 SSE | `/ai/generate`、`/ai/tasks`、`/ai/events/ticket`、`/projects/{id}/events` | AI 任務與 SSE |
 | 規格文件與專案上下文 | `/projects/{id}/specifications`、`/specifications`、`/projects/{id}/context` | 規格文件與專案上下文 |
 | Agent 管理 | `/agents` | Agent 管理 |
+| Application 與應用 repo | `/projects/{id}/application`、`/applications` | Application 與應用 repo |
 
 ## 統一回應格式
 
@@ -202,7 +203,7 @@ OIDC Authorization Code Flow + PKCE。兩個端點都是瀏覽器整頁導向，
 | Method | Path | 說明 | 失敗 |
 |---|---|---|---|
 | GET | `/projects` | 我看得到的專案。`status`（`active`／`published`／`archived`）、`include_archived`（沒指定 `status` 時是否含已封存，預設 false）、`page`、`page_size`（≤100，預設 20）；`meta` 有 `page`、`page_size`、`total` | 401、403 |
-| POST | `/projects` | `{name, description?, department_id?}`；部門預設是建立者所屬部門，指定其他部門要有該部門的管理權限。建立者自動成為 `owner` 成員，寫稽核 `project.create` | 403、422 |
+| POST | `/projects` | `{name, description?, department_id?}`；部門預設是建立者所屬部門，指定其他部門要有該部門的管理權限。建立者自動成為 `owner` 成員，寫稽核 `project.create`。同一個交易建立專案的 Application（`application.create`），commit 後才在 Gitea 建應用 repo；**Gitea 失敗不影響專案建立**（見〈Application 與應用 repo〉） | 403、422 |
 | GET | `/projects/{id}` | 明細：`department`、`owner`、`member_count`、`my_role`（不是成員為 null）、`can_write` | 404 |
 | PATCH | `/projects/{id}` | 只能改 `name`、`description`；已封存 409，寫稽核 `project.update` | 403、404、409、422 |
 | DELETE | `/projects/{id}` | **封存**（`status=archived`），不是真的刪除；重複呼叫仍 200，寫稽核 `project.archive` | 403、404 |
@@ -335,6 +336,26 @@ ADR-0005：Agent 的 prompt、工具與流程在程式碼裡，**沒有 `POST /a
 - **模型**不在允許清單回 422（`VALIDATION_ERROR`）。
 - **稽核**：`agent.updated`、`agent.enabled`、`agent.disabled`；`resource_type` 為 `agent`、`resource_id` 為 Agent id，`details` 為 `{code, changes: [{field, from, to}]}`。沒有實際變更（值相同、已是目標狀態）不寫稽核。`changes` 用清單，因為稽核會遮蔽名稱含 `token` 的 key（`token_budget`）。
 
+## Application 與應用 repo（`/api/v1`）
+
+一個 Project 一個 Application（ADR-0003），建立 Project 時自動建立；P4-a 之前就存在的 Project 由 migration 0009 回填。欄位依 Phase 3（#44）的定義，後端 `api/v1/applications.py`、`services/applications.py`，型別 `packages/shared-types/src/applications.ts`。
+
+**可見性**：有 `applications.read`（System Admin、IT Admin、Auditor）看全部；否則要有 `projects.read` 且看得到所屬 Project（ADR-0010 的同一個過濾器：成員、本部門樹的 Department Admin）。兩個權限碼都沒有回 403，看不到回 404。**管理**（目前只有重建應用 repo）：Project 的 owner 成員，或有 `applications.manage`（System Admin、IT Admin）；看得到但不能管理回 403。
+
+| Method | Path | 說明 | 失敗 |
+|---|---|---|---|
+| GET | `/projects/{id}/application` | Project 的 Application | 401、403、404 |
+| GET | `/applications/{id}` | 明細：`code`、`name`、`status`（`draft`／`testing`）、`owner`、`department`、`test_version_id`、`current_version_id`、`gitea_repo`、`repo`（`status` pending／ready／failed、`attempts`、`last_error_code`、`last_error`、`last_attempt_at`、`provisioned_at`）、`can_manage` | 401、403、404 |
+| GET | `/applications/{id}/versions` | 版本列表（`version` 新到舊），`page`、`page_size`（≤100）；每筆 `version`、`dsl_version`、`status`、`change_summary`、`source_task_id`、`source_specification_id`、`created_by`、`services`、`git_commit_hash`。不含 DSL 原文（之後由 `GET /app-versions/{id}` 提供，#81） | 401、403、404 |
+| GET | `/applications/{id}/deployments` | 部署紀錄（新到舊），`page`、`page_size`；每筆 `app_version_id`、`version`、`environment`（目前只有 `test`）、`status`、`deployed_by`、`rollback_from`、`started_at`、`completed_at`。環境狀態由部署紀錄推導，**沒有** `/environments` 端點（不建 `app_environments`，依 #44） | 401、403、404 |
+| POST | `/applications/{id}/repo/provision` | 重新建立應用 repo（建 repo → main 分支保護 → 限定 repo 的 Agent token），每一步冪等。已建立好的直接回 200、不重建。成功回 Application；失敗回 503（`GIT_PROVISION_FAILED`，或尚未設定 Gitea 的 `GIT_NOT_CONFIGURED`），原因同時寫進 `repo.last_error`。已封存的專案 409 | 401、403、404、409、503 |
+
+**應用 repo**（ADR-0006）：repo 建在 `GITEA_ORG`（預設 `jb-one-apps`）底下、名稱等於 `code`、私有；main 禁止直接 push、合併前必須通過 `GITEA_REQUIRED_STATUS_CONTEXT`（預設 `jb-one/checks`）；每個 repo 一個受限（restricted）Agent 帳號，只是該 repo 的 write 協作者，token scope 只有 `write:repository`、`write:issue`。token 加密存在 `app_repositories`，**不出現在任何 API 回應、日誌或稽核**。三步都成功才填 `gitea_repo`。
+
+**稽核**：`application.create`（`project_id`、`code`）、`application.repo.create`（`repo`、`protected_branch`、`required_status_contexts`、`attempt`）、`application.repo.token_create`（`repo`、`agent_username`、`credential_name`、`scopes`）、`application.repo.provision_failed`（`step`、`error_code`、`message`、`attempt`）。
+
+**應用代碼**：Project 名稱轉 slug（小寫英數，其他字元變 `_`；沒有英數字時用 `app`，不是英文字母開頭時前面加 `app_`），截到 33 字，再加 `_` 與 Project id 前 6 碼（已被使用時加長）；例如「IT Request 管理」→ `it_request_a1b2c3`、「設備報修」→ `app_a1b2c3`。符合 Application DSL 的 AppCode（`^[a-z][a-z0-9_]*$`，2～40 字）。
+
 ## 錯誤碼
 
 統一格式見上方「統一回應格式」。`code` 一律是下列字串之一；前端依 `code` 判斷，`message` 是給人看的繁體中文。
@@ -353,6 +374,8 @@ ADR-0005：Agent 的 prompt、工具與流程在程式碼裡，**沒有 `POST /a
 | 422 | `VALIDATION_ERROR` | 請求驗證失敗；`details` 是 `{loc, msg, type}`，不回傳輸入值；附件類型、大小、檔頭、解析失敗也是 422 |
 | 429 | `RATE_LIMITED` | 登入、refresh、SSO 超過限流 |
 | 503 | `SERVICE_UNAVAILABLE` | 依賴服務不可用（健康檢查）；任務佇列不可用（`POST /ai/generate`，任務記為 failed）；專案摘要重新整理時模型失敗 |
+| 503 | `GIT_NOT_CONFIGURED` | 重建應用 repo 時尚未設定 Gitea（`GITEA_URL`、`GITEA_ADMIN_TOKEN`） |
+| 503 | `GIT_PROVISION_FAILED` | 重建應用 repo 失敗（Gitea 不可用、權限不足等），原因在 `message` 與 `repo.last_error_code`：`GIT_UNAVAILABLE`、`GIT_PERMISSION_DENIED`、`GIT_CONFLICT`、`GIT_NOT_FOUND`、`GIT_REQUEST_REJECTED`（`integrations/git/jb_one_git/errors.py`） |
 | 其他 4xx／5xx | `HTTP_ERROR` | 其他 `HTTPException` |
 | 500 | `INTERNAL_ERROR` | 未預期例外；不含 stack trace，完整內容只寫進伺服器日誌 |
 
@@ -387,7 +410,7 @@ ADR-0005：Agent 的 prompt、工具與流程在程式碼裡，**沒有 `POST /a
 
 ## 之後的端點
 
-規格書第六章的 Application、Metadata、Testing、Deployment API 由之後的 Phase 實作（Phase 3 起）。實作前要注意 ADR 的修改：
+規格書第六章的 Application、Metadata、Testing、Deployment API 由之後的 Phase 實作（Phase 3 起；P4-a #47 先做了〈Application 與應用 repo〉的唯讀端點與 repo 重建，其餘見 #81）。實作前要注意 ADR 的修改：
 
 - 沒有 `POST /agents`；`PATCH /agents/{id}` 只能改執行設定（ADR-0005；已實作，見〈Agent 管理〉）。
 - 規格書 6.5 的 `POST /ai/analyze`、`POST /ai/specifications` 不做，由 `POST /ai/generate` 的流程涵蓋。

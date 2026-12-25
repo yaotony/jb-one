@@ -8,13 +8,13 @@ UV_RUN := cd $(API_DIR) && uv run --frozen
 
 .DEFAULT_GOAL := help
 .PHONY: help up down logs ps migrate seed migrate-local seed-local seed-verify \
-        install test test-unit lint format config
+        install test test-unit lint format config gitea-admin-token
 
 help: ## 列出所有指令
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-16s %s\n", $$1, $$2}'
 
 # ---- Docker Compose（開發） ----
-up: ## 啟動 PostgreSQL、Redis、API、worker、Web（開發模式，背景執行；Web 在 http://127.0.0.1:3000）
+up: ## 啟動 PostgreSQL、Redis、API、worker、Web、Gitea、registry（開發模式，背景執行；Web 在 http://127.0.0.1:3000）
 	ENGINE_VERSION=$$(git rev-parse HEAD 2>/dev/null || echo dev) $(COMPOSE) up -d --build
 
 down: ## 停止並移除 container（保留資料 volume）
@@ -36,6 +36,17 @@ migrate: ## 在 api container 執行 alembic upgrade head（應用啟動不會�
 seed: ## 在 api container 執行冪等 seed（可重複執行）
 	$(COMPOSE) run --rm api python /srv/database/seeds/seed.py
 
+GITEA_ADMIN_USER ?= jb-one-admin
+GITEA_ADMIN_EMAIL ?= jb-one-admin@jb-one.local
+
+gitea-admin-token: ## 首次啟動 Gitea 後建立管理員（已存在則略過）並印出管理 token，填進 .env 的 GITEA_ADMIN_TOKEN
+	@$(COMPOSE) exec -T gitea gitea admin user list --admin | awk 'NR>1 {print $$2}' | grep -qx '$(GITEA_ADMIN_USER)' \
+		|| $(COMPOSE) exec -T gitea gitea admin user create --admin --username '$(GITEA_ADMIN_USER)' \
+			--email '$(GITEA_ADMIN_EMAIL)' --random-password --must-change-password=false
+	@echo "GITEA_ADMIN_TOKEN（只顯示這一次，請貼進 .env 後重啟 api 與 worker）："
+	@$(COMPOSE) exec -T gitea gitea admin user generate-access-token --username '$(GITEA_ADMIN_USER)' \
+		--token-name "jb-one-platform-$$(date +%Y%m%d%H%M%S)" --scopes all --raw
+
 # ---- 不用 docker，直接在主機執行（需要 DATABASE_URL 等環境變數） ----
 install: ## 安裝後端相依套件（依 uv.lock）
 	cd $(API_DIR) && uv sync --frozen
@@ -53,14 +64,14 @@ seed-verify: ## 執行 seed 兩次並比對結果（驗證冪等，需要 psql�
 test: ## 執行後端 pytest（含 agent-engine、worker、application-dsl；沒有 PostgreSQL／Redis 時整合測試會 skip）
 	$(UV_RUN) pytest -q -rs
 
-PY_PATHS := . ../../database ../../integrations/llm ../../packages/application-dsl ../agent-engine ../worker
+PY_PATHS := . ../../database ../../integrations/llm ../../integrations/git ../../packages/application-dsl ../agent-engine ../worker
 
-lint: ## ruff check、ruff format --check、mypy（api、database、integrations/llm、application-dsl、agent-engine、worker）
+lint: ## ruff check、ruff format --check、mypy（api、database、integrations/llm、integrations/git、application-dsl、agent-engine、worker）
 	$(UV_RUN) ruff check $(PY_PATHS)
 	$(UV_RUN) ruff format --check $(PY_PATHS)
 	$(UV_RUN) mypy .
 	$(UV_RUN) mypy ../../database/seeds ../../database/migrations/env.py ../../database/migrations/versions
-	$(UV_RUN) mypy ../../integrations/llm ../../packages/application-dsl ../agent-engine ../worker
+	$(UV_RUN) mypy ../../integrations/llm ../../integrations/git ../../packages/application-dsl ../agent-engine ../worker
 
 format: ## 自動排版
 	$(UV_RUN) ruff format $(PY_PATHS)

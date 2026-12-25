@@ -13,6 +13,7 @@ app/
   core/config.py     Pydantic Settings，缺必填環境變數時啟動失敗並列出變數名
   core/permissions.py 權限碼與七個內建角色的權限對應（唯一定義處，seed 依此寫入）
   core/security.py   Argon2id 密碼雜湊、JWT access token、refresh token 雜湊
+  core/crypto.py     SecretCipher：平台內秘密（應用 repo 的 Agent token）的 Fernet 加密
   core/database.py   async engine／session
   core/redis.py      RedisManager（ping／set／get／delete／expire／ttl）
   core/errors.py     統一錯誤格式
@@ -20,7 +21,8 @@ app/
   middleware/        Request ID 與存取日誌
   models/            ORM model（Alembic 依此比對）
   schemas/           回應 schema
-  services/          商業邏輯（auth、sso、oidc provider、audit 稽核寫入、rate_limit、health）
+  services/          商業邏輯（auth、sso、oidc provider、audit 稽核寫入、rate_limit、health、
+                     applications：Application 建立、可見性與應用 repo 建立）
 tests/               pytest（httpx AsyncClient 對 ASGI app 發請求）
 ```
 
@@ -38,6 +40,7 @@ tests/               pytest（httpx AsyncClient 對 ASGI app 發請求）
 | `JWT_SECRET` | staging／production 必填 | access token 簽章金鑰，至少 32 字元；development／test 未設定時每次啟動隨機產生 |
 | `JWT_ALGORITHM` | 否 | `HS256`（預設）／`HS384`／`HS512` |
 | `JWT_ISSUER` | 否 | 預設 `jb-one` |
+| `SECRETS_ENCRYPTION_KEY` | staging／production 必填 | 加密平台內秘密（應用 repo 的 Agent token）的金鑰，至少 32 字元，api 與 worker 要同一把；development／test 未設定時每次啟動隨機產生（`app/core/crypto.py`） |
 | `ACCESS_TOKEN_TTL_SECONDS` | 否 | access token 有效秒數，預設 900（15 分鐘） |
 | `REFRESH_TOKEN_TTL_SECONDS` | 否 | refresh token 有效秒數，預設 1209600（14 天） |
 | `AUTH_COOKIE_NAME` | 否 | refresh token cookie 名稱，預設 `jb_one_refresh` |
@@ -65,6 +68,7 @@ tests/               pytest（httpx AsyncClient 對 ASGI app 發請求）
 | `SSO_RATE_LIMIT_IP_MAX` | 否 | SSO 端點每個 IP 在視窗內最多次數，預設 30 |
 | `SSO_RATE_LIMIT_WINDOW_SECONDS` | 否 | SSO 計數視窗秒數，預設 900 |
 | `ANTHROPIC_API_KEY`、`AI_*` 等 | 否 | AI Gateway 設定，由 `integrations/llm` 的 `GatewaySettings` 讀取（不在 `app/core/config.py`）；完整清單與說明見根目錄 `.env.example` 的「AI Gateway」段落 |
+| `GITEA_URL`、`GITEA_ADMIN_TOKEN`、`GITEA_*` | 否 | 內部 Gitea 設定，由 `integrations/git` 的 `GiteaSettings` 讀取；兩者沒設定時建立 Project 不建應用 repo（記為待重試）。見 `integrations/git/README.md`、`.env.example` 的「內部 Gitea」段落 |
 
 初始 System Admin 的 `SEED_ADMIN_*` 只有 seed 使用，見 `database/README.md`。
 

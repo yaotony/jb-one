@@ -1,6 +1,6 @@
 # 資料庫 ERD
 
-反映 Alembic migration `0001`～`0007`（`database/migrations/versions/`）與 ORM（`apps/api/app/models/`）。目前共 **21 張資料表**（不含 Alembic 自己的 `alembic_version`），以 PostgreSQL 15 實際 `alembic upgrade head` 後的結構核對過。改 schema 一律新增 migration，並同步本文件。
+反映 Alembic migration `0001`～`0007`、`0009`（`database/migrations/versions/`；`0008` 保留給 #69 的 event_outbox）與 ORM（`apps/api/app/models/`）。目前共 **26 張資料表**（不含 Alembic 自己的 `alembic_version`），以 PostgreSQL 15 實際 `alembic upgrade head` 後的結構核對過。改 schema 一律新增 migration，並同步本文件。
 
 | migration | 新增 |
 |---|---|
@@ -11,6 +11,7 @@
 | `0005` | `agents`、`llm_calls` |
 | `0006` | `agent_tasks`、`agent_executions`、`task_events`、`specifications`；`messages.task_id`、`llm_calls.task_id` 補 FK |
 | `0007` | `project_context`；`specifications` 加 `superseded` 狀態、`supersedes_id`、`confirmed_at`、`confirmed_by` 與「同專案同類型只有一份已確認」的唯一索引 |
+| `0009` | `applications`、`app_versions`、`deployments`、`app_role_assignments`、`app_repositories`；`departments.manager_user_id`；既有 Project 回填 Application（P4-a #47，欄位依 Phase 3 #44） |
 
 ```mermaid
 erDiagram
@@ -49,6 +50,21 @@ erDiagram
     specifications |o--o{ specifications : "supersedes_id"
     projects ||--|| project_context : "project_id"
     agent_tasks |o--o{ project_context : "source_task_id"
+    users |o--o{ departments : "manager_user_id"
+    projects ||--|| applications : "project_id"
+    users ||--o{ applications : "owner_id"
+    departments ||--o{ applications : "department_id"
+    applications ||--o{ app_versions : "application_id"
+    app_versions |o--o{ applications : "test_version_id／current_version_id"
+    agent_tasks |o--o{ app_versions : "source_task_id"
+    specifications |o--o{ app_versions : "source_specification_id"
+    applications ||--o{ deployments : "application_id"
+    app_versions ||--o{ deployments : "app_version_id"
+    applications ||--o{ app_role_assignments : "application_id"
+    users |o--o{ app_role_assignments : "user_id"
+    departments |o--o{ app_role_assignments : "department_id"
+    roles |o--o{ app_role_assignments : "platform_role_code"
+    applications ||--|| app_repositories : "application_id"
 ```
 
 ## 共通欄位
@@ -81,6 +97,7 @@ erDiagram
 | `parent_id` | uuid | 可 NULL，FK → `departments.id`（RESTRICT），索引 |
 | `name` | varchar(150) | NOT NULL |
 | `code` | varchar(50) | NOT NULL；`(organization_id, code)` unique |
+| `manager_user_id` | uuid | 可 NULL，FK → `users.id`（SET NULL），索引（0009）；部門主管，給 Phase 3 簽核的「申請人部門主管」用，設定介面在 #81 |
 
 ## users
 
@@ -115,7 +132,7 @@ seed 的內建角色代碼：`system_admin`、`it_admin`、`department_admin`、
 | `code` | varchar(100) | NOT NULL，unique，格式 `<資源>.<動作>` |
 | `description` | text | 可 NULL |
 
-seed 的 **18 個**權限碼（定義在 `apps/api/app/core/permissions.py`）：`users.read`、`users.manage`、`departments.read`、`departments.manage`、`roles.read`、`roles.manage`、`projects.read`、`projects.create`、`projects.manage`、`conversations.read`、`conversations.write`、`audit_logs.read`、`settings.manage`、`system.health.read`，以及 Phase 2 的 `agents.read`、`agents.manage`、`ai.usage.read`、`ai.tasks.manage`。
+seed 的 **22 個**權限碼（定義在 `apps/api/app/core/permissions.py`）：`users.read`、`users.manage`、`departments.read`、`departments.manage`、`roles.read`、`roles.manage`、`projects.read`、`projects.create`、`projects.manage`、`conversations.read`、`conversations.write`、`audit_logs.read`、`settings.manage`、`system.health.read`，Phase 2 的 `agents.read`、`agents.manage`、`ai.usage.read`、`ai.tasks.manage`，以及 P4-a（#47）的 `applications.read`、`applications.manage`、`contracts.confirm`、`gitea.admin`（#40 的 `code_services.read` 併入 `applications.read`；`code_services.manage` 依 #44 改用 `applications.manage`）。
 
 ## user_roles
 
@@ -311,11 +328,94 @@ SSE 的來源（事件先寫這張表、commit 後才經 Redis 推播）；沒�
 
 每個專案一筆 AI 專案摘要：`project_id`（FK CASCADE，unique）、`summary` text、`token_estimate`（>= 0）、`source_task_id`（FK → agent_tasks，SET NULL；最後一次由任務更新）、`updated_by`（FK → users，SET NULL；手動重新整理的人）、`created_at`、`updated_at`。
 
+## applications（0009）
+
+一個 Project 一個 Application（ADR-0003），建立 Project 時同一個交易建立；0009 回填既有 Project。欄位依 Phase 3（#44），#47 另加 `gitea_repo`。
+
+| 欄位 | 型別 | 限制 |
+|---|---|---|
+| `project_id` | uuid | NOT NULL，unique，FK → `projects.id`（CASCADE） |
+| `code` | varchar(40) | NOT NULL，unique，CHECK `^[a-z][a-z0-9_]{1,39}$`；應用代碼＝Gitea repo 名稱＝之後的應用 schema `app_<code>_test` |
+| `name` | varchar(200) | NOT NULL（預設沿用 Project 名稱） |
+| `status` | varchar(20) | NOT NULL，預設 `draft`，只能是 `draft`／`testing` |
+| `test_version_id` | uuid | 可 NULL，FK → `app_versions.id`（SET NULL）；測試環境目前的版本 |
+| `current_version_id` | uuid | 可 NULL，FK → `app_versions.id`（SET NULL）；預留給正式環境（Phase 5） |
+| `owner_id` | uuid | NOT NULL，FK → `users.id`（RESTRICT），索引 |
+| `department_id` | uuid | NOT NULL，FK → `departments.id`（RESTRICT），索引 |
+| `gitea_repo` | varchar(200) | 可 NULL，unique；`owner/name`，repo、分支保護、Agent token 都完成才填 |
+
+代碼規則：Project 名稱轉 slug（小寫英數，其他字元變 `_`；沒有英數字時 `app`；不是英文字母開頭時加 `app_`）截到 33 字＋`_`＋Project id 前 6 碼，重複時加長（`services/applications.py` 與 migration 0009 同一套規則）。
+
+## app_versions（0009）
+
+一個版本＝一份 Application DSL（ADR-0001）＋程式碼服務的 image digest（ADR-0002）＋應用 repo 的 commit（ADR-0006）。欄位依 #44，#47 另加 `services`、`git_commit_hash`。
+
+| 欄位 | 型別 | 限制 |
+|---|---|---|
+| `application_id` | uuid | NOT NULL，FK → `applications.id`（CASCADE）；`(application_id, version)` unique |
+| `version` | int | NOT NULL，> 0，同一應用內遞增 |
+| `dsl` | jsonb | NOT NULL |
+| `dsl_version` | varchar(20) | NOT NULL |
+| `status` | varchar(20) | NOT NULL，預設 `validated`，只能是 `validated`／`deployed`／`superseded`／`rejected` |
+| `change_summary` | text | 可 NULL |
+| `source_task_id` | uuid | 可 NULL，FK → `agent_tasks.id`（SET NULL），索引 |
+| `source_specification_id` | uuid | 可 NULL，FK → `specifications.id`（SET NULL），索引 |
+| `created_by` | uuid | 可 NULL，FK → `users.id`（SET NULL），索引 |
+| `services` | jsonb | NOT NULL，預設 `{}`；程式碼服務名稱 → image digest |
+| `git_commit_hash` | varchar(64) | 可 NULL；應用 repo 的 commit |
+
+## deployments（0009）
+
+| 欄位 | 型別 | 限制 |
+|---|---|---|
+| `application_id` | uuid | NOT NULL，FK → `applications.id`（CASCADE）；索引 `(application_id, created_at)` |
+| `app_version_id` | uuid | NOT NULL，FK → `app_versions.id`（RESTRICT），索引 |
+| `environment` | varchar(20) | NOT NULL，預設 `test`，目前只能是 `test`（正式環境 Phase 5 再擴充） |
+| `status` | varchar(20) | NOT NULL，預設 `queued`，只能是 `queued`／`running`／`succeeded`／`failed` |
+| `plan`、`log` | jsonb | NOT NULL，預設 `{}`、`[]`；DDL 計畫與執行結果 |
+| `deployed_by` | uuid | 可 NULL，FK → `users.id`（SET NULL），索引 |
+| `rollback_from` | uuid | 可 NULL，FK → `app_versions.id`（SET NULL）；回復部署時從哪個版本切回來 |
+| `started_at`、`completed_at` | timestamptz | 可 NULL |
+
+不建 `app_environments`：環境目前指向哪個版本看 `applications.test_version_id`，部署歷程看這張表（#44）。
+
+## app_role_assignments（0009）
+
+把使用者、部門或平台角色指派到 DSL 宣告的應用角色（API 在 #81）。
+
+| 欄位 | 型別 | 限制 |
+|---|---|---|
+| `application_id` | uuid | NOT NULL，FK → `applications.id`（CASCADE） |
+| `role_code` | varchar(48) | NOT NULL；DSL 的角色代碼 |
+| `user_id` | uuid | 可 NULL，FK → `users.id`（CASCADE），索引 |
+| `department_id` | uuid | 可 NULL，FK → `departments.id`（CASCADE），索引 |
+| `platform_role_code` | varchar(50) | 可 NULL，FK → `roles.code`（CASCADE，ON UPDATE CASCADE），索引 |
+| `include_descendants` | boolean | NOT NULL，預設 false；只有部門指派可以是 true（CHECK） |
+
+CHECK：`user_id`、`department_id`、`platform_role_code` 恰好一個有值。唯一索引 `uq_app_role_assignments_target`（`application_id, role_code, user_id, department_id, platform_role_code`，`NULLS NOT DISTINCT`）避免重複指派。
+
+## app_repositories（0009）
+
+應用 repo 的建立狀態與加密的 Agent token（ADR-0006）。和 `applications` 分開，讓之後只給 worker 讀（Phase 3 的 `runtime` 資料庫角色只 GRANT `applications`）。
+
+| 欄位 | 型別 | 限制 |
+|---|---|---|
+| `application_id` | uuid | NOT NULL，unique，FK → `applications.id`（CASCADE） |
+| `status` | varchar(20) | NOT NULL，預設 `pending`，只能是 `pending`／`ready`／`failed` |
+| `attempts` | int | NOT NULL，預設 0，>= 0；實際呼叫 Gitea 的次數 |
+| `last_error_code`、`last_error` | varchar(50)、text | 可 NULL；上次失敗的原因（不含憑證） |
+| `last_attempt_at`、`provisioned_at` | timestamptz | 可 NULL |
+| `agent_username` | varchar(100) | 可 NULL；repo 專屬的受限 Gitea 帳號 |
+| `token_name` | varchar(100) | 可 NULL |
+| `token_ciphertext` | text | 可 NULL；Agent token 的 Fernet 密文（金鑰 `SECRETS_ENCRYPTION_KEY`），只有 worker 解密 |
+| `token_created_at` | timestamptz | 可 NULL |
+
 ## 與規格書 5.1、5.2 的差異
 
 - 連結表（`user_roles`、`role_permissions`）另有自己的 `id` 與時間欄位。
 - 規格書 5.1 列的 `created_by`、`deleted_at`：只有部分表有 `created_by`（`conversations`、`attachments`、`agent_tasks`），沒有任何表有 `deleted_at`；Project 與對話用 `status = archived` 封存，不實體刪除。
-- `status` 只有 `organizations`、`users`、`projects`、`conversations`、`agents`、`agent_tasks`、`agent_executions`、`specifications` 有。
+- `status` 只有 `organizations`、`users`、`projects`、`conversations`、`agents`、`agent_tasks`、`agent_executions`、`specifications`、`applications`、`app_versions`、`deployments`、`app_repositories` 有。
+- 規格書 5.2 E 的 `data_models`、`pages`、`api_definitions`、`workflows` 不建表，都在 `app_versions.dsl` 裡（ADR-0001）；`applications` 沒有 `generation_mode`、`app_type`（ADR-0002）；`app_environments` 不建，改看 `deployments` 與 `applications.test_version_id`（#44）。
 - `projects` 多了 `department_id`（ADR-0010 的部門可見範圍需要）。
 - `agents` 沒有 `system_prompt`、`tool_permissions`（ADR-0005），多 `implemented`，`model_provider` 只允許 `anthropic`（ADR-0014）。
 - 任務表的 `output` 改為 `result`（jsonb）；新增 `task_events`、`llm_calls`、`project_context`（Phase 2 決定）。
@@ -323,6 +423,6 @@ SSE 的來源（事件先寫這張表、commit 後才經 Redis 推播）；沒�
 
 ## 尚未建立
 
-需求（requirements）、應用與版本（含 `applications.project_id` unique，ADR-0003）、測試與部署、知識庫（`knowledge_*`，Phase 6）等表。
+需求（requirements）、程式碼服務與建置（`code_services`、`code_service_builds`，Phase 4 #40）、測試與正式部署、知識庫（`knowledge_*`，Phase 6）等表。
 
 平台資料表目前建在 PostgreSQL 預設的 `public` schema；各應用獨立 schema 與 DB Role（規格書 5.4、ADR-0001）尚未實作，平台自己仍用 PostgreSQL 超級使用者連線（見 `SECURITY.md`）。
