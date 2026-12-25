@@ -1,0 +1,83 @@
+import { describe, expect, it } from "vitest";
+
+import { computeSignature, signHeaders, verifyHeaders } from "@/lib/signature";
+
+const KEY = "test-signing-key-0123456789abcdef0123456789abcdef";
+const FIELDS = {
+  timestamp: 1767225600,
+  appCode: "it_request_ab12cd",
+  service: "report_api",
+  userId: "11111111-1111-1111-1111-111111111111",
+  departmentId: "22222222-2222-2222-2222-222222222222",
+};
+const OPTIONS = { appCode: FIELDS.appCode, service: FIELDS.service, now: FIELDS.timestamp };
+
+async function signed(overrides: Partial<typeof FIELDS> = {}, key = KEY): Promise<Headers> {
+  return new Headers(await signHeaders(key, { ...FIELDS, ...overrides }));
+}
+
+describe("簽章協定 v1", () => {
+  it("固定測試向量和平台（Python）一致", async () => {
+    expect(await computeSignature(KEY, FIELDS)).toBe(
+      "v1=f6339f2cef30a2673d349f6cbec6f1298885c6b86bdc15002da9aa65f88d5126",
+    );
+  });
+
+  it("簽完再驗會通過並回傳身分", async () => {
+    const result = await verifyHeaders(await signed(), KEY, OPTIONS);
+
+    expect(result).toEqual({
+      ok: true,
+      identity: {
+        userId: FIELDS.userId,
+        departmentId: FIELDS.departmentId,
+        appCode: FIELDS.appCode,
+        service: FIELDS.service,
+      },
+    });
+  });
+
+  it("缺 header 回 MISSING_SIGNATURE", async () => {
+    const headers = await signed();
+    headers.delete("X-JB-One-Signature");
+
+    expect(await verifyHeaders(headers, KEY, OPTIONS)).toEqual({ ok: false, code: "MISSING_SIGNATURE" });
+    expect(await verifyHeaders(new Headers(), KEY, OPTIONS)).toEqual({ ok: false, code: "MISSING_SIGNATURE" });
+  });
+
+  it("金鑰錯、竄改欄位、服務不符都回 INVALID_SIGNATURE", async () => {
+    const tampered = await signed();
+    tampered.set("X-JB-One-User-Id", "33333333-3333-3333-3333-333333333333");
+
+    expect(await verifyHeaders(await signed({}, "x".repeat(40)), KEY, OPTIONS)).toEqual({
+      ok: false,
+      code: "INVALID_SIGNATURE",
+    });
+    expect(await verifyHeaders(tampered, KEY, OPTIONS)).toEqual({ ok: false, code: "INVALID_SIGNATURE" });
+    expect(await verifyHeaders(await signed(), KEY, { ...OPTIONS, service: "other_api" })).toEqual({
+      ok: false,
+      code: "INVALID_SIGNATURE",
+    });
+  });
+
+  it("時間戳不是純數字回 INVALID_SIGNATURE", async () => {
+    const headers = await signed();
+    headers.set("X-JB-One-Timestamp", "12abc");
+
+    expect(await verifyHeaders(headers, KEY, OPTIONS)).toEqual({ ok: false, code: "INVALID_SIGNATURE" });
+  });
+
+  it("過期或未來的時間戳回 SIGNATURE_EXPIRED（先驗簽章）", async () => {
+    const headers = await signed();
+
+    expect(await verifyHeaders(headers, KEY, { ...OPTIONS, now: FIELDS.timestamp + 61 })).toEqual({
+      ok: false,
+      code: "SIGNATURE_EXPIRED",
+    });
+    expect(await verifyHeaders(headers, KEY, { ...OPTIONS, now: FIELDS.timestamp - 61 })).toEqual({
+      ok: false,
+      code: "SIGNATURE_EXPIRED",
+    });
+    expect((await verifyHeaders(headers, KEY, { ...OPTIONS, now: FIELDS.timestamp + 60 })).ok).toBe(true);
+  });
+});

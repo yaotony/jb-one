@@ -1,0 +1,14 @@
+import { HEADER_APP_CODE, HEADER_DEPARTMENT_ID, HEADER_SERVICE, HEADER_USER_ID, type Identity } from "@/lib/signature";
+
+/**
+ * 從請求 header 取出呼叫者身分。只能用在 proxy.ts 已經驗過簽章的請求
+ * （所有路徑，除了 /healthz，都會先經過 proxy.ts）。
+ */
+export function identityFromHeaders(headers: Headers): Identity | null {
+  const userId = headers.get(HEADER_USER_ID);
+  const departmentId = headers.get(HEADER_DEPARTMENT_ID);
+  const appCode = headers.get(HEADER_APP_CODE);
+  const service = headers.get(HEADER_SERVICE);
+  if (!userId || !departmentId || !appCode || !service) return null;
+  return { userId, departmentId, appCode, service };
+}

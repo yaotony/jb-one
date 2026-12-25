@@ -138,6 +138,17 @@ class Settings(DatabaseSettings, AiContextSettings):
         description="加密平台內秘密的金鑰（至少 32 字元）；staging／production 必填",
     )
 
+    # ---- 程式碼服務代理與簽章（P4-b #49；代理待 runtime #82 出現後搬過去）----
+    service_signing_secret: SecretStr | None = Field(
+        default=None,
+        description=(
+            "程式碼服務簽章的平台主金鑰（至少 32 字元）；staging／production 必填。"
+            "部署時注入服務的是依應用衍生的金鑰，不是這個值"
+        ),
+    )
+    service_proxy_timeout_seconds: float = Field(30.0, gt=0, le=300)
+    service_proxy_max_body_bytes: int = Field(10 * 1024 * 1024, gt=0)
+
     @field_validator("redis_url")
     @classmethod
     def _require_redis_scheme(cls, value: str) -> str:
@@ -194,12 +205,12 @@ class Settings(DatabaseSettings, AiContextSettings):
         assert self.entra_client_secret is not None  # noqa: S101 - SSO 啟用時 validator 保證有值
         return self.entra_client_secret.get_secret_value()
 
-    @field_validator("secrets_encryption_key", mode="before")
+    @field_validator("secrets_encryption_key", "service_signing_secret", mode="before")
     @classmethod
     def _empty_encryption_key_is_unset(cls, value: object) -> object:
         return None if isinstance(value, str) and not value.strip() else value
 
-    @field_validator("jwt_secret", "secrets_encryption_key")
+    @field_validator("jwt_secret", "secrets_encryption_key", "service_signing_secret")
     @classmethod
     def _secret_length(cls, value: SecretStr | None) -> SecretStr | None:
         if value is not None and len(value.get_secret_value()) < JWT_SECRET_MIN_LENGTH:
@@ -216,6 +227,10 @@ class Settings(DatabaseSettings, AiContextSettings):
             if self.app_env in _SECRET_REQUIRED_ENVS:
                 raise ValueError(f"SECRETS_ENCRYPTION_KEY 在 {self.app_env} 環境必填")
             self.secrets_encryption_key = SecretStr(secrets.token_urlsafe(48))
+        if self.service_signing_secret is None:
+            if self.app_env in _SECRET_REQUIRED_ENVS:
+                raise ValueError(f"SERVICE_SIGNING_SECRET 在 {self.app_env} 環境必填")
+            self.service_signing_secret = SecretStr(secrets.token_urlsafe(48))
         return self
 
     @property
@@ -227,6 +242,11 @@ class Settings(DatabaseSettings, AiContextSettings):
     def secrets_encryption_key_value(self) -> str:
         assert self.secrets_encryption_key is not None  # noqa: S101 - model validator 保證有值
         return self.secrets_encryption_key.get_secret_value()
+
+    @property
+    def service_signing_secret_value(self) -> str:
+        assert self.service_signing_secret is not None  # noqa: S101 - model validator 保證有值
+        return self.service_signing_secret.get_secret_value()
 
 
 def _describe(error: ValidationError) -> str:

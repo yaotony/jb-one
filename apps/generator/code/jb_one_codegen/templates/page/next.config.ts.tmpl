@@ -1,0 +1,10 @@
+import type { NextConfig } from "next";
+
+const nextConfig: NextConfig = {
+  // Docker image 只需要 .next/standalone，不必帶整個 node_modules
+  output: "standalone",
+  poweredByHeader: false,
+  reactStrictMode: true,
+};
+
+export default nextConfig;

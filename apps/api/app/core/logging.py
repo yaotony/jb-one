@@ -53,6 +53,10 @@ def configure_logging(level: str = "INFO") -> None:
     access.propagate = False
     access.disabled = True
 
+    # httpx 在 INFO 會把完整 URL（含 query string）寫進日誌；程式碼服務代理（#49）轉送的
+    # query 可能帶使用者資料，所以只留 WARNING 以上。
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+
 
 def get_logger(name: str) -> structlog.stdlib.BoundLogger:
     logger: structlog.stdlib.BoundLogger = structlog.stdlib.get_logger(name)

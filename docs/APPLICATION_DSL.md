@@ -60,7 +60,7 @@ TypeScript 型別只描述結構，驗證一律在後端做。
 | 欄位 | 內容 |
 |---|---|
 | `path` | 出錯值的 JSONPath，例如 `$.approvals[0].transitions[0].steps[1].condition`。缺少必填欄位時指到那個欄位本身，例如 `$.app.code` |
-| `code` | 錯誤類別。`version.*` 是版本問題，`schema.*` 是結構問題（例如 `schema.expression_not_allowed`、`schema.unknown_type`、`schema.required`、`schema.min_items`），`ref.*` 是引用問題（例如 `ref.unknown_field`、`ref.unknown_state`、`ref.unknown_role`、`ref.unknown_service`） |
+| `code` | 錯誤類別。`version.*` 是版本問題，`schema.*` 是結構問題（例如 `schema.expression_not_allowed`、`schema.unknown_type`、`schema.required`、`schema.min_items`），`ref.*` 是引用問題（例如 `ref.unknown_field`、`ref.unknown_state`、`ref.unknown_role`、`ref.unknown_service`）。`check_service_references()` 另外回 `manifest.invalid` 與 `ref.service_*`（見「services」一節） |
 | `message` | 中文說明，直接回饋給 Agent 重交，或顯示給使用者 |
 
 ## 頂層結構
@@ -73,12 +73,12 @@ TypeScript 型別只描述結構，驗證一律在後端做。
 | `app` | 物件 | `code`（2～40 字，應用 schema 名稱是 `app_<code>_test`）、`name`、`description?` |
 | `roles` | 陣列，至少 1 個 | 應用角色 |
 | `entities` | 陣列，至少 1 個 | 實體（一個實體對應應用 schema 裡的一張表） |
-| `pages` | 陣列，至少 1 個 | list／form／detail／dashboard 頁面 |
+| `pages` | 陣列，至少 1 個 | list／form／detail／dashboard／service 頁面 |
 | `menu` | 陣列 | 側欄選單 |
 | `permissions` | 陣列 | 角色 × 實體 × 動作 × 資料列範圍 |
 | `approvals` | 陣列 | 每個實體最多一個狀態機 |
 | `dashboards` | 陣列 | count／sum／group_by widget |
-| `services` | 陣列 | 程式碼服務引用（預留，Phase 3 通常是空陣列） |
+| `services` | 陣列 | 程式碼服務目錄（Phase 4 起有內容，沒有程式碼服務時是空陣列） |
 
 **代碼**（`code`、欄位代碼、狀態代碼、選項值等）一律是小寫英文開頭、只含小寫英文、數字與底線，最多 48 字。代碼會直接當成資料表或欄位名稱。**名稱**（`name`、`title`、`label`）是給人看的文字，1～100 字。所有物件都不允許 Schema 沒列出的屬性。
 
@@ -186,10 +186,11 @@ runtime 會為每個實體自動建立下列欄位。自訂欄位不能用這些
 
 | `type` | 必填 | 選填 |
 |---|---|---|
-| `list` | `entity`、`columns` | `filters`、`search_fields`（只能用 string／text 欄位）、`default_sort`（`{field, direction: asc／desc}`）、`page_size`（5～100） |
+| `list` | `entity`、`columns` | `filters`、`search_fields`（只能用 string／text 欄位）、`default_sort`（`{field, direction: asc／desc}`）、`page_size`（5～100）、`actions`（呼叫程式碼服務的按鈕，見「services」） |
 | `form` | `entity`、`sections` | — |
-| `detail` | `entity`、`sections` | `show_history`、`show_approvals`（預設 true） |
+| `detail` | `entity`、`sections` | `show_history`、`show_approvals`（預設 true）、`actions` |
 | `dashboard` | `dashboard`（dashboards 的代碼） | — |
+| `service` | `service`（page 服務的代碼）、`path`（該服務宣告過的頁面路徑） | — |
 
 `sections` 是 `[{title?, fields: [欄位代碼]}]`。form 的欄位只能是自訂欄位，list 與 detail 也可以放系統欄位。頁面上能不能新增、修改，仍由 permissions 決定。
 
@@ -301,32 +302,74 @@ runtime 會為每個實體自動建立下列欄位。自訂欄位不能用這些
 
 `group_by` 只能用 enum、boolean、user、department、reference 欄位或 `state`。數字一律套用目前使用者的資料列範圍。沒有資料時顯示 0。
 
-## services（程式碼服務，預留）
+## services（程式碼服務）
 
-依 ADR-0002，DSL 透過宣告式引用使用程式碼服務的 API 或頁面。Phase 3 先定好語法，只驗證不執行：`services` 可以是空陣列；非空時，結構與引用正確就能通過驗證，但 runtime 對這些引用回 501。
+依 ADR-0002，DSL 透過宣告式引用使用程式碼服務的 API 或頁面。`services` 是這份 DSL 用到哪些服務的**目錄**；服務本身（程式碼、模板、manifest）見 `docs/CODE_SERVICES.md`。
 
 ```json
-{
-  "code": "report",
-  "name": "進階報表",
-  "endpoints": [ { "code": "export", "method": "GET", "path": "/export" } ],
-  "pages": [ { "code": "main", "title": "報表", "path": "/" } ]
-}
+[
+  {
+    "code": "report_api",
+    "name": "報表 API",
+    "kind": "api",
+    "endpoints": [
+      { "code": "export", "method": "GET", "path": "/export" },
+      { "code": "approve", "method": "POST", "path": "/requests/{id}/approve" }
+    ]
+  },
+  {
+    "code": "report_page",
+    "name": "進階報表",
+    "kind": "page",
+    "pages": [ { "code": "main", "title": "報表", "path": "/" } ]
+  }
+]
 ```
 
-目前能引用服務的地方只有選單的 `service_page`。服務代碼必須在同一份 DSL 的 `services` 裡，頁面代碼必須在該服務的 `pages` 裡。
+- **一個服務只能是一種**：`kind`（選填）是 `api` 或 `page`。不寫時由內容推得（有 `endpoints` 是 api，有 `pages` 是 page）。同一個服務不能同時有 `endpoints` 與 `pages`；`kind` 是 api 就不能有 `pages`，是 page 就不能有 `endpoints`（`ref.invalid_service_kind`）。
+- **路徑格式**（`ServicePath`）：以 `/` 開頭，每段是英數、底線、連字號與點（`a.b` 可以），或 `{參數}`（小寫英文開頭）；不可有 `..`、`//`、query、fragment，最長 200 字。`/` 是根路徑。不合格是 `schema.pattern`。服務頁面的路徑不可帶參數（`ref.invalid_service_path`）。
+- **引用規則**：引用必須在 DSL 的 `services` 目錄裡（`ref.unknown_service`），而且引用到的頁面或端點必須是那個服務宣告過的。
+
+三個可以引用服務的地方：
+
+| 位置 | 寫法 | 檢查 |
+|---|---|---|
+| 選單 | `{ "name": "報表", "service_page": { "service": "report_page", "page": "main" } }` | 服務已宣告（`ref.unknown_service`），頁面代碼在該服務的 `pages`（`ref.unknown_page`） |
+| 嵌入頁 | `{ "code": "report_embed", "type": "service", "title": "進階報表", "service": "report_page", "path": "/", "roles": [...] }` | 服務已宣告；必須是 page 服務（`ref.invalid_service_kind`）；`path` 必須是該服務宣告過的頁面路徑（`ref.unknown_service_path`）；`roles` 都存在（`ref.unknown_role`） |
+| list／detail 頁的 `actions` | `{ "code": "approve", "name": "核可", "service": "report_api", "method": "POST", "path": "/requests/{id}/approve", "roles": [...], "confirm": true }` | 同一頁內 `code` 不重複（`ref.duplicate_code`）；服務已宣告；必須是 api 服務；`method` 加 `path` 必須是該服務宣告過的端點（`ref.unknown_service_path`）；list 頁的 `path` 不可帶參數、detail 頁只能用 `{id}`（`ref.invalid_service_path`）；`roles` 都存在 |
+
+`actions` 的呼叫會經平台代理（`/api/v1/apps/{app_code}/svc/{service}/{path}`，Phase 3 runtime #82 出現後搬到 runtime）；`{id}` 由前端換成目前這筆資料的 id。
+
+### 和 manifest 對照：`check_service_references(dsl, manifest)`
+
+`validate()` 只看 DSL 自己。DSL 宣告的服務是否真的存在於應用 repo，要拿 repo 根目錄的 `jb-one.manifest.json`（格式見 `docs/CODE_SERVICES.md`）來比：
+
+```python
+from jb_one_dsl import check_service_references
+
+result = check_service_references(dsl_json, manifest_json)   # 同樣回傳 ValidationResult
+```
+
+1. 先跑 `validate(dsl)`，不通過就直接回傳（格式錯誤、`service`＋`path` 寫法不合格都會在這一步失敗）。
+2. manifest 沒有 `services` 陣列，或項目缺字串型別的 `name`／`kind`：`manifest.invalid`（路徑 `$`）。
+3. DSL 宣告的服務不在 manifest：`ref.service_not_in_manifest`（路徑 `$.services[i].code`，訊息列出 manifest 有哪些服務）。
+4. DSL 寫了 `kind` 但和 manifest 不同，或沒寫 `kind` 但 endpoints／pages 與 manifest 的種類不符：`ref.service_kind_mismatch`（以 manifest 為準）。
+5. 嵌入頁、選單 `service_page`、`actions` 指到的服務，用 manifest 的種類再檢查一次：`ref.service_kind_mismatch`（路徑指到引用的位置）。
+
+這個函式只讀 manifest 的 `name` 與 `kind`，`jb_one_dsl` 不依賴 `jb_one_codegen`。
 
 ## 跨段落引用檢查
 
 下列規則由 `jb_one_dsl` 在 Schema 驗證通過後檢查，錯誤代碼在括號內：
 
-- 各集合內的代碼不可重複：角色、實體、欄位、選項、頁面、Dashboard、widget、狀態、transition、步驟、服務、端點、服務頁面（`ref.duplicate_code`）。
+- 各集合內的代碼不可重複：角色、實體、欄位、選項、頁面、Dashboard、widget、狀態、transition、步驟、服務、端點、服務頁面、同一頁的 actions（`ref.duplicate_code`）。
 - 自訂欄位不可使用系統欄位代碼（`ref.reserved_field`）。實體代碼不可使用 runtime 保留的表名（`ref.reserved_entity`）。default 角色最多一個（`ref.multiple_default_roles`）。
 - 頁面、索引、條件、Dashboard、transition 引用的欄位必須存在於對應實體（`ref.unknown_field`）。form 與 transition 不可填寫系統欄位（`ref.system_field`）。
 - 頁面、權限、簽核、widget、reference 欄位引用的實體必須存在（`ref.unknown_entity`）。
 - `initial_state`、`from`、`to`、`reject_to`、步驟的 `state`、條件比對的狀態值都必須是已宣告的狀態（`ref.unknown_state`）。
-- 權限、transition、核准人、頁面、選單引用的角色必須存在（`ref.unknown_role`）。
-- 選單引用的服務必須在 `services` 裡（`ref.unknown_service`）。選單引用的頁面、服務頁面必須存在（`ref.unknown_page`）。dashboard 頁面引用的 Dashboard 必須存在（`ref.unknown_dashboard`）。
+- 權限、transition、核准人、頁面、選單、嵌入頁、actions 引用的角色必須存在（`ref.unknown_role`）。
+- 選單、嵌入頁、actions 引用的服務必須在 `services` 裡（`ref.unknown_service`）。選單引用的頁面、服務頁面必須存在（`ref.unknown_page`）。dashboard 頁面引用的 Dashboard 必須存在（`ref.unknown_dashboard`）。
+- 程式碼服務：同一個服務不能同時有 endpoints 與 pages、`kind` 要和內容一致、嵌入頁只能引用 page 服務、actions 只能引用 api 服務（`ref.invalid_service_kind`）；嵌入頁的路徑、action 的 method＋path 必須是服務宣告過的（`ref.unknown_service_path`）；服務頁面與 actions 的路徑參數規則（`ref.invalid_service_path`）。
 - 有簽核步驟的 transition 必須有 `reject_to`（`ref.missing_reject_to`）。每個實體只能有一個簽核流程（`ref.duplicate_approval`）。同一角色對同一實體只能有一筆權限（`ref.duplicate_permission`）。
 - 欄位型別必須符合用途，例如 sum 只能用數字欄位、`department_manager` 的 `field` 必須是 department 欄位（`ref.invalid_field_type`）。運算子、值與欄位型別要相容（`ref.invalid_condition`）。預設值、`pattern`、`min`／`max` 要合法，user／department／reference 欄位不能寫死值（`ref.invalid_value`）。
 - `permissions` 為空且沒有 `default` 角色（`ref.no_access`）。
@@ -386,6 +429,7 @@ pnpm --filter @jb-one/shared-types test                   # 執行期對齊（�
 ```
 
 - `packages/application-dsl/tests/test_dsl_validation.py`：MVP 範例通過驗證，每一類違規各有失敗案例，並斷言錯誤路徑。
+- `packages/application-dsl/tests/test_dsl_service_references.py`：`check_service_references()` 對照 manifest（引用存在、不存在、種類不符、manifest 不合格）。
 - `packages/application-dsl/tests/test_dsl_alignment.py`：Pydantic 模型的欄位、必填與列舉值必須和 Schema 一致。
 - `packages/shared-types/test/application-dsl.test.ts`：TypeScript 介面的鍵與必填（編譯期綁定型別）、列舉常數必須和 Schema 一致，同一份 MVP fixture 在 TypeScript 這一側也要能解析。
 

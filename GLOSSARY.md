@@ -62,6 +62,10 @@ Orchestrator 分派給某個 Agent 的一件工作（`agent_tasks`），一次�
 
 平台為某個應用 repo 產生、只能存取那一個 repo 的 Gitea 憑證（repo 專屬的受限帳號＋`write:repository`、`write:issue` scope），加密存在平台，只給 worker 使用。和平台用來建 repo 的「Gitea 管理 token」不同。
 
+## 程式碼服務與服務 manifest
+
+Metadata 做不到的功能，由 Agent 在應用 repo 寫成的 FastAPI（api）或 Next.js（page）服務；一個服務＝repo 根目錄的一個子目錄＝一個 container。repo 根目錄的 `jb-one.manifest.json`（服務 manifest）列出所有服務（名稱、種類、port、需要的 secret）。DSL 的 `services` 段落是引用目錄，manifest 是實際存在的服務清單，兩者用 `check_service_references` 對照。平台代理（之後是 runtime）用應用專屬金鑰簽章身分 header，服務只信任簽過章的請求。見 ADR-0002、`docs/CODE_SERVICES.md`。
+
 ## 發布
 
 把 Application 的某個版本部署到正式環境。一律要人工核准，核准者依變更類型而定。見 ADR-0008。部署到測試環境不叫發布。

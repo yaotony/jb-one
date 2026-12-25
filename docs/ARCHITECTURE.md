@@ -38,6 +38,7 @@ P4-a（#47）先把 Phase 4 的基礎放進來：`gitea`、`registry` 兩個 com
 | AI Gateway | `integrations/llm`（`jb_one_llm`） | 唯一能呼叫模型的出口：遮罩、預算、熔斷、重試、`llm_calls`、成本；Provider：Anthropic 已實作，OpenAI 與本地模型只有骨架（ADR-0014） |
 | Gitea client | `integrations/git`（`jb_one_git`） | `GitClient` 介面（`create_repo`、`get_tree`、`read_file`、`commit_files`、`open_pr`、`get_diff`、`comment_pr`、`merge_pr`、`set_status`、`protect_branch`、`create_repo_token`）、HTTP 實作 `GiteaClient`（Gitea API v1）、記憶體假實作 `testing.FakeGitClient`（測試注入 `app.state.git_client`） |
 | shared-types | `packages/shared-types` | 前後端共用型別（含 SSE 事件型別），對齊 `apps/api/app/schemas/` |
+| codegen | `apps/generator/code`（`jb_one_codegen`） | 程式碼服務模板（api＝FastAPI、page＝Next.js）、`jb-one.manifest.json` 的建置與驗證、代理簽章協定 v1（`signing.py` 只用標準函式庫，渲染 api 模板時原封不動複製進服務）、應用專屬衍生金鑰。api 以 path dependency 安裝。見 [CODE_SERVICES.md](CODE_SERVICES.md) |
 | application-dsl | `packages/application-dsl` | Python 套件 `jb_one_dsl`：Application DSL 的 JSON Schema（`dsl_version` 1.0）、Pydantic 模型、`validate()`／`load_dsl()`、MVP 範例 DSL；api 與 agent-engine 以 path dependency 安裝。TypeScript 型別在 `packages/shared-types`。見 [APPLICATION_DSL.md](APPLICATION_DSL.md) |
 | database | `database/` | Alembic migration `0001`～`0007`、`0009`、冪等 seed（含 12 個 Agent）、`vector` 擴充初始化 |
 | postgres、redis | `docker-compose.yml` | 只在 compose 內部網路；開發 override 才綁 `127.0.0.1` |
@@ -53,12 +54,16 @@ flowchart TB
     API --> AE["apps/agent-engine"]
     API --> LLM["integrations/llm"]
     API --> GITC["integrations/git"]
+    API --> CG["apps/generator/code（jb_one_codegen）"]
+    API --> DSL["packages/application-dsl（jb_one_dsl）"]
     WK --> AE
     WK --> LLM
     AE --> LLM
     WK -.->|"執行時 import app.models、app.services（同一個 image）"| API
 ```
 
+- `jb_one_codegen` 與 `jb_one_dsl` 互不相依：DSL 對照 manifest 的 `check_service_references` 只讀 manifest 的 `name`／`kind`（鴨子型別）。
+- **程式碼服務代理（P4-b #49）暫放在 api**（`/api/v1/apps/{app_code}/svc/...`，`services/service_proxy.py`）：驗證專案成員、依測試部署的 `plan.services` 找位址、用應用專屬金鑰簽章後轉送。Phase 3 runtime（#82）出現後搬到 runtime。見 [CODE_SERVICES.md](CODE_SERVICES.md)。
 - agent-engine 對 api、worker 一無所知，純邏輯、可用記憶體版 runtime 與假 Provider 測試。
 - worker 不在 `pyproject` 宣告對 api 的相依（避免循環），靠同一個 image 與環境在執行時 import `app.models`、`app.services`。
 - api、worker 共用同一個 image，compose 只換 command；環境變數用 YAML anchor 共用。
@@ -160,7 +165,7 @@ middleware/   Request ID 與存取日誌
 
 ### 尚未建立的目錄
 
-`apps/generator`、`apps/runtime`、`integrations/{entra-id,n8n,storage}`（Entra ID 的 SSO 實作在 `apps/api/app/services/sso.py`，不在這個目錄）、`packages/{ui-components,api-client,config}`、`infrastructure/*` 目前只有 README。前端的 API client 在 `apps/web/lib/api-client.ts`，不在 `packages/api-client`。
+`apps/generator` 只有 `code/`（程式碼服務模板，P4-b）；Metadata 生成還沒有。`apps/runtime`、`integrations/{entra-id,n8n,storage}`（Entra ID 的 SSO 實作在 `apps/api/app/services/sso.py`，不在這個目錄）、`packages/{ui-components,api-client,config}`、`infrastructure/*` 目前只有 README。前端的 API client 在 `apps/web/lib/api-client.ts`，不在 `packages/api-client`。
 
 ## 二、目標架構（已決定，尚未全部實作）
 

@@ -927,6 +927,12 @@
           "type": "integer",
           "minimum": 5,
           "maximum": 100
+        },
+        "actions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ServiceAction"
+          }
         }
       },
       "required": [
@@ -1011,6 +1017,12 @@
         },
         "show_approvals": {
           "type": "boolean"
+        },
+        "actions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ServiceAction"
+          }
         }
       },
       "required": [
@@ -1053,6 +1065,41 @@
       ],
       "additionalProperties": false
     },
+    "EmbeddedServicePage": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/Code"
+        },
+        "type": {
+          "const": "service"
+        },
+        "title": {
+          "$ref": "#/$defs/Name"
+        },
+        "roles": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Code"
+          },
+          "uniqueItems": true
+        },
+        "service": {
+          "$ref": "#/$defs/Code"
+        },
+        "path": {
+          "$ref": "#/$defs/ServicePath"
+        }
+      },
+      "required": [
+        "code",
+        "type",
+        "title",
+        "service",
+        "path"
+      ],
+      "additionalProperties": false
+    },
     "Page": {
       "oneOf": [
         {
@@ -1066,6 +1113,9 @@
         },
         {
           "$ref": "#/$defs/DashboardPage"
+        },
+        {
+          "$ref": "#/$defs/EmbeddedServicePage"
         }
       ]
     },
@@ -1634,6 +1684,12 @@
       ],
       "additionalProperties": false
     },
+    "ServicePath": {
+      "type": "string",
+      "pattern": "^/(?!\\n)$|^(/([A-Za-z0-9_-]+(\\.[A-Za-z0-9_-]+)*|\\{[a-z][a-z0-9_]*\\}))+(?!\\n)$",
+      "maxLength": 200,
+      "description": "程式碼服務內的路徑：以 / 開頭，只能有英數、底線、連字號與點，段落可以是 {參數}；不可有 ..、//、query 或 fragment。"
+    },
     "ServiceEndpoint": {
       "type": "object",
       "properties": {
@@ -1651,9 +1707,7 @@
           ]
         },
         "path": {
-          "type": "string",
-          "pattern": "^/[A-Za-z0-9_\\-/{}.]*$",
-          "maxLength": 200
+          "$ref": "#/$defs/ServicePath"
         }
       },
       "required": [
@@ -1673,14 +1727,57 @@
           "$ref": "#/$defs/Name"
         },
         "path": {
-          "type": "string",
-          "pattern": "^/[A-Za-z0-9_\\-/{}.]*$",
-          "maxLength": 200
+          "$ref": "#/$defs/ServicePath"
         }
       },
       "required": [
         "code",
         "title",
+        "path"
+      ],
+      "additionalProperties": false
+    },
+    "ServiceAction": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/Code"
+        },
+        "name": {
+          "$ref": "#/$defs/Name"
+        },
+        "service": {
+          "$ref": "#/$defs/Code"
+        },
+        "method": {
+          "type": "string",
+          "enum": [
+            "GET",
+            "POST",
+            "PUT",
+            "PATCH",
+            "DELETE"
+          ]
+        },
+        "path": {
+          "$ref": "#/$defs/ServicePath"
+        },
+        "roles": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Code"
+          },
+          "uniqueItems": true
+        },
+        "confirm": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "code",
+        "name",
+        "service",
+        "method",
         "path"
       ],
       "additionalProperties": false
@@ -1709,6 +1806,14 @@
           "items": {
             "$ref": "#/$defs/ServicePage"
           }
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "api",
+            "page"
+          ],
+          "description": "服務種類；不寫時由 endpoints／pages 推得，以 manifest 為準。"
         }
       },
       "required": [

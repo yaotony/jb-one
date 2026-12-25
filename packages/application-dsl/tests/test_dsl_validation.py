@@ -443,7 +443,59 @@ def test_user_and_department_defaults_come_from_context() -> None:
     assert validate(dsl).ok
 
 
-# ---- services（ADR-0002 預留段落） ----
+# ---- services（ADR-0002、P4-b） ----
+
+
+def _with_services(dsl: Dsl) -> Dsl:
+    """加上一個 api 服務與一個 page 服務，並放上嵌入頁、選單與動作。"""
+    dsl["services"] = [
+        {
+            "code": "report_api",
+            "name": "報表 API",
+            "kind": "api",
+            "endpoints": [
+                {"code": "export", "method": "GET", "path": "/export"},
+                {"code": "approve", "method": "POST", "path": "/requests/{id}/approve"},
+            ],
+        },
+        {
+            "code": "report_page",
+            "name": "報表頁",
+            "kind": "page",
+            "pages": [{"code": "main", "title": "報表", "path": "/"}],
+        },
+    ]
+    dsl["pages"].append(
+        {
+            "code": "report_embed",
+            "type": "service",
+            "title": "進階報表",
+            "service": "report_page",
+            "path": "/",
+        }
+    )
+    dsl["pages"][0]["actions"] = [
+        {
+            "code": "export",
+            "name": "匯出",
+            "service": "report_api",
+            "method": "GET",
+            "path": "/export",
+        }
+    ]
+    dsl["pages"][2]["actions"] = [
+        {
+            "code": "approve",
+            "name": "核可",
+            "service": "report_api",
+            "method": "POST",
+            "path": "/requests/{id}/approve",
+            "roles": ["manager"],
+            "confirm": True,
+        }
+    ]
+    dsl["menu"].append({"name": "報表", "service_page": {"service": "report_page", "page": "main"}})
+    return dsl
 
 
 def test_empty_services_pass() -> None:
@@ -453,27 +505,202 @@ def test_empty_services_pass() -> None:
     assert validate(dsl).ok
 
 
-def test_declared_service_can_be_referenced_from_menu() -> None:
-    dsl = mvp_example()
-    dsl["services"] = [
-        {
-            "code": "report",
-            "name": "進階報表",
-            "endpoints": [{"code": "export", "method": "GET", "path": "/export"}],
-            "pages": [{"code": "main", "title": "報表", "path": "/"}],
-        }
-    ]
-    dsl["menu"].append({"name": "報表", "service_page": {"service": "report", "page": "main"}})
+def test_embedded_page_actions_and_menu_references_pass() -> None:
+    dsl = _with_services(mvp_example())
+
+    result = validate(dsl)
+
+    assert result.ok, [str(i) for i in result.issues]
+    assert result.dsl is not None
+    assert result.dsl.to_json() == dsl
+
+
+def test_service_without_kind_is_still_valid() -> None:
+    dsl = _with_services(mvp_example())
+    for service in dsl["services"]:
+        del service["kind"]
 
     assert validate(dsl).ok
 
 
 def test_service_page_must_exist_in_service() -> None:
     def mutate(d: Dsl) -> None:
-        d["services"] = [{"code": "report", "name": "進階報表"}]
-        d["menu"].append({"name": "報表", "service_page": {"service": "report", "page": "main"}})
+        d["services"] = [{"code": "report_page", "name": "進階報表", "kind": "page"}]
+        d["menu"].append(
+            {"name": "報表", "service_page": {"service": "report_page", "page": "main"}}
+        )
 
     assert ("$.menu[2].service_page.page", "ref.unknown_page") in _issues(mutate)
+
+
+def _fix_actions_path(d: Dsl, path: str) -> None:
+    d["pages"][0]["actions"][0]["path"] = path
+
+
+@pytest.mark.parametrize(
+    ("title", "mutate", "path", "code"),
+    [
+        (
+            "嵌入頁引用未宣告的服務",
+            lambda d: d["pages"][4].__setitem__("service", "ghost"),
+            "$.pages[4].service",
+            "ref.unknown_service",
+        ),
+        (
+            "嵌入頁指到 api 服務",
+            lambda d: d["pages"][4].__setitem__("service", "report_api"),
+            "$.pages[4].service",
+            "ref.invalid_service_kind",
+        ),
+        (
+            "嵌入頁的路徑沒有宣告",
+            lambda d: d["pages"][4].__setitem__("path", "/other"),
+            "$.pages[4].path",
+            "ref.unknown_service_path",
+        ),
+        (
+            "嵌入頁引用不存在的角色",
+            lambda d: d["pages"][4].__setitem__("roles", ["boss"]),
+            "$.pages[4].roles[0]",
+            "ref.unknown_role",
+        ),
+        (
+            "action 引用未宣告的服務",
+            lambda d: d["pages"][0]["actions"][0].__setitem__("service", "ghost"),
+            "$.pages[0].actions[0].service",
+            "ref.unknown_service",
+        ),
+        (
+            "action 指到 page 服務",
+            lambda d: d["pages"][0]["actions"][0].__setitem__("service", "report_page"),
+            "$.pages[0].actions[0].service",
+            "ref.invalid_service_kind",
+        ),
+        (
+            "action 的端點沒有宣告",
+            lambda d: d["pages"][0]["actions"][0].__setitem__("method", "DELETE"),
+            "$.pages[0].actions[0].path",
+            "ref.unknown_service_path",
+        ),
+        (
+            "action 引用不存在的角色",
+            lambda d: d["pages"][0]["actions"][0].__setitem__("roles", ["boss"]),
+            "$.pages[0].actions[0].roles[0]",
+            "ref.unknown_role",
+        ),
+        (
+            "同一頁 action 代碼重複",
+            lambda d: d["pages"][0]["actions"].append(dict(d["pages"][0]["actions"][0])),
+            "$.pages[0].actions[1].code",
+            "ref.duplicate_code",
+        ),
+        (
+            "list 頁 action 路徑帶參數",
+            lambda d: (
+                d["services"][0]["endpoints"].append(
+                    {"code": "one", "method": "GET", "path": "/items/{id}"}
+                ),
+                d["pages"][0]["actions"][0].update({"path": "/items/{id}"}),
+            ),
+            "$.pages[0].actions[0].path",
+            "ref.invalid_service_path",
+        ),
+        (
+            "detail 頁 action 帶 {id} 以外的參數",
+            lambda d: (
+                d["services"][0]["endpoints"].append(
+                    {"code": "one", "method": "POST", "path": "/items/{item_id}"}
+                ),
+                d["pages"][2]["actions"][0].update({"path": "/items/{item_id}"}),
+            ),
+            "$.pages[2].actions[0].path",
+            "ref.invalid_service_path",
+        ),
+        (
+            "服務同時有 endpoints 與 pages",
+            lambda d: (
+                d["services"][0].pop("kind"),
+                d["services"][0].__setitem__(
+                    "pages", [{"code": "main", "title": "頁", "path": "/"}]
+                ),
+            ),
+            "$.services[0]",
+            "ref.invalid_service_kind",
+        ),
+        (
+            "kind 是 api 卻有 pages",
+            lambda d: d["services"][0].__setitem__(
+                "pages", [{"code": "main", "title": "頁", "path": "/"}]
+            ),
+            "$.services[0].pages",
+            "ref.invalid_service_kind",
+        ),
+        (
+            "kind 是 page 卻有 endpoints",
+            lambda d: d["services"][1].__setitem__(
+                "endpoints", [{"code": "x", "method": "GET", "path": "/x"}]
+            ),
+            "$.services[1].endpoints",
+            "ref.invalid_service_kind",
+        ),
+        (
+            "服務頁面路徑帶參數",
+            lambda d: d["services"][1]["pages"][0].__setitem__("path", "/items/{id}"),
+            "$.services[1].pages[0].path",
+            "ref.invalid_service_path",
+        ),
+    ],
+    ids=lambda v: v if isinstance(v, str) and not v.startswith(("$", "ref.")) else None,
+)
+def test_service_reference_violations(title: str, mutate: Mutation, path: str, code: str) -> None:
+    dsl = _with_services(mvp_example())
+    mutate(dsl)
+
+    result = validate(dsl)
+
+    assert (path, code) in [(i.path, i.code) for i in result.issues]
+
+
+@pytest.mark.parametrize(
+    "bad_path",
+    [
+        "export",
+        "/a/../b",
+        "/..",
+        "//a",
+        "/a//b",
+        "/a?x=1",
+        "/a#frag",
+        "/a b",
+        "/a/",
+        "/{Id}",
+        "/{1a}",
+        "/a\n",
+        "/\n",
+    ],
+)
+def test_malformed_service_path_is_a_schema_error(bad_path: str) -> None:
+    dsl = _with_services(mvp_example())
+    dsl["pages"][4]["path"] = bad_path
+    dsl["services"][0]["endpoints"][0]["path"] = bad_path
+    dsl["pages"][0]["actions"][0]["path"] = bad_path
+
+    result = validate(dsl)
+
+    codes = {(i.path, i.code) for i in result.issues}
+    assert ("$.pages[4].path", "schema.pattern") in codes
+    assert ("$.services[0].endpoints[0].path", "schema.pattern") in codes
+    assert ("$.pages[0].actions[0].path", "schema.pattern") in codes
+    assert all(i.code.startswith("schema.") for i in result.issues)
+
+
+def test_unknown_service_kind_is_a_schema_error() -> None:
+    dsl = _with_services(mvp_example())
+    dsl["services"][0]["kind"] = "worker"
+
+    assert [(i.path, i.code) for i in validate(dsl).issues] == [
+        ("$.services[0].kind", "schema.enum")
+    ]
 
 
 # ---- load_dsl 與 Schema ----

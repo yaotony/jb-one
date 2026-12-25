@@ -1,0 +1,31 @@
+# {{service_name}}（page 服務）
+
+{{purpose_block}}JB One 程式碼服務：一個 Next.js 應用，一個子目錄就是一個 container。以下是給 Agent 的慣例，請照做。
+
+## 結構
+
+| 路徑 | 說明 |
+|---|---|
+| `proxy.ts` | 簽章驗證：除了 `/healthz` 與 `/_next/static`，每個請求都要帶平台簽的身分 header |
+| `lib/signature.ts` | 簽章協定 v1（TypeScript 版），由 jb-one-codegen 產生，**不要修改** |
+| `lib/config.ts` | 執行期環境變數（`JB_ONE_*` 由平台注入） |
+| `lib/identity.ts` | `identityFromHeaders(await headers())`：取得驗章後的使用者身分 |
+| `lib/api-client.ts` | `callApi(path, { identity })`：用本服務的金鑰重新簽章後呼叫 api 服務（只能在 server 端用） |
+| `app/` | 頁面；每個合約宣告的路由一個 `page.tsx`，請在這裡實作 |
+| `test/` | vitest |
+
+## 慣例
+
+- 身分一律用 `identityFromHeaders`，**不要**自己解析 `X-JB-One-*` header。
+- 呼叫 api 服務只能用 `callApi`（server component 或 route handler）；簽章金鑰不可送到瀏覽器。
+- 不要把 secret 寫進程式碼或測試；需要的 secret 宣告在合約的 `required_secrets`，由部署注入。
+- 頁面用 `export const dynamic = "force-dynamic"`，因為每個請求的使用者身分都不同。
+
+## 本機檢查
+
+```bash
+pnpm install
+pnpm run lint
+pnpm run typecheck
+pnpm run test
+```

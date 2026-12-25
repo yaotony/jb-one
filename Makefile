@@ -8,7 +8,7 @@ UV_RUN := cd $(API_DIR) && uv run --frozen
 
 .DEFAULT_GOAL := help
 .PHONY: help up down logs ps migrate seed migrate-local seed-local seed-verify \
-        install test test-unit lint format config gitea-admin-token
+        install test test-templates test-unit lint format config gitea-admin-token
 
 help: ## 列出所有指令
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-16s %s\n", $$1, $$2}'
@@ -61,17 +61,20 @@ seed-verify: ## 執行 seed 兩次並比對結果（驗證冪等，需要 psql�
 	./scripts/verify-seed-idempotent.sh
 
 # ---- 品質檢查 ----
-test: ## 執行後端 pytest（含 agent-engine、worker、application-dsl；沒有 PostgreSQL／Redis 時整合測試會 skip）
+test: ## 執行後端 pytest（含 agent-engine、worker、application-dsl、generator/code；沒有 PostgreSQL／Redis 時整合測試會 skip，模板工具鏈測試預設 skip）
 	$(UV_RUN) pytest -q -rs
 
-PY_PATHS := . ../../database ../../integrations/llm ../../integrations/git ../../packages/application-dsl ../agent-engine ../worker
+test-templates: ## 對渲染出的程式碼服務模板真的跑工具鏈（api：uv、ruff、mypy、pytest；page：pnpm、eslint、tsc、vitest）；需要 uv、Node 24、pnpm 10.15，第一次要連網
+	cd $(API_DIR) && RUN_TEMPLATE_TOOLCHAIN=1 uv run --frozen pytest -q -rs -m toolchain ../generator/code/tests
 
-lint: ## ruff check、ruff format --check、mypy（api、database、integrations/llm、integrations/git、application-dsl、agent-engine、worker）
+PY_PATHS := . ../../database ../../integrations/llm ../../integrations/git ../../packages/application-dsl ../generator/code ../agent-engine ../worker
+
+lint: ## ruff check、ruff format --check、mypy（api、database、integrations/llm、integrations/git、application-dsl、generator/code、agent-engine、worker）
 	$(UV_RUN) ruff check $(PY_PATHS)
 	$(UV_RUN) ruff format --check $(PY_PATHS)
 	$(UV_RUN) mypy .
 	$(UV_RUN) mypy ../../database/seeds ../../database/migrations/env.py ../../database/migrations/versions
-	$(UV_RUN) mypy ../../integrations/llm ../../integrations/git ../../packages/application-dsl ../agent-engine ../worker
+	$(UV_RUN) mypy ../../integrations/llm ../../integrations/git ../../packages/application-dsl ../generator/code ../agent-engine ../worker
 
 format: ## 自動排版
 	$(UV_RUN) ruff format $(PY_PATHS)

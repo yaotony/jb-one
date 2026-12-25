@@ -1,0 +1,34 @@
+# {{service_name}}（api 服務）
+
+{{purpose_block}}JB One 程式碼服務：一個 FastAPI 應用，一個子目錄就是一個 container。以下是給 Agent 的慣例，請照做。
+
+## 結構
+
+| 路徑 | 說明 |
+|---|---|
+| `service/main.py` | `create_app(settings)`；掛上驗章 middleware 與各 router |
+| `service/settings.py` | 環境變數設定（`JB_ONE_*` 由平台注入；其餘 secret 依合約的 `required_secrets`） |
+| `service/signature.py` | 平台簽章驗證，由 jb-one-codegen 複製進來，**不要修改** |
+| `service/auth.py` | 驗章 middleware 與 `IdentityDep`（`/healthz`、`/openapi.json` 以外都要簽章） |
+| `service/routes/contract.py` | 合約宣告的端點 stub，目前回 501；**請在這裡實作**，保持路徑與 method 不變 |
+| `service/db.py` | 資料庫連線（需要時才用；連線字串與 schema 由環境變數提供） |
+| `migrations/` | Alembic；版本表是 `alembic_version_{{service_name}}`，只動 `APP_DB_SCHEMA` 指定的 schema |
+| `tests/` | pytest；測試用 `create_app(Settings(...))` 注入設定，不讀環境變數 |
+
+## 慣例
+
+- 身分一律用 `IdentityDep`（驗章後的 identity），**不要**自己讀 `X-JB-One-*` header。
+- 錯誤回應格式：`{"success": false, "error": {"code": "...", "message": "..."}}`。
+- 不要把 secret 寫進程式碼或測試；需要的 secret 宣告在合約的 `required_secrets`，由部署注入。
+- 實作端點後，把 `tests/test_openapi.py` 裡對應端點的 501 測試改成真正的行為測試。
+- 套件名稱固定叫 `service`（不要叫 `app`）。
+
+## 本機檢查
+
+```bash
+uv sync
+uv run ruff check .
+uv run ruff format --check .
+uv run mypy .
+uv run pytest -q
+```

@@ -47,6 +47,7 @@ ApprovalMode = Literal["all", "any"]
 SortDirection = Literal["asc", "desc"]
 WidgetAggregate = Literal["count", "sum"]
 HttpMethod = Literal["GET", "POST", "PUT", "PATCH", "DELETE"]
+ServiceKind = Literal["api", "page"]
 
 Scalar = str | int | float | bool
 ConditionValue = Scalar | None | list[Scalar]
@@ -227,6 +228,16 @@ class SortSpec(_Model):
     direction: SortDirection
 
 
+class ServiceAction(_Model):
+    code: str
+    name: str
+    service: str
+    method: HttpMethod
+    path: str
+    roles: list[str] = Field(default_factory=list)
+    confirm: bool | None = None
+
+
 class ListPage(_Model):
     code: str
     type: Literal["list"]
@@ -238,6 +249,7 @@ class ListPage(_Model):
     search_fields: list[str] = Field(default_factory=list)
     default_sort: SortSpec | None = None
     page_size: int | None = None
+    actions: list[ServiceAction] = Field(default_factory=list)
 
 
 class FormPage(_Model):
@@ -258,6 +270,7 @@ class DetailPage(_Model):
     sections: list[FormSection]
     show_history: bool = True
     show_approvals: bool = True
+    actions: list[ServiceAction] = Field(default_factory=list)
 
 
 class DashboardPage(_Model):
@@ -268,7 +281,19 @@ class DashboardPage(_Model):
     dashboard: str
 
 
-Page = Annotated[ListPage | FormPage | DetailPage | DashboardPage, Field(discriminator="type")]
+class EmbeddedServicePage(_Model):
+    code: str
+    type: Literal["service"]
+    title: str
+    roles: list[str] = Field(default_factory=list)
+    service: str
+    path: str
+
+
+Page = Annotated[
+    ListPage | FormPage | DetailPage | DashboardPage | EmbeddedServicePage,
+    Field(discriminator="type"),
+]
 
 
 # ---- 選單 ----
@@ -429,7 +454,7 @@ class Dashboard(_Model):
     widgets: list[Widget]
 
 
-# ---- 程式碼服務（預留，ADR-0002） ----
+# ---- 程式碼服務（ADR-0002、P4-b） ----
 
 
 class ServiceEndpoint(_Model):
@@ -448,6 +473,7 @@ class Service(_Model):
     code: str
     name: str
     description: str | None = None
+    kind: ServiceKind | None = None
     endpoints: list[ServiceEndpoint] = Field(default_factory=list)
     pages: list[ServicePage] = Field(default_factory=list)
 

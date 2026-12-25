@@ -9,6 +9,7 @@
 # - SSO 可以不開：SSO_ENABLED／ENTRA_*／SSO_REDIRECT_URI 由 .env 讀取（基底 compose 已轉進 api），不強制
 # - api 必須設定 JWT_SECRET、CORS_ORIGINS、FRONTEND_URL（寫在 .env）
 # - api 與 worker 必須設定 SECRETS_ENCRYPTION_KEY（加密應用 repo 的 Agent token；換掉會讓既有 token 失效）
+# - api 與 worker 必須設定 SERVICE_SIGNING_SECRET（程式碼服務簽章的平台主金鑰；換掉之後所有服務都要重新部署才拿得到新的衍生金鑰）
 # - Gitea：GITEA_ROOT_URL 必填（對外網址）；GITEA_ADMIN_TOKEN 首次啟動後產生再填（見 docs/DEVELOPMENT.md）
 # - PostgreSQL、Redis、registry 不對主機開 port；api、web、gitea 只綁 127.0.0.1，由反向代理（Nginx，之後的票）對外
 
@@ -34,6 +35,7 @@ services:
       # SSO 其餘變數見基底 compose；這裡明確寫出讓 prod 組合一眼看得到（未設定即關閉）
       SSO_ENABLED: ${SSO_ENABLED:-false}
       SECRETS_ENCRYPTION_KEY: ${SECRETS_ENCRYPTION_KEY:?請設定 SECRETS_ENCRYPTION_KEY（至少 32 字元）}
+      SERVICE_SIGNING_SECRET: ${SERVICE_SIGNING_SECRET:?請設定 SERVICE_SIGNING_SECRET（至少 32 字元）}
     ports:
       - "127.0.0.1:${API_HOST_PORT:-8000}:8000"
 
@@ -45,6 +47,7 @@ services:
       APP_ENV: production
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       SECRETS_ENCRYPTION_KEY: ${SECRETS_ENCRYPTION_KEY:?請設定 SECRETS_ENCRYPTION_KEY（至少 32 字元）}
+      SERVICE_SIGNING_SECRET: ${SERVICE_SIGNING_SECRET:?請設定 SERVICE_SIGNING_SECRET（至少 32 字元）}
 
   gitea:
     image: gitea/gitea:28.5.0-rootless

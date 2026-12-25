@@ -1,0 +1,39 @@
+"""資料庫連線（目前沒有任何程式呼叫它；需要資料庫時由 Agent 使用）。
+
+- DATABASE_URL 與 APP_DB_SCHEMA 由部署時注入；沒有設定時直接丟錯，不連線。
+- 連線建立後把 search_path 指到這個應用自己的 schema。
+"""
+
+from __future__ import annotations
+
+import os
+import re
+from functools import cache
+
+from sqlalchemy import Engine, create_engine, event
+from sqlalchemy.engine.interfaces import DBAPIConnection
+from sqlalchemy.pool import ConnectionPoolEntry
+
+SCHEMA_PATTERN = re.compile(r"^app_[a-z][a-z0-9_]*$")
+
+
+@cache
+def get_engine() -> Engine:
+    url = os.environ.get("DATABASE_URL", "")
+    if not url:
+        raise RuntimeError("DATABASE_URL 未設定，這個服務沒有資料庫可以連線")
+    schema = os.environ.get("APP_DB_SCHEMA", "")
+    if not SCHEMA_PATTERN.match(schema):
+        raise RuntimeError("APP_DB_SCHEMA 未設定或格式不正確")
+    for prefix in ("postgresql://", "postgres://"):
+        if url.startswith(prefix):
+            url = "postgresql+psycopg://" + url.removeprefix(prefix)
+    engine = create_engine(url, pool_pre_ping=True)
+
+    @event.listens_for(engine, "connect")
+    def _set_search_path(dbapi_connection: DBAPIConnection, _record: ConnectionPoolEntry) -> None:
+        cursor = dbapi_connection.cursor()
+        cursor.execute(f'SET search_path TO "{schema}"')
+        cursor.close()
+
+    return engine

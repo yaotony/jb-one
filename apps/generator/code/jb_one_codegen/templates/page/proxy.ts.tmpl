@@ -1,0 +1,46 @@
+import { NextResponse, type NextRequest } from "next/server";
+
+import { getConfig, type ServiceConfig } from "@/lib/config";
+import { verifyHeaders, type SignatureErrorCode } from "@/lib/signature";
+
+/** 簽章驗證：除了 /healthz 與 /_next/static，每個請求都必須帶平台簽的身分 header。 */
+
+const MESSAGES: Record<SignatureErrorCode, string> = {
+  MISSING_SIGNATURE: "缺少服務簽章",
+  INVALID_SIGNATURE: "服務簽章不正確",
+  SIGNATURE_EXPIRED: "服務簽章已過期",
+};
+
+function exempt(pathname: string): boolean {
+  return pathname === "/healthz" || pathname.startsWith("/_next/static/");
+}
+
+export async function proxy(request: NextRequest): Promise<NextResponse> {
+  if (exempt(request.nextUrl.pathname)) return NextResponse.next();
+  let config: ServiceConfig;
+  try {
+    config = getConfig();
+  } catch {
+    // 設定不完整時一律拒絕，不放行未驗證的請求
+    return NextResponse.json(
+      { success: false, error: { code: "SERVICE_MISCONFIGURED", message: "服務設定不完整" } },
+      { status: 500 },
+    );
+  }
+  const result = await verifyHeaders(request.headers, config.signingKey, {
+    appCode: config.appCode,
+    service: config.serviceName,
+    maxAgeSeconds: config.maxAgeSeconds,
+  });
+  if (!result.ok) {
+    return NextResponse.json(
+      { success: false, error: { code: result.code, message: MESSAGES[result.code] } },
+      { status: 401 },
+    );
+  }
+  return NextResponse.next();
+}
+
+export const config = {
+  matcher: ["/((?!_next/static).*)"],
+};

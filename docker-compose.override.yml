@@ -36,6 +36,8 @@ services:
       - --reload-dir
       - /srv/integrations/git/jb_one_git
       - --reload-dir
+      - /srv/apps/generator/code/jb_one_codegen
+      - --reload-dir
       - /srv/apps/agent-engine/jb_one_agents
       - --reload-dir
       - /srv/apps/worker/jb_one_worker
@@ -45,6 +47,8 @@ services:
       JWT_SECRET: ${JWT_SECRET:-dev-only-jwt-secret-do-not-use-in-production}
       # 加密應用 repo Agent token 的金鑰（同上，只限本機開發；worker 也要同一把）
       SECRETS_ENCRYPTION_KEY: ${SECRETS_ENCRYPTION_KEY:-dev-only-secrets-encryption-key-do-not-use-in-production}
+      # 程式碼服務簽章的平台主金鑰（同上，只限本機開發；worker 之後部署服務時要衍生同一把金鑰）
+      SERVICE_SIGNING_SECRET: ${SERVICE_SIGNING_SECRET:-dev-only-service-signing-secret-do-not-use-in-production}
       # 本機是 http://，瀏覽器不會接受 Secure cookie（Safari 連 127.0.0.1 也不行）；正式環境固定 true
       AUTH_COOKIE_SECURE: ${AUTH_COOKIE_SECURE:-false}
       # 開發預設不開 SSO；要開請在 .env 設 SSO_ENABLED=true 與 ENTRA_*／SSO_REDIRECT_URI
@@ -57,6 +61,7 @@ services:
       - ./integrations/llm/jb_one_llm:/srv/integrations/llm/jb_one_llm:ro
       - ./packages/application-dsl/jb_one_dsl:/srv/packages/application-dsl/jb_one_dsl:ro
       - ./integrations/git/jb_one_git:/srv/integrations/git/jb_one_git:ro
+      - ./apps/generator/code/jb_one_codegen:/srv/apps/generator/code/jb_one_codegen:ro
       - ./apps/agent-engine/jb_one_agents:/srv/apps/agent-engine/jb_one_agents:ro
       - ./apps/worker/jb_one_worker:/srv/apps/worker/jb_one_worker:ro
     ports:
@@ -85,11 +90,13 @@ services:
       APP_ENV: development
       WATCHFILES_FORCE_POLLING: "true"
       SECRETS_ENCRYPTION_KEY: ${SECRETS_ENCRYPTION_KEY:-dev-only-secrets-encryption-key-do-not-use-in-production}
+      SERVICE_SIGNING_SECRET: ${SERVICE_SIGNING_SECRET:-dev-only-service-signing-secret-do-not-use-in-production}
     volumes:
       - ./apps/api/app:/srv/apps/api/app:ro
       - ./integrations/llm/jb_one_llm:/srv/integrations/llm/jb_one_llm:ro
       - ./packages/application-dsl/jb_one_dsl:/srv/packages/application-dsl/jb_one_dsl:ro
       - ./integrations/git/jb_one_git:/srv/integrations/git/jb_one_git:ro
+      - ./apps/generator/code/jb_one_codegen:/srv/apps/generator/code/jb_one_codegen:ro
       - ./apps/agent-engine/jb_one_agents:/srv/apps/agent-engine/jb_one_agents:ro
       - ./apps/worker/jb_one_worker:/srv/apps/worker/jb_one_worker:ro
 
