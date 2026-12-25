@@ -633,7 +633,7 @@ waiting_human → diagnosing（重新診斷）／auto_fixing（執行建議的�
 ## 自動化：n8n 編輯器反向代理（`/api/v1/automation`，#69）
 
 n8n 只在 compose 內部網路；IT Admin 經這裡打開 n8n 編輯器。權限碼：`automation.manage`（System Admin、
-IT Admin）。`automation.read`（七個內建角色都有）目前沒有端點使用，P6-b 的自動化中心起用它。
+IT Admin）。`automation.read`（七個內建角色都有）給下一節的自動化流程使用。
 
 | Method | Path | 說明 | 權限 |
 |---|---|---|---|
@@ -714,6 +714,81 @@ signature = hmac.new(secret.encode(), message.encode(), hashlib.sha256).hexdiges
 （稽核 `integration.credential_resolve_denied`，`reason=project_not_allowed`）；連線已停用 → 409 `INTEGRATION_DISABLED`（`reason=disabled`）；
 解密失敗 → 503 `INTEGRATIONS_KEY_MISMATCH`。成功回 `{connection_id, name, type, config, credentials: {secret}}`
 （無憑證的連線 `credentials` 為 `{}`），標頭 `Cache-Control: no-store`，稽核 `integration.credential_resolved`（`user_id` 為 NULL）。
+## 自動化流程（`/api/v1`，#62）
+
+流程屬於一個 Project，定義是 n8n workflow JSON；平台負責驗證、版本、推送到 n8n、事件分送、排程與執行紀錄
+（`app/api/v1/automation_flows.py`、`app/services/automation_flows.py`）。
+
+權限：讀＝`automation.read`＋看得到流程所屬 Project（看不到 404）；「管理」＝`automation.manage`
+（System Admin、IT Admin），或 `ProjectScope.can_write`（Project 的 owner 成員、部門範圍內的
+`projects.manage`），不符 403「只有專案 owner 或 IT Admin 可以管理自動化流程」；Project 已封存時
+建立、修改、新版本、啟用、重跑回 409（停用、刪除、一鍵停用不擋）。
+
+| Method | Path | 說明 | 權限 |
+|---|---|---|---|
+| GET | `/automation/catalog` | `{event_types: [{code, label}], allowed_node_types, trigger_node_types, schedule_timezone}` | read |
+| GET | `/automation-flows` | 跨 Project 列表（只含看得到的 Project）。query：`project_id`、`status`、`trigger_event_type`、`has_schedule`、`page`、`page_size`（≤100）。`has_schedule=true` 依 `next_run_at`（NULL 最後），否則依 `updated_at` 新到舊。`meta`：page、page_size、total、schedule_timezone | read |
+| GET | `/projects/{pid}/automation-flows` | 同上，限定 Project；看不到 404 | read |
+| POST | `/projects/{pid}/automation-flows` | `{name, description?, trigger_event_type, cron?, definition, note?}`；觸發型別要在白名單；`schedule.tick` 必填 cron（5 欄位，正規化成單一空白），其他型別帶 cron 422；建版本 1、`draft`、`manual`；同 Project 同名 409。201 `FlowData`。稽核 `automation.flow.create` | 管理 |
+| GET | `/automation-flows/{id}` | `FlowData` | read |
+| PATCH | `/automation-flows/{id}` | 只改有送的 `name`、`description`、`trigger_event_type`、`cron`；觸發改離排程時 cron 自動清空；啟用中且排程變更時重算 `next_run_at`。稽核 `automation.flow.update` `{fields}` | 管理 |
+| GET | `/automation-flows/{id}/versions` | `VersionData[]`（不含定義），新到舊 | read |
+| GET | `/automation-flows/{id}/versions/{version}` | `VersionDetail`（含 `definition`） | read |
+| POST | `/automation-flows/{id}/versions` | `{definition, note?}` → 版本號＝current+1；啟用中的流程**不會**自動推送。201。稽核 `automation.flow.version.create` `{version, node_count}` | 管理 |
+| POST | `/automation-flows/{id}/activate` | 推送目前版本到 n8n 並啟用（見下方「啟用」）；已啟用時用最新版本覆寫 | 管理 |
+| POST | `/automation-flows/{id}/deactivate` | 平台先停，再盡力停用 n8n（見下方「停用」）。草稿 409；已停用 200 | 管理 |
+| DELETE | `/automation-flows/{id}` | 只能刪 draft／disabled（啟用中 409「流程啟用中，請先停用再刪除」）；有 n8n workflow 且 key 已設定時盡力刪除 n8n 那邊。硬刪除（版本、執行紀錄、副本事件一起刪）。稽核 `automation.flow.delete` `{name, status, n8n_deleted}` | 管理 |
+| POST | `/projects/{pid}/automation-flows/disable-all` | 一鍵停用 Project 全部啟用中的流程（一個交易），再逐一盡力停用 n8n。回 `{disabled_count, flow_ids, n8n_failed: [{flow_id, message}]}`。稽核 `automation.flows.disable_all`（resource_type `project`） | 只有 `automation.manage` |
+| GET | `/automation-flows/{id}/runs` | `RunData[]` 分頁（`status` 篩選，新到舊）；`event_type` 由 outbox 帶出 | read |
+| POST | `/automation/runs/report` | n8n 回報執行狀態（見下方「執行回報」） | HMAC 簽章，不需登入 |
+| POST | `/automation/runs/{run_id}/rerun` | 重跑失敗的執行（見下方「重跑」）。201 `RunData` | 管理（依執行紀錄的流程） |
+
+`FlowData`：`id`、`project {id, name}`、`name`、`description`、`trigger_event_type`、`cron`、`status`
+（draft／active／disabled）、`source`、`current_version`、`active_version`、`n8n_workflow_id`、`next_run_at`、
+`last_run {id, status, started_at, finished_at, created_at} | null`、`can_manage`、`created_by {id, username} | null`、
+`activated_at`、`created_at`、`updated_at`。列表的 `last_run` 用 `DISTINCT ON (flow_id)` 一次查完。
+`VersionData`：`id`、`flow_id`、`version`、`node_types`、`node_count`、`note`、`created_by`、`created_at`；
+`VersionDetail` 另有 `definition`。`RunData`：`id`、`flow_id`、`flow_version`、`event_id`、`event_type`、
+`n8n_execution_id`、`status`（queued／running／succeeded／failed）、`started_at`、`finished_at`、`error`、
+`rerun_of`、`created_at`。
+
+**定義驗證**：序列化後 ≤ 512 KB、`nodes` 是 1～200 個節點的陣列、`connections` 是物件、每個節點有非空的
+`type` 與不重複的 `name`，否則 422 `AUTOMATION_DEFINITION_INVALID`（`details: [{index, problem}]`）；
+節點型別不在白名單 422 `AUTOMATION_NODE_NOT_ALLOWED`（`details` 列出**全部**違規 `[{name, type}]`）；
+觸發節點（`n8n-nodes-base.webhook`、`n8n-nodes-jb-one.jbOneEventTrigger`）不是剛好一個 422
+`AUTOMATION_DEFINITION_INVALID`。存入時只留 `nodes`、`connections`、`settings`。白名單見
+`ALLOWED_NODE_TYPES`（或 `GET /automation/catalog`）。
+
+**啟用**：鎖住流程列 → `N8N_API_KEY` 未設定 503 `N8N_NOT_CONFIGURED` → 組 workflow（觸發節點的 path 改寫成
+`jb-one-flows/{flow_id}`、`httpMethod=POST`、`webhookId=flow_id`；字串裡的 `__JB_ONE_WEBHOOK_SECRET__` 換成
+`N8N_WEBHOOK_SECRET`、`__JB_ONE_FLOW_ID__` 換成流程 ID；丟掉 credentials；只送 name、nodes、connections、settings）
+→ 已有 n8n workflow 就 `PUT`（404 改建立）否則 `POST` → `activate`。任何一步失敗：狀態不變（新建的
+workflow id 保留）、502 `N8N_SYNC_FAILED`「n8n 同步失敗：…」`details: [{step, status, message}]`，寫稽核
+`automation.flow.activate_failed`。成功：`active`、`active_version`＝目前版本、排程型算 `next_run_at`，稽核
+`automation.flow.activate` `{version, n8n_workflow_id}`。
+
+**停用**：平台先停（`disabled`、清 `next_run_at`、這條流程未送出的副本事件改 failed「流程已停用，未投遞」），
+commit 後才呼叫 n8n deactivate；n8n 失敗或 key 未設定仍回 200，`meta: {n8n_synced: false, n8n_error}`
+（n8n 找不到 workflow 視為已同步）。稽核 `automation.flow.deactivate`。
+
+**執行回報**（`POST /automation/runs/report`）：簽章與事件投遞相同——`X-JB-Timestamp`（Unix 秒）、
+`X-JB-Signature: sha256=HMAC-SHA256(N8N_WEBHOOK_SECRET, "{timestamp}." + 原始 body)`，時間差 ±300 秒；
+`N8N_WEBHOOK_SECRET` 未設定 503，缺簽章或不符 401。body：`{flow_id, event_id?, n8n_execution_id?(≤64),
+status: running|succeeded|failed, error?(≤4000，存前 2000 字), started_at?, finished_at?}`。流程不存在 404；
+`event_id` 有帶但不存在或不是送給這條流程的副本 404。對應規則：同流程同 `n8n_execution_id` 的紀錄 →
+更新；否則同流程同 `event_id`、還沒有 execution id 的 queued 紀錄（重跑建立的）→ 更新並補 execution id；
+都沒有 → 新增（`flow_version`＝目前啟用版本）。終態（succeeded／failed）不會被 running 蓋回；終態缺
+`finished_at` 補現在。轉成 failed 時同一個交易寫稽核 `automation.run.failed`
+`{run_id, event_id, n8n_execution_id, error（前 500 字）}`。回 `{run_id, status}`。範例 Code 節點見
+`integrations/n8n/README.md`。
+
+**重跑**：執行紀錄要是 failed（否則 409）、流程要 active（否則 409「流程未啟用，請先啟用再重跑」）。原事件還在：
+用原事件的型別、Project、觸發者、發生時間與 payload（加 `rerun_of_event_id`、`flow_id`）發一筆**新的**副本事件
+（新事件 ID）；原事件已清掉：排程型發一筆新的 `schedule.tick`（`scheduled_for`＝現在、加 `rerun_of_run_id`），
+其他型別 409「原事件已不存在，無法重跑」。另建一筆 queued 執行紀錄（`event_id`＝新事件、`rerun_of`）。稽核
+`automation.run.rerun` `{flow_id, run_id, new_run_id, event_id}`。
+
+稽核的 `resource_type` 一律 `automation_flow`（`resource_id`＝流程 ID），一鍵停用是 `project`。
 
 ## 錯誤碼
 
@@ -738,6 +813,17 @@ signature = hmac.new(secret.encode(), message.encode(), hashlib.sha256).hexdiges
 | 503 | `GIT_PROVISION_FAILED` | 重建應用 repo 失敗（Gitea 不可用、權限不足等），原因在 `message` 與 `repo.last_error_code`：`GIT_UNAVAILABLE`、`GIT_PERMISSION_DENIED`、`GIT_CONFLICT`、`GIT_NOT_FOUND`、`GIT_REQUEST_REJECTED`（`integrations/git/jb_one_git/errors.py`） |
 | 其他 4xx／5xx | `HTTP_ERROR` | 其他 `HTTPException` |
 | 500 | `INTERNAL_ERROR` | 未預期例外；不含 stack trace，完整內容只寫進伺服器日誌 |
+
+### 自動化流程（`api/v1/automation_flows.py`，#62）
+
+| HTTP | `code` | 情境 |
+|---|---|---|
+| 422 | `AUTOMATION_NODE_NOT_ALLOWED` | 定義含有不在白名單的節點；`details` 是全部違規 `[{name, type}]` |
+| 422 | `AUTOMATION_DEFINITION_INVALID` | 定義格式錯誤、觸發節點不是剛好一個；`details` 是 `[{index, problem}]` |
+| 502 | `N8N_SYNC_FAILED` | 啟用時推送到 n8n 失敗（狀態不變）；`details` 是 `[{step, status, message}]` |
+| 503 | `N8N_NOT_CONFIGURED` | 啟用時 `N8N_API_KEY` 未設定 |
+
+cron 格式錯誤、觸發型別不在白名單是 422 `VALIDATION_ERROR`；回報簽章錯誤 401 `UNAUTHORIZED`。
 
 ### AI 任務（`app/services`、`api/v1/ai_tasks*.py`）
 

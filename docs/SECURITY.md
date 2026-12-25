@@ -297,6 +297,20 @@ Metadata Runtime（#82）不用平台擁有者帳號連線，而是用兩個受�
   HTTP 不跟隨轉址；測試只做握手／`SELECT 1`／HEAD（Teams 例外，會送一則測試訊息）。
 - **權限與稽核**：`integrations.manage` 只有 System Admin、IT Admin；稽核 `integration.connection_created／updated／deleted／tested`
   （`resource_type=external_connection`）。
+### 自動化流程（#62）
+
+- **誰能管理**：建立、修改、啟用、停用、刪除、重跑只有 `automation.manage` 或 Project 可寫入者（owner 成員、
+  部門範圍內的 projects.manage）；一鍵停用 Project 全部流程只有 `automation.manage`。看不到 Project 一律 404。
+  每個寫入動作都寫稽核（`automation.flow.*`、`automation.run.rerun`、`automation.flows.disable_all`），
+  執行失敗由系統寫 `automation.run.failed`。
+- **節點白名單**：定義只能用 `ALLOWED_NODE_TYPES` 內的節點（Webhook、If、Switch、Set、Wait、Code、NoOp、Merge、
+  Respond to Webhook 與平台節點），違規 422 並列出全部；不允許 HTTP Request、Execute Command、資料庫節點等。
+  推送時丟掉節點的 `credentials`（憑證只能在 n8n 裡設定）。
+- **secret 推送時才注入、平台不保存**：資料庫裡的定義只有佔位字串 `__JB_ONE_WEBHOOK_SECRET__`；啟用時由
+  `build_n8n_workflow` 換成 `N8N_WEBHOOK_SECRET` 後送 n8n。secret 未設定時保留佔位（驗章一律失敗，fail-closed）。
+- **回報 API**：`POST /automation/runs/report` 不需登入，但要 HMAC 簽章（同事件投遞、±300 秒）；secret 未設定
+  503、簽章錯 401，只記日誌不寫稽核。只能回報到存在的流程、而且 `event_id` 必須是送給該流程的副本。
+- **n8n API 錯誤**：回給使用者的訊息只含 HTTP 狀態與 n8n 回應訊息前 200 字，不含 API key 或請求內容。
 
 ### CI 與供應鏈
 
@@ -350,6 +364,8 @@ Metadata Runtime（#82）不用平台擁有者帳號連線，而是用兩個受�
 | webhook secret 存在 n8n 的流程定義裡（#69） | 驗章節點的 secret 由 `n8n-import` 套進流程，能編輯流程的人（只有 `automation.manage`）看得到；外洩時任何能連到 n8n 內部位址的人都能偽造事件 | P6-c 的平台節點套件改用 n8n credential 保存；換 secret 只要改 `.env` 後 `docker compose up -d` |
 | n8n 的 `N8N_ENCRYPTION_KEY`、`N8N_DB_PASSWORD` 在容器環境變數 | Code 節點已關閉環境變數存取，但能 `docker inspect` 的人看得到 | 改用 `*_FILE`／Docker secrets |
 | 投遞失敗告警只有稽核與日誌（#69） | 沒有 Email／Teams 通知 | P6-c |
+| Code 節點可以發任意 HTTP 請求（#62） | Code 節點在白名單內（驗章、回報需要），能管理流程的人（Project owner 也算）可以寫程式從 n8n 內部網路連平台 API 或其他內部服務；n8n 已關閉環境變數存取，但看得到推送時注入的 webhook secret | 之後改用平台節點套件（P6-c）取代 Code 節點，或只允許 IT Admin 啟用含 Code 節點的流程 |
+| n8n 介面停用不會同步回平台（#62） | 在 n8n 直接停用 workflow，平台仍顯示啟用中，副本事件會投遞失敗（404）並退避重試 | 一律從平台停用；之後可加定期比對 |
 | Redis 密碼出現在行程參數與 container 環境變數 | 能進 container 或 `docker inspect` 的人看得到 | 可改用設定檔或 Secret Manager |
 | 測試連線的私網放行與 DNS rebinding（#61） | 私有網段不擋（內網系統是目的）；解析與實際連線之間有時間差（TOCTOU），惡意 DNS 可能在檢查後改指向內部位址 | 必要時改成「解析一次、用解析出的 IP 連線」，或加 egress 防火牆 |
 | IT Admin 可把測試目標設成任意內網位址（#61） | 有 `integrations.manage` 的人能探測內網服務是否存活（只回成功／失敗與簡短原因） | 稽核每次測試；限制 IT Admin 人數；必要時加目標網段白名單 |

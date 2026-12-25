@@ -23,6 +23,7 @@
 | `0018` | `event_outbox`、`automation_delivery_state`（事件 → n8n，P6-a #69） |
 | `0019` | `external_connections`、`external_connection_projects`（外部連線，P6-d #61） |
 | `0020` | `CREATE EXTENSION vector`；`knowledge_documents`、`knowledge_chunks`；`llm_calls.call_type`（P6-f，#70） |
+| `0010` | `automation_flows`、`automation_flow_versions`、`automation_flow_runs`；`event_outbox.target_flow_id`（#62；down_revision 是 0011） |
 
 ```mermaid
 erDiagram
@@ -102,6 +103,12 @@ erDiagram
     external_connections ||--o{ external_connection_projects : "connection_id"
     projects ||--o{ external_connection_projects : "project_id"
     users |o--o{ external_connections : "created_by／updated_by"
+    projects ||--o{ automation_flows : "project_id"
+    automation_flows ||--o{ automation_flow_versions : "flow_id"
+    automation_flows ||--o{ automation_flow_runs : "flow_id"
+    automation_flows |o--o{ event_outbox : "target_flow_id"
+    event_outbox |o--o{ automation_flow_runs : "event_id"
+    automation_flow_runs |o--o{ automation_flow_runs : "rerun_of"
 ```
 
 ## 共通欄位
@@ -607,7 +614,7 @@ CHECK：`user_id`、`department_id`、`platform_role_code` 恰好一個有值。
 | 欄位 | 型別 | 限制 |
 |---|---|---|
 | `id` | uuid，PK | 事件 ID＝冪等鍵（header `X-JB-Event-Id` 與 body `event_id`） |
-| `event_type` | varchar(100) | NOT NULL；`specification.confirmed`／`agent_task.completed`／`agent_task.failed`（程式碼白名單） |
+| `event_type` | varchar(100) | NOT NULL；`specification.confirmed`／`agent_task.completed`／`agent_task.failed`／`schedule.tick`（程式碼白名單） |
 | `occurred_at` | timestamptz | NOT NULL，業務發生時間 |
 | `project_id` | uuid | 可 NULL，FK → `projects.id`（SET NULL） |
 | `actor_user_id` | uuid | 可 NULL，FK → `users.id`（SET NULL）；觸發者 |
@@ -618,9 +625,11 @@ CHECK：`user_id`、`department_id`、`platform_role_code` 恰好一個有值。
 | `locked_until` | timestamptz | 可 NULL；投遞程序認領後的租約到期時間，回寫結果時清掉（認領中的事件不會被別的副本再拿、恢復時也不會被重置） |
 | `last_error` | text | 可 NULL；最後一次失敗原因（`HTTP 503：…`、`逾時（ReadTimeout）`…） |
 | `delivered_at` | timestamptz | 可 NULL |
+| `target_flow_id` | uuid | 可 NULL，FK → `automation_flows.id`（CASCADE）；NULL＝廣播事件（送 `jb-one-events`），有值＝送給這條流程的副本（送 `jb-one-flows/{flow_id}`，0010） |
 | `created_at` | timestamptz | NOT NULL，預設 `now()` |
 
-索引 `(status, next_attempt_at)`（投遞程序撈到期的 pending）、`(project_id, occurred_at)`。
+索引 `(status, next_attempt_at)`（投遞程序撈到期的 pending）、`(project_id, occurred_at)`、
+部分索引 `ix_event_outbox_target_flow_id`（`WHERE target_flow_id IS NOT NULL`，停用流程時擋下未送出的副本）。
 
 ## automation_delivery_state（0018，#69）
 
@@ -656,6 +665,40 @@ CHECK：`user_id`、`department_id`、`platform_role_code` 恰好一個有值。
 | `connection_id` | uuid | PK（複合），FK → `external_connections.id`（CASCADE） |
 | `project_id` | uuid | PK（複合），FK → `projects.id`（CASCADE），索引 |
 | `created_at` | timestamptz | NOT NULL，預設 `now()`（沒有 `id`、`updated_at`） |
+## automation_flows（0010，#62）
+
+自動化流程：屬於一個 Project，由 n8n 執行（`app/services/automation_flows.py`）。
+
+| 欄位 | 型別 | 限制 |
+|---|---|---|
+| `id` | uuid，PK | 也是 n8n 觸發節點的 `webhookId`，webhook path＝`jb-one-flows/{id}` |
+| `project_id` | uuid | NOT NULL，FK → `projects.id`（CASCADE） |
+| `name` | varchar(200) | NOT NULL；同一個 Project 內唯一（UNIQUE `(project_id, name)`） |
+| `description` | text | 可 NULL |
+| `trigger_event_type` | varchar(100) | NOT NULL；訂閱的事件型別（`app/services/events.py` 的 `EVENT_TYPES`） |
+| `cron` | varchar(100) | 可 NULL；5 欄位 cron，以 `AUTOMATION_SCHEDULE_TIMEZONE` 解讀。CHECK `cron_matches_trigger`：`(trigger_event_type = 'schedule.tick') = (cron IS NOT NULL)` |
+| `status` | varchar(20) | NOT NULL，預設 `draft`；CHECK draft／active／disabled |
+| `source` | varchar(20) | NOT NULL，預設 `manual`；CHECK manual／agent（agent 留給之後的 Workflow Agent） |
+| `current_version` | int | NOT NULL，預設 1，>= 1；最新版本號 |
+| `active_version` | int | 可 NULL；推送到 n8n、目前在跑的版本 |
+| `n8n_workflow_id` | varchar(64) | 可 NULL；n8n 裡的 workflow id（啟用時建立，失敗也保留） |
+| `next_run_at` | timestamptz | 可 NULL；排程型流程的下次觸發時間（UTC），停用時清空 |
+| `activated_at`、`deactivated_at` | timestamptz | 可 NULL |
+| `created_by` | uuid | 可 NULL，FK → `users.id`（SET NULL） |
+| `created_at`、`updated_at` | timestamptz | NOT NULL |
+
+索引 `(project_id, status)`；部分索引 `ix_automation_flows_due`（`next_run_at`，`WHERE status = 'active' AND next_run_at IS NOT NULL`，平台排程撈到期）、`ix_automation_flows_subscription`（`(project_id, trigger_event_type)`，`WHERE status = 'active'`，事件分送）。
+刪除是硬刪除（只允許 draft／disabled），版本、執行紀錄、副本事件一起 CASCADE。
+
+## automation_flow_versions（0010，#62）
+
+`id` PK、`flow_id`（FK CASCADE）、`version` int、`definition` jsonb NOT NULL（正規化後的 n8n workflow：`nodes`、`connections`、`settings`；**不含 secret**，只有佔位字串）、`node_types` varchar[] NOT NULL（去重排序）、`note` varchar(500)、`created_by`（FK → users，SET NULL）、`created_at`。UNIQUE `(flow_id, version)`；舊版本不修改。
+
+## automation_flow_runs（0010，#62）
+
+執行紀錄：n8n 回報（`POST /automation/runs/report`）或重跑時建立。
+`id` PK、`flow_id`（FK CASCADE）、`flow_version` int（建立時的 `active_version`）、`event_id`（FK → event_outbox，SET NULL）、`n8n_execution_id` varchar(64)、`status`（CHECK queued／running／succeeded／failed）、`started_at`、`finished_at`、`error` text（存前 2000 字）、`rerun_of`（FK → 自己，SET NULL）、`created_by`（FK → users，SET NULL；重跑的人）、`created_at`、`updated_at`。
+索引 `(flow_id, created_at)`、`(event_id)`；部分 UNIQUE `uq_automation_flow_runs_flow_execution`（`(flow_id, n8n_execution_id) WHERE n8n_execution_id IS NOT NULL`，同一次 n8n 執行只有一筆）。
 
 ## n8n schema（#69，不在 migration）
 
@@ -711,7 +754,7 @@ compose 的一次性服務 `n8n-db-init`（`integrations/n8n/db-init.sh`）建�
 
 - 連結表（`user_roles`、`role_permissions`）另有自己的 `id` 與時間欄位。
 - 規格書 5.1 列的 `created_by`、`deleted_at`：只有部分表有 `created_by`（`conversations`、`attachments`、`agent_tasks`），沒有任何表有 `deleted_at`；Project 與對話用 `status = archived` 封存，不實體刪除。
-- `status` 只有 `organizations`、`users`、`projects`、`conversations`、`agents`、`agent_tasks`、`agent_executions`、`specifications`、`applications`、`app_versions`、`deployments`、`app_repositories`、`code_services`、`code_service_builds`、`backup_runs`、`incidents`、`knowledge_documents` 有。
+- `status` 只有 `organizations`、`users`、`projects`、`conversations`、`agents`、`agent_tasks`、`agent_executions`、`specifications`、`applications`、`app_versions`、`deployments`、`app_repositories`、`code_services`、`code_service_builds`、`backup_runs`、`incidents`、`knowledge_documents`、`event_outbox`、`automation_flows`、`automation_flow_runs` 有。
 - 規格書 5.2 E 的 `data_models`、`pages`、`api_definitions`、`workflows` 不建表，都在 `app_versions.dsl` 裡（ADR-0001）；`applications` 沒有 `generation_mode`、`app_type`（ADR-0002）；`app_environments` 不建，改看 `deployments` 與 `applications.test_version_id`（#44）。
 - 母單 #43 的 `incidents` 另加 `rule_code`、`target`（組成指紋）、`title`、`summary`、`source_recovered_at`；`incident_events` 另加 `actor_user_id`；`alert_rules` 另加 `description`、`updated_by`（#48）。
 - 母單 #43 的 `remediation_actions` 另加 `triggered_by`、`triggered_by_user_id`、`task_id`、`reason`、`precheck`、`result`、`error`；`incidents` 加 `diagnosis_task_id`；新增 `ops_settings`（#57）。
@@ -722,7 +765,7 @@ compose 的一次性服務 `n8n-db-init`（`integrations/n8n/db-init.sh`）建�
 
 ## 尚未建立
 
-需求（requirements）、測試與正式部署、自動化流程定義（P6-b）等表。
+需求（requirements）、測試與正式部署等表。
 
 平台資料表目前建在 PostgreSQL 預設的 `public` schema；各應用獨立 schema 與 DB Role（規格書 5.4、ADR-0001）尚未實作，平台自己仍用 PostgreSQL 超級使用者連線（見 `SECURITY.md`）。
 

@@ -49,7 +49,7 @@ async def _indexes(url: str, table: str) -> dict[str, str]:
 
 async def test_migration_0010_upgrades_and_downgrades(scratch_database: str) -> None:
     url = scratch_database
-    _ok(alembic_args("upgrade", "0008"), url)
+    _ok(alembic_args("upgrade", "0011"), url)
     assert not FLOW_TABLES & await _tables(url)
     assert "target_flow_id" not in await _columns(url, "event_outbox")
 
@@ -99,7 +99,7 @@ async def test_migration_0010_upgrades_and_downgrades(scratch_database: str) -> 
         "INSERT INTO event_outbox (event_type, occurred_at) VALUES ('agent_task.failed', now())",
     )
 
-    _ok(alembic_args("downgrade", "0008"), url)
+    _ok(alembic_args("downgrade", "0011"), url)
     assert not FLOW_TABLES & await _tables(url)
     assert "target_flow_id" not in await _columns(url, "event_outbox")
     assert [
