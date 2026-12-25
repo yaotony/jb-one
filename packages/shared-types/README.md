@@ -8,6 +8,7 @@
 |---|---|
 | `ApiSuccess<T>`、`ApiError`、`ApiErrorBody`、`ErrorCode` | `apps/api/app/schemas/common.py` |
 | `DependencyCheck`、`LiveStatus`、`ReadyStatus`、`HealthStatus` | `apps/api/app/schemas/health.py` |
+| `LoginRequest`、`TokenData`、`ChangePasswordRequest`、`MeData`、`DepartmentSummary`、`RoleSummary`、`MessageData` | `apps/api/app/schemas/auth.py` |
 
 不經 build，直接以 TypeScript 原始碼匯出（`main` 指向 `src/index.ts`），由 `apps/web` 的 `transpilePackages` 編譯。
 

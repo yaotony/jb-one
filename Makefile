@@ -14,7 +14,7 @@ help: ## 列出所有指令
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-16s %s\n", $$1, $$2}'
 
 # ---- Docker Compose（開發） ----
-up: ## 啟動 PostgreSQL、Redis、API（開發模式，背景執行）
+up: ## 啟動 PostgreSQL、Redis、API、Web（開發模式，背景執行；Web 在 http://127.0.0.1:3000）
 	$(COMPOSE) up -d --build
 
 down: ## 停止並移除 container（保留資料 volume）

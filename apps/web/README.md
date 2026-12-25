@@ -7,7 +7,7 @@ Next.js 16（App Router）＋ React 19 ＋ TypeScript strict ＋ Tailwind CSS 4 
 | 路由 | 內容 |
 |---|---|
 | `/` | 首頁 |
-| `/login` | 帳密表單與 Microsoft 登入按鈕（靜態版，尚未接 API） |
+| `/login` | 帳密登入表單與 Microsoft 登入按鈕；`/login/callback` 是 SSO 完成後取得 token 的中繼頁 |
 | `/dashboard` | 後端健康狀態卡片（呼叫 `/health/ready`，含 loading、503、網路錯誤） |
 | `/projects` | 空狀態 |
 | `/settings` | 空狀態＋「設計系統」元件範例（示意資料） |

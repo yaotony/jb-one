@@ -11,7 +11,11 @@ import { AppShell } from "@/components/layout/app-shell";
 import { jsonResponse, readyOk } from "./helpers";
 
 let pathname = "/";
-vi.mock("next/navigation", () => ({ usePathname: () => pathname }));
+vi.mock("next/navigation", () => ({
+  usePathname: () => pathname,
+  useRouter: () => ({ replace: vi.fn(), push: vi.fn() }),
+  useSearchParams: () => new URLSearchParams(),
+}));
 
 const ROUTES: { path: string; Page: ComponentType; heading: string }[] = [
   { path: "/", Page: HomePage, heading: "JB One" },
@@ -67,9 +71,9 @@ describe("頁面內容", () => {
   it("login 有帳密表單與 Microsoft 登入按鈕", () => {
     pathname = "/login";
     render(<LoginPage />);
-    expect(screen.getByLabelText("電子郵件")).toBeInTheDocument();
+    expect(screen.getByLabelText("員工編號或電子郵件")).toBeInTheDocument();
     expect(screen.getByLabelText("密碼")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "使用 Microsoft 公司帳號登入" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "使用 Microsoft 公司帳號登入" })).toBeInTheDocument();
   });
 
   it("projects 顯示空狀態而不是假資料", () => {
