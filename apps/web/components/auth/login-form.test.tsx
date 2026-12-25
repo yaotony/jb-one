@@ -22,6 +22,7 @@ async function submit(identifier = "E001", password = "secret") {
 }
 
 beforeEach(() => {
+  vi.unstubAllEnvs();
   replace.mockClear();
   search = "";
   clearSession();
@@ -98,16 +99,42 @@ describe("登入頁", () => {
   });
 
   it("SSO 按鈕連到後端 /auth/sso/login 並帶 next", () => {
+    vi.stubEnv("NEXT_PUBLIC_SSO_ENABLED", "true");
     search = "next=%2Fprojects";
     render(<LoginPage />);
     const link = screen.getByRole("link", { name: "使用 Microsoft 公司帳號登入" });
     expect(link.getAttribute("href")).toMatch(/\/api\/v1\/auth\/sso\/login\?next=%2Fprojects$/);
   });
 
+  it("NEXT_PUBLIC_SSO_ENABLED 不是 true 時 SSO 按鈕停用並有說明，沒有連結", () => {
+    render(<LoginPage />);
+    const button = screen.getByRole("button", { name: "使用 Microsoft 公司帳號登入" });
+    expect(button).toBeDisabled();
+    expect(button).toHaveAccessibleDescription(/目前未啟用 Microsoft 登入/);
+    expect(screen.queryByRole("link", { name: "使用 Microsoft 公司帳號登入" })).toBeNull();
+  });
+
   it("/login?error=SSO_NOT_LINKED 顯示對應訊息", () => {
     search = "error=SSO_NOT_LINKED";
     render(<LoginPage />);
     expect(screen.getByRole("alert")).toHaveTextContent("這個 Microsoft 帳號還沒對到員工帳號，請聯絡資訊中心。");
+  });
+
+  it.each([
+    ["SSO_REJECTED", "Microsoft 登入未通過驗證，請再試一次；持續發生請聯絡資訊中心。"],
+    ["SSO_UNAVAILABLE", "Microsoft 登入服務暫時無法使用。"],
+    ["RATE_LIMITED", "嘗試次數太多，請稍後再試。"],
+    ["SSO_DISABLED", "目前未啟用 Microsoft 登入。"],
+  ])("/login?error=%s 顯示後端實際代碼的訊息", (code, text) => {
+    search = `error=${code}`;
+    render(<LoginPage />);
+    expect(screen.getByRole("alert")).toHaveTextContent(text);
+  });
+
+  it("後端沒有的舊代碼走通用訊息", () => {
+    search = "error=SSO_STATE_INVALID";
+    render(<LoginPage />);
+    expect(screen.getByRole("alert")).toHaveTextContent("Microsoft 登入沒有完成");
   });
 
   it("未知的 error 代碼顯示通用訊息", () => {

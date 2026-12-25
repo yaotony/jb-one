@@ -27,6 +27,7 @@ const ROUTES: { path: string; Page: ComponentType; heading: string }[] = [
 
 describe.each(ROUTES)("路由 $path", ({ path, Page, heading }) => {
   beforeEach(() => {
+    vi.unstubAllEnvs();
     pathname = path;
     vi.stubGlobal("fetch", vi.fn(async () => jsonResponse(readyOk)));
   });
@@ -70,6 +71,7 @@ describe("側欄選單", () => {
 describe("頁面內容", () => {
   it("login 有帳密表單與 Microsoft 登入按鈕", () => {
     pathname = "/login";
+    vi.stubEnv("NEXT_PUBLIC_SSO_ENABLED", "true");
     render(<LoginPage />);
     expect(screen.getByLabelText("員工編號或電子郵件")).toBeInTheDocument();
     expect(screen.getByLabelText("密碼")).toBeInTheDocument();

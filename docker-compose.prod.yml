@@ -3,7 +3,9 @@
 #
 # - 所有 image 使用固定版本，禁止 latest
 # - api、web image 必須由 CI 建置並以版本 tag 發布，API_IMAGE／API_IMAGE_TAG、WEB_IMAGE／WEB_IMAGE_TAG 必填
-#   （web image 建置時要帶 --build-arg NEXT_PUBLIC_API_URL=<瀏覽器連得到的 API 位址>）
+#   （web image 建置時要帶 --build-arg NEXT_PUBLIC_API_URL=<瀏覽器連得到的 API 位址>，
+#   要開 SSO 另帶 --build-arg NEXT_PUBLIC_SSO_ENABLED=true；NEXT_PUBLIC_* 在 build 時寫進前端，run 時改無效）
+# - SSO 可以不開：SSO_ENABLED／ENTRA_*／SSO_REDIRECT_URI 由 .env 讀取（基底 compose 已轉進 api），不強制
 # - api 必須設定 JWT_SECRET、CORS_ORIGINS、FRONTEND_URL（寫在 .env）
 # - PostgreSQL、Redis 不對主機開 port；api、web 只綁 127.0.0.1，由反向代理（Nginx，之後的票）對外
 
@@ -26,6 +28,8 @@ services:
       FRONTEND_URL: ${FRONTEND_URL:?請設定 FRONTEND_URL（前端對外網址）}
       # 正式環境一律只在 HTTPS 傳送 refresh cookie，不讀 .env
       AUTH_COOKIE_SECURE: "true"
+      # SSO 其餘變數見基底 compose；這裡明確寫出讓 prod 組合一眼看得到（未設定即關閉）
+      SSO_ENABLED: ${SSO_ENABLED:-false}
     ports:
       - "127.0.0.1:${API_HOST_PORT:-8000}:8000"
 

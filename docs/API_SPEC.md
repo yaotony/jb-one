@@ -12,6 +12,31 @@
 
 `/api/v1` 是業務 API 的 base path（規格書 6.1），目前**沒有任何端點**。所有端點目前都**不需要認證**。
 
+## SSO 端點（Entra ID，ADR-0013）
+
+OIDC Authorization Code Flow + PKCE。兩個端點都是瀏覽器整頁導向，**一律回 302**，不回 JSON（`SSO_ENABLED=false` 時例外，回 404）。實作在 `apps/api/app/api/v1/sso.py`、`apps/api/app/services/sso.py`。
+
+| Method | Path | 說明 |
+|---|---|---|
+| GET | `/api/v1/auth/sso/login?next=/path` | 產生 state、nonce、PKCE verifier 後 302 到 Entra 授權頁。`next` 只接受站內相對路徑，否則用 `/` |
+| GET | `/api/v1/auth/sso/callback` | Entra 導回這裡（`code`、`state`、`error`）。驗證後依 ADR-0013 綁定或登入 |
+
+成功：設定與帳密登入相同的 refresh token httpOnly cookie，302 到 `FRONTEND_URL/login/callback?next=<path>`；前端呼叫 `POST /api/v1/auth/refresh` 取得 access token（access token 不出現在任何網址）。
+
+失敗：302 到 `FRONTEND_URL/login?error=<代碼>`。實際原因只寫進稽核（`auth.sso.failed` 的 `details.reason`），不回給前端。
+
+| 代碼 | 回應方式 | 情境 | 前端訊息 |
+|---|---|---|---|
+| `SSO_NOT_LINKED` | 302 `?error=` | 找不到對應員工帳號，或 ID Token 沒有 `email` | 這個 Microsoft 帳號還沒對到員工帳號，請聯絡資訊中心。 |
+| `SSO_REJECTED` | 302 `?error=` | 其餘拒絕：state 無效／重放、瀏覽器不符、nonce／PKCE／簽章／issuer／audience／tenant 錯、過期、帳號停用、已綁他人 | Microsoft 登入未通過驗證，請再試一次；持續發生請聯絡資訊中心。 |
+| `SSO_UNAVAILABLE` | 302 `?error=` | 連不上 Entra | Microsoft 登入服務暫時無法使用。 |
+| `RATE_LIMITED` | 302 `?error=` | 同一 IP 超過 `SSO_RATE_LIMIT_*`（兩個端點共用） | 嘗試次數太多，請稍後再試。 |
+| `SSO_DISABLED` | 404 JSON（統一錯誤格式） | `SSO_ENABLED=false`，兩個端點都回 404 | 目前未啟用 Microsoft 登入。 |
+
+前端 `apps/web/lib/auth/messages.ts` 的訊息表要與上表一致；沒有對應代碼時顯示通用訊息。登入頁的 Microsoft 按鈕只在 web build 時 `NEXT_PUBLIC_SSO_ENABLED=true` 才可按，否則顯示停用與說明。
+
+相關環境變數：`SSO_ENABLED`、`ENTRA_TENANT_ID`、`ENTRA_CLIENT_ID`、`ENTRA_CLIENT_SECRET`、`SSO_REDIRECT_URI`、`FRONTEND_URL` 等，見 `.env.example` 與 `apps/api/README.md`。
+
 ## 統一回應格式
 
 成功：

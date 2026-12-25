@@ -12,6 +12,11 @@ import { loginErrorMessage, ssoErrorMessage } from "@/lib/auth/messages";
 import { safeNextPath } from "@/lib/auth/route-guard";
 import { API_URL } from "@/lib/config";
 
+/** `NEXT_PUBLIC_SSO_ENABLED` 在 build 時寫進前端；只有字串 "true" 才啟用。 */
+function isSsoEnabled(): boolean {
+  return process.env.NEXT_PUBLIC_SSO_ENABLED === "true";
+}
+
 export function LoginForm() {
   const router = useRouter();
   const params = useSearchParams();
@@ -37,6 +42,7 @@ export function LoginForm() {
   }
 
   const message = error ?? ssoError;
+  const ssoEnabled = isSsoEnabled();
 
   return (
     <Copy paper="white" className="max-w-sm">
@@ -71,9 +77,20 @@ export function LoginForm() {
         </Button>
       </form>
       <hr className="tear my-4" />
-      <Button variant="secondary" className="w-full" asChild>
-        <a href={`${API_URL}/api/v1/auth/sso/login?next=${encodeURIComponent(next)}`}>使用 Microsoft 公司帳號登入</a>
-      </Button>
+      {ssoEnabled ? (
+        <Button variant="secondary" className="w-full" asChild>
+          <a href={`${API_URL}/api/v1/auth/sso/login?next=${encodeURIComponent(next)}`}>使用 Microsoft 公司帳號登入</a>
+        </Button>
+      ) : (
+        <>
+          <Button variant="secondary" className="w-full" disabled aria-describedby="sso-disabled-note">
+            使用 Microsoft 公司帳號登入
+          </Button>
+          <p id="sso-disabled-note" className="mt-2 text-sm">
+            目前未啟用 Microsoft 登入，請使用員工編號或電子郵件與密碼登入。
+          </p>
+        </>
+      )}
     </Copy>
   );
 }
