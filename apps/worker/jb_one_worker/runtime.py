@@ -172,10 +172,7 @@ async def open_resources() -> AsyncIterator[WorkerResources]:
                 enqueue_build=_overrides.enqueue_build or default_enqueue_build,
             )
         finally:
-            for name in ("anthropic", "openai", "local"):
-                aclose = getattr(gateway.provider(name), "aclose", None)
-                if aclose is not None:
-                    await aclose()
+            await gateway.aclose()
     finally:
         await redis.aclose()
         await engine.dispose()

@@ -17,6 +17,7 @@ from app.api.v1 import (
     dashboard,
     departments,
     integrations,
+    knowledge,
     notifications,
     ops_alerts,
     ops_backups,
@@ -62,3 +63,4 @@ router.include_router(ops_overview.router)
 router.include_router(ops_reports.router)
 router.include_router(notifications.router)
 router.include_router(automation.router)
+router.include_router(knowledge.router)

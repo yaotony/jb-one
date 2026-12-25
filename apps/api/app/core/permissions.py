@@ -56,6 +56,9 @@ PERMISSIONS: dict[str, str] = {
     # ---- 自動化（Phase 6，#69）----
     "automation.read": "檢視自動化流程與事件投遞狀態（範圍依應用與 Project 可見性過濾）",
     "automation.manage": "管理自動化流程、經平台反向代理開啟 n8n 編輯器",
+    # ---- 知識庫（Phase 6，#70）----
+    "knowledge.read": "檢索知識庫（只回傳本部門含下層與全公司的文件）",
+    "knowledge.manage": "上傳、更新、停用、刪除知識文件（Department Admin 限本部門含下層）",
 }
 
 READ_PERMISSIONS: frozenset[str] = frozenset(code for code in PERMISSIONS if code.endswith(".read"))
@@ -105,6 +108,12 @@ _CONVERSATIONS = ("conversations.read", "conversations.write")
 #   實際看得到哪些應用的自動化流程由應用／Project 可見性決定（P6-b 起）。
 #   automation.manage 只有 System Admin、IT Admin（n8n 編輯器與流程啟停；一般使用者不接觸 n8n）。
 _AUTOMATION_READ = "automation.read"
+# - knowledge.read（#70）：七個內建角色都有（Agent 代使用者檢索時走同一套部門範圍）；
+#   檢索結果只含使用者部門含下層與全公司的文件（System Admin、IT Admin 看全部），
+#   見 services/knowledge_search.py。
+#   knowledge.manage：System Admin、IT Admin 管全部；Department Admin 只能管本部門含下層的文件，
+#   不能指定全公司（services/knowledge.py 的範圍判斷）。
+_KNOWLEDGE_READ = "knowledge.read"
 
 ROLES: tuple[RoleDefinition, ...] = (
     RoleDefinition(SYSTEM_ADMIN, "System Admin", frozenset(PERMISSIONS)),
@@ -129,6 +138,8 @@ ROLES: tuple[RoleDefinition, ...] = (
                 "audit_logs.read",
                 _AUTOMATION_READ,
                 *_CONVERSATIONS,
+                _KNOWLEDGE_READ,
+                "knowledge.manage",
             }
         ),
     ),
@@ -145,6 +156,7 @@ ROLES: tuple[RoleDefinition, ...] = (
                 "contracts.confirm",
                 _AUTOMATION_READ,
                 *_CONVERSATIONS,
+                _KNOWLEDGE_READ,
             }
         ),
     ),
@@ -159,13 +171,22 @@ ROLES: tuple[RoleDefinition, ...] = (
                 "projects.create",
                 _AUTOMATION_READ,
                 *_CONVERSATIONS,
+                _KNOWLEDGE_READ,
             }
         ),
     ),
     RoleDefinition(
         GENERAL_USER,
         "General User",
-        frozenset({"projects.read", "projects.create", _AUTOMATION_READ, *_CONVERSATIONS}),
+        frozenset(
+            {
+                "projects.read",
+                "projects.create",
+                _AUTOMATION_READ,
+                *_CONVERSATIONS,
+                _KNOWLEDGE_READ,
+            }
+        ),
     ),
     RoleDefinition(AUDITOR, "Auditor", READ_PERMISSIONS),
 )

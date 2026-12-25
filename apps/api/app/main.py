@@ -55,10 +55,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         yield
     finally:
         gateway: AIGateway = app.state.ai_gateway
-        anthropic_provider = gateway.provider("anthropic")
-        aclose = getattr(anthropic_provider, "aclose", None)
-        if aclose is not None:
-            await aclose()
+        await gateway.aclose()
         if app.state.git_client is not None:
             await app.state.git_client.aclose()
         n8n_client = getattr(app.state, "n8n_client", None)
