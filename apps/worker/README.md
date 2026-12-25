@@ -1,5 +1,20 @@
-# apps/worker
+# apps/worker（`jb-one-worker`）
 
-背景任務、佇列與排程（AI 長任務、部署、通知）。
+Celery worker：執行 Agent 任務（#27）。與 apps/api 同一個 image、同一個環境（需要 `app.models`、
+`app.services`），compose 服務 `worker` 只換 command：
 
-之後的 Phase 實作；Phase 0 只保留目錄（Celery worker 不在 Phase 0 範圍）。
+```bash
+celery -A jb_one_worker.celery_app worker --loglevel=INFO --queues=agents
+```
+
+- broker／result backend：Redis（`REDIS_URL`）；長任務狀態一律寫 PostgreSQL。
+- `tasks.run_agent_task(task_id)`：api 建完任務樹後 `delay()`。
+- `runner.TaskRunner`：父任務 queued → running → 逐階段跑 Agent → 依子任務彙總成 succeeded／failed；
+  每次轉換寫 `task_events` 並 `PUBLISH project:{id}`（SSE）。
+- `agent_runtime.DbAgentRuntime`：`AgentRuntime` 的資料庫實作；模型呼叫補上 metadata 與任務預算，
+  Token／成本累加到 `agent_executions` 並推 `usage.updated`。
+- 測試：`CELERY_TASK_ALWAYS_EAGER=1`（或 `celery_app.conf.task_always_eager = True`）在呼叫端同步執行；
+  `runtime.override_runtime(settings=…, gateway_factory=…)` 注入假 Provider（見 `apps/api/tests/task_helpers.py`）。
+
+環境變數：`DATABASE_URL`、`REDIS_URL`、`ATTACHMENT_ROOT`（讀圖片附件）、AI Gateway 的 `ANTHROPIC_*`／`AI_*`、
+`ENGINE_VERSION`（image build 時寫入）。

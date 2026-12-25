@@ -1,0 +1,387 @@
+"""`AgentRuntime`（jb_one_agents 的 port）的資料庫實作。
+
+- 模型呼叫：補上 model（`agents` 設定）、metadata（task_id、agent_code、project_id、user_id、
+  task_budget_remaining_tokens），經 AI Gateway；
+  Token／成本累加到 `agent_executions` 並推 `usage.updated`。
+- 只讀寫本任務的對話、附件與規格文件（ADR-0004：沒有任何讀正式資料的能力）。
+- 每個操作用獨立的 session 立即 commit，事件 commit 後才 PUBLISH。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import uuid
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+from sqlalchemy import func, select
+
+from app.models import AgentExecution, AgentTask, Attachment, Conversation, Message, Specification
+from app.models import User as UserModel
+from app.services.agent_tasks import money
+from app.services.attachment_files import resolve_stored
+from app.services.conversation_access import serialize_messages
+from app.services.task_events import EventType, publish_events, record_event
+from jb_one_agents.agents import (
+    AttachmentInput,
+    ConversationMessage,
+    DocumentRef,
+    DocumentType,
+)
+from jb_one_llm import (
+    BudgetExceededError,
+    GatewayError,
+    GatewayRequest,
+    GatewayResponse,
+    MaskResult,
+    RequestMetadata,
+    StreamDone,
+)
+from jb_one_worker.runtime import WorkerResources
+
+_NOBODY = uuid.UUID(int=0)
+
+
+def _jsonable(value: Any) -> Any:
+    return json.loads(json.dumps(value, default=str, ensure_ascii=False))
+
+
+def log_entry(entry_type: str, **data: Any) -> dict[str, Any]:
+    """`agent_executions.log` 的一筆：{at, type, ...}。"""
+    entry: dict[str, Any] = {"at": datetime.now(UTC).isoformat(), "type": entry_type}
+    entry.update(_jsonable(data))
+    return entry
+
+
+@dataclass(frozen=True)
+class TaskSnapshot:
+    id: uuid.UUID
+    parent_task_id: uuid.UUID
+    project_id: uuid.UUID
+    conversation_id: uuid.UUID
+    created_by: uuid.UUID | None
+    agent_code: str
+    stage: str
+    name: str
+    budget_tokens: int
+
+    @classmethod
+    def of(cls, task: AgentTask) -> TaskSnapshot:
+        assert task.parent_task_id is not None  # noqa: S101 - 只有子任務會執行 Agent
+        assert task.conversation_id is not None  # noqa: S101
+        return cls(
+            id=task.id,
+            parent_task_id=task.parent_task_id,
+            project_id=task.project_id,
+            conversation_id=task.conversation_id,
+            created_by=task.created_by,
+            agent_code=task.agent_code,
+            stage=task.stage or task.task_type,
+            name=task.name,
+            budget_tokens=task.budget_tokens,
+        )
+
+
+class DbAgentRuntime:
+    def __init__(
+        self,
+        resources: WorkerResources,
+        task: TaskSnapshot,
+        *,
+        execution_id: uuid.UUID,
+        model_name: str | None,
+        used_tokens: int = 0,
+    ) -> None:
+        self._res = resources
+        self._task = task
+        self._execution_id = execution_id
+        self._model_name = model_name
+        self._used = used_tokens
+
+    @property
+    def used_tokens(self) -> int:
+        return self._used
+
+    # ---- 事件 ----
+
+    async def _emit(self, session: Any, event_type: EventType, payload: dict[str, Any]) -> Any:
+        return await record_event(
+            session,
+            task_id=self._task.id,
+            project_id=self._task.project_id,
+            event_type=event_type,
+            payload=payload,
+        )
+
+    # ---- 模型呼叫 ----
+
+    def _prepare(self, request: GatewayRequest) -> GatewayRequest:
+        remaining = self._task.budget_tokens - self._used
+        if remaining <= 0:
+            raise BudgetExceededError(
+                f"{self._task.name}的 Token 預算（{self._task.budget_tokens}）已用完，任務停止"
+            )
+        return request.model_copy(
+            update={
+                "model": request.model or self._model_name,
+                "max_tokens": min(request.max_tokens, remaining),
+                "metadata": RequestMetadata(
+                    task_id=self._task.id,
+                    agent_code=self._task.agent_code,
+                    project_id=self._task.project_id,
+                    user_id=self._task.created_by,
+                    task_budget_remaining_tokens=remaining,
+                ),
+            }
+        )
+
+    async def _call(self, request: GatewayRequest, step: str, *, stream: bool) -> GatewayResponse:
+        prepared = self._prepare(request)
+        try:
+            if stream:
+                response: GatewayResponse | None = None
+                async for event in self._res.gateway.stream(prepared):
+                    if isinstance(event, StreamDone):
+                        response = event.response
+                assert response is not None  # noqa: S101 - Gateway 保證最後是 StreamDone
+            else:
+                response = await self._res.gateway.complete(prepared)
+        except GatewayError as exc:
+            await self.log("llm_error", step=step, code=exc.code, message=exc.message)
+            raise
+        self._used += response.usage.input_tokens + response.usage.output_tokens
+        await self._record_usage(response, step, stream=stream)
+        return response
+
+    async def complete(self, request: GatewayRequest, *, step: str) -> GatewayResponse:
+        return await self._call(request, step, stream=False)
+
+    async def stream_complete(self, request: GatewayRequest, *, step: str) -> GatewayResponse:
+        return await self._call(request, step, stream=True)
+
+    async def _record_usage(self, response: GatewayResponse, step: str, *, stream: bool) -> None:
+        cost = response.cost_twd or Decimal(0)
+        async with self._res.session_factory() as session:
+            execution = await session.get(AgentExecution, self._execution_id, with_for_update=True)
+            assert execution is not None  # noqa: S101
+            execution.token_input += response.usage.input_tokens
+            execution.token_output += response.usage.output_tokens
+            execution.cost_twd = (execution.cost_twd or Decimal(0)) + cost
+            execution.log = [
+                *execution.log,
+                log_entry(
+                    "llm_call",
+                    step=step,
+                    call_id=response.call_id,
+                    provider=response.provider,
+                    model=response.model,
+                    input_tokens=response.usage.input_tokens,
+                    output_tokens=response.usage.output_tokens,
+                    cost_twd=None if response.cost_twd is None else str(response.cost_twd),
+                    latency_ms=response.latency_ms,
+                    stop_reason=response.stop_reason,
+                    masked_hits=response.masked_hits,
+                    tool_calls=[call.name for call in response.tool_calls],
+                    stream=stream,
+                ),
+            ]
+            await session.flush()
+            tree = select(AgentTask.id).where(
+                (AgentTask.id == self._task.parent_task_id)
+                | (AgentTask.parent_task_id == self._task.parent_task_id)
+            )
+            total_in, total_out, total_cost = (
+                await session.execute(
+                    select(
+                        func.coalesce(func.sum(AgentExecution.token_input), 0),
+                        func.coalesce(func.sum(AgentExecution.token_output), 0),
+                        func.coalesce(func.sum(AgentExecution.cost_twd), 0),
+                    ).where(AgentExecution.task_id.in_(tree))
+                )
+            ).one()
+            event = await self._emit(
+                session,
+                "usage.updated",
+                {
+                    "task_id": self._task.id,
+                    "parent_task_id": self._task.parent_task_id,
+                    "stage": self._task.stage,
+                    "step": step,
+                    "model": response.model,
+                    "input_tokens": response.usage.input_tokens,
+                    "output_tokens": response.usage.output_tokens,
+                    "cost_twd": money(response.cost_twd),
+                    "total_input_tokens": int(total_in),
+                    "total_output_tokens": int(total_out),
+                    "total_cost_twd": money(Decimal(total_cost)),
+                    "budget_tokens": self._task.budget_tokens,
+                    "used_tokens": self._used,
+                },
+            )
+            await session.commit()
+        await publish_events(self._res.redis, [event])
+
+    def mask(self, text: str) -> MaskResult:
+        return self._res.gateway.mask_text(text)
+
+    # ---- 對話與附件（只限本任務的對話）----
+
+    async def load_messages(self) -> list[ConversationMessage]:
+        async with self._res.session_factory() as session:
+            rows = (
+                await session.execute(
+                    select(Message, UserModel.username)
+                    .outerjoin(UserModel, UserModel.id == Message.author_id)
+                    .where(Message.conversation_id == self._task.conversation_id)
+                    .order_by(Message.created_at, Message.id)
+                )
+            ).all()
+        return [
+            ConversationMessage(
+                role=message.role,  # type: ignore[arg-type]
+                content=message.content,
+                author=username,
+                attachment_ids=tuple(uuid.UUID(str(i)) for i in (message.attachments or [])),
+            )
+            for message, username in rows
+        ]
+
+    async def load_attachments(self) -> list[AttachmentInput]:
+        async with self._res.session_factory() as session:
+            rows = await session.scalars(
+                select(Attachment)
+                .where(
+                    Attachment.conversation_id == self._task.conversation_id,
+                    Attachment.message_id.is_not(None),
+                )
+                .order_by(Attachment.created_at, Attachment.id)
+            )
+            return [
+                AttachmentInput(
+                    id=row.id,
+                    filename=row.filename,
+                    mime=row.mime,
+                    extracted_text=row.extracted_text,
+                )
+                for row in rows
+            ]
+
+    async def _attachment(self, attachment_id: uuid.UUID) -> Attachment:
+        async with self._res.session_factory() as session:
+            attachment = await session.scalar(
+                select(Attachment).where(
+                    Attachment.id == attachment_id,
+                    Attachment.conversation_id == self._task.conversation_id,
+                )
+            )
+        if attachment is None:
+            raise LookupError("附件不屬於這段對話")
+        return attachment
+
+    async def read_attachment_bytes(self, attachment_id: uuid.UUID) -> bytes:
+        attachment = await self._attachment(attachment_id)
+        path = resolve_stored(Path(self._res.settings.attachment_root), attachment.storage_path)
+        return await asyncio.to_thread(path.read_bytes)
+
+    async def save_attachment_text(self, attachment_id: uuid.UUID, text: str) -> None:
+        async with self._res.session_factory() as session:
+            attachment = await session.scalar(
+                select(Attachment)
+                .where(
+                    Attachment.id == attachment_id,
+                    Attachment.conversation_id == self._task.conversation_id,
+                )
+                .with_for_update()
+            )
+            if attachment is None:
+                raise LookupError("附件不屬於這段對話")
+            attachment.extracted_text = text
+            await session.commit()
+
+    # ---- 文件與訊息 ----
+
+    async def next_document_version(self) -> int:
+        async with self._res.session_factory() as session:
+            current = await session.scalar(
+                select(func.max(Specification.version)).where(
+                    Specification.conversation_id == self._task.conversation_id
+                )
+            )
+        return int(current or 0) + 1
+
+    async def write_document(
+        self,
+        document_type: DocumentType,
+        *,
+        content: str | None = None,
+        structured: dict[str, Any] | None = None,
+        version: int,
+    ) -> DocumentRef:
+        from app.services.agent_tasks import specification_item
+
+        async with self._res.session_factory() as session:
+            spec = Specification(
+                project_id=self._task.project_id,
+                conversation_id=self._task.conversation_id,
+                source_task_id=self._task.id,
+                document_type=document_type,
+                content=content,
+                structured=structured,
+                version=version,
+                status="draft",
+            )
+            session.add(spec)
+            await session.flush()
+            await session.refresh(spec)
+            events = []
+            if document_type != "structured":
+                events.append(
+                    await self._emit(
+                        session,
+                        "document.created",
+                        {
+                            "task_id": self._task.id,
+                            "parent_task_id": self._task.parent_task_id,
+                            "specification": specification_item(spec).model_dump(mode="json"),
+                        },
+                    )
+                )
+            await session.commit()
+        await publish_events(self._res.redis, events)
+        return DocumentRef(id=spec.id, document_type=document_type, version=spec.version)
+
+    async def post_message(self, content: str) -> None:
+        async with self._res.session_factory() as session:
+            message = Message(
+                conversation_id=self._task.conversation_id,
+                role="agent",
+                agent_code=self._task.agent_code,
+                content=content,
+                task_id=self._task.parent_task_id,
+            )
+            session.add(message)
+            await session.flush()
+            await session.refresh(message)
+            conversation = await session.get(
+                Conversation, self._task.conversation_id, with_for_update=True
+            )
+            if conversation is not None:
+                conversation.last_message_at = message.created_at
+            data = (await serialize_messages(session, [message], _NOBODY))[0]
+            event = await self._emit(
+                session, "message.created", {"message": data.model_dump(mode="json")}
+            )
+            await session.commit()
+        await publish_events(self._res.redis, [event])
+
+    async def log(self, entry_type: str, **data: Any) -> None:
+        async with self._res.session_factory() as session:
+            execution = await session.get(AgentExecution, self._execution_id, with_for_update=True)
+            if execution is None:
+                return
+            execution.log = [*execution.log, log_entry(entry_type, **data)]
+            await session.commit()

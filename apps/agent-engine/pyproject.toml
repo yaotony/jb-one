@@ -1,0 +1,37 @@
+[project]
+name = "jb-one-agents"
+version = "0.1.0"
+description = "AI Agent 執行引擎：Orchestrator 與各 Agent 的 prompt、工具、LangGraph 流程（ADR-0005）"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "jb-one-llm",
+    "langgraph>=1.3.6,<2",
+    "pydantic>=2.14.4,<3",
+]
+
+[tool.uv.sources]
+jb-one-llm = { path = "../../integrations/llm", editable = true }
+
+[build-system]
+requires = ["hatchling>=1.33.0"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["jb_one_agents"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "N", "S", "ASYNC", "RUF", "SIM"]
+# 中文全形標點
+ignore = ["RUF001", "RUF002", "RUF003"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["jb_one_agents", "jb_one_llm"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101"]
+# prompt 是給模型的長段文字，不強制換行
+"jb_one_agents/agents/*/prompt.py" = ["E501"]

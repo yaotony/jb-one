@@ -1,4 +1,3 @@
-import type { Attachment, Conversation, Message, Project } from "@jb-one/shared-types";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
@@ -6,117 +5,11 @@ import { describe, expect, it, vi } from "vitest";
 import type { ProgressHandler, WorkspaceClientOptions } from "@/lib/conversations-api";
 import { jsonResponse } from "@/test/helpers";
 import { clientOptions, errorBody, makeProject, ok } from "@/test/project-fixtures";
-import { makeAttachment, makeConversation, makeMessage } from "@/test/workspace-fixtures";
+import { GENERATE, fakeBackend, newWorld, type World } from "@/test/workspace-backend";
+import { makeAttachment } from "@/test/workspace-fixtures";
 import { Workspace } from "./workspace";
 
 vi.mock("next/navigation", () => ({ usePathname: () => "/projects/p-1/workspace" }));
-
-interface World {
-  project: Project;
-  conversations: Conversation[];
-  messages: Record<string, Message[]>;
-  calls: { method: string; path: string; body: unknown }[];
-  /** 接下來幾次送訊息要失敗 */
-  failSends: number;
-  /** 已上傳的附件（送訊息時依 id 帶回） */
-  attachments: Record<string, Attachment>;
-}
-
-const newWorld = (overrides: Partial<World> = {}): World => ({
-  project: makeProject(),
-  conversations: [
-    makeConversation(),
-    makeConversation({
-      id: "c-2",
-      title: "報表需求",
-      status: "waiting_user",
-      last_message_at: "2026-12-23T05:00:00Z",
-      message_count: 0,
-    }),
-    makeConversation({ id: "c-3", title: "舊的討論", status: "archived", last_message_at: "2026-12-01T05:00:00Z" }),
-  ],
-  messages: {
-    "c-1": [
-      makeMessage(),
-      makeMessage({
-        id: "m-2",
-        is_mine: false,
-        author: { id: "u-2", employee_no: "E002", username: "bob" },
-        content: "我補充一下：要能看剩餘天數",
-        attachments: [makeAttachment({ message_id: "m-2" })],
-        created_at: "2026-12-24T02:05:00Z",
-      }),
-      makeMessage({
-        id: "m-3",
-        role: "agent",
-        agent_code: "A02",
-        author: null,
-        is_mine: false,
-        content: "收到，我先整理需求。",
-        created_at: "2026-12-24T02:06:00Z",
-      }),
-    ],
-  },
-  calls: [],
-  failSends: 0,
-  attachments: {},
-  ...overrides,
-});
-
-let serverSeq = 0;
-
-/** 假後端：依 method＋path 回應並記錄呼叫。 */
-function fakeBackend(world: World) {
-  return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-    const url = new URL(String(input));
-    const path = url.pathname;
-    const method = init?.method ?? "GET";
-    const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
-    world.calls.push({ method, path, body });
-
-    if (path === "/api/v1/projects/p-1" && method === "GET") return jsonResponse(ok(world.project));
-    if (path === "/api/v1/projects/p-1/conversations" && method === "GET") {
-      return jsonResponse({ success: true, data: world.conversations, meta: { page: 1, page_size: 100, total: world.conversations.length } });
-    }
-    if (path === "/api/v1/projects/p-1/conversations" && method === "POST") {
-      const created = makeConversation({ id: "c-new", title: body.title, last_message_at: null, message_count: 0, created_at: "2026-12-25T01:00:00Z" });
-      world.conversations = [created, ...world.conversations];
-      return jsonResponse(ok(created), 201);
-    }
-    const patchMatch = /^\/api\/v1\/conversations\/([^/]+)$/.exec(path);
-    if (patchMatch && method === "PATCH") {
-      const current = world.conversations.find((c) => c.id === patchMatch[1])!;
-      const next = { ...current, ...body };
-      world.conversations = world.conversations.map((c) => (c.id === next.id ? next : c));
-      return jsonResponse(ok(next));
-    }
-    const messagesMatch = /^\/api\/v1\/conversations\/([^/]+)\/messages$/.exec(path);
-    if (messagesMatch && method === "GET") {
-      const items = world.messages[messagesMatch[1]!] ?? [];
-      return jsonResponse({ success: true, data: items, meta: { page: 1, page_size: 100, total: items.length } });
-    }
-    if (messagesMatch && method === "POST") {
-      if (world.failSends > 0) {
-        world.failSends -= 1;
-        return jsonResponse(errorBody("INTERNAL_ERROR", "伺服器暫時無法處理"), 500);
-      }
-      serverSeq += 1;
-      const created = makeMessage({
-        id: `m-server-${serverSeq}`,
-        conversation_id: messagesMatch[1],
-        content: body.content,
-        attachments: (body.attachment_ids as string[]).map((id) => ({
-          ...(world.attachments[id] ?? makeAttachment({ id })),
-          message_id: `m-server-${serverSeq}`,
-        })),
-        created_at: "2026-12-25T03:00:00Z",
-      });
-      world.messages[messagesMatch[1]!] = [...(world.messages[messagesMatch[1]!] ?? []), created];
-      return jsonResponse(ok(created), 201);
-    }
-    return jsonResponse(errorBody("NOT_FOUND", "找不到請求的資源"), 404);
-  }) as unknown as typeof fetch;
-}
 
 /** 可控制的上傳：測試決定何時回報進度、成功或失敗。 */
 function controlledUploads() {
@@ -242,14 +135,17 @@ describe("送訊息", () => {
     const box = screen.getByLabelText("訊息內容");
     await userEvent.type(box, "第一行{Shift>}{Enter}{/Shift}第二行");
     expect(box).toHaveValue("第一行\n第二行");
-    expect(world.calls.some((c) => c.method === "POST" && c.path.endsWith("/messages"))).toBe(false);
+    expect(world.calls.some((c) => c.method === "POST" && c.path === GENERATE)).toBe(false);
 
     await userEvent.type(box, "{Enter}");
     expect(box).toHaveValue("");
     const article = await screen.findByText("第一行\n第二行", { normalizer: (s) => s });
     await waitFor(() => expect(article.closest("article")).toHaveAttribute("data-state", "sent"));
-    expect(world.calls.find((c) => c.method === "POST" && c.path === "/api/v1/conversations/c-1/messages")?.body).toEqual({
-      content: "第一行\n第二行",
+    // 送出需求交給 Agent（POST /ai/generate，帶目前的對話）
+    expect(world.calls.find((c) => c.method === "POST" && c.path === GENERATE)?.body).toEqual({
+      project_id: "p-1",
+      conversation_id: "c-1",
+      request: "第一行\n第二行",
       attachment_ids: [],
     });
   });
@@ -267,7 +163,7 @@ describe("送訊息", () => {
 
     await userEvent.click(within(article).getByRole("button", { name: "重送" }));
     await waitFor(() => expect(screen.getByText("要能匯出 Excel").closest("article")).toHaveAttribute("data-state", "sent"));
-    expect(world.calls.filter((c) => c.method === "POST" && c.path.endsWith("/messages"))).toHaveLength(2);
+    expect(world.calls.filter((c) => c.method === "POST" && c.path === GENERATE)).toHaveLength(2);
     expect(screen.queryByRole("button", { name: "重送" })).not.toBeInTheDocument();
   });
 
@@ -276,7 +172,7 @@ describe("送訊息", () => {
     let release: () => void = () => {};
     const base = fakeBackend(world);
     const slow = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      if (init?.method === "POST") await new Promise<void>((r) => (release = r));
+      if (init?.method === "POST" && String(input).endsWith(GENERATE)) await new Promise<void>((r) => (release = r));
       return base(input, init);
     }) as unknown as typeof fetch;
     render(<Workspace projectId="p-1" clientOptions={clientOptions(slow)} />);
@@ -315,8 +211,10 @@ describe("附件上傳", () => {
 
     await userEvent.click(screen.getByRole("button", { name: "送出" }));
     await waitFor(() =>
-      expect(world.calls.find((c) => c.method === "POST" && c.path.endsWith("/messages"))?.body).toEqual({
-        content: "",
+      expect(world.calls.find((c) => c.method === "POST" && c.path === GENERATE)?.body).toEqual({
+        project_id: "p-1",
+        conversation_id: "c-1",
+        request: "請依附件內容整理需求",
         attachment_ids: ["a-new"],
       }),
     );

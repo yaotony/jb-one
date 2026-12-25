@@ -1,0 +1,161 @@
+"""測試用的記憶體版 `AgentRuntime`（不需要資料庫）。
+
+模型呼叫仍經真的 AIGateway（注入 FakeProvider）：
+
+gateway = make_test_gateway(providers=[FakeProvider([...])])
+runtime = InMemoryAgentRuntime(gateway, messages=[ConversationMessage("user", "幫我建…")])
+result = await run_requirement_agent(runtime)
+runtime.documents, runtime.posted, runtime.logs
+"""
+
+from __future__ import annotations
+
+import uuid
+from dataclasses import dataclass, field
+from typing import Any
+
+from jb_one_agents.agents.base import (
+    AttachmentInput,
+    ConversationMessage,
+    DocumentRef,
+    DocumentType,
+)
+from jb_one_llm import (
+    AIGateway,
+    GatewayRequest,
+    GatewayResponse,
+    MaskResult,
+    RequestMetadata,
+    StreamDone,
+)
+
+
+@dataclass
+class StoredDocument:
+    id: uuid.UUID
+    document_type: str
+    version: int
+    content: str | None
+    structured: dict[str, Any] | None
+
+
+@dataclass
+class InMemoryAgentRuntime:
+    gateway: AIGateway
+    messages: list[ConversationMessage] = field(default_factory=list)
+    attachments: list[AttachmentInput] = field(default_factory=list)
+    files: dict[uuid.UUID, bytes] = field(default_factory=dict)
+    task_id: uuid.UUID = field(default_factory=uuid.uuid4)
+    project_id: uuid.UUID = field(default_factory=uuid.uuid4)
+    agent_code: str = "A02"
+    budget_tokens: int = 300_000
+    existing_version: int = 0
+    used_tokens: int = 0
+    documents: list[StoredDocument] = field(default_factory=list)
+    posted: list[str] = field(default_factory=list)
+    saved_texts: dict[uuid.UUID, str] = field(default_factory=dict)
+    logs: list[dict[str, Any]] = field(default_factory=list)
+    calls: list[tuple[str, GatewayResponse]] = field(default_factory=list)
+
+    def _prepare(self, request: GatewayRequest) -> GatewayRequest:
+        remaining = self.budget_tokens - self.used_tokens
+        return request.model_copy(
+            update={
+                "max_tokens": min(request.max_tokens, max(remaining, 1)),
+                "metadata": RequestMetadata(
+                    task_id=self.task_id,
+                    agent_code=self.agent_code,
+                    project_id=self.project_id,
+                    task_budget_remaining_tokens=max(remaining, 0),
+                ),
+            }
+        )
+
+    def _track(self, step: str, response: GatewayResponse) -> GatewayResponse:
+        self.used_tokens += response.usage.input_tokens + response.usage.output_tokens
+        self.calls.append((step, response))
+        return response
+
+    async def complete(self, request: GatewayRequest, *, step: str) -> GatewayResponse:
+        return self._track(step, await self.gateway.complete(self._prepare(request)))
+
+    async def stream_complete(self, request: GatewayRequest, *, step: str) -> GatewayResponse:
+        final: GatewayResponse | None = None
+        async for event in self.gateway.stream(self._prepare(request)):
+            if isinstance(event, StreamDone):
+                final = event.response
+        assert final is not None  # noqa: S101
+        return self._track(step, final)
+
+    def mask(self, text: str) -> MaskResult:
+        return self.gateway.mask_text(text)
+
+    async def load_messages(self) -> list[ConversationMessage]:
+        return list(self.messages)
+
+    async def load_attachments(self) -> list[AttachmentInput]:
+        return list(self.attachments)
+
+    async def read_attachment_bytes(self, attachment_id: uuid.UUID) -> bytes:
+        return self.files[attachment_id]
+
+    async def save_attachment_text(self, attachment_id: uuid.UUID, text: str) -> None:
+        self.saved_texts[attachment_id] = text
+
+    async def next_document_version(self) -> int:
+        return self.existing_version + 1
+
+    async def write_document(
+        self,
+        document_type: DocumentType,
+        *,
+        content: str | None = None,
+        structured: dict[str, Any] | None = None,
+        version: int,
+    ) -> DocumentRef:
+        stored = StoredDocument(uuid.uuid4(), document_type, version, content, structured)
+        self.documents.append(stored)
+        return DocumentRef(stored.id, document_type, version)
+
+    async def post_message(self, content: str) -> None:
+        self.posted.append(content)
+
+    async def log(self, entry_type: str, **data: Any) -> None:
+        self.logs.append({"type": entry_type, **data})
+
+
+def sample_requirements(**overrides: Any) -> dict[str, Any]:
+    """一份合格的 `submit_requirements` 輸入（假 Provider 腳本用）。"""
+    value: dict[str, Any] = {
+        "prd": "# 設備管理系統 PRD\n\n## 目標\n集中管理設備借用。",
+        "srs": "# SRS\n\n- FR-001 設備登錄",
+        "user_stories": "# 使用者故事\n\n- US-001 身為員工，我想要借用設備",
+        "acceptance_criteria": "# 驗收條件\n\n- Given 設備可借 When 申請 Then 送主管核准",
+        "business_rules": "# 業務規則\n\n- BR-001 借用超過 7 天需主管核准",
+        "structured": {
+            "summary": "設備登錄、借用與歸還",
+            "modules": [
+                {"code": "equipment", "name": "設備管理", "features": ["登錄", "盤點"]},
+                {"code": "borrow", "name": "借用管理", "features": ["申請", "核准"]},
+            ],
+            "roles": [
+                {"code": "employee", "name": "員工"},
+                {"code": "manager", "name": "主管"},
+                {"code": "it_admin", "name": "資訊人員"},
+            ],
+            "processes": [
+                {"code": "borrow_flow", "name": "借用流程", "steps": ["申請", "核准", "領取"]}
+            ],
+            "entities": [
+                {
+                    "code": "equipment",
+                    "name": "設備",
+                    "fields": [{"name": "asset_no", "type": "string", "required": True}],
+                }
+            ],
+            "open_issues": [{"question": "借用上限是幾天？", "reason": "影響核准規則"}],
+            "conflicts": [],
+        },
+    }
+    value.update(overrides)
+    return value

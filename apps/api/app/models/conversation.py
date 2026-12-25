@@ -2,7 +2,7 @@
 
 - `conversations`：Project 底下使用者與 AI 的一段對話。
 - `messages`：對話裡的一則訊息；`role` 是 user／agent／system，`agent_code` 只有 Agent 訊息才有。
-  `attachments` 存附件 id 清單（JSONB），`task_id` 預留給 Agent 任務（之後的 migration 才加 FK）。
+  `attachments` 存附件 id 清單（JSONB），`task_id` 指向 Agent 任務（`agent_tasks`，0006 起有 FK）。
 - `attachments`：上傳到 `ATTACHMENT_ROOT` 的檔案；`storage_path`／`thumbnail_path` 是相對於
   ATTACHMENT_ROOT 的路徑（uuid 分層，不含原檔名）。
 """
@@ -21,7 +21,6 @@ from sqlalchemy import (
     Index,
     String,
     Text,
-    Uuid,
     func,
     text,
 )
@@ -75,8 +74,10 @@ class Message(UUIDPrimaryKeyMixin, Base):
     attachments: Mapped[list[Any]] = mapped_column(
         JSONB, nullable=False, server_default=text("'[]'::jsonb")
     )
-    # agent_tasks 由之後的票建立，屆時再補 FK
-    task_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True, index=True)
+    # Agent 任務（使用者需求訊息與 Agent 回覆都指向父任務，#27 補 FK）
+    task_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("agent_tasks.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )

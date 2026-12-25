@@ -1,6 +1,14 @@
 "use client";
 
-import type { Attachment, Conversation, Message, Project } from "@jb-one/shared-types";
+import type {
+  AgentTask,
+  Attachment,
+  Conversation,
+  Message,
+  Project,
+  SpecificationItem,
+  TaskEvent,
+} from "@jb-one/shared-types";
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
@@ -18,10 +26,12 @@ import {
   type WorkspaceClientOptions,
 } from "@/lib/conversations-api";
 import { describeFailure, getProject } from "@/lib/projects-api";
+import { generate, getTask, listSpecifications, subscribeProjectEvents } from "@/lib/tasks-api";
 import { Composer } from "./composer";
 import { ConversationList } from "./conversation-list";
 import { MessageThread, type ThreadMessage } from "./message-thread";
 import { ProgressPanel } from "./progress-panel";
+import { TaskProgress, type TaskView } from "./task-progress";
 import { CONVERSATION_STATUS } from "./workspace-format";
 
 type Pane = "list" | "chat" | "progress";
@@ -47,6 +57,29 @@ type LoadState =
 
 let localSeq = 0;
 
+const ACTIVE_TASK = new Set(["queued", "running", "waiting_user"]);
+/** 只有附件、沒有文字時送給 Agent 的需求 */
+const ATTACHMENT_ONLY_REQUEST = "請依附件內容整理需求";
+
+/** 右欄掛載點拿到的內容：專案、目前對話、它最新的任務與產出文件。 */
+export interface ProgressContext {
+  project: Project;
+  conversation: Conversation | null;
+  task: TaskView | null;
+  documents: SpecificationItem[];
+}
+
+function upsertDocument(list: SpecificationItem[], doc: SpecificationItem): SpecificationItem[] {
+  const rest = list.filter((d) => d.document_type !== doc.document_type);
+  return [...rest, doc].sort((a, b) => DOC_ORDER.indexOf(a.document_type) - DOC_ORDER.indexOf(b.document_type));
+}
+
+const DOC_ORDER = ["prd", "srs", "user_stories", "acceptance_criteria", "business_rules", "structured"];
+
+function patchChild(task: AgentTask, childId: string, patch: Partial<AgentTask>): AgentTask {
+  return { ...task, children: task.children.map((c) => (c.id === childId ? { ...c, ...patch } : c)) };
+}
+
 const sent = (message: Message): ThreadMessage => ({ ...message, state: "sent" });
 
 /** 最近有動靜的對話排前面（與後端列表排序一致）。 */
@@ -60,7 +93,11 @@ function byActivity(a: Conversation, b: Conversation): number {
  * AI 開發工作區（規格 7.3）：左欄對話列表、中欄訊息串與輸入框、右欄進度與產出。
  * 820px 以下單欄，用上方分段切換顯示哪一欄（`data-mobile-pane`）。這張票（#26）沒有 AI 回應。
  *
- * `renderProgress`：右欄內容的掛載點，給 #27 放任務進度與產出；不給就顯示空狀態。
+ * 送出需求走 `POST /ai/generate`（#27）：後端寫入使用者訊息並建立任務；這段對話已有進行中的任務時，
+ * 改成一般訊息（補充）。進度由 SSE（`/projects/{id}/events`，一次性 ticket）即時更新：
+ * `message.created` 補進中欄、`document.created` 更新產出文件、其餘更新右欄工單。
+ *
+ * `renderProgress`：右欄內容的掛載點；不給就用 `TaskProgress`（工單、細項、Token、產出文件）。
  */
 export function Workspace({
   projectId,
@@ -69,7 +106,7 @@ export function Workspace({
 }: {
   projectId: string;
   clientOptions?: WorkspaceClientOptions;
-  renderProgress?: (context: { project: Project; conversation: Conversation | null }) => ReactNode;
+  renderProgress?: (context: ProgressContext) => ReactNode;
 }) {
   const [state, setState] = useState<LoadState>({ phase: "loading" });
   const [conversations, setConversations] = useState<Conversation[]>([]);
@@ -80,6 +117,15 @@ export function Workspace({
   const [notice, setNotice] = useState<string | null>(null);
   // 已經開始載入訊息的對話（只在 effect 與事件裡讀寫）
   const requested = useRef(new Set<string>());
+  // 每段對話最新的任務與產出文件
+  const [taskViews, setTaskViews] = useState<Record<string, TaskView>>({});
+  const [documents, setDocuments] = useState<Record<string, SpecificationItem[]>>({});
+  // 事件處理器與送訊息時讀最新的任務狀態（effect 裡同步，不在 render 時寫 ref）
+  const taskViewsRef = useRef(taskViews);
+  useEffect(() => {
+    taskViewsRef.current = taskViews;
+  }, [taskViews]);
+  const progressRequested = useRef(new Set<string>());
 
   const updateThread = useCallback((id: string, update: (thread: Thread) => Thread) => {
     setThreads((current) => {
@@ -120,6 +166,30 @@ export function Workspace({
     };
   }, [projectId, clientOptions]);
 
+  // ---- 任務進度：對話最新的任務＋產出文件（重新整理後從 API 還原） ----
+  const loadProgress = useCallback(
+    async (conversationId: string, taskId: string | null) => {
+      if (progressRequested.current.has(conversationId)) return;
+      progressRequested.current.add(conversationId);
+      const [task, docs] = await Promise.all([
+        taskId ? getTask(taskId, clientOptions) : Promise.resolve(null),
+        listSpecifications(projectId, conversationId, clientOptions),
+      ]);
+      if (task?.ok) {
+        setTaskViews((current) =>
+          current[conversationId] ? current : { ...current, [conversationId]: { task: task.data, lastStep: null } },
+        );
+      }
+      if (docs.ok) {
+        setDocuments((current) => ({
+          ...current,
+          [conversationId]: docs.data.reduce(upsertDocument, current[conversationId] ?? []),
+        }));
+      }
+    },
+    [projectId, clientOptions],
+  );
+
   // ---- 載入選定對話的訊息（先載最新一頁） ----
   useEffect(() => {
     if (!selectedId || requested.current.has(selectedId)) return;
@@ -140,6 +210,8 @@ export function Workspace({
         if (latest.ok) page = latest;
       }
       const loaded = page === first ? 1 : lastPage;
+      const latestTaskId = [...page.data].reverse().find((m) => m.task_id)?.task_id ?? null;
+      void loadProgress(id, latestTaskId);
       updateThread(id, (t) => ({
         ...t,
         loading: false,
@@ -148,7 +220,129 @@ export function Workspace({
         messages: [...page.data.map(sent), ...t.messages.filter((m) => m.state !== "sent")],
       }));
     })();
-  }, [selectedId, clientOptions, updateThread]);
+  }, [selectedId, clientOptions, updateThread, loadProgress]);
+
+  const setTask = useCallback((conversationId: string, task: AgentTask) => {
+    setTaskViews((current) => ({ ...current, [conversationId]: { task, lastStep: null } }));
+  }, []);
+
+  // ---- SSE：整個專案的任務事件 ----
+  const handleEvent = useCallback(
+    (event: TaskEvent) => {
+      const views = taskViewsRef.current;
+      const conversationOfTask = (taskId: string) =>
+        Object.keys(views).find((id) => {
+          const task = views[id]!.task;
+          return task.id === taskId || task.children.some((c) => c.id === taskId);
+        });
+      const updateView = (conversationId: string | undefined, update: (view: TaskView) => TaskView) => {
+        if (!conversationId) return;
+        setTaskViews((current) => {
+          const view = current[conversationId];
+          return view ? { ...current, [conversationId]: update(view) } : current;
+        });
+      };
+
+      switch (event.event_type) {
+        case "message.created": {
+          const message = event.payload.message;
+          const id = message.conversation_id;
+          setThreads((current) => {
+            const thread = current[id];
+            if (!thread || thread.messages.some((m) => m.state === "sent" && m.id === message.id)) return current;
+            return { ...current, [id]: { ...thread, messages: [...thread.messages, sent(message)] } };
+          });
+          setConversations((current) =>
+            current
+              .map((c) =>
+                c.id === id && c.last_message_at !== message.created_at
+                  ? { ...c, last_message_at: message.created_at, message_count: c.message_count + 1 }
+                  : c,
+              )
+              .sort(byActivity),
+          );
+          break;
+        }
+        case "task.status": {
+          const payload = event.payload;
+          if (payload.parent_task_id !== null) {
+            updateView(conversationOfTask(payload.task_id), (view) => ({
+              ...view,
+              task: patchChild(view.task, payload.task_id, { status: payload.status, error: payload.error }),
+            }));
+            break;
+          }
+          const conversationId = payload.conversation_id ?? conversationOfTask(payload.task_id);
+          if (!conversationId) break;
+          const known = views[conversationId]?.task.id === payload.task_id;
+          if (known) {
+            updateView(conversationId, (view) => ({
+              ...view,
+              task: { ...view.task, status: payload.status, error: payload.error },
+            }));
+          } else {
+            void getTask(payload.task_id, clientOptions).then((result) => {
+              if (result.ok) setTask(conversationId, result.data);
+            });
+          }
+          if (payload.status === "succeeded") {
+            setConversations((current) =>
+              current.map((c) => (c.id === conversationId && c.status !== "archived" ? { ...c, status: "completed" } : c)),
+            );
+          }
+          break;
+        }
+        case "stage.started":
+        case "stage.completed":
+        case "stage.failed": {
+          const payload = event.payload;
+          updateView(payload.conversation_id ?? conversationOfTask(payload.task_id), (view) => ({
+            ...view,
+            steps: event.event_type === "stage.started" && payload.steps?.length ? payload.steps : view.steps,
+            task: patchChild(view.task, payload.task_id, { status: payload.status, error: payload.error }),
+          }));
+          break;
+        }
+        case "usage.updated": {
+          const payload = event.payload;
+          updateView(conversationOfTask(payload.parent_task_id), (view) => ({
+            ...view,
+            lastStep: payload.step,
+            task: {
+              ...view.task,
+              usage: {
+                input_tokens: payload.total_input_tokens,
+                output_tokens: payload.total_output_tokens,
+                cost_twd: payload.total_cost_twd,
+              },
+            },
+          }));
+          break;
+        }
+        case "document.created": {
+          const doc = event.payload.specification;
+          const conversationId = doc.conversation_id;
+          if (!conversationId) break;
+          setDocuments((current) => ({
+            ...current,
+            [conversationId]: upsertDocument(current[conversationId] ?? [], doc),
+          }));
+          break;
+        }
+      }
+    },
+    [clientOptions, setTask],
+  );
+
+  const handleEventRef = useRef(handleEvent);
+  useEffect(() => {
+    handleEventRef.current = handleEvent;
+  }, [handleEvent]);
+  const ready = state.phase === "ready";
+  useEffect(() => {
+    if (!ready) return;
+    return subscribeProjectEvents(projectId, (event) => handleEventRef.current(event), clientOptions);
+  }, [ready, projectId, clientOptions]);
 
   const loadEarlier = async () => {
     if (!selectedId) return;
@@ -167,11 +361,25 @@ export function Workspace({
 
   // ---- 送訊息（樂觀更新、失敗重送） ----
   const deliver = async (conversationId: string, localId: string, content: string, attachments: Attachment[]) => {
-    const result = await sendMessage(
-      conversationId,
-      { content, attachment_ids: attachments.map((a) => a.id) },
-      clientOptions,
-    );
+    const attachmentIds = attachments.map((a) => a.id);
+    // 這段對話已有進行中的任務：當成補充訊息；否則送出需求交給 Agent
+    const busy = ACTIVE_TASK.has(taskViewsRef.current[conversationId]?.task.status ?? "");
+    const result = busy
+      ? await sendMessage(conversationId, { content, attachment_ids: attachmentIds }, clientOptions)
+      : await (async () => {
+          const generated = await generate(
+            {
+              project_id: projectId,
+              conversation_id: conversationId,
+              request: content || ATTACHMENT_ONLY_REQUEST,
+              attachment_ids: attachmentIds,
+            },
+            clientOptions,
+          );
+          if (!generated.ok) return generated;
+          setTask(conversationId, generated.data.task);
+          return { ...generated, data: generated.data.message };
+        })();
     if (!result.ok) {
       const error = describeFailure(result);
       updateThread(conversationId, (t) => ({
@@ -184,9 +392,10 @@ export function Workspace({
     }
     updateThread(conversationId, (t) => ({
       ...t,
-      messages: t.messages.map((m) =>
-        m.state !== "sent" && m.localId === localId ? { ...sent(result.data), localId } : m,
-      ),
+      messages: t.messages
+        // SSE 的 message.created 可能比回應先到：同一則訊息只留一份
+        .filter((m) => !(m.state === "sent" && m.id === result.data.id))
+        .map((m) => (m.state !== "sent" && m.localId === localId ? { ...sent(result.data), localId } : m)),
     }));
     setConversations((current) =>
       current
@@ -280,6 +489,10 @@ export function Workspace({
     if (!result.ok) setNotice(describeFailure(result));
     else replaceConversation(result.data);
   };
+
+  const defaultProgress = (context: ProgressContext) => (
+    <TaskProgress view={context.task} documents={context.documents} clientOptions={clientOptions} />
+  );
 
   const select = (id: string) => {
     setSelectedId(id);
@@ -408,7 +621,14 @@ export function Workspace({
           )}
         </Copy>
 
-        <ProgressPanel conversation={selected}>{renderProgress?.({ project, conversation: selected })}</ProgressPanel>
+        <ProgressPanel conversation={selected}>
+          {(renderProgress ?? defaultProgress)({
+            project,
+            conversation: selected,
+            task: selectedId ? (taskViews[selectedId] ?? null) : null,
+            documents: selectedId ? (documents[selectedId] ?? []) : [],
+          })}
+        </ProgressPanel>
       </div>
     </>
   );

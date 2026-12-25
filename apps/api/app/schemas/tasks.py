@@ -1,0 +1,143 @@
+"""AI 任務、SSE ticket、規格文件的請求與回應 schema（#27）。
+
+前端型別：packages/shared-types/src/tasks.ts。
+
+金額（cost_twd）以 NT$ 浮點數回傳（小數 4 位，只用於顯示）；資料庫存 NUMERIC。
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime
+from typing import Any, Literal, Self
+
+from pydantic import BaseModel, Field, model_validator
+
+from app.schemas.conversation import MAX_ATTACHMENTS_PER_MESSAGE, MAX_MESSAGE_LENGTH, MessageData
+
+TaskStatus = Literal[
+    "queued",
+    "running",
+    "waiting_user",
+    "succeeded",
+    "failed",
+    "cancelled",
+    "handed_over",
+    "not_implemented",
+]
+DocumentType = Literal[
+    "prd", "srs", "user_stories", "acceptance_criteria", "business_rules", "structured"
+]
+
+
+class GenerateRequest(BaseModel):
+    project_id: uuid.UUID
+    conversation_id: uuid.UUID | None = Field(
+        default=None, description="沒有給就以需求開頭建立一段新對話"
+    )
+    request: str = Field(min_length=1, max_length=MAX_MESSAGE_LENGTH, description="一句話需求")
+    attachment_ids: list[uuid.UUID] = Field(
+        default_factory=list, max_length=MAX_ATTACHMENTS_PER_MESSAGE
+    )
+
+    @model_validator(mode="after")
+    def _clean(self) -> Self:
+        self.request = self.request.strip()
+        if not self.request:
+            raise ValueError("需求內容不可只有空白")
+        if len(set(self.attachment_ids)) != len(self.attachment_ids):
+            raise ValueError("附件不可重複")
+        return self
+
+
+class TaskError(BaseModel):
+    code: str
+    message: str = Field(description="給使用者看的原因")
+    stage: str | None = None
+
+
+class TaskUsage(BaseModel):
+    input_tokens: int
+    output_tokens: int
+    cost_twd: float
+
+
+class TaskData(BaseModel):
+    id: uuid.UUID
+    project_id: uuid.UUID
+    conversation_id: uuid.UUID | None
+    parent_task_id: uuid.UUID | None
+    agent_code: str
+    task_type: str
+    stage: str | None = Field(description="子任務的階段代碼（requirement、architecture…）")
+    name: str
+    order_index: int
+    implemented: bool
+    status: TaskStatus
+    error: TaskError | None
+    result: dict[str, Any] | None
+    budget_tokens: int
+    timeout_seconds: int
+    max_retries: int
+    retry_count: int
+    cancel_requested: bool
+    created_by: uuid.UUID | None
+    created_at: datetime
+    started_at: datetime | None
+    completed_at: datetime | None
+    usage: TaskUsage = Field(description="本任務（父任務含全部子任務）累計 Token 與成本")
+    children: list[TaskData] = Field(default_factory=list)
+    last_event_id: int | None = Field(
+        default=None, description="父任務最新事件 id；訂閱 SSE 時當 Last-Event-ID 可接續"
+    )
+
+
+class GenerateResult(BaseModel):
+    task_id: uuid.UUID
+    conversation_id: uuid.UUID
+    message: MessageData = Field(description="這次需求的使用者訊息（已寫入對話）")
+    estimated_steps: int = Field(description="預計執行的步驟數（已實作階段的流程節點合計）")
+    task: TaskData
+
+
+class ExecutionData(BaseModel):
+    id: uuid.UUID
+    task_id: uuid.UUID
+    stage: str | None
+    agent_code: str
+    attempt: int
+    model_name: str | None
+    token_input: int
+    token_output: int
+    cost_twd: float
+    engine_version: str
+    status: str
+    log: list[dict[str, Any]]
+    started_at: datetime
+    completed_at: datetime | None
+
+
+class TicketRequest(BaseModel):
+    project_id: uuid.UUID
+
+
+class TicketData(BaseModel):
+    ticket: str = Field(description="放在 SSE 網址的 ?ticket=；一次性")
+    expires_in: int = Field(description="秒")
+
+
+class SpecificationItem(BaseModel):
+    id: uuid.UUID
+    project_id: uuid.UUID
+    conversation_id: uuid.UUID | None
+    source_task_id: uuid.UUID | None
+    document_type: DocumentType
+    filename: str
+    version: int
+    status: Literal["draft", "confirmed"]
+    created_at: datetime
+
+
+class SpecificationData(SpecificationItem):
+    content: str | None = Field(description="Markdown（structured 類型為 null）")
+    structured: dict[str, Any] | None = Field(description="結構化 JSON（只有 structured 類型）")

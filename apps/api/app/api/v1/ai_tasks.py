@@ -1,0 +1,503 @@
+"""AI 任務 API（P2-c，#27）：一句話需求 → Orchestrator 任務樹 → worker 執行；SSE 進度；規格文件。
+
+| 端點 | 權限 |
+|---|---|
+| `POST /ai/generate` | `conversations.write`＋可寫入該專案（成員或管理者） |
+| `GET /ai/tasks/{id}`、`GET /ai/tasks/{id}/logs` | `conversations.read`＋看得到該專案 |
+| `POST /ai/events/ticket` | `conversations.read`＋看得到該專案（綁使用者與專案、60 秒、一次性） |
+| `GET /ai/tasks/{id}/events`、`GET /projects/{id}/events` | `?ticket=`（不收 Bearer） |
+| `GET /projects/{id}/specifications`、`/specifications/{id}` | `conversations.read`＋看得到 |
+
+看不到專案（或資源不存在）一律 404；ticket 無效、過期或已使用回 401。
+"""
+
+from __future__ import annotations
+
+import uuid
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Depends, Header, Query, Request
+from fastapi.responses import StreamingResponse
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.api.deps import ACTIVE_STATUS, CurrentUser, require_permissions
+from app.core.config import Settings
+from app.core.database import get_session
+from app.core.errors import AppError
+from app.core.logging import get_logger
+from app.models import AgentExecution, AgentTask, Conversation, Message, Project, Specification
+from app.models import User as UserModel
+from app.schemas.common import ErrorCode, ErrorResponse, SuccessResponse
+from app.schemas.tasks import (
+    DocumentType,
+    ExecutionData,
+    GenerateRequest,
+    GenerateResult,
+    SpecificationData,
+    SpecificationItem,
+    TaskData,
+    TicketData,
+    TicketRequest,
+)
+from app.services import agent_tasks as tasks
+from app.services.audit import AuditRecorder, get_audit_recorder
+from app.services.conversation_access import (
+    claim_attachments,
+    ensure_writable,
+    not_found,
+    serialize_messages,
+    visible_conversation,
+    visible_project,
+)
+from app.services.event_stream import event_stream, parse_last_event_id
+from app.services.identity import load_permission_codes, load_role_codes
+from app.services.project_scope import ProjectScope, build_scope, visible_projects
+from app.services.sse_tickets import consume_ticket, issue_ticket
+from app.services.task_events import publish_events, record_event
+from jb_one_agents.orchestrator import plan_generation
+
+logger = get_logger(__name__)
+
+router = APIRouter(tags=["ai-tasks"])
+
+ReadUser = Annotated[CurrentUser, Depends(require_permissions("conversations.read"))]
+WriteUser = Annotated[CurrentUser, Depends(require_permissions("conversations.write"))]
+SessionDep = Annotated[AsyncSession, Depends(get_session)]
+AuditDep = Annotated[AuditRecorder, Depends(get_audit_recorder)]
+
+TITLE_LENGTH = 40
+SSE_HEADERS = {"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"}
+_TASK_NOT_FOUND = "找不到這個任務"
+_SPEC_NOT_FOUND = "找不到這份文件"
+
+
+def _errors(*codes: int) -> dict[int | str, dict[str, Any]]:
+    return {code: {"model": ErrorResponse} for code in codes}
+
+
+def _settings(request: Request) -> Settings:
+    settings: Settings = request.app.state.settings
+    return settings
+
+
+def _factory(request: Request) -> async_sessionmaker[AsyncSession]:
+    factory: async_sessionmaker[AsyncSession] = request.app.state.session_factory
+    return factory
+
+
+def _title_from(text: str) -> str:
+    line = " ".join(text.split())
+    return line if len(line) <= TITLE_LENGTH else line[: TITLE_LENGTH - 1] + "…"
+
+
+async def _visible_task(
+    session: AsyncSession, scope: ProjectScope, task_id: uuid.UUID
+) -> AgentTask:
+    task = await session.scalar(
+        select(AgentTask).where(
+            AgentTask.id == task_id,
+            AgentTask.project_id.in_(visible_projects(scope).with_only_columns(Project.id)),
+        )
+    )
+    if task is None:
+        raise not_found(_TASK_NOT_FOUND)
+    return task
+
+
+def _enqueue(request: Request, task_id: uuid.UUID) -> None:
+    """交給 Celery worker（`delay`）；測試可用 `app.state.enqueue_agent_task` 換掉。"""
+    enqueue = getattr(request.app.state, "enqueue_agent_task", None)
+    if enqueue is None:
+        from jb_one_worker.tasks import enqueue_agent_task
+
+        enqueue = enqueue_agent_task
+    enqueue(task_id)
+
+
+# ---- 一句話需求 ----
+
+
+@router.post(
+    "/ai/generate",
+    status_code=202,
+    response_model=SuccessResponse[GenerateResult],
+    responses=_errors(401, 403, 404, 409, 422, 503),
+)
+async def generate(
+    request: Request,
+    payload: GenerateRequest,
+    current: WriteUser,
+    session: SessionDep,
+    audit: AuditDep,
+) -> SuccessResponse[GenerateResult]:
+    """寫入使用者訊息、建立父任務與全部階段子任務（只有需求分析會執行），交給 worker。
+
+    回傳時任務通常還在 queued／running；
+    進度看 SSE（`/projects/{id}/events`）或 `GET /ai/tasks/{id}`。
+    """
+    scope = await build_scope(session, current)
+    project = await visible_project(session, scope, payload.project_id)
+    await ensure_writable(session, scope, project)
+
+    if payload.conversation_id is not None:
+        conversation, owner = await visible_conversation(session, scope, payload.conversation_id)
+        if owner.id != project.id:
+            raise not_found("找不到這段對話")
+        if conversation.status == "archived":
+            raise AppError(409, ErrorCode.CONFLICT, "已封存的對話不能再提出需求，請先取消封存")
+        busy = await session.scalar(
+            select(func.count())
+            .select_from(AgentTask)
+            .where(
+                AgentTask.conversation_id == conversation.id,
+                AgentTask.parent_task_id.is_(None),
+                AgentTask.status.in_(("queued", "running", "waiting_user")),
+            )
+        )
+        if busy:
+            raise AppError(
+                409, ErrorCode.CONFLICT, "這段對話已有進行中的 AI 任務，請等它完成後再送出新需求"
+            )
+    else:
+        conversation = Conversation(
+            project_id=project.id, title=_title_from(payload.request), created_by=current.user.id
+        )
+        session.add(conversation)
+        await session.flush()
+
+    plan = plan_generation()
+    agents = await tasks.agents_by_code(
+        session, [plan.agent_code, *(s.agent_code for s in plan.stages)]
+    )
+    for stage in plan.runnable_stages:
+        agent = agents.get(stage.agent_code)
+        if agent is None or agent.status != "enabled":
+            raise AppError(409, ErrorCode.CONFLICT, f"{stage.name} Agent 目前停用，請聯絡資訊中心")
+
+    attachments = await claim_attachments(session, project, payload.attachment_ids)
+    message = Message(
+        conversation_id=conversation.id,
+        role="user",
+        author_id=current.user.id,
+        content=payload.request,
+        attachments=[str(a.id) for a in attachments],
+    )
+    session.add(message)
+    await session.flush()
+    for attachment in attachments:
+        attachment.message_id = message.id
+        attachment.conversation_id = conversation.id
+
+    parent, children = tasks.build_task_tree(
+        plan,
+        agents,
+        project_id=project.id,
+        conversation_id=conversation.id,
+        created_by=current.user.id,
+        task_input={
+            "request": payload.request,
+            "message_id": str(message.id),
+            "attachment_ids": [str(a.id) for a in attachments],
+        },
+    )
+    session.add(parent)
+    await session.flush()
+    session.add_all(children)
+    await session.flush()
+    message.task_id = parent.id
+    await session.flush()
+    await session.refresh(message)
+    conversation.last_message_at = message.created_at
+    if conversation.status == "completed":
+        conversation.status = "open"
+
+    message_data = (await serialize_messages(session, [message], current.user.id))[0]
+    events = [
+        await record_event(
+            session,
+            task_id=parent.id,
+            project_id=project.id,
+            event_type="message.created",
+            payload={"message": message_data.model_dump(mode="json") | {"is_mine": False}},
+        ),
+        await record_event(
+            session,
+            task_id=parent.id,
+            project_id=project.id,
+            event_type="task.status",
+            payload=tasks.task_status_payload(parent),
+        ),
+    ]
+    await session.commit()
+    await publish_events(request.app.state.redis.client, events)
+    await audit.record(
+        "ai.task.create",
+        "agent_task",
+        parent.id,
+        {"project_id": project.id, "conversation_id": conversation.id, "task_type": plan.task_type},
+    )
+
+    try:
+        _enqueue(request, parent.id)
+    except Exception:
+        logger.exception("agent_task_enqueue_failed", task_id=str(parent.id))
+        reason = "背景工作佇列暫時無法使用，任務沒有開始執行；請稍後重新送出"
+        error = {"code": "AI_QUEUE_UNAVAILABLE", "message": reason, "stage": None}
+        await session.refresh(parent)
+        if parent.status == "queued":
+            tasks.transition(parent, "failed", error=error)
+            failed = await record_event(
+                session,
+                task_id=parent.id,
+                project_id=project.id,
+                event_type="task.status",
+                payload=tasks.task_status_payload(parent),
+            )
+            await session.commit()
+            await publish_events(request.app.state.redis.client, [failed])
+        raise AppError(503, ErrorCode.SERVICE_UNAVAILABLE, reason) from None
+
+    parent_id, conversation_id = parent.id, conversation.id
+    session.expire_all()
+    refreshed = await session.get(AgentTask, parent_id)
+    assert refreshed is not None  # noqa: S101 - 剛建立
+    return SuccessResponse(
+        data=GenerateResult(
+            task_id=parent_id,
+            conversation_id=conversation_id,
+            message=message_data,
+            estimated_steps=tasks.estimated_steps(plan),
+            task=await tasks.serialize_tree(session, refreshed),
+        )
+    )
+
+
+# ---- 任務查詢 ----
+
+
+@router.get(
+    "/ai/tasks/{task_id}",
+    response_model=SuccessResponse[TaskData],
+    responses=_errors(401, 403, 404),
+)
+async def get_task(
+    task_id: uuid.UUID, current: ReadUser, session: SessionDep
+) -> SuccessResponse[TaskData]:
+    """任務與子任務（階段）、狀態、錯誤原因、累計 Token／成本、最新事件 id。"""
+    scope = await build_scope(session, current)
+    task = await _visible_task(session, scope, task_id)
+    return SuccessResponse(data=await tasks.serialize_tree(session, task))
+
+
+@router.get(
+    "/ai/tasks/{task_id}/logs",
+    response_model=SuccessResponse[list[ExecutionData]],
+    responses=_errors(401, 403, 404),
+)
+async def get_task_logs(
+    task_id: uuid.UUID, current: ReadUser, session: SessionDep
+) -> SuccessResponse[list[ExecutionData]]:
+    """任務（含子任務）的每一次執行：模型、Token、成本、engine 版本、步驟日誌（不含原文）。"""
+    scope = await build_scope(session, current)
+    task = await _visible_task(session, scope, task_id)
+    children = await tasks.load_children(session, task.id)
+    stages = {task.id: task.stage, **{c.id: c.stage for c in children}}
+    rows = await session.scalars(
+        select(AgentExecution)
+        .where(AgentExecution.task_id.in_(list(stages)))
+        .order_by(AgentExecution.started_at, AgentExecution.attempt)
+    )
+    return SuccessResponse(
+        data=[tasks.serialize_execution(row, stages.get(row.task_id)) for row in rows]
+    )
+
+
+# ---- SSE ----
+
+
+@router.post(
+    "/ai/events/ticket",
+    response_model=SuccessResponse[TicketData],
+    responses=_errors(401, 403, 404, 422),
+)
+async def create_event_ticket(
+    request: Request, payload: TicketRequest, current: ReadUser, session: SessionDep
+) -> SuccessResponse[TicketData]:
+    """SSE 用的一次性 ticket：綁定目前使用者與專案，60 秒內用一次就失效。"""
+    scope = await build_scope(session, current)
+    project = await visible_project(session, scope, payload.project_id)
+    settings = _settings(request)
+    ticket = await issue_ticket(
+        request.app.state.redis.client, settings, user_id=current.user.id, project_id=project.id
+    )
+    return SuccessResponse(
+        data=TicketData(ticket=ticket, expires_in=settings.sse_ticket_ttl_seconds)
+    )
+
+
+async def _ticket_scope(
+    request: Request, session: AsyncSession, ticket: str, project_id: uuid.UUID
+) -> None:
+    """ticket 無效 401；ticket 不是這個專案、或使用者已看不到這個專案 404。"""
+    claims = await consume_ticket(request.app.state.redis.client, _settings(request), ticket)
+    if claims is None:
+        raise AppError(401, ErrorCode.UNAUTHORIZED, "事件連線憑證無效或已過期，請重新連線")
+    if claims.project_id != project_id:
+        raise not_found("找不到這個專案")
+    user = await session.get(UserModel, claims.user_id)
+    if user is None or user.status != ACTIVE_STATUS:
+        raise AppError(401, ErrorCode.UNAUTHORIZED, "登入已失效，請重新登入")
+    request.state.user_id = user.id
+    current = CurrentUser(
+        user=user,
+        roles=tuple(await load_role_codes(session, user.id)),
+        permissions=await load_permission_codes(session, user.id),
+    )
+    if not current.has("conversations.read"):
+        raise AppError(403, ErrorCode.FORBIDDEN, "沒有執行此操作的權限")
+    await visible_project(session, await build_scope(session, current), project_id)
+
+
+async def _sse(session: AsyncSession, stream: Any) -> StreamingResponse:
+    """串流可能開很久：先把驗證用的資料庫連線還回 pool（串流內需要時另開 session）。"""
+    await session.close()
+    return StreamingResponse(stream, media_type="text/event-stream", headers=SSE_HEADERS)
+
+
+@router.get(
+    "/projects/{project_id}/events",
+    response_class=StreamingResponse,
+    responses={200: {"content": {"text/event-stream": {}}}, **_errors(401, 403, 404)},
+)
+async def project_events(
+    request: Request,
+    project_id: uuid.UUID,
+    session: SessionDep,
+    ticket: Annotated[str, Query(description="POST /ai/events/ticket 取得的一次性 ticket")],
+    last_event_id_query: Annotated[
+        str | None, Query(alias="last_event_id", description="重連時接續的事件 id")
+    ] = None,
+    last_event_id_header: Annotated[str | None, Header(alias="Last-Event-ID")] = None,
+) -> StreamingResponse:
+    """整個專案的任務事件（工作區右欄）。帶 Last-Event-ID（header 或 query）會先補發較新的事件。"""
+    await _ticket_scope(request, session, ticket, project_id)
+    settings = _settings(request)
+    return await _sse(
+        session,
+        event_stream(
+            factory=_factory(request),
+            redis=request.app.state.redis.client,
+            project_id=project_id,
+            last_event_id=parse_last_event_id(last_event_id_header, last_event_id_query),
+            heartbeat_seconds=settings.sse_heartbeat_seconds,
+        ),
+    )
+
+
+@router.get(
+    "/ai/tasks/{task_id}/events",
+    response_class=StreamingResponse,
+    responses={200: {"content": {"text/event-stream": {}}}, **_errors(401, 403, 404)},
+)
+async def task_events(
+    request: Request,
+    task_id: uuid.UUID,
+    session: SessionDep,
+    ticket: Annotated[str, Query(description="POST /ai/events/ticket 取得的一次性 ticket")],
+    last_event_id_query: Annotated[str | None, Query(alias="last_event_id")] = None,
+    last_event_id_header: Annotated[str | None, Header(alias="Last-Event-ID")] = None,
+) -> StreamingResponse:
+    """單一任務（含子任務）的事件；沒有 Last-Event-ID 時從頭補發，任務結束後串流關閉。"""
+    task = await session.get(AgentTask, task_id)
+    project_id = task.project_id if task is not None else None
+    if task is None or project_id is None:
+        # 仍消耗 ticket，避免用來探測任務是否存在
+        await consume_ticket(request.app.state.redis.client, _settings(request), ticket)
+        raise not_found(_TASK_NOT_FOUND)
+    await _ticket_scope(request, session, ticket, project_id)
+    root = task
+    if task.parent_task_id is not None:
+        root = await session.get(AgentTask, task.parent_task_id) or task
+    children = await tasks.load_children(session, root.id)
+    ids = [root.id, *(c.id for c in children)]
+    settings = _settings(request)
+    return await _sse(
+        session,
+        event_stream(
+            factory=_factory(request),
+            redis=request.app.state.redis.client,
+            project_id=project_id,
+            last_event_id=parse_last_event_id(last_event_id_header, last_event_id_query),
+            heartbeat_seconds=settings.sse_heartbeat_seconds,
+            task_ids=ids,
+            root_task_id=root.id,
+        ),
+    )
+
+
+# ---- 規格文件 ----
+
+
+@router.get(
+    "/projects/{project_id}/specifications",
+    response_model=SuccessResponse[list[SpecificationItem]],
+    responses=_errors(401, 403, 404),
+)
+async def list_specifications(
+    project_id: uuid.UUID,
+    current: ReadUser,
+    session: SessionDep,
+    conversation_id: Annotated[uuid.UUID | None, Query()] = None,
+    document_type: Annotated[DocumentType | None, Query()] = None,
+    latest: Annotated[bool, Query(description="每段對話每種文件只回最新版本")] = True,
+) -> SuccessResponse[list[SpecificationItem]]:
+    """專案的規格文件（不含內容）；預設只列最新版本，新的在前。"""
+    scope = await build_scope(session, current)
+    project = await visible_project(session, scope, project_id)
+    stmt = select(Specification).where(Specification.project_id == project.id)
+    if conversation_id is not None:
+        stmt = stmt.where(Specification.conversation_id == conversation_id)
+    if document_type is not None:
+        stmt = stmt.where(Specification.document_type == document_type)
+    if latest:
+        newest = (
+            select(
+                Specification.conversation_id,
+                Specification.document_type,
+                func.max(Specification.version).label("version"),
+            )
+            .where(Specification.project_id == project.id)
+            .group_by(Specification.conversation_id, Specification.document_type)
+            .subquery()
+        )
+        stmt = stmt.join(
+            newest,
+            (Specification.conversation_id.is_not_distinct_from(newest.c.conversation_id))
+            & (Specification.document_type == newest.c.document_type)
+            & (Specification.version == newest.c.version),
+        )
+    rows = await session.scalars(
+        stmt.order_by(Specification.created_at.desc(), Specification.document_type)
+    )
+    return SuccessResponse(data=[tasks.specification_item(row) for row in rows])
+
+
+@router.get(
+    "/specifications/{specification_id}",
+    response_model=SuccessResponse[SpecificationData],
+    responses=_errors(401, 403, 404),
+)
+async def get_specification(
+    specification_id: uuid.UUID, current: ReadUser, session: SessionDep
+) -> SuccessResponse[SpecificationData]:
+    scope = await build_scope(session, current)
+    spec = await session.scalar(
+        select(Specification).where(
+            Specification.id == specification_id,
+            Specification.project_id.in_(visible_projects(scope).with_only_columns(Project.id)),
+        )
+    )
+    if spec is None:
+        raise not_found(_SPEC_NOT_FOUND)
+    return SuccessResponse(data=tasks.specification_data(spec))

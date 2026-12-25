@@ -1,0 +1,220 @@
+"""AI 任務測試的共用輔助：假 Provider 的 worker（Celery eager）、SSE 讀取。
+
+- `agent_worker(fake, ...)`：worker 的設定指向測試資料庫／Redis，Gateway 注入 FakeProvider，
+  Celery 改 eager（`POST /ai/generate` 回應前就在同一個請求裡跑完任務）。
+- `read_sse()`：直接驅動 ASGI app 讀 SSE（httpx 的 ASGITransport 會等整個回應結束，
+  不適合不會結束的串流）；讀到指定事件或逾時就送 disconnect。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import uuid
+from collections.abc import Callable, Iterator, MutableMapping
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+
+from fastapi import FastAPI
+from redis.asyncio import Redis
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.services.llm_calls import SqlCallLogStore
+from jb_one_agents.agents.requirement import SUBMIT_TOOL_NAME
+from jb_one_agents.testing import sample_requirements
+from jb_one_llm import AIGateway, RedisStateStore
+from jb_one_llm.testing import FakeProvider, FakeStep, gateway_test_settings
+from jb_one_worker.celery_app import celery_app
+from jb_one_worker.runtime import override_runtime
+from jb_one_worker.settings import WorkerSettings
+
+GENERATE = "/api/v1/ai/generate"
+TICKET = "/api/v1/ai/events/ticket"
+TASKS = "/api/v1/ai/tasks"
+
+SUBMIT_INPUT_TOKENS = 1200
+SUBMIT_OUTPUT_TOKENS = 3400
+
+
+def submit_step(call_id: str = "toolu_submit", **overrides: Any) -> FakeStep:
+    return FakeStep.reply(
+        "",
+        tool_calls=[(call_id, SUBMIT_TOOL_NAME, sample_requirements(**overrides))],
+        input_tokens=SUBMIT_INPUT_TOKENS,
+        output_tokens=SUBMIT_OUTPUT_TOKENS,
+    )
+
+
+@contextmanager
+def agent_worker(
+    fake: FakeProvider,
+    *,
+    database_url: str,
+    redis_url: str,
+    attachment_root: Path,
+    **gateway_settings: object,
+) -> Iterator[None]:
+    def gateway_factory(factory: async_sessionmaker[AsyncSession], redis: Redis) -> AIGateway:
+        settings = gateway_test_settings(
+            anthropic_api_key="sk-ant-test-not-real",
+            ai_redis_key_prefix=f"jb-one-test:ai:{uuid.uuid4().hex}",
+            **gateway_settings,
+        )
+        return AIGateway(
+            settings,
+            state=RedisStateStore(redis),
+            call_log=SqlCallLogStore(factory),
+            providers=[fake],
+        )
+
+    worker_settings = WorkerSettings(
+        database_url=database_url, redis_url=redis_url, attachment_root=str(attachment_root)
+    )
+    previous = celery_app.conf.task_always_eager
+    celery_app.conf.task_always_eager = True
+    try:
+        with override_runtime(settings=worker_settings, gateway_factory=gateway_factory):
+            yield
+    finally:
+        celery_app.conf.task_always_eager = previous
+
+
+def capture_app(
+    holder: list[FastAPI], then: Callable[[FastAPI], None] | None = None
+) -> Callable[[FastAPI], None]:
+    def configure(app: FastAPI) -> None:
+        holder.append(app)
+        if then is not None:
+            then(app)
+
+    return configure
+
+
+# ---- SSE ----
+
+
+@dataclass
+class SseEvent:
+    id: int | None
+    event: str
+    data: dict[str, Any]
+
+
+def parse_sse(text: str) -> list[SseEvent]:
+    events: list[SseEvent] = []
+    for block in text.replace("\r\n", "\n").split("\n\n"):
+        fields: dict[str, str] = {}
+        for line in block.split("\n"):
+            if not line or line.startswith(":"):
+                continue
+            name, _, value = line.partition(":")
+            fields[name] = value.removeprefix(" ")
+        if "event" not in fields:
+            continue
+        events.append(
+            SseEvent(
+                id=int(fields["id"]) if fields.get("id", "").isdigit() else None,
+                event=fields["event"],
+                data=json.loads(fields.get("data") or "{}"),
+            )
+        )
+    return events
+
+
+@dataclass
+class SseStream:
+    """一條進行中的 SSE 連線（`open_sse` 建立）。"""
+
+    status: int | None = None
+    headers: dict[str, str] = field(default_factory=dict)
+    buffer: str = ""
+    started: asyncio.Event = field(default_factory=asyncio.Event)
+    first_chunk: asyncio.Event = field(default_factory=asyncio.Event)
+    changed: asyncio.Event = field(default_factory=asyncio.Event)
+    finished: bool = False
+    stop: asyncio.Event = field(default_factory=asyncio.Event)
+    task: asyncio.Task[None] | None = None
+
+    @property
+    def events(self) -> list[SseEvent]:
+        return parse_sse(self.buffer)
+
+    async def wait_for(
+        self, predicate: Callable[[list[SseEvent]], bool], seconds: float = 15.0
+    ) -> list[SseEvent]:
+        async def loop() -> list[SseEvent]:
+            while True:
+                events = self.events
+                if predicate(events) or self.finished:
+                    return events
+                self.changed.clear()
+                await self.changed.wait()
+
+        return await asyncio.wait_for(loop(), seconds)
+
+    async def close(self) -> None:
+        self.stop.set()
+        if self.task is not None:
+            try:
+                await asyncio.wait_for(self.task, 5)
+            except TimeoutError:
+                self.task.cancel()
+
+
+async def open_sse(app: FastAPI, url: str, headers: dict[str, str] | None = None) -> SseStream:
+    parts = urlsplit(url)
+    stream = SseStream()
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "GET",
+        "scheme": "http",
+        "path": parts.path,
+        "raw_path": parts.path.encode(),
+        "query_string": parts.query.encode(),
+        "root_path": "",
+        "headers": [(k.lower().encode(), v.encode()) for k, v in (headers or {}).items()],
+        "client": ("127.0.0.1", 12345),
+        "server": ("testserver", 80),
+        "state": {},
+    }
+    sent_request = False
+
+    async def receive() -> dict[str, Any]:
+        nonlocal sent_request
+        if not sent_request:
+            sent_request = True
+            return {"type": "http.request", "body": b"", "more_body": False}
+        await stream.stop.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message: MutableMapping[str, Any]) -> None:
+        if message["type"] == "http.response.start":
+            stream.status = message["status"]
+            stream.headers = {k.decode(): v.decode() for k, v in message.get("headers", [])}
+            stream.started.set()
+        elif message["type"] == "http.response.body":
+            body = message.get("body", b"")
+            if body:
+                stream.buffer += body.decode()
+                stream.first_chunk.set()
+            if not message.get("more_body", False):
+                stream.finished = True
+                stream.first_chunk.set()
+            stream.changed.set()
+
+    async def run() -> None:
+        try:
+            await app(scope, receive, send)
+        finally:
+            stream.finished = True
+            stream.first_chunk.set()
+            stream.changed.set()
+
+    stream.task = asyncio.create_task(run())
+    await asyncio.wait_for(stream.first_chunk.wait(), 10)
+    return stream

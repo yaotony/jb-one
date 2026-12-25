@@ -26,6 +26,7 @@ from jb_one_llm import (
     RequestMetadata,
     StreamDone,
     TextDelta,
+    ToolChoice,
     ToolDefinition,
     load_gateway_settings,
 )
@@ -389,6 +390,22 @@ def test_build_params_maps_request_to_messages_api() -> None:
     }
     assert "temperature" not in params
     assert build_params(_request(model="m", temperature=0.2))["temperature"] == 0.2
+
+
+def test_build_params_tool_choice_forces_named_tool() -> None:
+    tool = ToolDefinition(name="submit", description="d", input_schema={"type": "object"})
+    forced = _request(model="m", tools=[tool], tool_choice=ToolChoice(type="tool", name="submit"))
+    assert build_params(forced)["tool_choice"] == {"type": "tool", "name": "submit"}
+    assert build_params(_request(model="m", tool_choice=ToolChoice(type="any")))["tool_choice"] == {
+        "type": "any"
+    }
+    assert "tool_choice" not in build_params(_request(model="m", tools=[tool]))
+
+
+def test_mask_text_uses_gateway_rules() -> None:
+    result = make_test_gateway().mask_text("聯絡 0912345678")
+    assert "0912345678" not in result.text
+    assert sum(result.hits.values()) == 1
 
 
 def test_convert_message_keeps_text_tool_use_and_thinking() -> None:

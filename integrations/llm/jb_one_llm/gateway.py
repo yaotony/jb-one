@@ -43,7 +43,7 @@ from jb_one_llm.errors import (
     ProviderTimeoutError,
     ProviderUnavailableError,
 )
-from jb_one_llm.masking import Masker, rules_from_json
+from jb_one_llm.masking import Masker, MaskResult, rules_from_json
 from jb_one_llm.pricing import PriceTable, parse_prices
 from jb_one_llm.providers.anthropic import AnthropicProvider
 from jb_one_llm.providers.base import Provider
@@ -180,6 +180,12 @@ class AIGateway:
             )
             for p in self._providers.values()
         ]
+
+    # ---- 遮罩 ----
+
+    def mask_text(self, text: str) -> MaskResult:
+        """以 Gateway 同一套遮罩規則處理任意文字（例如視覺辨識的回傳結果，存檔前先遮罩）。"""
+        return self._masker.mask(text)
 
     # ---- 用量 ----
 

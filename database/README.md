@@ -74,11 +74,20 @@ organizations、departments（`parent_id` 自參照）、users、roles、permiss
 ## 對話與附件（0004）
 
 - `conversations`、`messages`、`attachments`，欄位見 `docs/ERD.md`。可見性沿用 Project（ADR-0010），表上不存權限。
-- `messages.task_id` 先不加 FK（`agent_tasks` 之後才建立）；`messages.attachments` 是附件 id 的 JSONB 陣列。
+- `messages.attachments` 是附件 id 的 JSONB 陣列；`messages.task_id` 的 FK 由 0006 補上。
 - 降級只刪三張表，`ATTACHMENT_ROOT` 裡的檔案要另外清理。
 
 ## AI Agent 與模型呼叫紀錄（0005）
 
 - `agents`：規格書 5.2 C 去掉 system_prompt／tool_permissions（ADR-0005），加 `implemented`；未實作的 Agent 只能是 disabled（CHECK），`model_provider` 第一版只有 `anthropic`（ADR-0014）。資料由 seed 依 `jb_one_llm.agents_catalog` 同步。
-- `llm_calls`：AI Gateway 每次呼叫一筆（成功、失敗都記）；不存 prompt 或回應原文，只存遮罩後內容的 SHA-256 與遮罩命中類型／數量。`task_id` 先不加 FK（`agent_tasks` 之後才建立）。
+- `llm_calls`：AI Gateway 每次呼叫一筆（成功、失敗都記）；不存 prompt 或回應原文，只存遮罩後內容的 SHA-256 與遮罩命中類型／數量。`task_id` 的 FK 由 0006 補上。
 - 降級直接刪兩張表（Agent 設定與呼叫紀錄會遺失）。
+
+## Agent 任務與規格文件（0006）
+
+- `agent_tasks`：Orchestrator 的任務樹（父任務 A01＋全部階段子任務），status 一次建好完整狀態機（queued／running／waiting_user／succeeded／failed／cancelled／handed_over／not_implemented）；未實作的階段固定 `not_implemented`（CHECK）。預算、逾時、重試建立時取自 `agents`。
+- `agent_executions`：每次階段執行的模型、Token、成本、`engine_version`（git commit）、`log`（JSONB 步驟清單）。
+- `task_events`：SSE 事件（bigint identity 當 event id，`Last-Event-ID` 補發）。
+- `specifications`：五份 Markdown 存 `content`、結構化 JSON 存 `structured`（CHECK 二選一）；`(conversation_id, document_type, version)` unique。
+- 補 FK：`messages.task_id`、`llm_calls.task_id` → `agent_tasks.id`（SET NULL）；升級時先把 0006 之前的孤兒 task_id 清成 NULL。
+- 降級刪四張表並移除兩個 FK（任務、事件、文件會遺失）。

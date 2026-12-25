@@ -1,5 +1,6 @@
 # syntax=docker/dockerfile:1
-# 平台後端 image。build context 是 repo 根目錄（需要 apps/api 與 database/）：
+# 平台後端 image（api 與 worker 共用，worker 只換 command）。
+# build context 是 repo 根目錄（需要 apps/api、apps/agent-engine、apps/worker、integrations/llm 與 database/）：
 #   docker build -f apps/api/Dockerfile .
 # 以非 root 使用者執行；不需要也不應掛載 Docker socket。
 
@@ -18,9 +19,14 @@ ENV UV_COMPILE_BYTECODE=1 \
 WORKDIR /srv/apps/api
 
 # 先只複製相依描述檔，讓相依層可以被快取。
-# AI Gateway 套件（integrations/llm）是 path dependency（../../integrations/llm），要先放進來。
+# AI Gateway（integrations/llm）、Agent 引擎（apps/agent-engine）、worker（apps/worker）都是
+# path dependency（editable），要先放進來。
 COPY integrations/llm/pyproject.toml /srv/integrations/llm/pyproject.toml
 COPY integrations/llm/jb_one_llm /srv/integrations/llm/jb_one_llm
+COPY apps/agent-engine/pyproject.toml /srv/apps/agent-engine/pyproject.toml
+COPY apps/agent-engine/jb_one_agents /srv/apps/agent-engine/jb_one_agents
+COPY apps/worker/pyproject.toml /srv/apps/worker/pyproject.toml
+COPY apps/worker/jb_one_worker /srv/apps/worker/jb_one_worker
 COPY apps/api/pyproject.toml apps/api/uv.lock apps/api/README.md ./
 ARG UV_SYNC_ARGS="--no-dev"
 RUN --mount=type=cache,target=/root/.cache/uv \
@@ -32,9 +38,13 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 
 # ---- 執行環境 ----
 FROM ${PYTHON_IMAGE} AS runtime
+# agent-engine 版本（git commit），寫進 agent_executions.engine_version（ADR-0005）；
+# CI build 時帶 --build-arg ENGINE_VERSION=$(git rev-parse HEAD)
+ARG ENGINE_VERSION=unknown
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    PATH="/opt/venv/bin:${PATH}"
+    PATH="/opt/venv/bin:${PATH}" \
+    ENGINE_VERSION=${ENGINE_VERSION}
 
 RUN groupadd --system --gid 10001 app \
     && useradd --system --uid 10001 --gid app --home-dir /srv --shell /usr/sbin/nologin app \
@@ -46,8 +56,10 @@ WORKDIR /srv/apps/api
 COPY --from=builder --chown=app:app /opt/venv /opt/venv
 COPY --chown=app:app apps/api/ /srv/apps/api/
 COPY --chown=app:app database/ /srv/database/
-# editable 安裝的 jb-one-llm 指向這個路徑
+# editable 安裝的 jb-one-llm、jb-one-agents、jb-one-worker 指向這些路徑
 COPY --chown=app:app integrations/llm/ /srv/integrations/llm/
+COPY --chown=app:app apps/agent-engine/ /srv/apps/agent-engine/
+COPY --chown=app:app apps/worker/ /srv/apps/worker/
 
 USER app
 EXPOSE 8000
