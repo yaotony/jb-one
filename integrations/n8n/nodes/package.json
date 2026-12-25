@@ -1,0 +1,41 @@
+{
+  "name": "n8n-nodes-jb-one",
+  "version": "0.1.0",
+  "private": true,
+  "description": "JB-One 平台的 n8n 節點：事件觸發、收件人解析、送 Email／Teams、呼叫外部連線、回報執行結果",
+  "keywords": [
+    "n8n-community-node-package"
+  ],
+  "license": "UNLICENSED",
+  "engines": {
+    "node": ">=20"
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.build.json && node scripts/copy-assets.js",
+    "lint": "tsc --noEmit",
+    "test": "jest"
+  },
+  "n8n": {
+    "n8nNodesApiVersion": 1,
+    "credentials": [],
+    "nodes": [
+      "dist/nodes/JbOneEventTrigger/JbOneEventTrigger.node.js",
+      "dist/nodes/JbOneRecipients/JbOneRecipients.node.js",
+      "dist/nodes/JbOneSendEmail/JbOneSendEmail.node.js",
+      "dist/nodes/JbOneSendTeams/JbOneSendTeams.node.js",
+      "dist/nodes/JbOneExternalCall/JbOneExternalCall.node.js",
+      "dist/nodes/JbOneReportRun/JbOneReportRun.node.js"
+    ]
+  },
+  "devDependencies": {
+    "@types/jest": "^29.5.14",
+    "@types/node": "^24.0.0",
+    "jest": "^29.7.0",
+    "n8n-workflow": "1.120.39",
+    "ts-jest": "^29.2.5",
+    "typescript": "~5.9.3"
+  }
+}
