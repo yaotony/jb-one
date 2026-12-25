@@ -61,7 +61,7 @@ describe("Workspace 三欄", () => {
     const items = within(list).getAllByRole("button");
     expect(items.map((b) => b.querySelector(".t")?.textContent)).toEqual(["請假流程需求", "報表需求", "舊的討論"]);
     expect(within(items[0]!).getByText("進行中")).toHaveAttribute("data-tone", "info");
-    expect(within(items[1]!).getByText("等你回覆")).toHaveAttribute("data-tone", "warn");
+    expect(within(items[1]!).getByText("等待你的回覆")).toHaveAttribute("data-tone", "warn");
     expect(within(items[2]!).getByText("已封存")).toHaveAttribute("data-tone", "gray");
     expect(items[0]).toHaveAttribute("aria-current", "true");
     expect(within(items[0]!).getByText("1 則")).toBeInTheDocument();

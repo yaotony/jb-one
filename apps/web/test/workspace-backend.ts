@@ -1,4 +1,13 @@
-import type { AgentTask, Attachment, Conversation, Message, Project, Specification, SpecificationItem } from "@jb-one/shared-types";
+import type {
+  AgentTask,
+  Attachment,
+  Conversation,
+  Message,
+  Project,
+  ProjectContext,
+  Specification,
+  SpecificationItem,
+} from "@jb-one/shared-types";
 import { vi } from "vitest";
 
 import { jsonResponse } from "@/test/helpers";
@@ -22,6 +31,9 @@ export interface World {
   specContents: Record<string, Specification>;
   /** 任務控制（cancel／retry／handover）要回的錯誤；沒有就照狀態機更新任務（#29） */
   taskActionError?: { status: number; code: string; message: string };
+  /** AI 專案摘要（GET /projects/p-1/context）與重新整理後的摘要（#28） */
+  context?: ProjectContext;
+  refreshedSummary?: string;
 }
 
 export const newWorld = (overrides: Partial<World> = {}): World => ({
@@ -177,7 +189,49 @@ export function fakeBackend(world: World) {
     }
     if (path === "/api/v1/projects/p-1/specifications" && method === "GET") {
       const conversation = url.searchParams.get("conversation_id");
-      return jsonResponse(ok(world.specs.filter((s) => !conversation || s.conversation_id === conversation)));
+      const type = url.searchParams.get("type");
+      const matching = world.specs.filter(
+        (s) => (!conversation || s.conversation_id === conversation) && (!type || s.document_type === type),
+      );
+      // 預設（latest）每段對話每種文件只回最新版本
+      const latest =
+        url.searchParams.get("latest") === "false"
+          ? matching
+          : matching.filter(
+              (s) =>
+                !matching.some(
+                  (o) =>
+                    o.conversation_id === s.conversation_id && o.document_type === s.document_type && o.version > s.version,
+                ),
+            );
+      return jsonResponse(ok(latest));
+    }
+    const confirmMatch = /^\/api\/v1\/specifications\/([^/]+)\/confirm$/.exec(path);
+    if (confirmMatch && method === "POST") {
+      const target = world.specs.find((s) => s.id === confirmMatch[1]);
+      if (!target) return jsonResponse(errorBody("NOT_FOUND", "找不到這份文件"), 404);
+      world.specs = world.specs.map((s) =>
+        s.id === target.id
+          ? { ...s, status: "confirmed", confirmed_by: "u-1", confirmed_at: "2026-12-25T04:00:00Z" }
+          : s.document_type === target.document_type && s.status === "confirmed"
+            ? { ...s, status: "superseded" }
+            : s,
+      );
+      const confirmed = world.specs.find((s) => s.id === target.id)!;
+      return jsonResponse(ok({ ...(world.specContents[target.id] ?? { content: "", structured: null }), ...confirmed }));
+    }
+    if (path === "/api/v1/projects/p-1/context" && method === "GET") {
+      return world.context
+        ? jsonResponse(ok(world.context))
+        : jsonResponse(errorBody("NOT_FOUND", "找不到這個專案"), 404);
+    }
+    if (path === "/api/v1/projects/p-1/context/refresh" && method === "POST" && world.context) {
+      world.context = {
+        ...world.context,
+        summary: world.refreshedSummary ?? world.context.summary,
+        updated_at: "2026-12-25T05:00:00Z",
+      };
+      return jsonResponse(ok(world.context));
     }
     const specMatch = /^\/api\/v1\/specifications\/([^/]+)$/.exec(path);
     if (specMatch && method === "GET") {

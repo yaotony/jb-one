@@ -160,6 +160,9 @@ export interface EventTicket {
   expires_in: number;
 }
 
+/** draft 草稿；confirmed 已確認（同專案同類型只有一份，Phase 3 只讀它）；superseded 已被新確認版取代（#28） */
+export type SpecificationStatus = "draft" | "confirmed" | "superseded";
+
 export interface SpecificationItem {
   id: string;
   project_id: string;
@@ -169,8 +172,37 @@ export interface SpecificationItem {
   /** PRD.md、SRS.md…、REQUIREMENTS.json */
   filename: string;
   version: number;
-  status: "draft" | "confirmed";
+  status: SpecificationStatus;
+  /** 同對話同類型的上一版（修改指令產生的新版本） */
+  supersedes_id?: string | null;
+  confirmed_at?: string | null;
+  confirmed_by?: string | null;
   created_at: string;
+}
+
+/** `GET /projects/{id}/specifications` 的篩選（#28）；有 status 或 version 時預設列全部版本。 */
+export interface SpecificationFilter {
+  conversation_id?: string | null;
+  type?: DocumentType;
+  status?: SpecificationStatus;
+  version?: number;
+  latest?: boolean;
+}
+
+/** AI 記得的專案摘要（`GET /projects/{id}/context`，#28）。 */
+export interface ProjectContext {
+  project_id: string;
+  /** 還沒有摘要時是空字串 */
+  summary: string;
+  token_estimate: number;
+  /** 最後一次更新摘要的任務；手動重新整理為 null */
+  source_task_id: string | null;
+  updated_at: string | null;
+  max_tokens: number;
+  max_messages: number;
+  summary_max_tokens: number;
+  /** 組裝上下文時帶入的文件：各類型已確認版，沒有就最新版 */
+  documents: SpecificationItem[];
 }
 
 export interface Specification extends SpecificationItem {
@@ -199,6 +231,8 @@ export interface TaskStatusPayload {
   error: TaskError | null;
   /** 因同時執行上限排隊時是第幾位（#29）；沒有排隊為 null（舊事件沒有這個欄位） */
   queue_position?: number | null;
+  /** 子任務轉 waiting_user 時 Agent 提出的釐清問題（#28） */
+  questions?: string[];
 }
 
 export interface StagePayload extends TaskStatusPayload {

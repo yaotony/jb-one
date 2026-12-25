@@ -199,7 +199,13 @@ SSE 的來源：`id` bigint identity（SSE event id）、`task_id`（FK CASCADE�
 
 ## specifications（0006）
 
-`project_id`（FK CASCADE）、`conversation_id`（FK SET NULL）、`source_task_id`（FK → agent_tasks，SET NULL）、`document_type`（prd／srs／user_stories／acceptance_criteria／business_rules／structured）、`content` text（Markdown）或 `structured` jsonb（只有 structured 類型，CHECK）、`version`（> 0）、`status`（draft／confirmed）。`(conversation_id, document_type, version)` unique。
+`project_id`（FK CASCADE）、`conversation_id`（FK SET NULL）、`source_task_id`（FK → agent_tasks，SET NULL）、`document_type`（prd／srs／user_stories／acceptance_criteria／business_rules／structured）、`content` text（Markdown）或 `structured` jsonb（只有 structured 類型，CHECK）、`version`（> 0）、`status`（draft／confirmed／superseded，0007 加 superseded）。`(conversation_id, document_type, version)` unique。
+
+0007（#28）新增：`supersedes_id`（FK → specifications，SET NULL；同對話同類型的上一版）、`confirmed_at`、`confirmed_by`（FK → users，SET NULL）；partial unique index `uq_specifications_confirmed_project_type`（`project_id, document_type` WHERE `status = 'confirmed'`）保證同專案同類型只有一份已確認。
+
+## project_context（0007）
+
+每個專案一筆 AI 專案摘要：`project_id`（FK CASCADE，unique）、`summary` text、`token_estimate`（>= 0）、`source_task_id`（FK → agent_tasks，SET NULL；最後一次由任務更新）、`updated_by`（FK → users，SET NULL；手動重新整理的人）、`created_at`、`updated_at`。
 
 ## 與規格書 5.1、5.2 的差異
 
@@ -210,6 +216,6 @@ SSE 的來源：`id` bigint identity（SSE event id）、`task_id`（FK CASCADE�
 
 ## 尚未建立
 
-`audit_logs` 已在 migration 0002 建立，Agent 任務與規格文件在 0006 建立，以下尚未建立：需求（requirements）、專案上下文（project_context）、應用與版本（含 `applications.project_id` unique，ADR-0003）、測試與部署、知識庫等表。`agents` 不含 `system_prompt`、`tool_permissions`（ADR-0005）。
+`audit_logs` 已在 migration 0002 建立，Agent 任務與規格文件在 0006 建立，專案上下文（project_context）在 0007 建立，以下尚未建立：需求（requirements）、應用與版本（含 `applications.project_id` unique，ADR-0003）、測試與部署、知識庫等表。`agents` 不含 `system_prompt`、`tool_permissions`（ADR-0005）。
 
 平台資料表目前建在 PostgreSQL 預設的 `public` schema；各應用獨立 schema 與 DB Role（規格書 5.4、ADR-0001）尚未實作。

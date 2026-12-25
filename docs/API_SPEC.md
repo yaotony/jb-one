@@ -190,8 +190,11 @@ OIDC Authorization Code Flow + PKCE。兩個端點都是瀏覽器整頁導向，
 | POST | `/ai/tasks/{id}/cancel` | 取消（#29）。queued／waiting_user 直接轉 cancelled；running 設 `cancel_requested`，worker 在下一個步驟邊界（階段開始前、每次模型呼叫前）停止後轉 cancelled。對話寫系統訊息「任務已取消」、狀態回 open。已結束 409。回 202 任務樹 | `conversations.read`＋看得到＋（發起人或 `ai.tasks.manage`），否則 403 |
 | POST | `/ai/tasks/{id}/retry` | 重新執行 failed 的任務（#29）：同一任務 `retry_count+1`、失敗的子任務回 queued、worker 建新的 `agent_executions`（attempt+1，各次執行有完整 Token 預算）。非 failed 409 `CONFLICT`；`retry_count >= max_retries` 409 `AI_RETRY_LIMIT_REACHED` | 同上 |
 | POST | `/ai/tasks/{id}/handover` | 人工接管（#29）：queued／running／waiting_user → handed_over、設 `cancel_requested`（worker 停止）、對話寫系統訊息「已由資訊中心接管」。已結束 409 | `ai.tasks.manage`＋看得到 |
-| GET | `/projects/{id}/specifications` | 文件列表（不含內容）；`conversation_id`、`document_type`、`latest`（預設 true：每段對話每種文件只回最新版本） | `conversations.read`＋看得到 |
-| GET | `/specifications/{id}` | 文件內容：Markdown `content` 或結構化 `structured` | 同上 |
+| GET | `/projects/{id}/specifications` | 文件列表（不含內容）；`conversation_id`、`type`（或 `document_type`）、`status`（draft／confirmed／superseded）、`version`、`latest`（每段對話每種文件只回最新版本；沒給時，有 `status` 或 `version` 篩選就列全部版本，否則 true） | `conversations.read`＋看得到 |
+| GET | `/specifications/{id}` | 文件內容：Markdown `content` 或結構化 `structured`；另有 `supersedes_id`（同對話同類型的上一版）、`confirmed_at`、`confirmed_by` | 同上 |
+| POST | `/specifications/{id}/confirm` | 標為已確認（#28）。同專案同 document_type 只能有一份 confirmed：原本已確認的那份改成 `superseded`（partial unique index 保證）。重複確認回原資料；專案已封存 409。寫稽核 `specification.confirm` | 專案 Owner 或具 `projects.manage` 的管理者；成員、Auditor 403；看不到 404 |
+| GET | `/projects/{id}/context` | AI 記得的專案摘要（#28）：`summary`（沒有時空字串）、`token_estimate`、`source_task_id`、`updated_at`、上下文上限（`max_tokens`、`max_messages`、`summary_max_tokens`）、組裝時帶入的 `documents`（各類型已確認版，沒有就最新版） | `conversations.read`＋看得到 |
+| POST | `/projects/{id}/context/refresh` | 經 AI Gateway 重新產生摘要（agent_code A02；遮罩、預算、`llm_calls` 照常），回同上格式。模型失敗 503，原摘要不變。寫稽核 `project_context.refresh` | `conversations.write`＋可寫入專案內容（成員或管理者） |
 
 SSE：ticket 無效／已用過／過期 401；ticket 不是這個專案或使用者已看不到該專案 404。事件 `id` 是 `task_events.id`；沒有事件時每 15 秒送 `event: heartbeat`（不帶 id）。事件型別與 payload：
 
@@ -203,7 +206,13 @@ SSE：ticket 無效／已用過／過期 401；ticket 不是這個專案或使�
 | `document.created` | `specification`（同文件列表格式；只有五份 Markdown 會推） |
 | `usage.updated` | `step`、本次 `input_tokens`／`output_tokens`／`cost_twd`、整個任務累計 `total_*`、`budget_tokens`、`used_tokens` |
 
-一次到底的事件順序：`message.created`（使用者）→ `task.status` queued → running → `stage.started` → `usage.updated` → `document.created` ×5 → `message.created`（Agent 摘要）→ `stage.completed` → `task.status` succeeded。失敗時改為 `stage.failed` → `task.status` failed，`error.message` 是給使用者看的原因。
+一次到底的事件順序：`message.created`（使用者）→ `task.status` queued → running → `stage.started` → `usage.updated`（generate）→ `document.created` ×5 → `message.created`（Agent 摘要）→ `usage.updated`（summary，更新專案摘要）→ `stage.completed` → `task.status` succeeded。失敗時改為 `stage.failed` → `task.status` failed，`error.message` 是給使用者看的原因。
+
+釐清問答與修改指令（#28）：
+
+- **釐清**：Requirement Agent 可呼叫 `ask_clarification`（1～5 題）。Agent 寫一則編號列出問題的訊息（`message.created`），子任務 running → waiting_user（`task.status` 帶 `questions`），父任務與對話狀態也轉 waiting_user。使用者在同一段對話 `POST /conversations/{id}/messages`（可帶 `reply_to_task_id`；不帶時，對話有等待回覆的任務就視為回覆它；指定的任務不在等待回覆 409）：訊息 `task_id` 指向該任務，子任務改回 queued（`task.status`）、對話改回 open，交給 worker 從 checkpoint 接續：父任務 waiting_user → running → succeeded。已完成的步驟（附件辨識等）不重跑，checkpoint 存在子任務的 `result.checkpoint`。接續也要取執行名額，沒有名額時父任務改回 queued 排隊。同一個任務最多問兩輪，之後強制產出文件（缺的列進 `open_issues`）。
+- **修改指令**：同一段對話已有文件時，Agent 的輸入含上一版五份文件與結構化 JSON，由 Agent 在 `submit_requirements` 標 `mode`（new／revision；沒有上一版一律 new）；revision 必須附 `change_summary`（段落層級的差異說明），寫成 version+1（`supersedes_id` 指向上一版），Agent 訊息附上差異說明，舊版保留可查。任務 `result` 帶 `mode`、`change_summary`。
+- **專案上下文**：進模型前的組裝＝系統提示＋專案摘要＋各類型已確認（否則最新）文件＋本對話最近 N 則使用者訊息（`AI_CONTEXT_MAX_MESSAGES`，預設 30）。超過 `AI_CONTEXT_MAX_TOKENS`（預設 60000，token 以 UTF-8 位元組 / 3 估計）先截最舊的訊息，有截掉（或仍超過）就先呼叫模型重摘要（步驟 `summarize`）再組裝。任務成功後再以一次模型呼叫（步驟 `summary`，上限 `AI_CONTEXT_SUMMARY_MAX_TOKENS`，預設 800）更新摘要，失敗只記警告。AI 執行中送出的補充訊息會在下一次執行時納入輸入。
 
 任務控制（#29）：`/ai/tasks/{id}/cancel|retry|handover` 的 `{id}` 可為父任務或子任務，一律作用在整棵任務樹，三者都寫稽核（`ai.task.cancel`／`ai.task.retry`／`ai.task.handover`）。
 

@@ -6,7 +6,7 @@ import { useState } from "react";
 import { Order } from "@/components/ui/order";
 import { Pill } from "@/components/ui/pill";
 import type { ApiClientOptions } from "@/lib/api-client";
-import { DocumentPreview } from "./document-preview";
+import { DocumentPreview, SPEC_STATUS } from "./document-preview";
 import { FailureNotice, TaskControls, queuePosition, type TaskActions } from "./task-controls";
 import {
   REQUIREMENT_STEPS,
@@ -37,14 +37,28 @@ export function TaskProgress({
   documents,
   clientOptions,
   actions,
+  canConfirm = false,
+  onConfirmed,
 }: {
   view: TaskView | null;
   documents: SpecificationItem[];
   clientOptions?: ApiClientOptions;
   /** 取消／重新執行／人工接管（#29）；不給就不顯示按鈕 */
   actions?: TaskActions;
+  /** 專案 Owner 或管理者：文件預覽有「確認此版」（#28） */
+  canConfirm?: boolean;
+  onConfirmed?: (spec: SpecificationItem) => void;
 }) {
   const [preview, setPreview] = useState<SpecificationItem | null>(null);
+  const previewDialog = preview ? (
+    <DocumentPreview
+      document={preview}
+      onClose={() => setPreview(null)}
+      clientOptions={clientOptions}
+      canConfirm={canConfirm}
+      onConfirmed={onConfirmed}
+    />
+  ) : null;
   const markdown = documents.filter((d) => d.document_type !== "structured");
   const structured = documents.filter((d) => d.document_type === "structured");
 
@@ -55,9 +69,7 @@ export function TaskProgress({
           送出需求後會在這裡看到 AI 的進度
         </p>
         {documents.length ? <Outputs documents={[...markdown, ...structured]} onOpen={setPreview} /> : null}
-        {preview ? (
-          <DocumentPreview document={preview} onClose={() => setPreview(null)} clientOptions={clientOptions} />
-        ) : null}
+        {previewDialog}
       </div>
     );
   }
@@ -84,6 +96,7 @@ export function TaskProgress({
       ) : null}
       <Order steps={orderSteps(task)} data-layout="grid" aria-label="任務階段" />
 
+      {task.status === "waiting_user" ? <WaitingNotice task={task} /> : null}
       {failure && task.status === "failed" ? <FailureNotice error={failure} /> : null}
       {actions ? <TaskControls task={task} actions={actions} /> : null}
 
@@ -128,9 +141,7 @@ export function TaskProgress({
       </section>
 
       <Outputs documents={[...markdown, ...structured]} onOpen={setPreview} />
-      {preview ? (
-        <DocumentPreview document={preview} onClose={() => setPreview(null)} clientOptions={clientOptions} />
-      ) : null}
+      {previewDialog}
     </div>
   );
 }
@@ -147,6 +158,7 @@ function Outputs({ documents, onOpen }: { documents: SpecificationItem[]; onOpen
             <li key={doc.id}>
               <button type="button" onClick={() => onOpen(doc)}>
                 <span className="outputs-name">{doc.filename}</span>
+                {doc.status === "confirmed" ? <Pill tone={SPEC_STATUS.confirmed.tone}>已確認</Pill> : null}
                 <span className="data outputs-meta">v{doc.version}</span>
               </button>
             </li>
@@ -155,6 +167,35 @@ function Outputs({ documents, onOpen }: { documents: SpecificationItem[]; onOpen
       ) : (
         <p className="text-xs text-ink-3">文件產出後會列在這裡</p>
       )}
+    </section>
+  );
+}
+
+/** 釐清問題（父任務彙總時帶上；沒有就看等待中的子任務）。 */
+export function waitingQuestions(task: AgentTask): string[] {
+  const fromParent = task.result?.questions;
+  if (Array.isArray(fromParent)) return fromParent.map(String);
+  const child = task.children.find((c) => c.status === "waiting_user");
+  const fromChild = child?.result?.questions;
+  return Array.isArray(fromChild) ? fromChild.map(String) : [];
+}
+
+/** 任務等待使用者回覆釐清問題（#28）：提示在中欄直接回覆，列出問題。 */
+function WaitingNotice({ task }: { task: AgentTask }) {
+  const questions = waitingQuestions(task);
+  return (
+    <section role="status" className="waiting-notice" data-testid="waiting-user" aria-labelledby="waiting-title">
+      <h3 id="waiting-title" className="task-subhead">
+        等待你的回覆
+      </h3>
+      <p className="text-xs text-ink-2">AI 需要你先回答下面的問題，直接在對話輸入框回覆，任務就會接著完成。</p>
+      {questions.length ? (
+        <ol className="waiting-questions">
+          {questions.map((question, index) => (
+            <li key={index}>{question}</li>
+          ))}
+        </ol>
+      ) : null}
     </section>
   );
 }
