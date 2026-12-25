@@ -9,7 +9,7 @@ import uuid
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class AiUsageData(BaseModel):
@@ -59,4 +59,18 @@ class AgentItem(BaseModel):
     max_retries: int
     status: AgentStatus
     implemented: bool
+    description: str = Field(description="這個 Agent 負責的工作（程式碼目錄的說明）")
+    calls_7d: int = Field(description="最近 7 日的模型呼叫次數（llm_calls，依 agent_code 彙總）")
+    cost_7d_twd: float = Field(description="最近 7 日成本 NT$（缺價格的呼叫不計入）")
     updated_at: datetime
+
+
+class AgentUpdate(BaseModel):
+    """`PATCH /agents/{id}`：只能改執行設定；prompt 與工具在程式碼裡（ADR-0005）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    model_name: str | None = Field(default=None, min_length=1, max_length=100)
+    token_budget: int | None = Field(default=None, gt=0, le=10_000_000)
+    timeout_seconds: int | None = Field(default=None, gt=0, le=3600)
+    max_retries: int | None = Field(default=None, ge=0, le=10)

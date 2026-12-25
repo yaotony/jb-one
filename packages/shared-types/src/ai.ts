@@ -60,9 +60,30 @@ export interface AgentItem {
   timeout_seconds: number;
   max_retries: number;
   status: AgentStatus;
-  /** false：程式碼尚未實作，不可啟用。 */
+  /** false：程式碼尚未實作，不可啟用，也不能調整設定。 */
   implemented: boolean;
+  /** 這個 Agent 負責的工作（程式碼目錄的說明）。 */
+  description: string;
+  /** 最近 7 日的模型呼叫次數（`llm_calls` 依 agent_code 彙總）。 */
+  calls_7d: number;
+  /** 最近 7 日成本 NT$，僅供顯示；缺價格的呼叫不計入。 */
+  cost_7d_twd: number;
   updated_at: string;
+}
+
+/**
+ * PATCH /api/v1/agents/{id} 的 body（需 `agents.manage`）。只能改執行設定；
+ * prompt 與工具權限由程式碼定義（ADR-0005）。至少要有一個欄位。
+ */
+export interface AgentUpdate {
+  /** 必須在 Anthropic 允許清單內（`GET /agents` 的 `meta.allowed_models`），否則 422。 */
+  model_name?: string;
+  /** 1～10,000,000。 */
+  token_budget?: number;
+  /** 1～3600 秒。 */
+  timeout_seconds?: number;
+  /** 0～10。 */
+  max_retries?: number;
 }
 
 /** AI Gateway 的錯誤代碼（後端 `ErrorCode.AI_*`）。 */
