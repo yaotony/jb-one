@@ -1,0 +1,33 @@
+# 環境變數與憑證
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Node.js
+node_modules/
+.next/
+out/
+dist/
+coverage/
+*.tsbuildinfo
+.pnpm-store/
+
+# 工具與系統
+.codegraph/
+.claude/settings.local.json
+.idea/
+.vscode/
+.DS_Store
+*.log

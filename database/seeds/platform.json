@@ -1,0 +1,28 @@
+{
+  "organization": { "code": "default", "name": "預設組織" },
+  "department": { "code": "default", "name": "預設部門" },
+  "roles": [
+    { "code": "system_admin", "name": "System Admin" },
+    { "code": "it_admin", "name": "IT Admin" },
+    { "code": "department_admin", "name": "Department Admin" },
+    { "code": "project_owner", "name": "Project Owner" },
+    { "code": "developer", "name": "Developer" },
+    { "code": "general_user", "name": "General User" },
+    { "code": "auditor", "name": "Auditor" }
+  ],
+  "permissions": [
+    { "code": "user:read", "description": "查看使用者" },
+    { "code": "user:manage", "description": "建立、修改與停用使用者" },
+    { "code": "department:read", "description": "查看部門" },
+    { "code": "department:manage", "description": "建立、修改與停用部門" },
+    { "code": "role:read", "description": "查看角色與權限" },
+    { "code": "role:manage", "description": "管理角色、角色的權限與使用者的角色" },
+    { "code": "project:create", "description": "建立 Project" },
+    { "code": "project:read", "description": "查看可見範圍內的 Project" },
+    { "code": "project:update", "description": "修改可見範圍內的 Project" },
+    { "code": "project:delete", "description": "刪除可見範圍內的 Project" },
+    { "code": "audit:read", "description": "查看稽核紀錄" },
+    { "code": "settings:read", "description": "查看平台設定" },
+    { "code": "settings:manage", "description": "修改平台設定" }
+  ]
+}

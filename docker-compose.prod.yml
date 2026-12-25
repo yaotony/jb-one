@@ -1,0 +1,24 @@
+# 正式環境：docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
+# 所有 image 使用固定版本。API 不對主機開 port，對外流量之後由 Nginx 從 edge 網路轉入。
+x-api-prod: &api-prod
+  image: jb-one/api:${API_VERSION:?正式環境必須指定 API_VERSION}
+  environment:
+    APP_ENV: production
+  read_only: true
+  tmpfs: [/tmp]
+
+services:
+  postgres:
+    image: pgvector/pgvector:0.8.6-pg18
+
+  redis:
+    image: redis:8.10.5
+
+  api:
+    <<: *api-prod
+
+  migrate:
+    <<: *api-prod
+
+  seed:
+    <<: *api-prod

@@ -1,0 +1,30 @@
+# 開發環境：docker compose up 會自動套用。
+# 只有 API 對本機開 port；要進資料庫用 make psql。
+services:
+  api:
+    command:
+      - uvicorn
+      - --factory
+      - app.main:create_app
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8000"
+      - --reload
+      - --reload-dir
+      - app
+    ports:
+      - "127.0.0.1:${API_PORT:-8000}:8000"
+    volumes:
+      - ./apps/api/app:/srv/apps/api/app:ro
+
+  # 掛載原始碼，改 migration 或 seed 後不必重 build
+  migrate:
+    volumes:
+      - ./apps/api/app:/srv/apps/api/app:ro
+      - ./database:/srv/database:ro
+
+  seed:
+    volumes:
+      - ./apps/api/app:/srv/apps/api/app:ro
+      - ./database:/srv/database:ro

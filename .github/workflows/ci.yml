@@ -1,0 +1,119 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+env:
+  UV_VERSION: "0.13.17"
+
+jobs:
+  backend:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: apps/api
+    services:
+      # 只存在於這個 job 的拋棄式服務，密碼不是機密
+      postgres:
+        image: pgvector/pgvector:0.8.6-pg18
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: ci
+        ports: ["127.0.0.1:5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U ci -d ci"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+      redis:
+        image: redis:8.10.5
+        ports: ["127.0.0.1:6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+    env:
+      TEST_DATABASE_URL: postgresql+asyncpg://ci:ci@127.0.0.1:5432/ci
+      TEST_REDIS_URL: redis://127.0.0.1:6379/0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: ${{ env.UV_VERSION }}
+      - name: Install
+        run: uv sync --frozen
+      - name: Ruff
+        run: uv run ruff check . ../../database --config pyproject.toml
+      - name: Type check
+        run: uv run mypy .
+      - name: Migrate clean database
+        run: uv run alembic upgrade head
+        env:
+          DATABASE_URL: ${{ env.TEST_DATABASE_URL }}
+      - name: Pytest
+        run: uv run pytest
+
+  infrastructure:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # secret scanning 要掃完整的 commit 歷史
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: ${{ env.UV_VERSION }}
+
+      - name: Secret scanning
+        run: >-
+          docker run --rm
+          -v "$GITHUB_WORKSPACE:/repo:ro"
+          -e GIT_CONFIG_COUNT=1
+          -e GIT_CONFIG_KEY_0=safe.directory
+          -e GIT_CONFIG_VALUE_0=/repo
+          ghcr.io/gitleaks/gitleaks:v8.30.1
+          git /repo --redact --no-banner
+
+      - name: Dependency scanning
+        working-directory: apps/api
+        run: uv run --frozen --group audit pip-audit
+
+      - name: Compose config
+        run: |
+          cp .env.example .env
+          docker compose --profile tools config --format json > "$RUNNER_TEMP/dev.json"
+          docker compose -f docker-compose.yml -f docker-compose.prod.yml --profile tools config --format json > "$RUNNER_TEMP/prod.json"
+          python3 infrastructure/ci-cd/check_compose.py "$RUNNER_TEMP/dev.json" "$RUNNER_TEMP/prod.json"
+
+      - name: Start stack
+        run: docker compose up --build --detach --wait --wait-timeout 180
+
+      - name: Migrate and seed
+        run: |
+          docker compose run --rm migrate
+          docker compose run --rm seed
+
+      - name: Smoke test
+        run: |
+          curl --fail-with-body --silent --show-error http://127.0.0.1:8000/health/ready
+          test "$(docker compose exec -T api id -u)" != "0"
+
+      - name: Show logs
+        if: failure()
+        run: docker compose logs --no-color

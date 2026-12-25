@@ -1,0 +1,8 @@
+# 預設全部排除，只放行 image 需要的檔案，避免 .env 進入 build context
+*
+!apps/api/pyproject.toml
+!apps/api/uv.lock
+!apps/api/alembic.ini
+!apps/api/app
+!database
+**/__pycache__

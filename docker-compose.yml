@@ -1,0 +1,104 @@
+# 基底設定。
+#   開發：docker compose up（自動套用 docker-compose.override.yml）
+#   正式：docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
+# PostgreSQL 與 Redis 只在內部網路，任何環境都不發布 port 到主機。
+name: jb-one
+
+x-api: &api
+  build:
+    context: .
+    dockerfile: infrastructure/docker/api.Dockerfile
+  image: jb-one/api:dev
+  environment:
+    APP_ENV: ${APP_ENV:?請先執行 make env 建立 .env}
+    LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:?}:${POSTGRES_PASSWORD:?}@postgres:5432/${POSTGRES_DB:?}
+    REDIS_URL: redis://:${REDIS_PASSWORD:?}@redis:6379/0
+  networks: [internal, edge]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
+services:
+  postgres:
+    image: pgvector/pgvector:0.8.6-pg18
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+      POSTGRES_DB: ${POSTGRES_DB:?}
+    volumes:
+      # PostgreSQL 18 起官方 image 的 volume 掛在 /var/lib/postgresql（不含 /data）
+      - postgres-data:/var/lib/postgresql
+      - ./database/init:/docker-entrypoint-initdb.d:ro
+    networks: [internal]
+    healthcheck:
+      # 指定 127.0.0.1：初始化期間的暫時伺服器只聽 unix socket，不會誤判為就緒
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  redis:
+    image: redis:8.10.5
+    environment:
+      # redis-cli 會自動讀取，health check 不必把密碼放在參數
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?}
+    # 第一個參數必須是 redis-server，官方 entrypoint 才會切換成非 root 使用者
+    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:?}"]
+    volumes:
+      - redis-data:/data
+    networks: [internal]
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  api:
+    <<: *api
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      # liveness：依賴短暫失效時不該把 API 判為不健康
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/live', timeout=3)"
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    restart: unless-stopped
+
+  # 一次性指令，不會隨 docker compose up 啟動：
+  #   docker compose run --rm migrate
+  #   docker compose run --rm seed
+  migrate:
+    <<: *api
+    profiles: [tools]
+    command: ["alembic", "upgrade", "head"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  seed:
+    <<: *api
+    profiles: [tools]
+    command: ["python", "-m", "app.commands.seed"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+networks:
+  # 沒有對外路由，只供服務之間連線
+  internal:
+    internal: true
+  edge:
+
+volumes:
+  postgres-data:
+  redis-data:
