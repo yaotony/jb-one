@@ -793,6 +793,7 @@ version = "0.1.0"
 source = { editable = "../../integrations/llm" }
 dependencies = [
     { name = "anthropic" },
+    { name = "httpx" },
     { name = "prometheus-client" },
     { name = "pydantic" },
     { name = "pydantic-settings" },
@@ -802,6 +803,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "anthropic", specifier = ">=2.25.0,<3" },
+    { name = "httpx", specifier = ">=0.29.0,<1" },
     { name = "prometheus-client", specifier = ">=0.27.0,<0.28" },
     { name = "pydantic", specifier = ">=2.14.4,<3" },
     { name = "pydantic-settings", specifier = ">=2.16.4,<3" },

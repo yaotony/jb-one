@@ -13,11 +13,19 @@ from jb_one_llm.errors import (
     ProviderTimeoutError,
     ProviderUnavailableError,
 )
-from jb_one_llm.gateway import AIGateway, ProviderStatus, UsageSummary, build_gateway
+from jb_one_llm.gateway import (
+    AIGateway,
+    EmbeddingStatus,
+    ProviderStatus,
+    UsageSummary,
+    build_gateway,
+)
 from jb_one_llm.masking import Masker, MaskResult, MaskRule
 from jb_one_llm.settings import GatewayConfigurationError, GatewaySettings, load_gateway_settings
 from jb_one_llm.store import CallLogStore, LlmCallRecord, MonthlyUsage, RedisStateStore, StateStore
 from jb_one_llm.types import (
+    EmbeddingInputType,
+    EmbedResponse,
     GatewayRequest,
     GatewayResponse,
     ImageBlock,
@@ -41,6 +49,9 @@ __all__ = [
     "BudgetExceededError",
     "CallLogStore",
     "CircuitOpenError",
+    "EmbedResponse",
+    "EmbeddingInputType",
+    "EmbeddingStatus",
     "GatewayConfigurationError",
     "GatewayError",
     "GatewayRequest",

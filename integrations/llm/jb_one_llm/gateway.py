@@ -10,6 +10,10 @@
 7. 寫入 `llm_calls`（成功或失敗都寫；不存原文，只存遮罩後內容的雜湊與命中統計）
 8. Prometheus 指標（呼叫、失敗、Token、成本、熔斷；見 `jb_one_llm.metrics`，#45）
 
+`embed(texts, metadata=…)`（P6-f，#70；ADR-0015）走同一套：Provider 檢查 → 月上限 → 熔斷 →
+逐段遮罩 → embedding Provider（重試、逾時同上）→ 寫 `llm_calls`（`call_type='embedding'`）。
+embedding Provider 和對話 Provider 分開註冊（`set_embedding_provider`）。
+
 用法（給 agent-engine、worker、api）::
 
     gateway = build_gateway(settings, state=RedisStateStore(redis), call_log=SqlCallLogStore(...))
@@ -49,17 +53,27 @@ from jb_one_llm.errors import (
 from jb_one_llm.masking import Masker, MaskResult, rules_from_json
 from jb_one_llm.pricing import PriceTable, parse_prices
 from jb_one_llm.providers.anthropic import AnthropicProvider
-from jb_one_llm.providers.base import Provider
+from jb_one_llm.providers.base import EmbeddingProvider, Provider
 from jb_one_llm.providers.loadtest import LoadTestProvider
-from jb_one_llm.providers.placeholders import LocalProvider, OpenAIProvider
+from jb_one_llm.providers.placeholders import (
+    LocalProvider,
+    OpenAIEmbeddingProvider,
+    OpenAIProvider,
+)
+from jb_one_llm.providers.voyage import VoyageProvider
 from jb_one_llm.resilience import CircuitBreaker, backoff_delay
 from jb_one_llm.settings import GatewaySettings
 from jb_one_llm.store import CallLogStore, CallStatus, LlmCallRecord, MonthlyUsage, StateStore
 from jb_one_llm.types import (
+    EmbeddingInputType,
+    EmbeddingRequest,
+    EmbedResponse,
     GatewayRequest,
     GatewayResponse,
+    ProviderEmbeddingResponse,
     ProviderResponse,
     ProviderStreamDone,
+    RequestMetadata,
     StreamDone,
     StreamEvent,
     TextDelta,
@@ -88,6 +102,15 @@ class UsageSummary:
     @property
     def percent(self) -> float:
         return float((self.usage.cost_twd / self.budget_twd * 100).quantize(Decimal("0.1")))
+
+
+@dataclass(frozen=True)
+class EmbeddingStatus:
+    name: str
+    implemented: bool
+    configured: bool
+    model: str
+    dimensions: int
 
 
 @dataclass(frozen=True)
@@ -138,6 +161,7 @@ class AIGateway:
         state: StateStore,
         call_log: CallLogStore,
         providers: list[Provider] | None = None,
+        embedding_providers: list[EmbeddingProvider] | None = None,
         masker: Masker | None = None,
         clock: Callable[[], datetime] | None = None,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
@@ -148,9 +172,15 @@ class AIGateway:
         self._providers: dict[str, Provider] = {}
         for provider in providers or []:
             self.set_provider(provider)
+        self._embedding_providers: dict[str, EmbeddingProvider] = {}
+        for embedding_provider in embedding_providers or []:
+            self.set_embedding_provider(embedding_provider)
         self._masker = masker or Masker(rules_from_json(settings.ai_mask_extra_rules_json))
         self._prices = PriceTable(
             parse_prices(settings.anthropic_prices_json), settings.usd_twd_rate
+        )
+        self._embedding_prices = PriceTable(
+            parse_prices(settings.ai_embedding_prices_json), settings.usd_twd_rate
         )
         self._clock = clock or (lambda: datetime.now(UTC))
         self._sleep = sleep
@@ -169,6 +199,40 @@ class AIGateway:
 
     def provider(self, name: str) -> Provider | None:
         return self._providers.get(name)
+
+    def set_embedding_provider(self, provider: EmbeddingProvider) -> None:
+        """註冊或替換 embedding Provider（測試用來注入 `testing.FakeEmbeddingProvider`）。"""
+        self._embedding_providers[provider.name] = provider
+
+    def embedding_provider(self, name: str) -> EmbeddingProvider | None:
+        return self._embedding_providers.get(name)
+
+    @property
+    def embedding_dimensions(self) -> int:
+        return self._settings.ai_embedding_dimensions
+
+    @property
+    def embedding_max_batch(self) -> int:
+        return self._settings.ai_embedding_max_batch
+
+    def embedding_status(self) -> EmbeddingStatus:
+        name = self._settings.ai_embedding_provider
+        provider = self._embedding_providers.get(name)
+        implemented = provider is not None and provider.implemented
+        return EmbeddingStatus(
+            name=name,
+            implemented=implemented,
+            configured=implemented and provider is not None and provider.configured,
+            model=self._settings.ai_embedding_model,
+            dimensions=self._settings.ai_embedding_dimensions,
+        )
+
+    async def aclose(self) -> None:
+        """關閉所有 Provider 的連線（api lifespan 結束、worker 任務結束時呼叫）。"""
+        for item in (*self._providers.values(), *self._embedding_providers.values()):
+            aclose = getattr(item, "aclose", None)
+            if aclose is not None:
+                await aclose()
 
     def default_model(self, provider: str) -> str | None:
         return self._settings.anthropic_default_model if provider == "anthropic" else None
@@ -563,6 +627,157 @@ class AIGateway:
                     error_code="CANCELLED",
                 )
 
+    # ---- Embedding（P6-f，#70；ADR-0015）----
+
+    async def embed(
+        self,
+        texts: list[str],
+        *,
+        metadata: RequestMetadata | None = None,
+        input_type: EmbeddingInputType | None = None,
+    ) -> EmbedResponse:
+        """把文字轉成向量。每段文字先以同一套規則遮罩，只有遮罩後的文字會送到供應商。
+
+        `texts` 至少一段、最多 `AI_EMBEDDING_MAX_BATCH` 段（呼叫端自己分批）。
+        回傳向量順序與 `texts` 相同，維度一定等於 `AI_EMBEDDING_DIMENSIONS`。
+        """
+        metadata = metadata or RequestMetadata()
+        settings = self._settings
+        if not texts:
+            raise ProviderRequestError("沒有要轉成向量的文字")
+        if len(texts) > settings.ai_embedding_max_batch:
+            raise ProviderRequestError(
+                f"單次 embedding 最多 {settings.ai_embedding_max_batch} 段文字"
+            )
+        name = settings.ai_embedding_provider
+        provider = self._embedding_providers.get(name)
+        if provider is None or not provider.implemented:
+            raise ProviderNotImplementedError(f"embedding 供應商 {name} 尚未提供")
+        if not provider.configured:
+            raise ProviderNotConfiguredError(
+                f"embedding 供應商 {name} 尚未設定 API key，請聯絡資訊中心"
+            )
+        summary = await self.monthly_usage()
+        if summary.usage.cost_twd >= summary.budget_twd:
+            raise BudgetExceededError(
+                f"本月 AI 成本已達上限 NT${summary.budget_twd}，新的模型呼叫已停止；請聯絡資訊中心"
+            )
+        await self._ensure_circuit_closed(provider.name)
+
+        hits: dict[str, int] = {}
+        masked_texts: list[str] = []
+        for text in texts:
+            mask_result = self._masker.mask(text)
+            masked_texts.append(mask_result.text)
+            for rule, count in mask_result.hits.items():
+                hits[rule] = hits.get(rule, 0) + count
+        digest = hashlib.sha256(
+            json.dumps(masked_texts, ensure_ascii=False).encode("utf-8")
+        ).hexdigest()
+        request = EmbeddingRequest(
+            model=settings.ai_embedding_model,
+            texts=masked_texts,
+            input_type=input_type,
+            dimensions=settings.ai_embedding_dimensions,
+        )
+
+        timeout = settings.ai_request_timeout_seconds
+        call_id = uuid.uuid4()
+        started = time.monotonic()
+        attempts = 0
+
+        async def record(
+            status: CallStatus,
+            attempts_made: int,
+            response: ProviderEmbeddingResponse | None = None,
+            error_code: str | None = None,
+        ) -> tuple[int, Decimal | None]:
+            latency_ms = int((time.monotonic() - started) * 1000)
+            cost: Decimal | None = Decimal(0)
+            tokens = 0
+            if response is not None:
+                tokens = response.usage.input_tokens
+                cost = self._embedding_prices.cost_twd(request.model, response.usage)
+                if cost is None and response.model and response.model != request.model:
+                    cost = self._embedding_prices.cost_twd(response.model, response.usage)
+                if cost is None:
+                    logger.warning("llm_price_missing model=%s（成本記為 null）", request.model)
+            entry = LlmCallRecord(
+                id=call_id,
+                provider=provider.name,
+                model=request.model,
+                status=status,
+                input_tokens=tokens,
+                output_tokens=0,
+                latency_ms=latency_ms,
+                cost_twd=cost,
+                attempts=attempts_made,
+                masked_hits=hits,
+                masked_prompt_hash=digest,
+                stream=False,
+                error_code=error_code,
+                task_id=metadata.task_id,
+                agent_code=metadata.agent_code,
+                project_id=metadata.project_id,
+                user_id=metadata.user_id,
+                call_type="embedding",
+            )
+            try:
+                await self._call_log.record(entry)
+            except Exception:
+                logger.exception("llm_call_record_failed call_id=%s", call_id)
+            await self._state.delete(
+                self._usage_key(month_start_of(self._clock()).strftime("%Y-%m"))
+            )
+            return latency_ms, cost
+
+        while True:
+            attempts += 1
+            try:
+                if attempts > 1:
+                    await self._ensure_circuit_closed(provider.name)
+                try:
+                    result = await asyncio.wait_for(
+                        provider.embed(request, timeout=timeout), timeout
+                    )
+                except TimeoutError:
+                    raise ProviderError("timeout", "Gateway 逾時") from None
+                except NotImplementedError:
+                    raise ProviderNotImplementedError(
+                        f"embedding 供應商 {provider.name} 尚未提供"
+                    ) from None
+                if len(result.vectors) != len(masked_texts) or any(
+                    len(vector) != request.dimensions for vector in result.vectors
+                ):
+                    raise ProviderError(
+                        "bad_request",
+                        "embedding 維度或數量和設定不符"
+                        f"（AI_EMBEDDING_DIMENSIONS={request.dimensions}）",
+                    )
+            except ProviderError as exc:
+                if await self._handle_failure(provider.name, exc, attempts):
+                    continue
+                error = self._translate(exc, attempts)
+                await record("failed", attempts, error_code=error.code)
+                raise error from None
+            except CircuitOpenError as error:
+                await record("failed", attempts - 1, error_code=error.code)
+                raise
+            break
+        await self._breaker.record_success(provider.name)
+        latency_ms, cost = await record("succeeded", attempts, response=result)
+        return EmbedResponse(
+            call_id=call_id,
+            provider=provider.name,
+            model=request.model,
+            vectors=result.vectors,
+            usage=result.usage,
+            latency_ms=latency_ms,
+            cost_twd=cost,
+            masked_hits=hits,
+            dimensions=request.dimensions,
+        )
+
 
 def build_gateway(
     settings: GatewaySettings,
@@ -573,7 +788,8 @@ def build_gateway(
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     fake_tool_inputs: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> AIGateway:
-    """正式組裝：Anthropic（依 key 決定是否已設定）＋ OpenAI／Local 佔位。
+    """正式組裝：Anthropic（依 key 決定是否已設定）＋ OpenAI／Local 佔位；
+    embedding：Voyage（依 key）＋ OpenAI 骨架（ADR-0015）。
 
     `AI_FAKE_PROVIDER=true`（只允許非 production，見 `GatewaySettings`）時，Anthropic 換成
     `LoadTestProvider`（壓力測試用，不連外部）；`fake_tool_inputs` 是它遇到工具呼叫時的固定輸入
@@ -589,11 +805,17 @@ def build_gateway(
         anthropic_provider = AnthropicProvider(
             None if key is None else key.get_secret_value(), base_url=settings.anthropic_base_url
         )
+    voyage_key = settings.voyage_api_key
+    voyage_provider = VoyageProvider(
+        None if voyage_key is None else voyage_key.get_secret_value(),
+        base_url=settings.voyage_base_url,
+    )
     return AIGateway(
         settings,
         state=state,
         call_log=call_log,
         providers=[anthropic_provider, OpenAIProvider(), LocalProvider()],
+        embedding_providers=[voyage_provider, OpenAIEmbeddingProvider()],
         clock=clock,
         sleep=sleep,
     )
