@@ -126,3 +126,5 @@ export interface MeData {
 export interface MessageData {
   message: string;
 }
+
+export * from "./projects";

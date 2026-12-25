@@ -1,0 +1,67 @@
+import type { MeData } from "@jb-one/shared-types";
+import { render, screen, within } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import { Sidebar } from "./sidebar";
+
+vi.mock("next/navigation", () => ({ usePathname: () => "/dashboard" }));
+
+const auth: { status: "loading" | "anonymous" | "authenticated"; me: MeData | null } = {
+  status: "anonymous",
+  me: null,
+};
+vi.mock("@/components/auth/auth-provider", () => ({
+  useAuth: () => ({ ...auth, signOut: async () => {} }),
+}));
+
+const me = (permissions: string[]): MeData => ({
+  id: "u1",
+  employee_no: "E001",
+  username: "alice",
+  email: "alice@example.com",
+  status: "active",
+  password_login_enabled: true,
+  sso_bound: false,
+  department: { id: "d1", code: "hr", name: "人資部" },
+  roles: [{ code: "general_user", name: "General User" }],
+  permissions,
+});
+
+const hrefs = () =>
+  within(screen.getByRole("navigation", { name: "主選單" }))
+    .getAllByRole("link")
+    .map((a) => a.getAttribute("href"));
+
+describe("Sidebar 使用 AuthProvider 的權限碼", () => {
+  beforeEach(() => {
+    auth.status = "anonymous";
+    auth.me = null;
+  });
+
+  it("未登入：維持原狀（不過濾）", () => {
+    render(<Sidebar />);
+    expect(hrefs()).toContain("/settings");
+    expect(hrefs()).toContain("/projects");
+  });
+
+  it("載入中：不過濾", () => {
+    auth.status = "loading";
+    render(<Sidebar />);
+    expect(hrefs()).toContain("/settings");
+  });
+
+  it("General User 登入：看不到 /settings", () => {
+    auth.status = "authenticated";
+    auth.me = me(["projects.read", "projects.create"]);
+    render(<Sidebar />);
+    expect(hrefs()).not.toContain("/settings");
+    expect(hrefs()).toContain("/projects");
+  });
+
+  it("System Admin 登入：看得到 /settings", () => {
+    auth.status = "authenticated";
+    auth.me = me(["projects.read", "settings.manage"]);
+    render(<Sidebar />);
+    expect(hrefs()).toContain("/settings");
+  });
+});

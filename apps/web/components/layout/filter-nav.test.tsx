@@ -1,0 +1,75 @@
+import { render, screen, within } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+
+import { filterNavByPermissions } from "./filter-nav";
+import { NAV_ITEMS } from "./nav-items";
+import { Sidebar } from "./sidebar";
+
+vi.mock("next/navigation", () => ({ usePathname: () => "/projects" }));
+
+const GENERAL_USER = ["projects.read", "projects.create"];
+const AUDITOR = ["users.read", "departments.read", "roles.read", "projects.read", "audit_logs.read", "system.health.read"];
+const SYSTEM_ADMIN = [
+  "users.read", "users.manage", "departments.read", "departments.manage", "roles.read", "roles.manage",
+  "projects.read", "projects.create", "projects.manage", "audit_logs.read", "settings.manage", "system.health.read",
+];
+
+const labels = (codes: readonly string[]) => filterNavByPermissions(NAV_ITEMS, codes).map((item) => item.label);
+
+describe("filterNavByPermissions", () => {
+  it("General User 看不到系統管理項目（設定）", () => {
+    const result = labels(GENERAL_USER);
+    expect(result).not.toContain("設定");
+    expect(result).toContain("專案");
+    expect(result).toContain("儀表板");
+  });
+
+  it("Auditor 只有唯讀權限，看不到設定", () => {
+    expect(labels(AUDITOR)).not.toContain("設定");
+  });
+
+  it("System Admin 看得到全部", () => {
+    expect(labels(SYSTEM_ADMIN)).toEqual(NAV_ITEMS.map((item) => item.label));
+  });
+
+  it("沒有任何權限碼：只剩不需要權限的項目", () => {
+    const result = filterNavByPermissions(NAV_ITEMS, []);
+    expect(result.every((item) => item.permission === undefined)).toBe(true);
+    expect(result.map((item) => item.label)).not.toContain("專案");
+  });
+
+  it("不改動原陣列，保持原本順序", () => {
+    const before = NAV_ITEMS.map((item) => item.href);
+    const result = filterNavByPermissions(NAV_ITEMS, SYSTEM_ADMIN);
+    expect(NAV_ITEMS.map((item) => item.href)).toEqual(before);
+    expect(result).not.toBe(NAV_ITEMS);
+  });
+
+  it("泛型：自訂項目只看 permission 欄位", () => {
+    const items = [{ id: 1 }, { id: 2, permission: "a.read" }, { id: 3, permission: "b.read" }];
+    expect(filterNavByPermissions(items, ["a.read"]).map((item) => item.id)).toEqual([1, 2]);
+  });
+});
+
+describe("Sidebar 依權限碼過濾", () => {
+  const hrefs = () =>
+    within(screen.getByRole("navigation", { name: "主選單" }))
+      .getAllByRole("link")
+      .map((a) => a.getAttribute("href"));
+
+  it("General User：沒有 /settings", () => {
+    render(<Sidebar permissionCodes={GENERAL_USER} />);
+    expect(hrefs()).not.toContain("/settings");
+    expect(hrefs()).toContain("/projects");
+  });
+
+  it("System Admin：有 /settings", () => {
+    render(<Sidebar permissionCodes={SYSTEM_ADMIN} />);
+    expect(hrefs()).toContain("/settings");
+  });
+
+  it("尚未提供權限碼（登入未接上）：不過濾", () => {
+    render(<Sidebar />);
+    expect(hrefs()).toContain("/settings");
+  });
+});
