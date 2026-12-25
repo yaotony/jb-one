@@ -9,6 +9,7 @@
 | GET | `/health/live` | 程序存活，不碰任何依賴 | 200 | — |
 | GET | `/health/ready` | PostgreSQL `SELECT 1`＋Redis `PING` | 200 | 503 |
 | GET | `/health` | 同 `ready`，另附版本與環境 | 200 | 503 |
+| GET | `/metrics` | Prometheus 指標（text 格式）；來源網段＋`Authorization: Bearer <METRICS_TOKEN>`，**不在 OpenAPI**（#45，見 `SECURITY.md`） | 200 | 403 `FORBIDDEN` |
 
 `/api/v1` 是業務 API 的 base path（規格書 6.1），目前**沒有任何端點**。所有端點目前都**不需要認證**。
 

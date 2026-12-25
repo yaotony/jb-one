@@ -24,8 +24,13 @@ celery -A jb_one_worker.celery_app worker --loglevel=INFO --queues=agents
   `budget_exceeded`（每月上限 → `monthly_budget_exceeded`）；階段逾時＝子任務 `timeout_seconds`
   （runner 自己計時）→ failed `timeout`。重新執行後每次執行各有完整預算。
   失敗原因的人話與建議見 `app/services/task_failures.py`。
+- `observability`（#45）：worker 啟動時套用與 api 相同的 JSON 日誌；api 發佈任務時把 `request_id` 寫進
+  訊息 header，worker 執行時綁回日誌上下文（另帶 `celery_task_id`、`task_id`、`agent_code`）；Celery 指標
+  `jb_one_celery_*`；主程序在 `WORKER_METRICS_PORT`（預設 9808，0＝關閉）開指標 server，prefork 子程序經
+  `PROMETHEUS_MULTIPROC_DIR` 彙總，存取規則與 api 的 `/metrics` 相同（`METRICS_ALLOWED_CIDRS`＋`METRICS_TOKEN`）。
 - 測試：`CELERY_TASK_ALWAYS_EAGER=1`（或 `celery_app.conf.task_always_eager = True`）在呼叫端同步執行；
   `runtime.override_runtime(settings=…, gateway_factory=…)` 注入假 Provider（見 `apps/api/tests/task_helpers.py`）。
 
 環境變數：`DATABASE_URL`、`REDIS_URL`、`ATTACHMENT_ROOT`（讀圖片附件）、AI Gateway 的 `ANTHROPIC_*`／`AI_*`、
-`ENGINE_VERSION`（image build 時寫入）、`AI_MAX_CONCURRENT_TASKS`、`TASK_REDIS_KEY_PREFIX`（預設 `jb-one:tasks`）。
+`ENGINE_VERSION`（image build 時寫入）、`AI_MAX_CONCURRENT_TASKS`、`TASK_REDIS_KEY_PREFIX`（預設 `jb-one:tasks`）、
+`LOG_LEVEL`、`METRICS_TOKEN`、`METRICS_ALLOWED_CIDRS`、`WORKER_METRICS_PORT`、`PROMETHEUS_MULTIPROC_DIR`（compose 設成 tmpfs 底下的目錄）。

@@ -162,6 +162,9 @@ jobs:
           cp .env.example .env
           ./scripts/check-compose.sh
 
+      - name: 監控設定（promtool、amtool、loki -verify-config、儀表板 JSON）
+        run: ./scripts/check-monitoring.sh
+
       - name: Secret scanning（gitleaks）
         run: |
           curl -fsSL -o /tmp/gitleaks.tar.gz \

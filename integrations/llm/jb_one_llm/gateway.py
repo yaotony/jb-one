@@ -8,6 +8,7 @@
 5. 規則式遮罩（system、訊息、工具結果）
 6. Provider 呼叫：逾時、429／5xx 指數退避重試、連續失敗熔斷
 7. 寫入 `llm_calls`（成功或失敗都寫；不存原文，只存遮罩後內容的雜湊與命中統計）
+8. Prometheus 指標（呼叫、失敗、Token、成本、熔斷；見 `jb_one_llm.metrics`，#45）
 
 用法（給 agent-engine、worker、api）::
 
@@ -30,6 +31,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
 
+from jb_one_llm import metrics as gateway_metrics
 from jb_one_llm.errors import (
     BudgetExceededError,
     CircuitOpenError,
@@ -250,9 +252,17 @@ class AIGateway:
         prompt_hash = hashlib.sha256(digest_source.encode("utf-8")).hexdigest()
         return _Prepared(provider, masked, hits, prompt_hash)
 
+    async def _prepare_observed(self, request: GatewayRequest) -> _Prepared:
+        try:
+            return await self._prepare(request)
+        except GatewayError as exc:
+            gateway_metrics.record_rejection(provider=request.provider, error_code=exc.code)
+            raise
+
     async def _ensure_circuit_closed(self, provider: str) -> None:
         remaining = await self._breaker.open_remaining(provider)
         if remaining:
+            gateway_metrics.record_circuit_rejection(provider)
             raise CircuitOpenError(
                 f"模型供應商 {provider} 連續失敗，暫停呼叫 {remaining} 秒後再試",
                 retry_after=remaining,
@@ -278,6 +288,7 @@ class AIGateway:
         if exc.counts_as_failure:
             opened = await self._breaker.record_failure(provider)
             if opened:
+                gateway_metrics.record_circuit_opened(provider)
                 logger.warning("llm_circuit_opened provider=%s", provider)
         if opened or not exc.retryable or attempts > self._settings.ai_max_retries:
             return False
@@ -345,6 +356,17 @@ class AIGateway:
             project_id=metadata.project_id,
             user_id=metadata.user_id,
         )
+        gateway_metrics.record_call(
+            provider=record.provider,
+            model=model,
+            agent_code=metadata.agent_code,
+            status=status,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            cost_twd=cost,
+            latency_seconds=latency_ms / 1000,
+            error_code=error_code,
+        )
         try:
             await self._call_log.record(record)
         except Exception:
@@ -375,7 +397,7 @@ class AIGateway:
         )
 
     async def complete(self, request: GatewayRequest) -> GatewayResponse:
-        prepared = await self._prepare(request)
+        prepared = await self._prepare_observed(request)
         provider = prepared.provider
         timeout = self._settings.ai_request_timeout_seconds
         call_id = uuid.uuid4()
@@ -440,7 +462,7 @@ class AIGateway:
         只有在還沒吐出任何文字前才會重試；逾時是「兩個事件之間」超過設定秒數。
         呼叫端中途停止讀取時，以 `CANCELLED` 記一筆失敗紀錄。
         """
-        prepared = await self._prepare(request)
+        prepared = await self._prepare_observed(request)
         provider = prepared.provider
         timeout = self._settings.ai_request_timeout_seconds
         call_id = uuid.uuid4()
@@ -482,8 +504,13 @@ class AIGateway:
                 except ProviderError as exc:
                     if not emitted and await self._handle_failure(provider.name, exc, attempts):
                         continue
-                    if emitted and exc.counts_as_failure:
-                        await self._breaker.record_failure(provider.name)
+                    if (
+                        emitted
+                        and exc.counts_as_failure
+                        and await self._breaker.record_failure(provider.name)
+                    ):
+                        gateway_metrics.record_circuit_opened(provider.name)
+                        logger.warning("llm_circuit_opened provider=%s", provider.name)
                     error = self._translate(exc, attempts)
                     recorded = True
                     await self._record(

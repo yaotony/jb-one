@@ -1,0 +1,49 @@
+# 基本告警規則（#45 監控底座）。P7-c 會改成由平台依 `alert_rules` 表產生（閾值可在平台調整），
+# 在那之前先放幾條固定規則，Alertmanager 目前只收不送（見 alertmanager/alertmanager.yml）。
+groups:
+  - name: jb-one-platform
+    rules:
+      - alert: JbOneTargetDown
+        expr: up{job=~"api|worker|postgres|redis"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.job }}（{{ $labels.instance }}）超過 2 分鐘抓不到指標"
+
+      - alert: JbOneApiHigh5xxRatio
+        expr: |
+          sum(rate(jb_one_http_requests_total{status=~"5.."}[5m]))
+            / clamp_min(sum(rate(jb_one_http_requests_total[5m])), 1e-9) > 0.05
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "平台 API 5xx 比例超過 5%"
+
+      - alert: JbOneApiHighP95Latency
+        expr: |
+          histogram_quantile(0.95,
+            sum by (le) (rate(jb_one_http_request_duration_seconds_bucket{route!~"/metrics|.*/events.*"}[5m]))
+          ) > 0.5
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "平台 API P95 延遲超過 500 ms（規格書 3.2）"
+
+      - alert: JbOneCeleryQueueBacklog
+        expr: max(jb_one_celery_queue_length) > 20
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Celery 佇列積壓超過 20 則"
+
+      - alert: JbOneAiCircuitOpen
+        expr: max by (provider) (jb_one_ai_circuit_open) == 1
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "AI Gateway 對 {{ $labels.provider }} 熔斷中"

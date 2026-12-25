@@ -31,6 +31,7 @@ import asyncio
 import uuid
 from typing import Any
 
+import structlog
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -243,7 +244,23 @@ class TaskRunner:
         started = await self._start_stage(child_id)
         if started is None:
             return
-        snapshot, execution_id, model_name, used = started
+        snapshot = started[0]
+        # 這個階段的每行日誌（含 Gateway）都帶 agent_code 與子任務 ID（#45）
+        with structlog.contextvars.bound_contextvars(
+            agent_code=snapshot.agent_code, stage_task_id=str(child_id)
+        ):
+            logger.info("agent_stage_started", stage=snapshot.stage)
+            status = await self._execute_stage(child_id, *started)
+            logger.info("agent_stage_finished", stage=snapshot.stage, status=status)
+
+    async def _execute_stage(
+        self,
+        child_id: uuid.UUID,
+        snapshot: TaskSnapshot,
+        execution_id: uuid.UUID,
+        model_name: str | None,
+        used: int,
+    ) -> str:
         definition = agent_for_stage(snapshot.stage)
         async with self._res.session_factory() as session:
             timeout = await session.scalar(
@@ -265,7 +282,7 @@ class TaskRunner:
         except TaskCancelledError:
             await runtime.log("status", status="cancel_requested", stage=snapshot.stage)
             await self._stop_cancelled(snapshot.parent_task_id)
-            return
+            return "cancelled"
         except AgentError as exc:
             reason = _AGENT_REASONS.get(exc.code, AGENT_ERROR)
             error = failure(reason, exc.message, detail_code=exc.code)
@@ -289,6 +306,9 @@ class TaskRunner:
                 detail_code="AI_AGENT_ERROR",
             )
         await self._finish_stage(child_id, execution_id, result, error)
+        if error is not None:
+            return "failed"
+        return "waiting_user" if result is not None and result.waiting_user else "succeeded"
 
     async def _finish_stage(
         self,

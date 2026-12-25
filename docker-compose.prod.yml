@@ -9,6 +9,8 @@
 # - SSO 可以不開：SSO_ENABLED／ENTRA_*／SSO_REDIRECT_URI 由 .env 讀取（基底 compose 已轉進 api），不強制
 # - api 必須設定 JWT_SECRET、CORS_ORIGINS、FRONTEND_URL（寫在 .env）
 # - PostgreSQL、Redis 不對主機開 port；api、web 只綁 127.0.0.1，由反向代理（Nginx，之後的票）對外
+# - 監控（profile monitoring，#45）：METRICS_TOKEN、GRAFANA_ADMIN_PASSWORD 必填；Grafana 只綁 127.0.0.1；
+#   Prometheus、Alertmanager、Loki 不對主機開 port。/metrics 不可經反向代理對外公開
 
 services:
   postgres:
@@ -31,6 +33,7 @@ services:
       AUTH_COOKIE_SECURE: "true"
       # SSO 其餘變數見基底 compose；這裡明確寫出讓 prod 組合一眼看得到（未設定即關閉）
       SSO_ENABLED: ${SSO_ENABLED:-false}
+      METRICS_TOKEN: ${METRICS_TOKEN:?請設定 METRICS_TOKEN（Prometheus 抓指標用，至少 16 字元）}
     ports:
       - "127.0.0.1:${API_HOST_PORT:-8000}:8000"
 
@@ -41,9 +44,43 @@ services:
     environment:
       APP_ENV: production
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      METRICS_TOKEN: ${METRICS_TOKEN:?請設定 METRICS_TOKEN（Prometheus 抓指標用，至少 16 字元）}
 
   web:
     image: ${WEB_IMAGE:?請設定 WEB_IMAGE}:${WEB_IMAGE_TAG:?請設定 WEB_IMAGE_TAG（固定版本，不可用 latest）}
     pull_policy: missing
     ports:
       - "127.0.0.1:${WEB_HOST_PORT:-3000}:3000"
+
+  # ---- 監控（profile monitoring，#45）：固定版本 ----
+  prometheus:
+    image: prom/prometheus:v3.17.0
+
+  alertmanager:
+    image: prom/alertmanager:v0.35.1
+
+  grafana:
+    image: grafana/grafana:13.4.1
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?請設定 GRAFANA_ADMIN_PASSWORD（Grafana IT Admin 密碼）}
+    ports:
+      - "127.0.0.1:${GRAFANA_HOST_PORT:-3001}:3000"
+
+  loki:
+    image: grafana/loki:3.7.11
+
+  promtail:
+    image: grafana/promtail:3.6.11
+
+  postgres-exporter:
+    image: prometheuscommunity/postgres-exporter:v0.21.1
+
+  redis-exporter:
+    image: oliver006/redis_exporter:v1.100.0
+
+  node-exporter:
+    image: prom/node-exporter:v1.13.1
+
+configs:
+  metrics_token:
+    content: ${METRICS_TOKEN:?請設定 METRICS_TOKEN（Prometheus 抓指標用，至少 16 字元）}

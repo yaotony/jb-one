@@ -3,6 +3,8 @@
 - `acks_late`＋`prefetch 1`：長任務一次只拿一個，worker 中途死掉時訊息會重新派送
   （runner 只接手 queued 的任務，不會重複執行已在跑的任務）。
 - `CELERY_TASK_ALWAYS_EAGER=1`：在呼叫端同步執行（測試用）。
+- 匯入時連上 `observability` 的 signal：JSON 日誌、request_id 傳遞、Celery 指標、
+  指標 server（#45）。
 """
 
 from __future__ import annotations
@@ -10,6 +12,8 @@ from __future__ import annotations
 import os
 
 from celery import Celery
+
+from jb_one_worker import observability  # noqa: F401 - 匯入即註冊 Celery signal
 
 TASK_QUEUE = "agents"
 

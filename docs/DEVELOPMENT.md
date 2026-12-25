@@ -30,6 +30,11 @@ curl -s http://127.0.0.1:8000/health/ready
 | web | `127.0.0.1:3000` |
 | postgres | `127.0.0.1:5432` |
 | redis | `127.0.0.1:6379` |
+| Grafana（監控） | `127.0.0.1:3001`（帳號見 `infrastructure/monitoring/README.md`） |
+| Prometheus（監控） | `127.0.0.1:9090` |
+| Alertmanager（監控） | `127.0.0.1:9093` |
+
+監控元件屬於 compose profile `monitoring`，`.env` 的 `COMPOSE_PROFILES=monitoring`（`.env.example` 預設值）時 `make up` 會一起啟動；設成空字串就只跑平台。`make monitoring-up`／`monitoring-down` 單獨啟停監控，平台不受影響。
 
 `make down` 停止服務（保留資料 volume），`make logs`、`make ps` 看狀態，`make config` 驗證 compose 檔，`make help` 列出全部指令。
 
@@ -83,7 +88,7 @@ DATABASE_URL=postgresql+asyncpg://... uv run alembic -c ../../database/alembic.i
 |---|---|
 | frontend | install、lint、typecheck、test、build |
 | backend | ruff、mypy、`alembic upgrade head`、`alembic check`、seed 兩次比對、pytest（含真實 PostgreSQL／Redis） |
-| infrastructure | `scripts/check-compose.sh`、gitleaks、pip-audit |
+| infrastructure | `scripts/check-compose.sh`（含監控服務與解耦檢查）、`scripts/check-monitoring.sh`（promtool、amtool、loki、儀表板 JSON）、gitleaks、pip-audit |
 
 CI 不會 build Docker image，也不會啟動 compose。
 

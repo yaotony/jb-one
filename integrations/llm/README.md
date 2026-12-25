@@ -11,6 +11,7 @@
 | `pricing.py` | 價格表 × 匯率 → NT$ |
 | `providers/` | `AnthropicProvider`（官方 SDK，支援 tool use 與串流）；`OpenAIProvider`、`LocalProvider` 只有骨架 |
 | `resilience.py` | 熔斷器（狀態存在 Redis）、退避計算 |
+| `metrics.py` | Prometheus 指標（#45）：呼叫、失敗、Token、成本、耗時、熔斷開路／拒絕；由 api 的 `/metrics` 與 worker 的指標 server 匯出 |
 | `store.py` | `StateStore`（Redis 實作）與 `CallLogStore` 介面（SQL 實作在 `apps/api/app/services/llm_calls.py`） |
 | `settings.py` | `GatewaySettings`：API key 只在這裡讀 |
 | `agents_catalog.py` | 12 個 Agent 的清單，seed 依此同步 `agents` 表 |
