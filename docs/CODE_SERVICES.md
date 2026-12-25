@@ -147,7 +147,7 @@ jb-one-svc-v1\n{timestamp}\n{app_code}\n{service}\n{user_id}\n{department_id}
 
 **金鑰是應用專屬的衍生金鑰**：`key = HMAC-SHA256(SERVICE_SIGNING_SECRET, "jb-one/service-signing/v1/" + app_code).hexdigest()`（`derive_app_signing_key`）。部署時注入服務環境變數 `JB_ONE_SIGNING_KEY` 的是這個衍生值，**不是平台主金鑰**；一個應用的服務被攻破，偽造不了別的應用的身分。同一個應用的所有服務共用同一把金鑰（簽章裡的 `service` 欄位區分目標）。
 
-**時效**：預設 60 秒（`JB_ONE_SIGNATURE_MAX_AGE_SECONDS`；平台代理與服務在同一台主機，時鐘一致）。
+**時效**：預設 60 秒（`JB_ONE_SIGNATURE_MAX_AGE_SECONDS`，api 服務限制 1～300 秒，超出範圍啟動失敗；page 服務超出範圍時退回 60；平台代理與服務在同一台主機，時鐘一致）。
 
 **驗章的判斷順序**（`verify_headers`）：
 
@@ -180,7 +180,7 @@ jb-one-svc-v1\n{timestamp}\n{app_code}\n{service}\n{user_id}\n{department_id}
 - **權限**：登入（Bearer）→ 應用要看得到（`visible_application`，沿用 403／404 慣例）→ 必須是專案成員（有 `applications.read` 但不是成員的 IT Admin 回 403）→ 專案已封存回 404。
 - **位址**：只讀 `applications.test_version_id` 對應的最新一筆 `succeeded` 的 `test` 部署的 `plan.services[<service>].base_url`；使用者無法指定轉送位址。
 - **轉送**：路徑去掉前綴後轉給服務（路徑會 percent-encode；含 `.`、`..` 段落回 404）；query string 原樣；body 讀進記憶體（上限 `SERVICE_PROXY_MAX_BODY_BYTES`，預設 10 MB，超過 413）；平台用 httpx 每個請求建一個 client（逾時 `SERVICE_PROXY_TIMEOUT_SECONDS`，預設 30 秒），不跟隨 redirect，回應以串流轉回。
-- **移除的請求 header**：hop-by-hop（`Connection` 與它列出的、`Keep-Alive`、`Proxy-Authenticate`、`Proxy-Authorization`、`TE`、`Trailer`、`Transfer-Encoding`、`Upgrade`）、`Host`、`Content-Length`、`Authorization`、`Cookie`、`X-Request-ID`（換成平台的），以及**所有 `X-JB-One-*`**（防偽造），再加上平台簽的六個 header。
+- **移除的請求 header**：hop-by-hop（`Connection` 與它列出的、`Keep-Alive`、`Proxy-Authenticate`、`Proxy-Authorization`、`TE`、`Trailer`、`Transfer-Encoding`、`Upgrade`）、`Host`、`Content-Length`、`Authorization`、`Cookie`、`X-Request-ID`（換成平台的），以及**所有 `X-JB-One-*`**（防偽造）與 Next.js 內部用的 `x-middleware-*`、`x-nextjs-*`，再加上平台簽的六個 header。
 - **移除的回應 header**：hop-by-hop、`Set-Cookie`、`Access-Control-*`（CORS 由平台負責）。服務的狀態碼、body 與其他 header 原樣轉回。
 - **日誌**只記 `app_code`、`service`、`method`、`status`、`duration_ms`，不記任何 header 或簽章；httpx 的 INFO 日誌（含完整 URL）已關閉。
 

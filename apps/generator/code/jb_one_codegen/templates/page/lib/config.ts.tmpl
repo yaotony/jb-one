@@ -23,7 +23,7 @@ export function getConfig(env: NodeJS.ProcessEnv = process.env): ServiceConfig {
     appCode,
     serviceName: env.JB_ONE_SERVICE_NAME ?? "{{service_name}}",
     signingKey,
-    maxAgeSeconds: Number.isFinite(maxAge) && maxAge > 0 ? maxAge : 60,
+    maxAgeSeconds: Number.isFinite(maxAge) && maxAge > 0 && maxAge <= 300 ? maxAge : 60,
     apiServiceUrl: env.API_SERVICE_URL ? env.API_SERVICE_URL : null,
   };
 }

@@ -23,7 +23,7 @@
   "$defs": {
     "ServiceName": {
       "type": "string",
-      "pattern": "^[a-z][a-z0-9_]{1,31}$",
+      "pattern": "^[a-z][a-z0-9_]{1,31}(?!\\n)$",
       "description": "服務名稱，也是 repo 根目錄下的子目錄名稱。"
     },
     "ManifestService": {
@@ -45,14 +45,14 @@
         },
         "health_path": {
           "type": "string",
-          "pattern": "^/[A-Za-z0-9_\\-/.]*$",
+          "pattern": "^/[A-Za-z0-9_\\-/.]*(?!\\n)$",
           "maxLength": 200
         },
         "required_secrets": {
           "type": "array",
           "items": {
             "type": "string",
-            "pattern": "^[A-Z][A-Z0-9_]{1,63}$"
+            "pattern": "^[A-Z][A-Z0-9_]{1,63}(?!\\n)$"
           },
           "uniqueItems": true
         },

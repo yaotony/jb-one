@@ -141,11 +141,15 @@ async def proxy_to_service(
         await client.aclose()
 
     async def stream() -> AsyncIterator[bytes]:
-        if upstream.is_stream_consumed:  # 測試的 MockTransport 回應在建立時就已經讀完
-            yield upstream.content
-            return
-        async for chunk in upstream.aiter_raw():
-            yield chunk
+        # 串流中途出錯（服務斷線、逾時）時 BackgroundTask 不會執行，所以在這裡也要關
+        try:
+            if upstream.is_stream_consumed:  # 測試的 MockTransport 回應在建立時就已經讀完
+                yield upstream.content
+                return
+            async for chunk in upstream.aiter_raw():
+                yield chunk
+        finally:
+            await close()
 
     response = StreamingResponse(
         stream(), status_code=upstream.status_code, background=BackgroundTask(close)

@@ -250,6 +250,14 @@ def test_render_repo_includes_a_valid_manifest() -> None:
         ("api", "report_api", {"endpoints": [{"method": "GET", "path": "a", "summary": "x"}]}),
         ("api", "report_api", {"endpoints": [{"method": "GET", "path": "/a//b", "summary": "x"}]}),
         ("api", "report_api", {"endpoints": [{"method": "GET", "path": "/a?x=1", "summary": "x"}]}),
+        ("api", "report_api", {"endpoints": [{"method": "GET", "path": "/a\n", "summary": "x"}]}),
+        (
+            "api",
+            "report_api",
+            {"endpoints": [{"method": "GET", "path": "/healthz\n", "summary": "x"}]},
+        ),
+        ("api", "report_api\n", {}),
+        ("api", "report_api", {"required_secrets": ["FOO\n"]}),
         (
             "api",
             "report_api",

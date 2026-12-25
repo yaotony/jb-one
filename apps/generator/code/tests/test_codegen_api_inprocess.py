@@ -31,6 +31,8 @@ CONTRACT: dict[str, Any] = {
         {"method": "GET", "path": "/items", "summary": "列出項目"},
         {"method": "GET", "path": "/items/{item_id}", "summary": "取得項目"},
         {"method": "POST", "path": "/items/{item_id}/approve", "summary": "核可"},
+        # 路徑參數的名稱不能蓋掉 stub 內部用的輔助函式
+        {"method": "GET", "path": "/misc/{not_implemented}", "summary": "雜項"},
     ],
 }
 
@@ -141,12 +143,14 @@ async def test_contract_endpoints_need_a_signature_and_answer_501(service: Rende
         unsigned = await client.get("/items")
         signed = await client.get("/items/42", headers=service.headers())
         approve = await client.post("/items/42/approve", headers=service.headers())
+        misc = await client.get("/misc/abc", headers=service.headers())
         spec = (await client.get("/openapi.json")).json()
 
     assert unsigned.status_code == 401
     assert signed.status_code == 501
     assert signed.json()["error"]["code"] == "NOT_IMPLEMENTED"
     assert approve.status_code == 501
+    assert misc.status_code == 501
     assert set(spec["paths"]) >= {
         "/items",
         "/items/{item_id}",

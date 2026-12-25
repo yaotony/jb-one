@@ -74,7 +74,7 @@ async def deploy(
     application_id: str,
     created_by: uuid.UUID,
     *,
-    plan: dict[str, Any] | None = None,
+    plan: Any = None,
     status: str = "succeeded",
     completed_at: datetime | None = None,
     version_id: uuid.UUID | None = None,
@@ -411,10 +411,11 @@ async def test_no_test_version_or_no_succeeded_deployment_is_503(
         {"services": {"report_api": {"base_url": "http://report-api.test:99999"}}},
         {"services": {"report_api": {"base_url": 5}}},
         {"services": ["report_api"]},
+        [],
     ],
 )
 async def test_service_missing_or_malformed_in_plan_is_503(
-    migrated_database: str, make_auth_client: ClientFactory, plan: dict[str, Any]
+    migrated_database: str, make_auth_client: ClientFactory, plan: Any
 ) -> None:
     fake = FakeService()
     async with make_auth_client(

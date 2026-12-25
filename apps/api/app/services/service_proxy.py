@@ -54,6 +54,8 @@ _HOP_BY_HOP = frozenset(
 )
 # 請求：另外移除平台自己的憑證，以及由 httpx 依實際內容重新計算的 header
 _REQUEST_DROP = _HOP_BY_HOP | {"host", "content-length", "authorization", "cookie", "x-request-id"}
+# Next.js 內部用的 header（例如 x-middleware-subrequest）不該由外部帶進服務
+_REQUEST_DROP_PREFIXES = (HEADER_PREFIX, "x-middleware-", "x-nextjs-")
 # 回應：不讓服務對瀏覽器設 cookie，也不讓服務自己決定 CORS（CORS 由平台的 middleware 負責）
 _RESPONSE_DROP_PREFIXES = ("access-control-",)
 _RESPONSE_DROP = _HOP_BY_HOP | {"set-cookie"}
@@ -133,7 +135,8 @@ async def resolve_service_target(
     )
     if deployment is None:
         raise _not_deployed()
-    services: Any = deployment.plan.get("services")
+    plan: Any = deployment.plan
+    services: Any = plan.get("services") if isinstance(plan, dict) else None
     entry = services.get(service) if isinstance(services, dict) else None
     if not isinstance(entry, dict):
         raise _not_deployed()
@@ -181,7 +184,7 @@ def build_forward_headers(
         for name, value in incoming.items()
         if name.lower() not in _REQUEST_DROP
         and name.lower() not in extra_hop
-        and not name.lower().startswith(HEADER_PREFIX)
+        and not name.lower().startswith(_REQUEST_DROP_PREFIXES)
     }
     forwarded.update(
         sign_headers(

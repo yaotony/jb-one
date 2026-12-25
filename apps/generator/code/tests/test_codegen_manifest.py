@@ -99,10 +99,19 @@ def test_non_object_is_a_schema_error() -> None:
         (lambda d: d["services"][0].__setitem__("port", 80), "$.services[0].port"),
         (lambda d: d["services"][0].__setitem__("port", 70000), "$.services[0].port"),
         (lambda d: d["services"][0].__setitem__("name", "Bad-Name"), "$.services[0].name"),
+        (lambda d: d["services"][0].__setitem__("name", "report_api\n"), "$.services[0].name"),
+        (
+            lambda d: d["services"][0].__setitem__("health_path", "/healthz\n"),
+            "$.services[0].health_path",
+        ),
         (lambda d: d["services"][0].__setitem__("kind", "worker"), "$.services[0].kind"),
         (lambda d: d["services"][0].__setitem__("extra", 1), "$.services[0]"),
         (
             lambda d: d["services"][0].__setitem__("required_secrets", ["bad"]),
+            "$.services[0].required_secrets[0]",
+        ),
+        (
+            lambda d: d["services"][0].__setitem__("required_secrets", ["FOO\n"]),
             "$.services[0].required_secrets[0]",
         ),
     ],

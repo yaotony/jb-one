@@ -98,6 +98,15 @@ def test_hop_by_hop_headers_and_connection_listed_headers_are_removed() -> None:
     assert forwarded["x-keep"] == "yes"
 
 
+def test_framework_internal_headers_are_not_forwarded() -> None:
+    forwarded = _forward(
+        {"X-Middleware-Subrequest": "middleware", "X-NextJS-Data": "1", "X-Keep": "yes"}
+    )
+
+    assert not any(name.startswith(("x-middleware-", "x-nextjs-")) for name in _lower(forwarded))
+    assert forwarded["x-keep"] == "yes"
+
+
 def test_host_content_length_and_incoming_request_id_are_not_forwarded_as_is() -> None:
     forwarded = _forward(
         {"Host": "platform.example", "Content-Length": "999", "X-Request-ID": "client-supplied"}

@@ -64,7 +64,7 @@ def _normalize_path(path: str) -> str:
 
 
 def _check_path(path: str, what: str) -> None:
-    if len(path) > SERVICE_PATH_MAX_LENGTH or not SERVICE_PATH_PATTERN.match(path):
+    if len(path) > SERVICE_PATH_MAX_LENGTH or not SERVICE_PATH_PATTERN.fullmatch(path):
         raise CodegenError(
             f"{what}的路徑 {path!r} 格式不正確："
             "必須以 / 開頭，段落只能有英數、底線、連字號與點，參數寫成 {name}（小寫英文開頭），"
@@ -98,7 +98,7 @@ class ServiceContract(_Contract):
 
 
 def check_service_name(name: str) -> None:
-    if not isinstance(name, str) or not SERVICE_NAME_PATTERN.match(name):
+    if not isinstance(name, str) or not SERVICE_NAME_PATTERN.fullmatch(name):
         raise CodegenError(
             f"服務名稱 {name!r} 不合格：小寫英文開頭，只能有小寫英文、數字與底線，長度 2 到 32"
         )
@@ -149,7 +149,7 @@ def _check_contract(kind: ServiceKind, contract: ServiceContract) -> None:
 def _check_secrets(secrets: list[str]) -> None:
     seen: set[str] = set()
     for name in secrets:
-        if not SECRET_NAME_PATTERN.match(name):
+        if not SECRET_NAME_PATTERN.fullmatch(name):
             raise CodegenError(
                 f"required_secrets 的名稱 {name!r} 不合格：大寫英文開頭，只能有大寫英文、數字與底線"
             )

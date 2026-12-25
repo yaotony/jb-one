@@ -675,6 +675,8 @@ def test_service_reference_violations(title: str, mutate: Mutation, path: str, c
         "/a/",
         "/{Id}",
         "/{1a}",
+        "/a\n",
+        "/\n",
     ],
 )
 def test_malformed_service_path_is_a_schema_error(bad_path: str) -> None:

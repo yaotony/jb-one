@@ -112,12 +112,12 @@
 - **平台主金鑰 `SERVICE_SIGNING_SECRET`**（≥32 字元，`SecretStr`）：staging／production 沒設定就啟動失敗，其他環境隨機產生；只在 api 與 worker 的環境變數，**不會離開平台程序**，也不注入任何服務。換掉之後所有服務都要重新部署才拿得到新的衍生金鑰。
 - **應用專屬衍生金鑰**：`HMAC-SHA256(SERVICE_SIGNING_SECRET, "jb-one/service-signing/v1/" + app_code)`。部署時注入服務的是這個值，一個應用的服務（可能是 AI 寫的程式碼）被攻破，偽造不了別的應用的身分，也拿不到主金鑰。同一個應用的服務共用同一把金鑰，簽章裡的 `service` 欄位區分目標。
 - **簽章協定 v1**（細節與測試向量見 [CODE_SERVICES.md](CODE_SERVICES.md)）：簽 `版本、時間戳、應用代碼、服務名、使用者 id、部門 id`；驗章先檢查 header 齊全、值不含換行、時間戳是純數字、應用與服務相符，再用常數時間比對簽章，最後才檢查時效，所以「過期」只會出現在真的簽過的請求上。沒有簽章或簽章不符一律 401。
-- **header 過濾**：代理轉送時移除 `Authorization`、`Cookie`、`Proxy-Authorization`、hop-by-hop header 與所有 `X-JB-One-*`（使用者無法偽造身分 header），回應移除 `Set-Cookie` 與 `Access-Control-*`。平台的登入 token 與 refresh cookie 不會送到服務。
+- **header 過濾**：代理轉送時移除 `Authorization`、`Cookie`、`Proxy-Authorization`、hop-by-hop header、所有 `X-JB-One-*`（使用者無法偽造身分 header）與 Next.js 內部用的 `x-middleware-*`、`x-nextjs-*`，回應移除 `Set-Cookie` 與 `Access-Control-*`。平台的登入 token 與 refresh cookie 不會送到服務。
 - **代理權限**：必須登入、看得到應用、而且是專案成員（IT Admin 等有 `applications.read` 但不是成員的人回 403）；專案封存後回 404。轉送位址只來自測試部署的 `plan.services`，使用者不能指定目標（沒有 SSRF 面）；路徑 percent-encode，含 `.`／`..` 段落拒絕。沒有任何應用相關權限碼的人，連應用代碼存不存在都探不出來。
 - **上游 401 不原樣轉回**：服務拒絕平台簽章時回 502 `SERVICE_SIGNATURE_REJECTED` 並記 warning；原樣轉 401 會讓前端誤判登入過期而一直 refresh。
 - **日誌**只記 `app_code`、`service`、`method`、`status`、`duration_ms`，不記 header 與簽章；httpx 的 INFO 日誌（含完整 URL 與 query string）已關閉。
 - **TTL 與重放**：預設 60 秒。**簽章不涵蓋 method、path 與 body**（平台轉送的是解碼後的路徑，httpx 會重新編碼，Starlette 與 Next 讀到的編碼也不一致，簽進去會讓非 ASCII 或含空白的路徑驗不過），所以 60 秒內可以對同一個服務、同一個身分重放任意請求。刻意的取捨，前提是**服務 container 只能從平台或 runtime 的網路連到**（不對外發布 port，部署票要保證）。要更嚴可以改簽 method＋path，代價是編碼要正規化。
-- **模板 Dockerfile 以非 root 執行**：api 與 page 模板的最後一個 stage 都建立 uid 10001 的 `app` 使用者並 `USER app`（codegen 的快速測試檢查最後一個 stage 的 `USER` 不是 root）。模板不帶 lockfile，建置結果可能隨相依套件版本變動（見 CODE_SERVICES.md）。
+- **模板 Dockerfile 以非 root 執行**：api 與 page 模板的最後一個 stage 都建立 uid 10001 的 `app` 使用者並 `USER app`（codegen 的快速測試檢查最後一個 stage 的 `USER` 不是 root）；api 模板的程式碼與 venv 維持 root 擁有、app 只讀。模板不帶 lockfile，建置結果可能隨相依套件版本變動（見 CODE_SERVICES.md）。
 - 服務自己的設定：`JB_ONE_SIGNING_KEY` 沒設定（或短於 32 字元）服務啟動失敗；page 服務設定不完整時 `proxy.ts` 回 500、不放行；api 服務不提供 websocket（未驗章的連線一律拒絕）。
 
 ### CI 與供應鏈

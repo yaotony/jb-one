@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import re
 
-from pydantic import SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 SIGNING_KEY_MIN_LENGTH = 32
@@ -20,7 +20,7 @@ class Settings(BaseSettings):
     jb_one_app_code: str
     jb_one_service_name: str = "{{service_name}}"
     jb_one_signing_key: SecretStr
-    jb_one_signature_max_age_seconds: int = 60
+    jb_one_signature_max_age_seconds: int = Field(default=60, gt=0, le=300)
     database_url: SecretStr | None = None
     app_db_schema: str | None = None
 {{secret_fields}}

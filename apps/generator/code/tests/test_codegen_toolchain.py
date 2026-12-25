@@ -36,6 +36,7 @@ API_CONTRACT: dict[str, Any] = {
         {"method": "GET", "path": "/items", "summary": "列出項目"},
         {"method": "GET", "path": "/items/{item_id}", "summary": "取得項目"},
         {"method": "POST", "path": "/items/{item_id}/approve", "summary": "核可"},
+        {"method": "GET", "path": "/misc/{not_implemented}", "summary": "雜項"},
     ],
 }
 PAGE_CONTRACT: dict[str, Any] = {

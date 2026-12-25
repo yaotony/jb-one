@@ -29,10 +29,11 @@ RUN groupadd --system --gid 10001 app \
     && useradd --system --uid 10001 --gid app --home-dir /app --shell /usr/sbin/nologin app
 
 WORKDIR /app
-COPY --from=builder --chown=app:app /opt/venv /opt/venv
-COPY --chown=app:app pyproject.toml alembic.ini ./
-COPY --chown=app:app service ./service
-COPY --chown=app:app migrations ./migrations
+# 程式碼與 venv 維持 root 擁有、app 只能讀：服務被攻破時不能改寫自己的程式碼
+COPY --from=builder /opt/venv /opt/venv
+COPY pyproject.toml alembic.ini ./
+COPY service ./service
+COPY migrations ./migrations
 
 USER app
 EXPOSE {{port}}

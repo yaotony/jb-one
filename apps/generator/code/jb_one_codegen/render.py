@@ -129,7 +129,7 @@ def _contract_routes(endpoints: Sequence[EndpointContract]) -> str:
         "router = APIRouter()",
         "",
         "",
-        "def not_implemented() -> JSONResponse:",
+        "def _not_implemented() -> JSONResponse:",
         "    return JSONResponse(",
         "        status_code=501,",
         "        content={",
@@ -138,7 +138,7 @@ def _contract_routes(endpoints: Sequence[EndpointContract]) -> str:
         "        },",
         "    )",
     ]
-    taken: set[str] = {"not_implemented", "router"}
+    taken: set[str] = {"_not_implemented", "router"}
     for endpoint in endpoints:
         func = _function_name(endpoint.method, endpoint.path, taken)
         params = path_params(endpoint.path)
@@ -157,7 +157,7 @@ def _contract_routes(endpoints: Sequence[EndpointContract]) -> str:
             lines.append(") -> JSONResponse:")
         else:
             lines.append(f"async def {func}() -> JSONResponse:")
-        lines += ['    """TODO（Agent）：依服務合約實作"""', "    return not_implemented()"]
+        lines += ['    """TODO（Agent）：依服務合約實作"""', "    return _not_implemented()"]
     return "\n".join(lines) + "\n"
 
 
