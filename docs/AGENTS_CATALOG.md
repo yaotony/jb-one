@@ -51,10 +51,11 @@
 | 工作 | 讀專案上下文與附件，判斷新應用／修改既有／純問答；缺關鍵資訊時最多問 5 題並進入 `waiting_user`；產出需求文件並寫成 `specifications` 新版本；更新專案摘要 |
 | 輸入 | 本對話的使用者訊息（最近 `AI_CONTEXT_MAX_MESSAGES` 則）、附件抽出的文字（圖片經 Gateway 視覺辨識）、專案摘要（`project_context`）、各類型已確認（否則最新）的文件、同對話上一版文件（修改指令時）、之前的釐清問答 |
 | 輸出 | 五份 Markdown：`PRD.md`、`SRS.md`、`USER_STORIES.md`、`ACCEPTANCE_CRITERIA.md`、`BUSINESS_RULES.md`；結構化 `REQUIREMENTS.json`（`summary`、`modules`、`roles`、`processes`、`entities`、`open_issues`、`conflicts`，給 Phase 3 讀）；Agent 訊息（摘要或編號的釐清問題；修改指令附「這一版改了什麼」）；更新後的專案摘要 |
-| 工具 | `read_attachment_text`、`write_document`（內部）；`submit_requirements`、`ask_clarification`（模型的結構化輸出）。不碰任何正式資料 |
-| 流程 | LangGraph：`context → vision → generate →（ask_clarification → clarify）或（submit_requirements → documents → summary）`；等待回覆後從 `resume` 接續（checkpoint 存在子任務 `result.checkpoint`），已完成的步驟不重跑 |
+| 工具 | `read_attachment_text`、`write_document`、`knowledge_search`（內部，由 LangGraph 節點呼叫）；`submit_requirements`、`ask_clarification`、`answer_question`（模型的結構化輸出）。不碰任何正式資料；知識庫只能經 runtime 的檢索介面讀（見下） |
+| 流程 | LangGraph：`context → vision → retrieve → generate →（ask_clarification → clarify）、（answer_question → answer）或（submit_requirements → documents → summary）`；等待回覆後從 `resume` → `retrieve` 接續（checkpoint 存在子任務 `result.checkpoint`），已完成的附件辨識不重跑 |
+| 知識庫（#64） | `retrieve` 節點以使用者最新訊息（太短時補專案摘要前 200 字）呼叫 `knowledge_search`（最多 5 段），命中段落以「來源編號 K1…＋標題＋段落序號＋文件 ID」放進上下文，prompt 要求引用時標注編號、不捏造來源。模型在 `cited_sources` 回報實際引用的編號，**五份文件末尾的「## 引用來源」與 `structured.citations`（`document_id`、`chunk_id`、`title`）由程式依檢索結果產生**，沒有命中或沒有引用就沒有這個區塊、`citations` 為空；模型自己寫的區塊與不存在的編號一律丟棄。檢索失敗（Gateway 未設定 embedding、供應商 503、資料庫錯誤）只記 `warning`（`knowledge_search_failed`）並繼續。**純問答**（例如「公司差旅規定是什麼」）模型呼叫 `answer_question`：有命中且答得出來就在 Agent 訊息回答並附來源清單（不產文件、不更新專案摘要）；沒有命中或 `answerable=false` 一律回固定訊息「知識庫沒有相關文件」，不採用模型的內容 |
 | 模型呼叫 | 一次成功的任務至少 2 次：`generate`（產生文件）與 `summary`（更新專案摘要，失敗只記警告）；有圖片附件每張多 1 次；上下文超過上限時多 1 次 `summarize` |
-| 限制 | 輸出不合格最多再試 3 次；同一任務最多問兩輪釐清；單次輸出受 Token 預算與 `AI_MAX_TOKENS_PER_CALL` 限制 |
+| 限制 | 檢索低於 `KNOWLEDGE_AGENT_MIN_SCORE`（預設 0.3，cosine）的段落不算命中，門檻與 embedding 模型有關，換模型要重新校準；輸出不合格最多再試 3 次；同一任務最多問兩輪釐清；單次輸出受 Token 預算與 `AI_MAX_TOKENS_PER_CALL` 限制 |
 
 ### A03 Architect Agent（服務合約）
 
@@ -127,7 +128,7 @@ API 只能啟用／停用與調每小時上限（`PUT /ops/settings`），不能
 
 ## Gateway 與知識庫給 Agent 的能力（P6-f，#70）
 
-Agent 只透過 `AgentRuntime` 與 AI Gateway 取得下列能力，不直連任何供應商或資料表。**Requirement／Workflow Agent 實際接上知識庫檢索在 #64，不在 #70。**
+Agent 只透過 `AgentRuntime` 與 AI Gateway 取得下列能力，不直連任何供應商或資料表。Requirement Agent 已在 #64 接上知識庫檢索（見上方 A02 的「知識庫」）；Workflow Agent 尚未實作。
 
 ### Gateway：`embed()`
 
@@ -156,7 +157,9 @@ principal = await principal_for_user(session, task.created_by)  # Agent 代使�
 - 回傳 `list[KnowledgeHit]`（`chunk_id`、`document_id`、`document_title`、`document_version`、`ordinal`、`content`、`score`、`classification`、`department_id`），依 cosine 相似度排序。
 - **範圍一律以「代誰檢索」的使用者為準**：只含該使用者部門含下層與全公司、啟用中、可被 AI 使用（`cloud_allowed`）且分級未被封鎖的文件；Agent 不能放大範圍（見 `SECURITY.md`）。
 - 查詢句也經 `embed()`（遮罩、`input_type=query`）；命中的文件更新 `hit_count`、`last_hit_at`。
-- 目前只有 `POST /api/v1/knowledge/search` 使用；Requirement Agent、Workflow Agent 要用時，在 #64 把它列為工具並更新 `AGENT_RULES.md`。
+- 呼叫端：`POST /api/v1/knowledge/search`，以及 worker 的 `DbAgentRuntime.search_knowledge()`（#64）。後者以**任務發起者**（`agent_tasks.created_by`，已停用或不存在就拒絕）的 `SearchPrincipal` 與任務的 `project_id` 呼叫，帶 `agent_code`、`task_id`（`llm_calls` 可歸戶），並傳 `min_score=KNOWLEDGE_AGENT_MIN_SCORE`（低於門檻的段落在 SQL 層就不取回，不算命中、不累加統計）。
+- Agent 端的工具介面在 `apps/agent-engine/jb_one_agents/tools/knowledge.py`：`knowledge_search(runtime, query, limit)`（`limit` 上限 8）回傳 `KnowledgePassage`（`chunk_id`、`document_id`、`document_title`、`ordinal`、`content`、`score`、`classification`）。每次呼叫寫一筆 `agent_executions.log`：`{type: "tool", tool: "knowledge_search", query_chars, limit, hit_count, hits: [{document_id, chunk_id, title, ordinal, score}]}`，**不寫段落全文與查詢句**。
+- `hit_count`／`last_hit_at` 由 `search_knowledge()` 累加（每次檢索每份文件最多 +1），Agent 路徑與 API 共用同一個函式，沒有繞過。
 
 ## 新增或啟用一個 Agent 的步驟
 

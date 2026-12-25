@@ -115,6 +115,15 @@ class GenerateResult(BaseModel):
     task: TaskData
 
 
+class KnowledgeLogHit(BaseModel):
+    """Agent 這次執行檢索到的一份知識文件（取自執行日誌的 `knowledge_search` 紀錄，#64）。"""
+
+    document_id: str
+    chunk_id: str
+    title: str
+    score: float = Field(description="相似度（0～1）；同一份文件多個段落命中時取最高分")
+
+
 class ExecutionData(BaseModel):
     id: uuid.UUID
     task_id: uuid.UUID
@@ -128,6 +137,10 @@ class ExecutionData(BaseModel):
     engine_version: str
     status: str
     log: list[dict[str, Any]]
+    knowledge: list[KnowledgeLogHit] = Field(
+        default_factory=list,
+        description="這次執行檢索到的知識文件（ID、標題、分數；不含段落全文），由已遮罩的日誌整理而來",
+    )
     started_at: datetime
     completed_at: datetime | None
 

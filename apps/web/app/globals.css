@@ -695,3 +695,7 @@
   font-size: 13px;
 }
 .code-notice[data-tone="warn"] { border-color: var(--warn); background: var(--warn-bg); }
+
+.doc-citations { margin-top: 24px; border-top: 1px dashed var(--rule); padding-top: 4px; }
+.doc-citations ul { list-style: none; padding-left: 0; }
+.doc-citations li { padding: 2px 0; }

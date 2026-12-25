@@ -195,7 +195,9 @@ async def test_generate_runs_requirement_agent_to_completion(world: World) -> No
     task = data["task"]
     assert task["status"] == "succeeded"
     assert task["agent_code"] == "A01" and task["task_type"] == "generate"
-    assert data["estimated_steps"] == 5 + 3  # 需求分析 5 步＋架構設計 3 步（#52）
+    assert (
+        data["estimated_steps"] == 6 + 3
+    )  # 需求分析 6 步（#64 含知識庫檢索）＋架構設計 3 步（#52）
     assert data["message"]["role"] == "user" and data["message"]["task_id"] == task["id"]
     children = task["children"]
     assert [c["stage"] for c in children] == [

@@ -385,6 +385,13 @@ class KnowledgeSettings(BaseSettings):
         description="逗號分隔；這些分級不送雲端 embedding（例：confidential）",
     )
     knowledge_search_max_limit: int = Field(default=20, ge=1, le=100)
+    knowledge_agent_min_score: float = Field(
+        default=0.3,
+        ge=0,
+        le=1,
+        description="Agent 檢索知識庫的最低相似度（cosine，1＝完全相同）；低於的段落不算命中。"
+        "門檻與 embedding 模型有關，換模型後要重新校準（見 docs/AGENTS_CATALOG.md）",
+    )
 
     @field_validator("knowledge_cloud_blocked_classifications")
     @classmethod

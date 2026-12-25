@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models import Agent, AgentExecution, AgentTask, Conversation, Specification, TaskEvent
 from app.schemas.tasks import (
     ExecutionData,
+    KnowledgeLogHit,
     SpecificationData,
     SpecificationItem,
     TaskData,
@@ -295,6 +296,31 @@ def serialize_execution(execution: AgentExecution, stage: str | None) -> Executi
         started_at=execution.started_at,
         completed_at=execution.completed_at,
     )
+
+
+def knowledge_hits_from_log(log: list[dict[str, Any]]) -> list[KnowledgeLogHit]:
+    """從（已清理的）執行日誌整理檢索到的知識文件：同一份文件取最高分，分數高的在前。"""
+    best: dict[str, KnowledgeLogHit] = {}
+    for entry in log:
+        if entry.get("type") != "tool" or entry.get("tool") != "knowledge_search":
+            continue
+        hits = entry.get("hits")
+        for raw in hits if isinstance(hits, list) else []:
+            if not isinstance(raw, dict):
+                continue
+            try:
+                hit = KnowledgeLogHit(
+                    document_id=str(raw["document_id"]),
+                    chunk_id=str(raw["chunk_id"]),
+                    title=str(raw.get("title") or ""),
+                    score=float(raw["score"]),
+                )
+            except (KeyError, TypeError, ValueError):
+                continue
+            current = best.get(hit.document_id)
+            if current is None or hit.score > current.score:
+                best[hit.document_id] = hit
+    return sorted(best.values(), key=lambda h: h.score, reverse=True)
 
 
 def specification_item(spec: Specification) -> SpecificationItem:

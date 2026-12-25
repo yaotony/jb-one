@@ -70,6 +70,7 @@ compose 缺值拒絕啟動。啟動順序：`n8n-db-init`（建 n8n 的受限 DB
 | `KNOWLEDGE_CHUNK_TOKENS`、`KNOWLEDGE_CHUNK_OVERLAP` | 500、50 | 切段長度與重疊（重疊須小於段長） |
 | `KNOWLEDGE_CLOUD_BLOCKED_CLASSIFICATIONS` | 空 | 不送雲端 embedding 的分級（逗號分隔，例 `confidential`）；改了要對既有文件 reprocess |
 | `KNOWLEDGE_SEARCH_MAX_LIMIT` | 20 | 檢索一次最多回幾段 |
+| `KNOWLEDGE_AGENT_MIN_SCORE` | 0.3 | Agent 檢索的最低 cosine 相似度（#64）；低於不算命中。與 embedding 模型有關，換模型後要用真資料校準（`scripts/ai-smoke.py`） |
 | `SSE_TICKET_TTL_SECONDS`、`SSE_HEARTBEAT_SECONDS` | 60、15 | SSE ticket 與心跳 |
 
 驗證整條流程：`scripts/ai-smoke.py`（見下方「ai-smoke」）。

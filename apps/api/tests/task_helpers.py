@@ -31,7 +31,12 @@ from jb_one_agents.agents.architect.contract import SUBMIT_CONTRACT_TOOL_NAME
 from jb_one_agents.agents.requirement import ASK_TOOL_NAME, SUBMIT_TOOL_NAME
 from jb_one_agents.testing import sample_contract, sample_requirements
 from jb_one_llm import AIGateway, RedisStateStore
-from jb_one_llm.testing import FakeProvider, FakeStep, gateway_test_settings
+from jb_one_llm.testing import (
+    FakeEmbeddingProvider,
+    FakeProvider,
+    FakeStep,
+    gateway_test_settings,
+)
 from jb_one_worker.celery_app import celery_app
 from jb_one_worker.runtime import override_runtime
 from jb_one_worker.settings import WorkerSettings
@@ -97,12 +102,22 @@ def agent_worker(
     attachment_root: Path,
     max_concurrent_tasks: int = 10,
     task_key_prefix: str | None = None,
+    embedding_provider: FakeEmbeddingProvider | None = None,
+    worker_settings: dict[str, Any] | None = None,
     **gateway_settings: object,
 ) -> Iterator[None]:
+    """`embedding_provider`：知識庫檢索用的假 embedding Provider（#64；沒給＝Gateway 沒設定
+    embedding，Agent 的檢索會失敗並略過）。`worker_settings`：額外的 worker 設定
+    （例如 `knowledge_root`、`knowledge_agent_min_score`）。"""
+
     def gateway_factory(factory: async_sessionmaker[AsyncSession], redis: Redis) -> AIGateway:
+        extra: dict[str, object] = {}
+        if embedding_provider is not None:
+            extra["voyage_api_key"] = "pa-test-not-real"
         settings = gateway_test_settings(
             anthropic_api_key="sk-ant-test-not-real",
             ai_redis_key_prefix=f"jb-one-test:ai:{uuid.uuid4().hex}",
+            **extra,
             **gateway_settings,
         )
         return AIGateway(
@@ -110,20 +125,22 @@ def agent_worker(
             state=RedisStateStore(redis),
             call_log=SqlCallLogStore(factory),
             providers=[fake],
+            embedding_providers=[] if embedding_provider is None else [embedding_provider],
         )
 
-    worker_settings = WorkerSettings(
+    settings_for_worker = WorkerSettings(
         database_url=database_url,
         redis_url=redis_url,
         attachment_root=str(attachment_root),
         ai_max_concurrent_tasks=max_concurrent_tasks,
         # 每個測試用自己的併發名額集合，互不影響
         task_redis_key_prefix=task_key_prefix or f"jb-one-test:tasks:{uuid.uuid4().hex}",
+        **(worker_settings or {}),
     )
     previous = celery_app.conf.task_always_eager
     celery_app.conf.task_always_eager = True
     try:
-        with override_runtime(settings=worker_settings, gateway_factory=gateway_factory):
+        with override_runtime(settings=settings_for_worker, gateway_factory=gateway_factory):
             yield
     finally:
         celery_app.conf.task_always_eager = previous

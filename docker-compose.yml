@@ -171,6 +171,8 @@ services:
       # 逗號分隔的資料分級（例：confidential）；空字串＝都送雲端
       KNOWLEDGE_CLOUD_BLOCKED_CLASSIFICATIONS: ${KNOWLEDGE_CLOUD_BLOCKED_CLASSIFICATIONS:-}
       KNOWLEDGE_SEARCH_MAX_LIMIT: ${KNOWLEDGE_SEARCH_MAX_LIMIT:-20}
+      # Agent（Requirement Agent）檢索知識庫的最低相似度；與 embedding 模型有關（#64）
+      KNOWLEDGE_AGENT_MIN_SCORE: ${KNOWLEDGE_AGENT_MIN_SCORE:-0.3}
       # ---- AI 任務進度 SSE（一次性 ticket、心跳）----
       SSE_TICKET_TTL_SECONDS: ${SSE_TICKET_TTL_SECONDS:-60}
       SSE_HEARTBEAT_SECONDS: ${SSE_HEARTBEAT_SECONDS:-15}

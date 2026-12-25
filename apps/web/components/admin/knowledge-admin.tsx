@@ -21,6 +21,7 @@ import { describeFailure } from "@/lib/admin-api";
 import type { ApiResult } from "@/lib/api-client";
 import {
   deleteKnowledgeDocument,
+  getKnowledgeDocument,
   getKnowledgeOptions,
   getKnowledgeStats,
   listKnowledgeDocuments,
@@ -115,6 +116,20 @@ export function KnowledgeAdmin({ pollMs = KNOWLEDGE_POLL_MS }: { pollMs?: number
   );
   const stats = useLoader(() => getKnowledgeStats(), []);
   const options = useLoader(() => getKnowledgeOptions(), []);
+
+  // 從任務日誌、文件預覽的「引用來源」連過來（`?document=<id>`）：直接打開該文件的編輯面板（#64）。
+  React.useEffect(() => {
+    if (!canManage) return;
+    const id = new URLSearchParams(window.location.search).get("document");
+    if (!id) return;
+    let cancelled = false;
+    void getKnowledgeDocument(id).then((result) => {
+      if (!cancelled && result.ok) setPanel({ kind: "edit", doc: result.data });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [canManage]);
 
   const reloadDocuments = documents.reload;
   const reloadStats = stats.reload;

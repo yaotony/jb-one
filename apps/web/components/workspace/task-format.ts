@@ -13,6 +13,7 @@ export interface StepDefinition {
 export const REQUIREMENT_STEPS: StepDefinition[] = [
   { key: "context", label: "讀取對話與附件" },
   { key: "vision", label: "辨識圖片附件" },
+  { key: "retrieve", label: "檢索知識庫" },
   { key: "generate", label: "產生需求文件" },
   { key: "documents", label: "儲存文件與回覆摘要" },
 ];

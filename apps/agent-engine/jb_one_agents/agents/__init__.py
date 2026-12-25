@@ -16,6 +16,8 @@ from jb_one_agents.agents.base import (
     DocumentRef,
     DocumentType,
     ExistingService,
+    KnowledgePassage,
+    KnowledgeSearchError,
     ProjectContext,
 )
 from jb_one_agents.agents.registry import (
@@ -48,6 +50,8 @@ __all__ = [
     "DocumentRef",
     "DocumentType",
     "ExistingService",
+    "KnowledgePassage",
+    "KnowledgeSearchError",
     "MaintenanceAgentDefinition",
     "ProjectContext",
     "agent_for_stage",

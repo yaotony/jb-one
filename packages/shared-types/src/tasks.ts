@@ -149,6 +149,28 @@ export interface GenerateResult {
   task: AgentTask;
 }
 
+/**
+ * Agent 這次執行檢索到的知識文件（#64；取自執行日誌的 `knowledge_search` 紀錄，不含段落全文）。
+ * 後端對應：apps/api/app/schemas/tasks.py 的 `KnowledgeLogHit`。
+ */
+export interface KnowledgeLogHit {
+  document_id: string;
+  chunk_id: string;
+  title: string;
+  /** 相似度 0～1；同一份文件多個段落命中時取最高分 */
+  score: number;
+}
+
+/**
+ * 產出文件引用的知識庫來源（#64）：`structured.citations`，也是五份 Markdown 文件末尾「## 引用來源」的來源。
+ * 純問答任務的 `result.citations` 同形。
+ */
+export interface RequirementCitation {
+  document_id: string;
+  chunk_id: string;
+  title: string;
+}
+
 export interface TaskExecution {
   id: string;
   task_id: string;
@@ -163,6 +185,8 @@ export interface TaskExecution {
   status: string;
   /** 每筆 {at, type: status|step|llm_call|llm_error|tool|warning, ...} */
   log: Record<string, unknown>[];
+  /** 這次執行檢索到的知識文件（#64）；沒檢索或沒命中為空陣列 */
+  knowledge: KnowledgeLogHit[];
   started_at: string;
   completed_at: string | null;
 }

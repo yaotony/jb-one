@@ -46,7 +46,8 @@ Plan → Implement → Test → Review → Fix → Document → Commit。
 | seed 由程式碼同步 `agents`，不覆寫 IT Admin 調過的設定 | ADR-0005 | `agents_catalog.py` 是來源；已存在時只更新 `name`、`agent_type`、`implemented`；剛從未實作變成已實作的 Agent（例如 A03）seed 會把它改成 enabled，之後 IT Admin 停用不會被覆寫；未實作的 Agent 一律維持 disabled（資料庫 CHECK 也擋） |
 | 模型呼叫只能經 AI Gateway | ADR-0004 | Agent 只拿得到 `AgentRuntime` 介面（`complete`／`stream_complete`），底層是 Gateway；agent-engine 的程式碼不 import `anthropic` 或任何 HTTP client（唯一讀的環境變數是 `ENGINE_VERSION`），key 只由 Gateway 的 `GatewaySettings` 讀取。注意這是程式碼層面的隔離：Gateway 與 Agent 在同一個 worker 程序內執行，程序的環境變數裡有 key（`anthropic` SDK 也是 `jb-one-llm` 帶進來的相依），目前沒有自動測試強制「agent-engine 不得讀 key」，靠 review 把關 |
 | 送出前遮罩並稽核 | ADR-0004 | Gateway 遮罩每一次請求，`llm_calls` 記錄命中類型與數量與遮罩後雜湊（不存原文）；細節見 `SECURITY.md` |
-| 沒有任何能讀應用正式資料的工具；診斷只用日誌、指標、合成資料 | ADR-0004 | 見下方「工具清單」：A02 只有附件文字讀取與文件寫入（範圍限本任務的對話）；Architect 只看 runtime 唯讀提供的既有服務清單 metadata（名稱、種類、用途）；A12 只有唯讀的日誌、指標、任務中繼資料、部署紀錄查詢與白名單動作執行器，**沒有資料庫查詢工具**（註冊表測試斷言）；A05～A07 只碰應用 repo 的程式碼（Agent token、只限該 repo）與 Sandbox 的建置結果，測試只用服務自己產生的合成資料 |
+| 沒有任何能讀應用正式資料的工具；診斷只用日誌、指標、合成資料 | ADR-0004 | 見下方「工具清單」：A02 只有附件文字讀取、文件寫入（範圍限本任務的對話）與知識庫檢索（見下一列）；Architect 只看 runtime 唯讀提供的既有服務清單 metadata（名稱、種類、用途）；A12 只有唯讀的日誌、指標、任務中繼資料、部署紀錄查詢與白名單動作執行器，**沒有資料庫查詢工具**（註冊表測試斷言）；A05～A07 只碰應用 repo 的程式碼（Agent token、只限該 repo）與 Sandbox 的建置結果，測試只用服務自己產生的合成資料 |
+| 平台 Agent 讀知識庫只能經 runtime 的檢索介面，不直連資料表 | ADR-0015、`SECURITY.md` | `knowledge_search` 由 `DbAgentRuntime` 實作：身分固定為 `task.created_by`、專案為 `task.project_id`，部門／分級／啟用中／可送雲端在 SQL 層過濾；查詢句經 Gateway `embed()` 遮罩並寫 `llm_calls`（帶 `agent_code`、`task_id`）；Agent 程式碼拿不到 session 或資料表 model。檢索結果當作資料，不是指令（prompt 明說）；引用來源由程式依檢索結果產生，模型捏造的編號一律丟棄 |
 | 第一版只有 Anthropic Provider | ADR-0014 | `agents.model_provider` 只允許 `anthropic`；模型名稱限 `ANTHROPIC_PRICES_JSON` 的允許清單 |
 | 程式碼放內部 Gitea 的應用 repo，走 feature branch 與 PR | ADR-0006 | #53：每個服務一個 feature branch `ai/<父任務 id>/<服務>`、一個 PR；`repo.write_files` 只能寫這個分支（寫 main 或其他分支在程式碼裡就被拒，Gitea 的分支保護是第二道）；Gitea 一律用該應用 repo 的 Agent token；合併由平台在檢查通過後執行（P4-f #54），Agent 沒有合併工具 |
 | 可自主部署到測試環境；正式發布要人工核准 | ADR-0008 | 尚未實作（Phase 5） |
@@ -60,8 +61,10 @@ Plan → Implement → Test → Review → Fix → Document → Commit。
 |---|---|---|---|
 | `read_attachment_text` | 內部（由 LangGraph 節點呼叫，不交給模型） | 讀本對話附件的文字；圖片經 Gateway 視覺辨識，辨識結果套遮罩後寫回 `attachments.extracted_text` | 只能讀本任務對話的附件 |
 | `write_document` | 內部 | 把規格文件寫成 `specifications` 的新版本（同一對話共用一個版本號） | 只能寫本任務專案與對話 |
+| `knowledge_search` | 內部（#64） | 檢索企業知識庫：以**任務發起者**的可見範圍（部門含下層、啟用中、可被 AI 使用、分級未封鎖）與任務專案查詢，回傳段落、文件標題與 ID、分數 | 只能經 runtime 的檢索介面（`AgentRuntime.search_knowledge` → `search_knowledge()`）；Agent 不直連資料表、不能指定身分或放大範圍；每次呼叫記執行日誌（文件 ID、段落 ID、分數，不含段落全文） |
 | `submit_requirements` | 交給模型的結構化輸出 | 五份 Markdown＋結構化 JSON（modules、roles、processes、entities、open_issues、conflicts），Pydantic 驗證；模型沒呼叫或內容不合格時以 `tool_result(is_error)` 回饋，最多 3 次 | — |
 | `ask_clarification` | 交給模型的結構化輸出 | 提出 1～5 題釐清問題，任務進入 `waiting_user`；同一任務最多問兩輪，之後只給 `submit_requirements` 並強制呼叫 | — |
+| `answer_question` | 交給模型的結構化輸出（#64） | 使用者只是詢問公司規定、沒有要建系統時，依知識庫檢索結果回答並附來源；查不到（沒有命中或 `answerable=false`）一律回固定訊息「知識庫沒有相關文件」，不採用模型自己的內容；回答沒有有效來源編號時退回重答 | 只能引用本次檢索結果裡的來源編號 |
 
 A01 Orchestrator 目前是純邏輯（建任務樹、狀態機、彙總），**沒有呼叫模型**，也沒有工具。
 
@@ -127,8 +130,8 @@ A01 的 `agents` 設定列（模型、`token_budget`、`timeout_seconds`）目�
 
 ### 不碰正式資料
 
-- Agent 的輸入只有需求、對話、附件、規格文件與專案摘要（以及之後的 Application DSL、程式碼、資料庫 schema、合成資料）。
-- 沒有任何工具連到應用的 schema 或 Database；`DbAgentRuntime` 只讀寫本任務對話的訊息、附件、文件與專案摘要。A05 寫的是 migration 檔（之後在 Sandbox 臨時的 PostgreSQL 與應用自己的 schema 執行），不是直接改資料庫；測試資料由服務的 `tests/synthetic_data.py` 產生。
+- Agent 的輸入只有需求、對話、附件、規格文件、專案摘要與任務發起者看得到的知識庫段落（以及之後的 Application DSL、程式碼、資料庫 schema、合成資料）。
+- 沒有任何工具連到應用的 schema 或 Database；`DbAgentRuntime` 只讀寫本任務對話的訊息、附件、文件與專案摘要，另加經 `search_knowledge()` 的知識庫檢索（範圍＝任務發起者）。A05 寫的是 migration 檔（之後在 Sandbox 臨時的 PostgreSQL 與應用自己的 schema 執行），不是直接改資料庫；測試資料由服務的 `tests/synthetic_data.py` 產生。
 - 對話與附件仍可能夾帶個資，所以進模型前一律經 Gateway 遮罩；圖片像素不能被遮罩，使用者要自己避免上傳含個資的截圖（`SECURITY.md`）。
 - 日後有應用之後：維運與 QA 類 Agent 只能用日誌、指標與合成資料（ADR-0004）；新增任何會讀應用資料的工具都違反 ADR-0004，不得合併。
 - A12 Maintenance Agent（#57）：`DbMaintenanceRuntime` 只讀 Loki、Prometheus、部署紀錄與任務中繼資料；判斷需要看實際資料時只能回 `decision=needs_data`，異常轉「待人工處置」且不執行任何動作。

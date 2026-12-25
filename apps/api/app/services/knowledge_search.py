@@ -10,6 +10,7 @@
   分級不在目前的「不送雲端」清單，且部門為全公司（NULL）或使用者部門含下層；
   System Admin、IT Admin 看全部。
 - cosine 距離排序（HNSW；`hnsw.iterative_scan = strict_order` 讓過濾後仍湊得到 limit 筆）。
+- `min_score` 給 Agent 用：低於門檻的段落在 SQL 層就不取回，不算命中、不累加統計。
 - 命中的文件 `hit_count + 1`、`last_hit_at = now()`（每次檢索每份文件最多 +1，一次批次 UPDATE）。
 """
 
@@ -94,6 +95,7 @@ async def search_knowledge(
     limit: int = 8,
     agent_code: str | None = None,
     task_id: uuid.UUID | None = None,
+    min_score: float | None = None,
 ) -> list[KnowledgeHit]:
     limit = max(1, min(limit, settings.knowledge_search_max_limit))
     embedded = await gateway.embed(
@@ -115,6 +117,8 @@ async def search_knowledge(
         KnowledgeDocument.indexed_version.is_not(None),
         KnowledgeChunk.document_version == KnowledgeDocument.indexed_version,
     ]
+    if min_score is not None and min_score > 0:
+        conditions.append(distance <= 1.0 - min_score)
     blocked = sorted(settings.cloud_blocked_classifications)
     if blocked:
         conditions.append(KnowledgeDocument.classification.not_in(blocked))
