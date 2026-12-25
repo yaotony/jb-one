@@ -14,6 +14,7 @@ from app.models.identity import (
     User,
     UserRole,
 )
+from app.models.ops import BackupRun
 from app.models.project import Project, ProjectMember
 from app.models.task import (
     AgentExecution,
@@ -29,6 +30,7 @@ __all__ = [
     "AgentTask",
     "Attachment",
     "AuditLog",
+    "BackupRun",
     "Base",
     "Conversation",
     "Department",

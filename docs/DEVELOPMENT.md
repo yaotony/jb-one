@@ -18,7 +18,7 @@
 
 ```bash
 cp .env.example .env   # 改密碼：POSTGRES_PASSWORD、REDIS_PASSWORD，以及 DATABASE_URL、REDIS_URL 裡的同一組密碼
-make up                # docker compose up -d --build：postgres、redis、api、worker、web
+make up                # docker compose up -d --build：postgres、redis、api、worker、ops-worker、web
 make migrate           # alembic upgrade head（在 api container）
 make seed              # 冪等 seed（含 12 個 Agent；有設定 SEED_ADMIN_* 時建立初始 System Admin）
 curl -s http://127.0.0.1:8000/health/ready
@@ -28,6 +28,7 @@ curl -s http://127.0.0.1:8000/health/ready
 |---|---|---|
 | api | `127.0.0.1:8000` | FastAPI |
 | worker | 無 | Celery worker（queue `agents`），執行 AI 任務；沒有對外 port |
+| ops-worker | 無 | Celery worker（queue `ops`）＋內嵌 beat：每日資料庫備份（#46，見 `docs/OPERATIONS.md`）；只能一個實例 |
 | web | `127.0.0.1:3000` | Next.js |
 | postgres | `127.0.0.1:5432` | 只在開發 override 綁本機 |
 | redis | `127.0.0.1:6379` | 只在開發 override 綁本機 |
@@ -67,7 +68,7 @@ pnpm install --frozen-lockfile
 pnpm --filter @jb-one/web dev
 ```
 
-worker 沒有 hot reload；改了 `apps/worker` 或 `apps/agent-engine` 要重啟（compose 開發 override 用 `watchfiles` 自動重啟）。沒有啟動 worker 時，`POST /ai/generate` 會成功受理，但任務會一直停在 `queued`。
+worker 沒有 hot reload；改了 `apps/worker` 或 `apps/agent-engine` 要重啟（compose 開發 override 用 `watchfiles` 自動重啟）。沒有啟動 worker 時，`POST /ai/generate` 會成功受理，但任務會一直停在 `queued`。資料庫備份另外需要 `celery ... worker --beat --queues=ops` 與 PostgreSQL 18 的 `pg_dump`（主機上通常沒有，建議用 compose 的 ops-worker）。
 
 ## 環境變數
 
@@ -208,7 +209,7 @@ DATABASE_URL=postgresql+asyncpg://... uv run alembic -c ../../database/alembic.i
   revision --autogenerate --rev-id 0008 -m "說明"
 ```
 
-目前最新是 `0007`，下一個用 `0008`。檢查產出的內容、把檔名改成英文 slug，更新 `docs/ERD.md`。應用啟動不會執行 migration。
+目前最新是 `0008`，下一個用 `0009`。檢查產出的內容、把檔名改成英文 slug，更新 `docs/ERD.md`。應用啟動不會執行 migration。
 
 ## CI
 
@@ -220,7 +221,7 @@ DATABASE_URL=postgresql+asyncpg://... uv run alembic -c ../../database/alembic.i
 | backend | ruff（api、database、integrations/llm、agent-engine、worker）、mypy（三組）、`alembic upgrade head`、`alembic check`、seed 兩次比對、pytest（含真實 PostgreSQL／Redis；testpaths 含 agent-engine、worker） |
 | infrastructure | `scripts/check-compose.sh`、gitleaks、pip-audit（排除 pillow 的 CVE-2026-137940，理由與解除條件見 `SECURITY.md`） |
 
-CI 不會 build Docker image，也不會啟動 compose，更不會跑 `scripts/ai-smoke.py`。
+另有獨立的 **restore-drill** job（#46）：build api image、以 compose 啟 PostgreSQL／Redis、migrate＋seed（最小資料集）、ops-worker 真的跑一次 pg_dump，再執行 `infrastructure/deployment/restore-drill.sh`（臨時 PostgreSQL 還原並比對資料表數與每表筆數），報告寫進 job summary。這是 CI 唯一會 build Docker image、啟動 compose、執行 pg_dump 的地方；其他 job 都不會，也不會跑 `scripts/ai-smoke.py`。
 
 > 截至 2026-12-25，三個 job 都因 GitHub 帳單問題沒有啟動，見 `PHASE_0_REPORT.md`、`PHASE_2_REPORT.md`。
 

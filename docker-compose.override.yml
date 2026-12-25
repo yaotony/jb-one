@@ -80,6 +80,35 @@ services:
       - ./apps/agent-engine/jb_one_agents:/srv/apps/agent-engine/jb_one_agents:ro
       - ./apps/worker/jb_one_worker:/srv/apps/worker/jb_one_worker:ro
 
+  # ---- 維運：資料庫備份（#46） ----
+  ops-worker:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+      args:
+        ENGINE_VERSION: ${ENGINE_VERSION:-dev}
+    # 開發：原始碼有變動就重啟（含內嵌的 beat）
+    command:
+      - watchfiles
+      - --filter
+      - python
+      - celery -A jb_one_worker.celery_app worker --beat --schedule=/tmp/celerybeat-schedule --loglevel=INFO --queues=ops --concurrency=1
+      - /srv/apps/api/app
+      - /srv/apps/worker/jb_one_worker
+    environment:
+      APP_ENV: development
+      WATCHFILES_FORCE_POLLING: "true"
+    volumes:
+      - ./apps/api/app:/srv/apps/api/app:ro
+      - ./apps/worker/jb_one_worker:/srv/apps/worker/jb_one_worker:ro
+
+  restore-drill:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+      args:
+        ENGINE_VERSION: ${ENGINE_VERSION:-dev}
+
   web:
     build:
       context: .

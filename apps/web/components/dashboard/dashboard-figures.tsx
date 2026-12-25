@@ -5,6 +5,7 @@ import * as React from "react";
 import { useEffect, useState } from "react";
 
 import { ErrorState, LoadingState } from "@/components/ui/state";
+import { formatBytes } from "@/components/workspace/workspace-format";
 import { describeFailure, getDashboardSummary, type AuthedClientOptions } from "@/lib/projects-api";
 
 type FiguresState =
@@ -35,11 +36,22 @@ function Figure({
 const isNumber = (value: unknown): value is number => typeof value === "number";
 const money = (value: number) => `NT$${value.toLocaleString("zh-TW", { maximumFractionDigits: 0 })}`;
 
+/** 到分鐘的本地時間（例如 2026-12-25 02:30）。 */
+function formatMinute(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+const BACKUP_STATUS: Record<string, string> = { succeeded: "成功", failed: "失敗" };
+
 /**
  * Dashboard 上方的數字列：只顯示後端有回的指標。
  * 「我的專案」每個人都有；其餘欄位後端沒回就整格不顯示（不補 0）：
  * 「使用者數」只有管理者；「進行中 AI 任務」「等待我回覆的對話」依 conversations.read；
  * 「本月模型成本／上限」「成功／失敗任務（7 日）」只有 ai.usage.read（管理者，#31）。
+ * 「最近一次備份」只有 ops.backups.read，且至少有一筆結束的備份才出現（#46）。
  */
 export function DashboardFigures({ clientOptions }: { clientOptions?: AuthedClientOptions }) {
   const [state, setState] = useState<FiguresState>({ phase: "loading" });
@@ -105,6 +117,26 @@ export function DashboardFigures({ clientOptions }: { clientOptions?: AuthedClie
           }
           testId="figure-ai-7d"
           note="成功 / 失敗"
+        />
+      ) : null}
+      {summary.last_backup ? (
+        <Figure
+          label="最近一次備份"
+          value={
+            <span
+              data-testid="last-backup-status"
+              className={summary.last_backup.status === "failed" ? "text-bad" : undefined}
+            >
+              {BACKUP_STATUS[summary.last_backup.status] ?? summary.last_backup.status}
+            </span>
+          }
+          testId="figure-last-backup"
+          note={
+            <>
+              <time dateTime={summary.last_backup.finished_at}>{formatMinute(summary.last_backup.finished_at)}</time>
+              {isNumber(summary.last_backup.size_bytes) ? ` · ${formatBytes(summary.last_backup.size_bytes)}` : null}
+            </>
+          }
         />
       ) : null}
     </dl>

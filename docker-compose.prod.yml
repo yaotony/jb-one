@@ -42,6 +42,23 @@ services:
       APP_ENV: production
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
 
+  # ---- 維運：資料庫備份與還原演練（#46）----
+  # ops-worker 只能一個實例（內嵌 beat），每日 pg_dump 到 volume `backups`，與 api 同一個固定版本 image；
+  # restore-db／restore-drill 在 profile restore-drill，平常不啟動
+  ops-worker:
+    image: ${API_IMAGE:?請設定 API_IMAGE}:${API_IMAGE_TAG:?請設定 API_IMAGE_TAG（固定版本，不可用 latest）}
+    pull_policy: missing
+    environment:
+      APP_ENV: production
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+
+  restore-db:
+    image: pgvector/pgvector:0.8.7-pg18-trixie
+
+  restore-drill:
+    image: ${API_IMAGE:?請設定 API_IMAGE}:${API_IMAGE_TAG:?請設定 API_IMAGE_TAG（固定版本，不可用 latest）}
+    pull_policy: missing
+
   web:
     image: ${WEB_IMAGE:?請設定 WEB_IMAGE}:${WEB_IMAGE_TAG:?請設定 WEB_IMAGE_TAG（固定版本，不可用 latest）}
     pull_policy: missing
