@@ -1,0 +1,1716 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://jb-one.local/schemas/application-dsl/1.0.json",
+  "title": "Application DSL 1.0",
+  "description": "Metadata 應用的結構描述（ADR-0001）。只描述結構，不包含程式碼或運算式。",
+  "type": "object",
+  "properties": {
+    "dsl_version": {
+      "const": "1.0"
+    },
+    "app": {
+      "$ref": "#/$defs/App"
+    },
+    "roles": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Role"
+      },
+      "minItems": 1
+    },
+    "entities": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Entity"
+      },
+      "minItems": 1
+    },
+    "pages": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Page"
+      },
+      "minItems": 1
+    },
+    "menu": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/MenuItem"
+      }
+    },
+    "permissions": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Permission"
+      }
+    },
+    "approvals": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Approval"
+      }
+    },
+    "dashboards": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Dashboard"
+      }
+    },
+    "services": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Service"
+      }
+    }
+  },
+  "required": [
+    "dsl_version",
+    "app",
+    "roles",
+    "entities",
+    "pages",
+    "menu",
+    "permissions",
+    "approvals",
+    "dashboards",
+    "services"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "Code": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]*$",
+      "maxLength": 48,
+      "description": "識別代碼：小寫英文開頭，只能有小寫英文、數字與底線（會用在資料表與欄位名稱）。"
+    },
+    "AppCode": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]*$",
+      "minLength": 2,
+      "maxLength": 40,
+      "description": "應用代碼；應用 schema 名稱為 app_<code>_test，受 PostgreSQL 63 字元限制。"
+    },
+    "Name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100,
+      "description": "給人看的名稱。"
+    },
+    "App": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/AppCode"
+        },
+        "name": {
+          "$ref": "#/$defs/Name"
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 1000
+        }
+      },
+      "required": [
+        "code",
+        "name"
+      ],
+      "additionalProperties": false
+    },
+    "Role": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/Code"
+        },
+        "name": {
+          "$ref": "#/$defs/Name"
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "default": {
+          "type": "boolean",
+          "description": "true 表示所有平台使用者自動擁有此角色。"
+        }
+      },
+      "required": [
+        "code",
+        "name"
+      ],
+      "additionalProperties": false
+    },
+    "Scalar": {
+      "type": [
+        "string",
+        "number",
+        "boolean"
+      ]
+    },
+    "LiteralValue": {
+      "type": "object",
+      "description": "固定值。",
+      "properties": {
+        "literal": {
+          "$ref": "#/$defs/Scalar"
+        }
+      },
+      "required": [
+        "literal"
+      ],
+      "additionalProperties": false
+    },
+    "ContextValue": {
+      "type": "object",
+      "description": "執行當下由 runtime 帶入的值。",
+      "properties": {
+        "from": {
+          "type": "string",
+          "enum": [
+            "current_user",
+            "current_user_department",
+            "now",
+            "today"
+          ]
+        }
+      },
+      "required": [
+        "from"
+      ],
+      "additionalProperties": false
+    },
+    "ValueSource": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/LiteralValue"
+        },
+        {
+          "$ref": "#/$defs/ContextValue"
+        }
+      ]
+    },
+    "StringField": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/Code"
+        },
+        "name": {
+          "$ref": "#/$defs/Name"
+        },
+        "type": {
+          "const": "string"
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "required": {
+          "type": "boolean"
+        },
+        "unique": {
+          "type": "boolean"
+        },
+        "default": {
+          "$ref": "#/$defs/ValueSource"
+        },
+        "min_length": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10000
+        },
+        "max_length": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10000
+        },
+        "pattern": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500,
+          "description": "格式檢查用的正規表示式（只比對，不執行）。"
+        }
+      },
+      "required": [
+        "code",
+        "name",
+        "type"
+      ],
+      "additionalProperties": false
+    },
+    "TextField": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/Code"
+        },
+        "name": {
+          "$ref": "#/$defs/Name"
+        },
+        "type": {
+          "const": "text"
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "required": {
+          "type": "boolean"
+        },
+        "unique": {
+          "type": "boolean"
+        },
+        "default": {
+          "$ref": "#/$defs/ValueSource"
+        },
+        "min_length": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10000
+        },
+        "max_length": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100000
+        }
+      },
+      "required": [
+        "code",
+        "name",
+        "type"
+      ],
+      "additionalProperties": false
+    },
+    "IntegerField": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/Code"
+        },
+        "name": {
+          "$ref": "#/$defs/Name"
+        },
+        "type": {
+          "const": "integer"
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "required": {
+          "type": "boolean"
+        },
+        "unique": {
+          "type": "boolean"
+        },
+        "default": {
+          "$ref": "#/$defs/ValueSource"
+        },
+        "min": {
+          "type": "integer"
+        },
+        "max": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "code",
+        "name",
+        "type"
+      ],
+      "additionalProperties": false
+    },
+    "DecimalField": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/Code"
+        },
+        "name": {
+          "$ref": "#/$defs/Name"
+        },
+        "type": {
+          "const": "decimal"
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "required": {
+          "type": "boolean"
+        },
+        "unique": {
+          "type": "boolean"
+        },
+        "default": {
+          "$ref": "#/$defs/ValueSource"
+        },
+        "min": {
+          "type": "number"
+        },
+        "max": {
+          "type": "number"
+        },
+        "scale": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 6,
+          "description": "小數位數，預設 2。"
+        }
+      },
+      "required": [
+        "code",
+        "name",
+        "type"
+      ],
+      "additionalProperties": false
+    },
+    "BooleanField": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/Code"
+        },
+        "name": {
+          "$ref": "#/$defs/Name"
+        },
+        "type": {
+          "const": "boolean"
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "required": {
+          "type": "boolean"
+        },
+        "unique": {
+          "type": "boolean"
+        },
+        "default": {
+          "$ref": "#/$defs/ValueSource"
+        }
+      },
+      "required": [
+        "code",
+        "name",
+        "type"
+      ],
+      "additionalProperties": false
+    },
+    "DateField": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/Code"
+        },
+        "name": {
+          "$ref": "#/$defs/Name"
+        },
+        "type": {
+          "const": "date"
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "required": {
+          "type": "boolean"
+        },
+        "unique": {
+          "type": "boolean"
+        },
+        "default": {
+          "$ref": "#/$defs/ValueSource"
+        }
+      },
+      "required": [
+        "code",
+        "name",
+        "type"
+      ],
+      "additionalProperties": false
+    },
+    "DatetimeField": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/Code"
+        },
+        "name": {
+          "$ref": "#/$defs/Name"
+        },
+        "type": {
+          "const": "datetime"
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "required": {
+          "type": "boolean"
+        },
+        "unique": {
+          "type": "boolean"
+        },
+        "default": {
+          "$ref": "#/$defs/ValueSource"
+        }
+      },
+      "required": [
+        "code",
+        "name",
+        "type"
+      ],
+      "additionalProperties": false
+    },
+    "EnumOption": {
+      "type": "object",
+      "properties": {
+        "value": {
+          "$ref": "#/$defs/Code"
+        },
+        "label": {
+          "$ref": "#/$defs/Name"
+        }
+      },
+      "required": [
+        "value",
+        "label"
+      ],
+      "additionalProperties": false
+    },
+    "EnumField": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/Code"
+        },
+        "name": {
+          "$ref": "#/$defs/Name"
+        },
+        "type": {
+          "const": "enum"
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "required": {
+          "type": "boolean"
+        },
+        "unique": {
+          "type": "boolean"
+        },
+        "default": {
+          "$ref": "#/$defs/ValueSource"
+        },
+        "options": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/EnumOption"
+          },
+          "minItems": 1
+        }
+      },
+      "required": [
+        "code",
+        "name",
+        "type",
+        "options"
+      ],
+      "additionalProperties": false
+    },
+    "ReferenceField": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/Code"
+        },
+        "name": {
+          "$ref": "#/$defs/Name"
+        },
+        "type": {
+          "const": "reference"
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "required": {
+          "type": "boolean"
+        },
+        "unique": {
+          "type": "boolean"
+        },
+        "default": {
+          "$ref": "#/$defs/ValueSource"
+        },
+        "entity": {
+          "$ref": "#/$defs/Code"
+        }
+      },
+      "required": [
+        "code",
+        "name",
+        "type",
+        "entity"
+      ],
+      "additionalProperties": false
+    },
+    "UserField": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/Code"
+        },
+        "name": {
+          "$ref": "#/$defs/Name"
+        },
+        "type": {
+          "const": "user"
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "required": {
+          "type": "boolean"
+        },
+        "unique": {
+          "type": "boolean"
+        },
+        "default": {
+          "$ref": "#/$defs/ValueSource"
+        }
+      },
+      "required": [
+        "code",
+        "name",
+        "type"
+      ],
+      "additionalProperties": false
+    },
+    "DepartmentField": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/Code"
+        },
+        "name": {
+          "$ref": "#/$defs/Name"
+        },
+        "type": {
+          "const": "department"
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "required": {
+          "type": "boolean"
+        },
+        "unique": {
+          "type": "boolean"
+        },
+        "default": {
+          "$ref": "#/$defs/ValueSource"
+        }
+      },
+      "required": [
+        "code",
+        "name",
+        "type"
+      ],
+      "additionalProperties": false
+    },
+    "EntityField": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/StringField"
+        },
+        {
+          "$ref": "#/$defs/TextField"
+        },
+        {
+          "$ref": "#/$defs/IntegerField"
+        },
+        {
+          "$ref": "#/$defs/DecimalField"
+        },
+        {
+          "$ref": "#/$defs/BooleanField"
+        },
+        {
+          "$ref": "#/$defs/DateField"
+        },
+        {
+          "$ref": "#/$defs/DatetimeField"
+        },
+        {
+          "$ref": "#/$defs/EnumField"
+        },
+        {
+          "$ref": "#/$defs/ReferenceField"
+        },
+        {
+          "$ref": "#/$defs/UserField"
+        },
+        {
+          "$ref": "#/$defs/DepartmentField"
+        }
+      ]
+    },
+    "Index": {
+      "type": "object",
+      "properties": {
+        "fields": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Code"
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "unique": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "fields"
+      ],
+      "additionalProperties": false
+    },
+    "Entity": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/Code"
+        },
+        "name": {
+          "$ref": "#/$defs/Name"
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "soft_delete": {
+          "type": "boolean",
+          "description": "預設 true：刪除只寫 deleted_at。"
+        },
+        "title_field": {
+          "$ref": "#/$defs/Code"
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/EntityField"
+          },
+          "minItems": 1
+        },
+        "indexes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Index"
+          }
+        }
+      },
+      "required": [
+        "code",
+        "name",
+        "fields"
+      ],
+      "additionalProperties": false
+    },
+    "ConditionValue": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/Scalar"
+        },
+        {
+          "type": "null"
+        },
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Scalar"
+          },
+          "minItems": 1
+        }
+      ]
+    },
+    "FieldCondition": {
+      "type": "object",
+      "description": "比較單一欄位與固定值。",
+      "properties": {
+        "field": {
+          "$ref": "#/$defs/Code"
+        },
+        "op": {
+          "type": "string",
+          "enum": [
+            "eq",
+            "ne",
+            "gt",
+            "gte",
+            "lt",
+            "lte",
+            "in",
+            "not_in",
+            "contains",
+            "is_empty",
+            "is_not_empty",
+            "within"
+          ]
+        },
+        "value": {
+          "$ref": "#/$defs/ConditionValue"
+        }
+      },
+      "required": [
+        "field",
+        "op"
+      ],
+      "additionalProperties": false
+    },
+    "AndCondition": {
+      "type": "object",
+      "properties": {
+        "and": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Condition"
+          },
+          "minItems": 1
+        }
+      },
+      "required": [
+        "and"
+      ],
+      "additionalProperties": false
+    },
+    "OrCondition": {
+      "type": "object",
+      "properties": {
+        "or": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Condition"
+          },
+          "minItems": 1
+        }
+      },
+      "required": [
+        "or"
+      ],
+      "additionalProperties": false
+    },
+    "NotCondition": {
+      "type": "object",
+      "properties": {
+        "not": {
+          "$ref": "#/$defs/Condition"
+        }
+      },
+      "required": [
+        "not"
+      ],
+      "additionalProperties": false
+    },
+    "Condition": {
+      "description": "結構化條件；不接受任何字串運算式。",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/FieldCondition"
+        },
+        {
+          "$ref": "#/$defs/AndCondition"
+        },
+        {
+          "$ref": "#/$defs/OrCondition"
+        },
+        {
+          "$ref": "#/$defs/NotCondition"
+        }
+      ]
+    },
+    "FormSection": {
+      "type": "object",
+      "properties": {
+        "title": {
+          "$ref": "#/$defs/Name"
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Code"
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "fields"
+      ],
+      "additionalProperties": false
+    },
+    "SortSpec": {
+      "type": "object",
+      "properties": {
+        "field": {
+          "$ref": "#/$defs/Code"
+        },
+        "direction": {
+          "type": "string",
+          "enum": [
+            "asc",
+            "desc"
+          ]
+        }
+      },
+      "required": [
+        "field",
+        "direction"
+      ],
+      "additionalProperties": false
+    },
+    "ListPage": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/Code"
+        },
+        "type": {
+          "const": "list"
+        },
+        "title": {
+          "$ref": "#/$defs/Name"
+        },
+        "roles": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Code"
+          },
+          "uniqueItems": true
+        },
+        "entity": {
+          "$ref": "#/$defs/Code"
+        },
+        "columns": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Code"
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "filters": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Code"
+          },
+          "uniqueItems": true
+        },
+        "search_fields": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Code"
+          },
+          "uniqueItems": true
+        },
+        "default_sort": {
+          "$ref": "#/$defs/SortSpec"
+        },
+        "page_size": {
+          "type": "integer",
+          "minimum": 5,
+          "maximum": 100
+        }
+      },
+      "required": [
+        "code",
+        "type",
+        "title",
+        "entity",
+        "columns"
+      ],
+      "additionalProperties": false
+    },
+    "FormPage": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/Code"
+        },
+        "type": {
+          "const": "form"
+        },
+        "title": {
+          "$ref": "#/$defs/Name"
+        },
+        "roles": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Code"
+          },
+          "uniqueItems": true
+        },
+        "entity": {
+          "$ref": "#/$defs/Code"
+        },
+        "sections": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FormSection"
+          },
+          "minItems": 1
+        }
+      },
+      "required": [
+        "code",
+        "type",
+        "title",
+        "entity",
+        "sections"
+      ],
+      "additionalProperties": false
+    },
+    "DetailPage": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/Code"
+        },
+        "type": {
+          "const": "detail"
+        },
+        "title": {
+          "$ref": "#/$defs/Name"
+        },
+        "roles": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Code"
+          },
+          "uniqueItems": true
+        },
+        "entity": {
+          "$ref": "#/$defs/Code"
+        },
+        "sections": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FormSection"
+          },
+          "minItems": 1
+        },
+        "show_history": {
+          "type": "boolean"
+        },
+        "show_approvals": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "code",
+        "type",
+        "title",
+        "entity",
+        "sections"
+      ],
+      "additionalProperties": false
+    },
+    "DashboardPage": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/Code"
+        },
+        "type": {
+          "const": "dashboard"
+        },
+        "title": {
+          "$ref": "#/$defs/Name"
+        },
+        "roles": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Code"
+          },
+          "uniqueItems": true
+        },
+        "dashboard": {
+          "$ref": "#/$defs/Code"
+        }
+      },
+      "required": [
+        "code",
+        "type",
+        "title",
+        "dashboard"
+      ],
+      "additionalProperties": false
+    },
+    "Page": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/ListPage"
+        },
+        {
+          "$ref": "#/$defs/FormPage"
+        },
+        {
+          "$ref": "#/$defs/DetailPage"
+        },
+        {
+          "$ref": "#/$defs/DashboardPage"
+        }
+      ]
+    },
+    "ServicePageRef": {
+      "type": "object",
+      "properties": {
+        "service": {
+          "$ref": "#/$defs/Code"
+        },
+        "page": {
+          "$ref": "#/$defs/Code"
+        }
+      },
+      "required": [
+        "service",
+        "page"
+      ],
+      "additionalProperties": false
+    },
+    "MenuPageItem": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/Name"
+        },
+        "page": {
+          "$ref": "#/$defs/Code"
+        },
+        "roles": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Code"
+          },
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "name",
+        "page"
+      ],
+      "additionalProperties": false
+    },
+    "MenuServicePageItem": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/Name"
+        },
+        "service_page": {
+          "$ref": "#/$defs/ServicePageRef"
+        },
+        "roles": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Code"
+          },
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "name",
+        "service_page"
+      ],
+      "additionalProperties": false
+    },
+    "MenuLink": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/MenuPageItem"
+        },
+        {
+          "$ref": "#/$defs/MenuServicePageItem"
+        }
+      ]
+    },
+    "MenuGroup": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/Name"
+        },
+        "roles": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Code"
+          },
+          "uniqueItems": true
+        },
+        "children": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MenuLink"
+          },
+          "minItems": 1
+        }
+      },
+      "required": [
+        "name",
+        "children"
+      ],
+      "additionalProperties": false
+    },
+    "MenuItem": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/MenuPageItem"
+        },
+        {
+          "$ref": "#/$defs/MenuServicePageItem"
+        },
+        {
+          "$ref": "#/$defs/MenuGroup"
+        }
+      ]
+    },
+    "Permission": {
+      "type": "object",
+      "properties": {
+        "role": {
+          "$ref": "#/$defs/Code"
+        },
+        "entity": {
+          "$ref": "#/$defs/Code"
+        },
+        "actions": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "create",
+              "read",
+              "update",
+              "delete"
+            ]
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "scope": {
+          "type": "string",
+          "enum": [
+            "own",
+            "department",
+            "department_tree",
+            "all"
+          ]
+        }
+      },
+      "required": [
+        "role",
+        "entity",
+        "actions",
+        "scope"
+      ],
+      "additionalProperties": false
+    },
+    "State": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/Code"
+        },
+        "name": {
+          "$ref": "#/$defs/Name"
+        },
+        "editable": {
+          "type": "boolean",
+          "description": "true 時有 update 權限的角色可以直接修改記錄。"
+        },
+        "final": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "code",
+        "name"
+      ],
+      "additionalProperties": false
+    },
+    "TransitionField": {
+      "type": "object",
+      "properties": {
+        "field": {
+          "$ref": "#/$defs/Code"
+        },
+        "required": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "field"
+      ],
+      "additionalProperties": false
+    },
+    "TransitionSetField": {
+      "type": "object",
+      "properties": {
+        "field": {
+          "$ref": "#/$defs/Code"
+        },
+        "source": {
+          "$ref": "#/$defs/ValueSource"
+        }
+      },
+      "required": [
+        "field",
+        "source"
+      ],
+      "additionalProperties": false
+    },
+    "RoleApprover": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "role"
+        },
+        "role": {
+          "$ref": "#/$defs/Code"
+        }
+      },
+      "required": [
+        "type",
+        "role"
+      ],
+      "additionalProperties": false
+    },
+    "DepartmentManagerApprover": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "department_manager"
+        },
+        "field": {
+          "$ref": "#/$defs/Code",
+          "description": "取哪個部門欄位的主管，預設 created_department_id（申請人部門）。"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "additionalProperties": false
+    },
+    "RecordUserFieldApprover": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "record_user_field"
+        },
+        "field": {
+          "$ref": "#/$defs/Code"
+        }
+      },
+      "required": [
+        "type",
+        "field"
+      ],
+      "additionalProperties": false
+    },
+    "UserApprover": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "user"
+        },
+        "employee_no": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 50
+        }
+      },
+      "required": [
+        "type",
+        "employee_no"
+      ],
+      "additionalProperties": false
+    },
+    "Approver": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/RoleApprover"
+        },
+        {
+          "$ref": "#/$defs/DepartmentManagerApprover"
+        },
+        {
+          "$ref": "#/$defs/RecordUserFieldApprover"
+        },
+        {
+          "$ref": "#/$defs/UserApprover"
+        }
+      ]
+    },
+    "ApprovalStep": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/Code"
+        },
+        "name": {
+          "$ref": "#/$defs/Name"
+        },
+        "state": {
+          "$ref": "#/$defs/Code"
+        },
+        "condition": {
+          "$ref": "#/$defs/Condition"
+        },
+        "approvers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Approver"
+          },
+          "minItems": 1
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "all",
+            "any"
+          ]
+        }
+      },
+      "required": [
+        "code",
+        "name",
+        "state",
+        "approvers",
+        "mode"
+      ],
+      "additionalProperties": false
+    },
+    "Transition": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/Code"
+        },
+        "name": {
+          "$ref": "#/$defs/Name"
+        },
+        "from": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Code"
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "to": {
+          "$ref": "#/$defs/Code"
+        },
+        "roles": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Code"
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "condition": {
+          "$ref": "#/$defs/Condition"
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TransitionField"
+          }
+        },
+        "set_fields": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TransitionSetField"
+          }
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ApprovalStep"
+          }
+        },
+        "reject_to": {
+          "$ref": "#/$defs/Code"
+        },
+        "require_comment": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "code",
+        "name",
+        "from",
+        "to",
+        "roles"
+      ],
+      "additionalProperties": false
+    },
+    "Approval": {
+      "type": "object",
+      "properties": {
+        "entity": {
+          "$ref": "#/$defs/Code"
+        },
+        "initial_state": {
+          "$ref": "#/$defs/Code"
+        },
+        "states": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/State"
+          },
+          "minItems": 1
+        },
+        "transitions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Transition"
+          },
+          "minItems": 1
+        }
+      },
+      "required": [
+        "entity",
+        "initial_state",
+        "states",
+        "transitions"
+      ],
+      "additionalProperties": false
+    },
+    "CountWidget": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/Code"
+        },
+        "type": {
+          "const": "count"
+        },
+        "title": {
+          "$ref": "#/$defs/Name"
+        },
+        "entity": {
+          "$ref": "#/$defs/Code"
+        },
+        "condition": {
+          "$ref": "#/$defs/Condition"
+        }
+      },
+      "required": [
+        "code",
+        "type",
+        "title",
+        "entity"
+      ],
+      "additionalProperties": false
+    },
+    "SumWidget": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/Code"
+        },
+        "type": {
+          "const": "sum"
+        },
+        "title": {
+          "$ref": "#/$defs/Name"
+        },
+        "entity": {
+          "$ref": "#/$defs/Code"
+        },
+        "condition": {
+          "$ref": "#/$defs/Condition"
+        },
+        "field": {
+          "$ref": "#/$defs/Code"
+        }
+      },
+      "required": [
+        "code",
+        "type",
+        "title",
+        "entity",
+        "field"
+      ],
+      "additionalProperties": false
+    },
+    "GroupByWidget": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/Code"
+        },
+        "type": {
+          "const": "group_by"
+        },
+        "title": {
+          "$ref": "#/$defs/Name"
+        },
+        "entity": {
+          "$ref": "#/$defs/Code"
+        },
+        "condition": {
+          "$ref": "#/$defs/Condition"
+        },
+        "group_by": {
+          "$ref": "#/$defs/Code"
+        },
+        "aggregate": {
+          "type": "string",
+          "enum": [
+            "count",
+            "sum"
+          ]
+        },
+        "field": {
+          "$ref": "#/$defs/Code"
+        }
+      },
+      "required": [
+        "code",
+        "type",
+        "title",
+        "entity",
+        "group_by",
+        "aggregate"
+      ],
+      "additionalProperties": false
+    },
+    "Widget": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/CountWidget"
+        },
+        {
+          "$ref": "#/$defs/SumWidget"
+        },
+        {
+          "$ref": "#/$defs/GroupByWidget"
+        }
+      ]
+    },
+    "Dashboard": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/Code"
+        },
+        "name": {
+          "$ref": "#/$defs/Name"
+        },
+        "widgets": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Widget"
+          },
+          "minItems": 1
+        }
+      },
+      "required": [
+        "code",
+        "name",
+        "widgets"
+      ],
+      "additionalProperties": false
+    },
+    "ServiceEndpoint": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/Code"
+        },
+        "method": {
+          "type": "string",
+          "enum": [
+            "GET",
+            "POST",
+            "PUT",
+            "PATCH",
+            "DELETE"
+          ]
+        },
+        "path": {
+          "type": "string",
+          "pattern": "^/[A-Za-z0-9_\\-/{}.]*$",
+          "maxLength": 200
+        }
+      },
+      "required": [
+        "code",
+        "method",
+        "path"
+      ],
+      "additionalProperties": false
+    },
+    "ServicePage": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/Code"
+        },
+        "title": {
+          "$ref": "#/$defs/Name"
+        },
+        "path": {
+          "type": "string",
+          "pattern": "^/[A-Za-z0-9_\\-/{}.]*$",
+          "maxLength": 200
+        }
+      },
+      "required": [
+        "code",
+        "title",
+        "path"
+      ],
+      "additionalProperties": false
+    },
+    "Service": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/Code"
+        },
+        "name": {
+          "$ref": "#/$defs/Name"
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "endpoints": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ServiceEndpoint"
+          }
+        },
+        "pages": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ServicePage"
+          }
+        }
+      },
+      "required": [
+        "code",
+        "name"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

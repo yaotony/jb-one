@@ -32,6 +32,8 @@ services:
       - --reload-dir
       - /srv/integrations/llm/jb_one_llm
       - --reload-dir
+      - /srv/packages/application-dsl/jb_one_dsl
+      - --reload-dir
       - /srv/apps/agent-engine/jb_one_agents
       - --reload-dir
       - /srv/apps/worker/jb_one_worker
@@ -49,6 +51,7 @@ services:
       - ./apps/api/app:/srv/apps/api/app:ro
       - ./database:/srv/database:ro
       - ./integrations/llm/jb_one_llm:/srv/integrations/llm/jb_one_llm:ro
+      - ./packages/application-dsl/jb_one_dsl:/srv/packages/application-dsl/jb_one_dsl:ro
       - ./apps/agent-engine/jb_one_agents:/srv/apps/agent-engine/jb_one_agents:ro
       - ./apps/worker/jb_one_worker:/srv/apps/worker/jb_one_worker:ro
     ports:
@@ -71,12 +74,14 @@ services:
       - /srv/apps/agent-engine/jb_one_agents
       - /srv/apps/worker/jb_one_worker
       - /srv/integrations/llm/jb_one_llm
+      - /srv/packages/application-dsl/jb_one_dsl
     environment:
       APP_ENV: development
       WATCHFILES_FORCE_POLLING: "true"
     volumes:
       - ./apps/api/app:/srv/apps/api/app:ro
       - ./integrations/llm/jb_one_llm:/srv/integrations/llm/jb_one_llm:ro
+      - ./packages/application-dsl/jb_one_dsl:/srv/packages/application-dsl/jb_one_dsl:ro
       - ./apps/agent-engine/jb_one_agents:/srv/apps/agent-engine/jb_one_agents:ro
       - ./apps/worker/jb_one_worker:/srv/apps/worker/jb_one_worker:ro
 

@@ -4,7 +4,7 @@
 
 目前進度：**Phase 2 AI 工作區與需求分析**（建立在 Phase 0 工程底座與 Phase 1 身分／權限／專案之上）。員工在 Project 的 AI 工作區用一句話描述需求，Orchestrator 與 Requirement Agent 產出 PRD、SRS、使用者故事、驗收條件、業務規則五份文件與結構化 JSON，進度經 SSE 即時顯示。完成狀況、測試數與尚未驗證的項目見 [PHASE_2_REPORT.md](PHASE_2_REPORT.md)（Phase 0 見 [PHASE_0_REPORT.md](PHASE_0_REPORT.md)）。
 
-文件：[架構](docs/ARCHITECTURE.md)｜[ERD](docs/ERD.md)｜[API](docs/API_SPEC.md)｜[資安](docs/SECURITY.md)｜[開發指南](docs/DEVELOPMENT.md)｜[Agent 規則](docs/AGENT_RULES.md)｜[Agent 目錄](docs/AGENTS_CATALOG.md)｜[PRD](docs/PRD.md)｜[SRS](docs/SRS.md)
+文件：[架構](docs/ARCHITECTURE.md)｜[Application DSL](docs/APPLICATION_DSL.md)｜[ERD](docs/ERD.md)｜[API](docs/API_SPEC.md)｜[資安](docs/SECURITY.md)｜[開發指南](docs/DEVELOPMENT.md)｜[Agent 規則](docs/AGENT_RULES.md)｜[Agent 目錄](docs/AGENTS_CATALOG.md)｜[PRD](docs/PRD.md)｜[SRS](docs/SRS.md)
 
 ## 目錄
 
@@ -15,7 +15,8 @@ apps/
   agent-engine/   Agent 引擎：Orchestrator、Requirement Agent（LangGraph）
   worker/         Celery worker：執行 AI 任務
   generator/   runtime/                    之後的 Phase，目前只有 README
-packages/         shared-types（已實作）、ui-components、application-dsl、api-client、config（目前只有 README）
+packages/         shared-types（前後端共用型別）、application-dsl（Application DSL 的 Schema、驗證與範例，見 docs/APPLICATION_DSL.md）；
+                  ui-components、api-client、config 目前只有 README
 database/         Alembic migration、seed、PostgreSQL 初始化 SQL
 integrations/     llm（AI Gateway，已實作）；Entra ID、n8n、Git、Storage（之後的 Phase）
 infrastructure/   docker、nginx、monitoring、ci-cd、deployment 說明

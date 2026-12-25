@@ -50,17 +50,17 @@ seed-verify: ## 執行 seed 兩次並比對結果（驗證冪等，需要 psql�
 	./scripts/verify-seed-idempotent.sh
 
 # ---- 品質檢查 ----
-test: ## 執行後端 pytest（含 agent-engine、worker；沒有 PostgreSQL／Redis 時整合測試會 skip）
+test: ## 執行後端 pytest（含 agent-engine、worker、application-dsl；沒有 PostgreSQL／Redis 時整合測試會 skip）
 	$(UV_RUN) pytest -q -rs
 
-PY_PATHS := . ../../database ../../integrations/llm ../agent-engine ../worker
+PY_PATHS := . ../../database ../../integrations/llm ../../packages/application-dsl ../agent-engine ../worker
 
-lint: ## ruff check、ruff format --check、mypy（api、database、integrations/llm、agent-engine、worker）
+lint: ## ruff check、ruff format --check、mypy（api、database、integrations/llm、application-dsl、agent-engine、worker）
 	$(UV_RUN) ruff check $(PY_PATHS)
 	$(UV_RUN) ruff format --check $(PY_PATHS)
 	$(UV_RUN) mypy .
 	$(UV_RUN) mypy ../../database/seeds ../../database/migrations/env.py ../../database/migrations/versions
-	$(UV_RUN) mypy ../../integrations/llm ../agent-engine ../worker
+	$(UV_RUN) mypy ../../integrations/llm ../../packages/application-dsl ../agent-engine ../worker
 
 format: ## 自動排版
 	$(UV_RUN) ruff format $(PY_PATHS)

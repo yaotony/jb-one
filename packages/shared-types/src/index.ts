@@ -133,3 +133,7 @@ export * from "./audit";
 export * from "./ai";
 export * from "./conversations";
 export * from "./tasks";
+
+// Application DSL（#87）：名稱較泛用（App、Role、Page…），以命名空間匯出避免和平台型別混淆
+export * as Dsl from "./application-dsl";
+export type { ApplicationDsl } from "./application-dsl";

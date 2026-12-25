@@ -1,0 +1,550 @@
+"""DSL 1.0 的跨段落引用檢查（JSON Schema 表達不了的規則）。
+
+輸入是已通過 JSON Schema、轉成模型的 DSL；每個錯誤都帶 JSON 路徑，指到出錯的那個值。
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+
+from jb_one_dsl.issues import PathPart, ValidationIssue, json_path
+from jb_one_dsl.v1_0 import models as m
+
+# runtime 為每個實體自動建立的系統欄位（docs/APPLICATION_DSL.md「系統欄位」）
+SYSTEM_FIELD_TYPES: dict[str, str] = {
+    "id": "id",
+    "state": "state",
+    "created_by": "user",
+    "created_department_id": "department",
+    "created_at": "datetime",
+    "updated_at": "datetime",
+    "deleted_at": "datetime",
+}
+WITHIN_VALUES = ("today", "this_week", "this_month", "this_year", "last_7_days", "last_30_days")
+
+_NUMERIC = {"integer", "decimal"}
+_ORDERED = {"integer", "decimal", "date", "datetime"}
+_TEXTUAL = {"string", "text"}
+_GROUPABLE = {"enum", "boolean", "user", "department", "reference", "state", "date"}
+_CONTEXT_SOURCE_TYPES = {
+    "current_user": {"user"},
+    "current_user_department": {"department"},
+    "now": {"datetime"},
+    "today": {"date"},
+}
+
+
+@dataclass(frozen=True)
+class FieldInfo:
+    code: str
+    type: str
+    system: bool
+    options: tuple[str, ...] = ()
+
+
+class _Checker:
+    def __init__(self, dsl: m.ApplicationDsl) -> None:
+        self.dsl = dsl
+        self.issues: list[ValidationIssue] = []
+        self.roles: set[str] = set()
+        self.entities: dict[str, m.Entity] = {}
+        self.approvals: dict[str, m.Approval] = {}
+        self.dashboards: set[str] = set()
+        self.services: dict[str, m.Service] = {}
+
+    # ---- 共用 ----
+
+    def add(self, path: Sequence[PathPart], code: str, message: str) -> None:
+        self.issues.append(ValidationIssue(path=json_path(path), code=code, message=message))
+
+    def unique(
+        self, codes: Iterable[str], path: Sequence[PathPart], key: str, what: str
+    ) -> set[str]:
+        seen: set[str] = set()
+        for i, code in enumerate(codes):
+            if code in seen:
+                self.add((*path, i, key), "ref.duplicate_code", f"{what}代碼 {code!r} 重複")
+            seen.add(code)
+        return seen
+
+    def need_role(self, role: str, path: Sequence[PathPart]) -> None:
+        if role not in self.roles:
+            self.add(path, "ref.unknown_role", f"引用了不存在的角色 {role!r}")
+
+    def need_roles(self, roles: Iterable[str], path: Sequence[PathPart]) -> None:
+        for i, role in enumerate(roles):
+            self.need_role(role, (*path, i))
+
+    def need_entity(self, entity: str, path: Sequence[PathPart]) -> m.Entity | None:
+        found = self.entities.get(entity)
+        if found is None:
+            self.add(path, "ref.unknown_entity", f"引用了不存在的實體 {entity!r}")
+        return found
+
+    def fields_of(self, entity: m.Entity) -> dict[str, FieldInfo]:
+        infos: dict[str, FieldInfo] = {}
+        approval = self.approvals.get(entity.code)
+        for code, ftype in SYSTEM_FIELD_TYPES.items():
+            if code == "state":
+                if approval is None:
+                    continue
+                infos[code] = FieldInfo(code, ftype, True, tuple(s.code for s in approval.states))
+            elif code == "deleted_at" and not entity.soft_delete:
+                continue
+            else:
+                infos[code] = FieldInfo(code, ftype, True)
+        for field in entity.fields:
+            options = (
+                tuple(o.value for o in field.options) if isinstance(field, m.EnumField) else ()
+            )
+            infos.setdefault(field.code, FieldInfo(field.code, field.type, False, options))
+        return infos
+
+    def need_field(
+        self,
+        entity: m.Entity,
+        field: str,
+        path: Sequence[PathPart],
+        *,
+        allow_system: bool = True,
+    ) -> FieldInfo | None:
+        info = self.fields_of(entity).get(field)
+        if info is None:
+            hint = "（state 只在實體有簽核流程時存在）" if field == "state" else ""
+            self.add(
+                path,
+                "ref.unknown_field",
+                f"引用了實體 {entity.code!r} 沒有宣告的欄位 {field!r}{hint}",
+            )
+            return None
+        if info.system and not allow_system:
+            self.add(
+                path, "ref.system_field", f"系統欄位 {field!r} 由 runtime 維護，不能在這裡填寫"
+            )
+            return None
+        return info
+
+    # ---- 執行 ----
+
+    def run(self) -> list[ValidationIssue]:
+        dsl = self.dsl
+        self.roles = self.unique((r.code for r in dsl.roles), ("roles",), "code", "角色")
+        self.unique((e.code for e in dsl.entities), ("entities",), "code", "實體")
+        self.entities = {}
+        for entity in dsl.entities:
+            self.entities.setdefault(entity.code, entity)
+        self.dashboards = self.unique(
+            (d.code for d in dsl.dashboards), ("dashboards",), "code", "Dashboard"
+        )
+        self.unique((s.code for s in dsl.services), ("services",), "code", "服務")
+        self.services = {}
+        for service in dsl.services:
+            self.services.setdefault(service.code, service)
+        self.collect_approvals()
+
+        for i, entity in enumerate(dsl.entities):
+            self.check_entity(entity, ("entities", i))
+        for i, approval in enumerate(dsl.approvals):
+            self.check_approval(approval, ("approvals", i))
+        self.check_permissions()
+        self.unique((p.code for p in dsl.pages), ("pages",), "code", "頁面")
+        for i, page in enumerate(dsl.pages):
+            self.check_page(page, ("pages", i))
+        for i, item in enumerate(dsl.menu):
+            self.check_menu_item(item, ("menu", i))
+        for i, dashboard in enumerate(dsl.dashboards):
+            self.check_dashboard(dashboard, ("dashboards", i))
+        for i, service in enumerate(dsl.services):
+            self.check_service(service, ("services", i))
+        if not dsl.permissions and not any(r.default for r in dsl.roles):
+            self.add(
+                ("permissions",),
+                "ref.no_access",
+                "permissions 是空的且沒有 default 角色，沒有任何人能使用這個應用",
+            )
+        return self.issues
+
+    def collect_approvals(self) -> None:
+        self.approvals = {}
+        for i, approval in enumerate(self.dsl.approvals):
+            if approval.entity in self.approvals:
+                self.add(
+                    ("approvals", i, "entity"),
+                    "ref.duplicate_approval",
+                    f"實體 {approval.entity!r} 已經有簽核流程，每個實體只能有一個",
+                )
+                continue
+            self.approvals[approval.entity] = approval
+
+    # ---- entities ----
+
+    def check_entity(self, entity: m.Entity, path: tuple[PathPart, ...]) -> None:
+        self.unique((f.code for f in entity.fields), (*path, "fields"), "code", "欄位")
+        for j, field in enumerate(entity.fields):
+            fpath = (*path, "fields", j)
+            if field.code in SYSTEM_FIELD_TYPES:
+                self.add(
+                    (*fpath, "code"),
+                    "ref.reserved_field",
+                    f"{field.code!r} 是系統欄位名稱，不能自訂",
+                )
+            self.check_field(field, fpath)
+        if entity.title_field is not None:
+            declared = {f.code for f in entity.fields}
+            if entity.title_field not in declared:
+                self.add(
+                    (*path, "title_field"),
+                    "ref.unknown_field",
+                    f"title_field 引用了實體 {entity.code!r} 沒有宣告的欄位 {entity.title_field!r}",
+                )
+        for j, index in enumerate(entity.indexes):
+            for k, code in enumerate(index.fields):
+                self.need_field(entity, code, (*path, "indexes", j, "fields", k))
+
+    def check_field(self, field: m.EntityField, path: tuple[PathPart, ...]) -> None:
+        if isinstance(field, m.ReferenceField):
+            self.need_entity(field.entity, (*path, "entity"))
+        if isinstance(field, m.EnumField):
+            self.unique((o.value for o in field.options), (*path, "options"), "value", "選項")
+        if isinstance(field, m.StringField) and field.pattern is not None:
+            try:
+                re.compile(field.pattern)
+            except re.error as exc:
+                self.add(
+                    (*path, "pattern"), "ref.invalid_value", f"pattern 不是合法的正規表示式：{exc}"
+                )
+        if (
+            isinstance(field, (m.StringField, m.TextField))
+            and field.min_length is not None
+            and field.max_length is not None
+            and field.min_length > field.max_length
+        ):
+            self.add((*path, "min_length"), "ref.invalid_value", "min_length 不能大於 max_length")
+        if (
+            isinstance(field, (m.IntegerField, m.DecimalField))
+            and field.min is not None
+            and field.max is not None
+            and field.min > field.max
+        ):
+            self.add((*path, "min"), "ref.invalid_value", "min 不能大於 max")
+        if field.default is not None:
+            options = (
+                tuple(o.value for o in field.options) if isinstance(field, m.EnumField) else ()
+            )
+            info = FieldInfo(field.code, field.type, False, options)
+            self.check_value_source(field.default, info, (*path, "default"))
+
+    def check_value_source(
+        self, source: m.ValueSource, info: FieldInfo, path: tuple[PathPart, ...]
+    ) -> None:
+        if isinstance(source, m.ContextValue):
+            allowed = _CONTEXT_SOURCE_TYPES[source.from_]
+            if info.type not in allowed:
+                self.add(
+                    (*path, "from"),
+                    "ref.invalid_value",
+                    f"{source.from_!r} 只能用在 {'／'.join(sorted(allowed))} 型別，"
+                    f"欄位 {info.code!r} 是 {info.type}",
+                )
+            return
+        problem = _literal_problem(source.literal, info)
+        if problem is not None:
+            self.add((*path, "literal"), "ref.invalid_value", problem)
+
+    # ---- approvals ----
+
+    def check_approval(self, approval: m.Approval, path: tuple[PathPart, ...]) -> None:
+        entity = self.need_entity(approval.entity, (*path, "entity"))
+        states = self.unique((s.code for s in approval.states), (*path, "states"), "code", "狀態")
+
+        def need_state(code: str, spath: Sequence[PathPart]) -> None:
+            if code not in states:
+                self.add(spath, "ref.unknown_state", f"引用了不存在的狀態 {code!r}")
+
+        need_state(approval.initial_state, (*path, "initial_state"))
+        self.unique(
+            (t.code for t in approval.transitions), (*path, "transitions"), "code", "transition "
+        )
+        for i, transition in enumerate(approval.transitions):
+            tpath = (*path, "transitions", i)
+            for j, code in enumerate(transition.from_):
+                need_state(code, (*tpath, "from", j))
+            need_state(transition.to, (*tpath, "to"))
+            self.need_roles(transition.roles, (*tpath, "roles"))
+            if transition.reject_to is not None:
+                need_state(transition.reject_to, (*tpath, "reject_to"))
+            elif transition.steps:
+                self.add(
+                    (*tpath, "reject_to"),
+                    "ref.missing_reject_to",
+                    "有簽核步驟的 transition 必須指定 reject_to（退回後回到哪個狀態）",
+                )
+            self.unique((s.code for s in transition.steps), (*tpath, "steps"), "code", "簽核步驟")
+            for j, step in enumerate(transition.steps):
+                spath = (*tpath, "steps", j)
+                need_state(step.state, (*spath, "state"))
+                for k, approver in enumerate(step.approvers):
+                    self.check_approver(approver, entity, (*spath, "approvers", k))
+                if entity is not None and step.condition is not None:
+                    self.check_condition(step.condition, entity, (*spath, "condition"))
+            if entity is None:
+                continue
+            if transition.condition is not None:
+                self.check_condition(transition.condition, entity, (*tpath, "condition"))
+            for j, tfield in enumerate(transition.fields):
+                self.need_field(
+                    entity, tfield.field, (*tpath, "fields", j, "field"), allow_system=False
+                )
+            for j, setter in enumerate(transition.set_fields):
+                spath = (*tpath, "set_fields", j)
+                info = self.need_field(entity, setter.field, (*spath, "field"), allow_system=False)
+                if info is not None:
+                    self.check_value_source(setter.source, info, (*spath, "source"))
+
+    def check_approver(
+        self, approver: m.Approver, entity: m.Entity | None, path: tuple[PathPart, ...]
+    ) -> None:
+        if isinstance(approver, m.RoleApprover):
+            self.need_role(approver.role, (*path, "role"))
+            return
+        if entity is None or isinstance(approver, m.UserApprover):
+            return
+        if isinstance(approver, m.DepartmentManagerApprover):
+            field, expected = approver.field or "created_department_id", "department"
+        else:
+            field, expected = approver.field, "user"
+        info = self.need_field(entity, field, (*path, "field"))
+        if info is not None and info.type != expected:
+            self.add(
+                (*path, "field"),
+                "ref.invalid_field_type",
+                f"{approver.type} 需要 {expected} 型別的欄位，{field!r} 是 {info.type}",
+            )
+
+    # ---- 條件 ----
+
+    def check_condition(
+        self, condition: m.Condition, entity: m.Entity, path: tuple[PathPart, ...]
+    ) -> None:
+        if isinstance(condition, m.AndCondition):
+            for i, sub in enumerate(condition.and_):
+                self.check_condition(sub, entity, (*path, "and", i))
+            return
+        if isinstance(condition, m.OrCondition):
+            for i, sub in enumerate(condition.or_):
+                self.check_condition(sub, entity, (*path, "or", i))
+            return
+        if isinstance(condition, m.NotCondition):
+            self.check_condition(condition.not_, entity, (*path, "not"))
+            return
+        info = self.fields_of(entity).get(condition.field)
+        if info is None:
+            hint = "（state 只在實體有簽核流程時存在）" if condition.field == "state" else ""
+            self.add(
+                (*path, "field"),
+                "ref.unknown_field",
+                f"條件引用了實體 {entity.code!r} 沒有宣告的欄位 {condition.field!r}{hint}",
+            )
+            return
+        self.check_field_condition(condition, info, path)
+
+    def check_field_condition(
+        self, cond: m.FieldCondition, info: FieldInfo, path: tuple[PathPart, ...]
+    ) -> None:
+        op, value, vpath = cond.op, cond.value, (*path, "value")
+        has_value = "value" in cond.model_fields_set
+
+        def bad(message: str, at: tuple[PathPart, ...] = vpath) -> None:
+            self.add(at, "ref.invalid_condition", message)
+
+        if op in ("is_empty", "is_not_empty"):
+            if has_value:
+                bad(f"{op} 不需要 value")
+            return
+        if not has_value or value is None:
+            bad(f"運算子 {op} 需要 value")
+            return
+        if op in ("in", "not_in"):
+            if not isinstance(value, list):
+                bad(f"運算子 {op} 的 value 必須是陣列")
+                return
+            items: list[m.Scalar] = list(value)
+        else:
+            if isinstance(value, list):
+                bad(f"運算子 {op} 的 value 不能是陣列")
+                return
+            items = [value]
+
+        if op in ("gt", "gte", "lt", "lte") and info.type not in _ORDERED:
+            bad(f"運算子 {op} 只能用在數字或日期欄位，{info.code!r} 是 {info.type}", (*path, "op"))
+            return
+        if op == "contains" and info.type not in _TEXTUAL:
+            bad(f"contains 只能用在文字欄位，{info.code!r} 是 {info.type}", (*path, "op"))
+            return
+        if op == "within":
+            if info.type not in ("date", "datetime"):
+                bad(f"within 只能用在日期欄位，{info.code!r} 是 {info.type}", (*path, "op"))
+            elif value not in WITHIN_VALUES:
+                bad(f"within 的 value 必須是 {'、'.join(WITHIN_VALUES)} 其中之一")
+            return
+        for item in items:
+            if info.type == "state" and item not in info.options:
+                self.add(vpath, "ref.unknown_state", f"條件引用了不存在的狀態 {item!r}")
+                return
+            problem = _literal_problem(item, info)
+            if problem is not None:
+                bad(problem)
+                return
+
+    # ---- permissions ----
+
+    def check_permissions(self) -> None:
+        seen: set[tuple[str, str]] = set()
+        for i, perm in enumerate(self.dsl.permissions):
+            path = ("permissions", i)
+            self.need_role(perm.role, (*path, "role"))
+            self.need_entity(perm.entity, (*path, "entity"))
+            key = (perm.role, perm.entity)
+            if key in seen:
+                self.add(
+                    path,
+                    "ref.duplicate_permission",
+                    f"角色 {perm.role!r} 對實體 {perm.entity!r} 的權限重複宣告",
+                )
+            seen.add(key)
+
+    # ---- pages ----
+
+    def check_page(self, page: m.Page, path: tuple[PathPart, ...]) -> None:
+        self.need_roles(page.roles, (*path, "roles"))
+        if isinstance(page, m.DashboardPage):
+            if page.dashboard not in self.dashboards:
+                self.add(
+                    (*path, "dashboard"),
+                    "ref.unknown_dashboard",
+                    f"引用了不存在的 Dashboard {page.dashboard!r}",
+                )
+            return
+        entity = self.need_entity(page.entity, (*path, "entity"))
+        if entity is None:
+            return
+        if isinstance(page, m.ListPage):
+            for key, codes in (
+                ("columns", page.columns),
+                ("filters", page.filters),
+                ("search_fields", page.search_fields),
+            ):
+                for j, code in enumerate(codes):
+                    info = self.need_field(entity, code, (*path, key, j))
+                    if key == "search_fields" and info is not None and info.type not in _TEXTUAL:
+                        self.add(
+                            (*path, key, j),
+                            "ref.invalid_field_type",
+                            f"關鍵字搜尋只能用文字欄位，{code!r} 是 {info.type}",
+                        )
+            if page.default_sort is not None:
+                self.need_field(entity, page.default_sort.field, (*path, "default_sort", "field"))
+            return
+        editable = isinstance(page, m.FormPage)
+        for j, section in enumerate(page.sections):
+            for k, code in enumerate(section.fields):
+                self.need_field(
+                    entity, code, (*path, "sections", j, "fields", k), allow_system=not editable
+                )
+
+    # ---- menu ----
+
+    def check_menu_item(self, item: m.MenuItem | m.MenuLink, path: tuple[PathPart, ...]) -> None:
+        self.need_roles(item.roles, (*path, "roles"))
+        if isinstance(item, m.MenuGroup):
+            for i, child in enumerate(item.children):
+                self.check_menu_item(child, (*path, "children", i))
+        elif isinstance(item, m.MenuPageItem):
+            if item.page not in {p.code for p in self.dsl.pages}:
+                self.add((*path, "page"), "ref.unknown_page", f"引用了不存在的頁面 {item.page!r}")
+        else:
+            ref = item.service_page
+            service = self.services.get(ref.service)
+            if service is None:
+                self.add(
+                    (*path, "service_page", "service"),
+                    "ref.unknown_service",
+                    f"引用了 services 段落沒有宣告的程式碼服務 {ref.service!r}",
+                )
+            elif ref.page not in {p.code for p in service.pages}:
+                self.add(
+                    (*path, "service_page", "page"),
+                    "ref.unknown_page",
+                    f"程式碼服務 {ref.service!r} 沒有宣告頁面 {ref.page!r}",
+                )
+
+    # ---- dashboards ----
+
+    def check_dashboard(self, dashboard: m.Dashboard, path: tuple[PathPart, ...]) -> None:
+        self.unique((w.code for w in dashboard.widgets), (*path, "widgets"), "code", "widget ")
+        for i, widget in enumerate(dashboard.widgets):
+            wpath = (*path, "widgets", i)
+            entity = self.need_entity(widget.entity, (*wpath, "entity"))
+            if entity is None:
+                continue
+            if widget.condition is not None:
+                self.check_condition(widget.condition, entity, (*wpath, "condition"))
+            sum_field: str | None = None
+            if isinstance(widget, m.SumWidget):
+                sum_field = widget.field
+            elif isinstance(widget, m.GroupByWidget):
+                info = self.need_field(entity, widget.group_by, (*wpath, "group_by"))
+                if info is not None and info.type not in _GROUPABLE:
+                    self.add(
+                        (*wpath, "group_by"),
+                        "ref.invalid_field_type",
+                        f"不能依 {info.type} 型別的欄位 {widget.group_by!r} 分組",
+                    )
+                if widget.aggregate == "sum":
+                    if widget.field is None:
+                        self.add(
+                            (*wpath, "field"),
+                            "ref.invalid_value",
+                            "aggregate 為 sum 時必須指定 field",
+                        )
+                    sum_field = widget.field
+            if sum_field is not None:
+                info = self.need_field(entity, sum_field, (*wpath, "field"))
+                if info is not None and info.type not in _NUMERIC:
+                    self.add(
+                        (*wpath, "field"),
+                        "ref.invalid_field_type",
+                        f"只能加總數字欄位，{sum_field!r} 是 {info.type}",
+                    )
+
+    # ---- services ----
+
+    def check_service(self, service: m.Service, path: tuple[PathPart, ...]) -> None:
+        self.unique((e.code for e in service.endpoints), (*path, "endpoints"), "code", "端點")
+        self.unique((p.code for p in service.pages), (*path, "pages"), "code", "服務頁面")
+
+
+def _literal_problem(value: m.Scalar, info: FieldInfo) -> str | None:
+    """固定值與欄位型別不相容時回傳錯誤訊息。"""
+    ftype = info.type
+    if ftype == "boolean":
+        ok = isinstance(value, bool)
+    elif ftype == "integer":
+        ok = isinstance(value, int) and not isinstance(value, bool)
+    elif ftype == "decimal":
+        ok = isinstance(value, (int, float)) and not isinstance(value, bool)
+    elif ftype == "enum":
+        if value not in info.options:
+            return f"{value!r} 不是欄位 {info.code!r} 的選項（{'、'.join(info.options)}）"
+        return None
+    else:
+        ok = isinstance(value, str)
+    if ok:
+        return None
+    return f"值 {value!r} 與欄位 {info.code!r} 的型別 {ftype} 不相容"
+
+
+def check_references(dsl: m.ApplicationDsl) -> list[ValidationIssue]:
+    return _Checker(dsl).run()

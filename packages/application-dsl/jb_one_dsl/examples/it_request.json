@@ -1,0 +1,359 @@
+{
+  "dsl_version": "1.0",
+  "app": {
+    "code": "it_request",
+    "name": "IT 工作需求管理系統",
+    "description": "員工提出資訊需求，經申請人部門主管核准（預估工時超過 40 小時再由資訊部評估）後由資訊部指派、處理並結案。"
+  },
+  "roles": [
+    {
+      "code": "applicant",
+      "name": "申請人",
+      "description": "全公司員工都能提出需求，只看得到自己的需求單。",
+      "default": true
+    },
+    {
+      "code": "it_staff",
+      "name": "資訊部人員",
+      "description": "評估、指派、處理與結案所有需求單。"
+    },
+    {
+      "code": "manager",
+      "name": "主管",
+      "description": "核准本部門的需求，查看本部門的需求單與 Dashboard。"
+    }
+  ],
+  "entities": [
+    {
+      "code": "work_request",
+      "name": "需求單",
+      "soft_delete": true,
+      "title_field": "title",
+      "fields": [
+        {
+          "code": "title",
+          "name": "需求標題",
+          "type": "string",
+          "required": true,
+          "max_length": 200
+        },
+        {
+          "code": "category",
+          "name": "需求分類",
+          "type": "enum",
+          "required": true,
+          "options": [
+            { "value": "system_dev", "label": "新系統開發" },
+            { "value": "system_change", "label": "既有系統修改" },
+            { "value": "report", "label": "報表需求" },
+            { "value": "account", "label": "帳號與權限" },
+            { "value": "hardware", "label": "硬體設備" },
+            { "value": "other", "label": "其他" }
+          ]
+        },
+        {
+          "code": "priority",
+          "name": "優先級",
+          "type": "enum",
+          "required": true,
+          "default": { "literal": "normal" },
+          "options": [
+            { "value": "low", "label": "低" },
+            { "value": "normal", "label": "普通" },
+            { "value": "high", "label": "高" },
+            { "value": "urgent", "label": "緊急" }
+          ]
+        },
+        {
+          "code": "description",
+          "name": "需求說明",
+          "type": "text",
+          "required": true,
+          "max_length": 4000
+        },
+        {
+          "code": "expected_date",
+          "name": "期望完成日",
+          "type": "date"
+        },
+        {
+          "code": "estimated_hours",
+          "name": "預估工時（小時）",
+          "type": "decimal",
+          "required": true,
+          "min": 0,
+          "max": 9999,
+          "scale": 1
+        },
+        {
+          "code": "assignee",
+          "name": "處理人員",
+          "type": "user"
+        },
+        {
+          "code": "progress",
+          "name": "進度（%）",
+          "type": "integer",
+          "min": 0,
+          "max": 100,
+          "default": { "literal": 0 }
+        },
+        {
+          "code": "actual_hours",
+          "name": "實際工時（小時）",
+          "type": "decimal",
+          "min": 0,
+          "max": 9999,
+          "scale": 1
+        },
+        {
+          "code": "test_notes",
+          "name": "測試紀錄",
+          "type": "text",
+          "max_length": 4000
+        },
+        {
+          "code": "closed_at",
+          "name": "結案時間",
+          "type": "datetime"
+        }
+      ],
+      "indexes": [
+        { "fields": ["assignee"] },
+        { "fields": ["category"] }
+      ]
+    }
+  ],
+  "pages": [
+    {
+      "code": "request_list",
+      "type": "list",
+      "title": "需求單列表",
+      "entity": "work_request",
+      "columns": [
+        "title",
+        "category",
+        "priority",
+        "state",
+        "created_by",
+        "created_department_id",
+        "assignee",
+        "created_at"
+      ],
+      "filters": ["state", "category", "priority", "created_department_id", "assignee"],
+      "search_fields": ["title", "description"],
+      "default_sort": { "field": "created_at", "direction": "desc" },
+      "page_size": 20
+    },
+    {
+      "code": "request_form",
+      "type": "form",
+      "title": "提出需求",
+      "entity": "work_request",
+      "roles": ["applicant"],
+      "sections": [
+        {
+          "title": "基本資料",
+          "fields": ["title", "category", "priority", "expected_date"]
+        },
+        {
+          "title": "需求內容",
+          "fields": ["description", "estimated_hours"]
+        }
+      ]
+    },
+    {
+      "code": "request_detail",
+      "type": "detail",
+      "title": "需求單明細",
+      "entity": "work_request",
+      "sections": [
+        {
+          "title": "基本資料",
+          "fields": [
+            "title",
+            "category",
+            "priority",
+            "state",
+            "created_by",
+            "created_department_id",
+            "created_at",
+            "expected_date"
+          ]
+        },
+        {
+          "title": "需求內容",
+          "fields": ["description", "estimated_hours"]
+        },
+        {
+          "title": "處理情形",
+          "fields": ["assignee", "progress", "actual_hours", "test_notes", "closed_at"]
+        }
+      ],
+      "show_history": true,
+      "show_approvals": true
+    },
+    {
+      "code": "overview_dashboard",
+      "type": "dashboard",
+      "title": "需求總覽",
+      "roles": ["manager", "it_staff"],
+      "dashboard": "overview"
+    }
+  ],
+  "menu": [
+    {
+      "name": "需求管理",
+      "children": [
+        { "name": "需求單", "page": "request_list" },
+        { "name": "提出需求", "page": "request_form", "roles": ["applicant"] }
+      ]
+    },
+    {
+      "name": "需求總覽",
+      "page": "overview_dashboard",
+      "roles": ["manager", "it_staff"]
+    }
+  ],
+  "permissions": [
+    {
+      "role": "applicant",
+      "entity": "work_request",
+      "actions": ["create", "read", "update"],
+      "scope": "own"
+    },
+    {
+      "role": "manager",
+      "entity": "work_request",
+      "actions": ["read"],
+      "scope": "department"
+    },
+    {
+      "role": "it_staff",
+      "entity": "work_request",
+      "actions": ["read"],
+      "scope": "all"
+    }
+  ],
+  "approvals": [
+    {
+      "entity": "work_request",
+      "initial_state": "draft",
+      "states": [
+        { "code": "draft", "name": "草稿", "editable": true },
+        { "code": "pending_manager", "name": "待主管核准" },
+        { "code": "pending_it_review", "name": "待資訊部評估" },
+        { "code": "returned", "name": "退回補件", "editable": true },
+        { "code": "pending_assignment", "name": "待指派" },
+        { "code": "assigned", "name": "已指派" },
+        { "code": "in_progress", "name": "處理中" },
+        { "code": "closed", "name": "已結案", "final": true }
+      ],
+      "transitions": [
+        {
+          "code": "submit",
+          "name": "送出",
+          "from": ["draft", "returned"],
+          "to": "pending_assignment",
+          "roles": ["applicant"],
+          "steps": [
+            {
+              "code": "manager_approval",
+              "name": "主管核准",
+              "state": "pending_manager",
+              "approvers": [{ "type": "department_manager" }],
+              "mode": "any"
+            },
+            {
+              "code": "it_review",
+              "name": "資訊部評估",
+              "state": "pending_it_review",
+              "condition": { "field": "estimated_hours", "op": "gt", "value": 40 },
+              "approvers": [{ "type": "role", "role": "it_staff" }],
+              "mode": "any"
+            }
+          ],
+          "reject_to": "returned"
+        },
+        {
+          "code": "assign",
+          "name": "指派",
+          "from": ["pending_assignment"],
+          "to": "assigned",
+          "roles": ["it_staff"],
+          "fields": [{ "field": "assignee", "required": true }]
+        },
+        {
+          "code": "start",
+          "name": "開始處理",
+          "from": ["assigned"],
+          "to": "in_progress",
+          "roles": ["it_staff"]
+        },
+        {
+          "code": "update_progress",
+          "name": "更新進度",
+          "from": ["in_progress"],
+          "to": "in_progress",
+          "roles": ["it_staff"],
+          "fields": [
+            { "field": "progress", "required": true },
+            { "field": "test_notes" }
+          ]
+        },
+        {
+          "code": "close",
+          "name": "結案",
+          "from": ["in_progress"],
+          "to": "closed",
+          "roles": ["it_staff"],
+          "fields": [
+            { "field": "actual_hours", "required": true },
+            { "field": "test_notes" }
+          ],
+          "set_fields": [
+            { "field": "closed_at", "source": { "from": "now" } },
+            { "field": "progress", "source": { "literal": 100 } }
+          ]
+        }
+      ]
+    }
+  ],
+  "dashboards": [
+    {
+      "code": "overview",
+      "name": "需求總覽",
+      "widgets": [
+        {
+          "code": "by_state",
+          "type": "group_by",
+          "title": "各狀態件數",
+          "entity": "work_request",
+          "group_by": "state",
+          "aggregate": "count"
+        },
+        {
+          "code": "by_department",
+          "type": "group_by",
+          "title": "各部門件數",
+          "entity": "work_request",
+          "group_by": "created_department_id",
+          "aggregate": "count"
+        },
+        {
+          "code": "closed_this_month",
+          "type": "count",
+          "title": "本月結案數",
+          "entity": "work_request",
+          "condition": {
+            "and": [
+              { "field": "state", "op": "eq", "value": "closed" },
+              { "field": "closed_at", "op": "within", "value": "this_month" }
+            ]
+          }
+        }
+      ]
+    }
+  ],
+  "services": []
+}
