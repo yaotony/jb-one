@@ -1,0 +1,22 @@
+# 正式環境：`docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d`
+# （明確指定 -f，不會合併開發用的 override）
+#
+# - 所有 image 使用固定版本，禁止 latest
+# - api image 必須由 CI 建置並以版本 tag 發布，API_IMAGE／API_IMAGE_TAG 必填
+# - PostgreSQL、Redis 不對主機開 port；api 只綁 127.0.0.1，由反向代理（Nginx，之後的票）對外
+
+services:
+  postgres:
+    image: pgvector/pgvector:0.8.7-pg18-trixie
+
+  redis:
+    image: redis:8.12.2-trixie
+
+  api:
+    image: ${API_IMAGE:?請設定 API_IMAGE}:${API_IMAGE_TAG:?請設定 API_IMAGE_TAG（固定版本，不可用 latest）}
+    pull_policy: missing
+    environment:
+      APP_ENV: production
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    ports:
+      - "127.0.0.1:${API_HOST_PORT:-8000}:8000"

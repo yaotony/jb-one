@@ -1,0 +1,37 @@
+# 開發用 override：`docker compose up` 會自動合併本檔。
+# - api 從原始碼 build，掛載程式碼並開啟 hot reload
+# - 對主機開放的 port 一律只綁 127.0.0.1，不對區網開放
+
+services:
+  postgres:
+    ports:
+      - "127.0.0.1:${POSTGRES_HOST_PORT:-5432}:5432"
+
+  redis:
+    ports:
+      - "127.0.0.1:${REDIS_HOST_PORT:-6379}:6379"
+
+  api:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    command:
+      - uvicorn
+      - app.main:create_app
+      - --factory
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8000"
+      - --reload
+      - --reload-dir
+      - /srv/apps/api/app
+    environment:
+      APP_ENV: development
+      # macOS／Windows 的 bind mount 收不到檔案事件，改用輪詢
+      WATCHFILES_FORCE_POLLING: "true"
+    volumes:
+      - ./apps/api/app:/srv/apps/api/app:ro
+      - ./database:/srv/database:ro
+    ports:
+      - "127.0.0.1:${API_HOST_PORT:-8000}:8000"

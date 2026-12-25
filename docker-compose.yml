@@ -1,0 +1,97 @@
+# 基底 compose：所有環境共用的服務定義。
+# - 開發：`docker compose up`（自動合併 docker-compose.override.yml）
+# - 正式：`docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d`
+#
+# PostgreSQL 與 Redis 不對主機發布任何 port，只在 compose 內部網路可連；
+# 開發時需要從主機連線，由 override 綁定 127.0.0.1。
+# 所有密碼由 .env 注入（範本見 .env.example），這裡不寫任何預設密碼。
+
+name: jb-one
+
+services:
+  postgres:
+    image: pgvector/pgvector:0.8.7-pg18-trixie
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?請在 .env 設定 POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER:?請在 .env 設定 POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?請在 .env 設定 POSTGRES_PASSWORD}
+    volumes:
+      # PostgreSQL 18 image 的資料目錄在 /var/lib/postgresql/18/docker，掛上層目錄
+      - postgres-data:/var/lib/postgresql
+      - ./database/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+
+  redis:
+    image: redis:8.12.2-trixie
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?請在 .env 設定 REDIS_PASSWORD}
+      # redis-cli 讀這個變數做認證，healthcheck 不必把密碼寫在指令列
+      REDISCLI_AUTH: ${REDIS_PASSWORD}
+    command:
+      - sh
+      - -c
+      - exec redis-server --appendonly yes --requirepass "$${REDIS_PASSWORD}"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+
+  api:
+    # image 由 override（開發：本機 build）或 prod（固定版本 tag）決定
+    image: ${API_IMAGE:-jb-one-api}:${API_IMAGE_TAG:-dev}
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      APP_VERSION: ${APP_VERSION:-0.1.0}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health/live', timeout=2).status == 200 else 1)"
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 20s
+    # 非 root（image 內 uid 10001）、不掛 Docker socket、不使用 privileged
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+
+  # web（Next.js）由 #4 補上；預計形式：
+  # web:
+  #   image: ${WEB_IMAGE:-jb-one-web}:${WEB_IMAGE_TAG:-dev}
+  #   depends_on:
+  #     api:
+  #       condition: service_healthy
+
+volumes:
+  postgres-data:
+  redis-data:
