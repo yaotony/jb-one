@@ -13,12 +13,13 @@
 | Node.js | 24（`.nvmrc`） | 主機上跑前端 |
 | pnpm | 10.15.0（`package.json` 的 `packageManager`） | 主機上跑前端 |
 | psql | — | `make seed-verify`、臨時 PostgreSQL 的檢查 |
+| PostgreSQL 18＋pgvector | compose 的 `postgres` 已是 `pgvector/pgvector:0.8.7-pg18-trixie`，CI 也用它 | 在主機直接跑後端測試或 migration 時，資料庫**一定要裝 pgvector**（migration `0011` 會 `CREATE EXTENSION vector`），見下方「臨時 PostgreSQL」 |
 
 ## 啟動
 
 ```bash
 cp .env.example .env   # 改密碼：POSTGRES_PASSWORD、REDIS_PASSWORD（DATABASE_URL、REDIS_URL 裡同一組）、RUNTIME_DB_PASSWORD、RUNTIME_ADMIN_DB_PASSWORD
-make up                # docker compose up -d --build：postgres、redis、api、worker、sandbox-worker、ops-worker、web、gitea、registry（COMPOSE_PROFILES=monitoring 時連監控元件）
+make up                # docker compose up -d --build：postgres、redis、api、worker、sandbox-worker、ops-worker、event-dispatcher、n8n（含一次性的 n8n-db-init、n8n-nodes-build、n8n-import）、web、gitea、registry（COMPOSE_PROFILES=monitoring 時連監控元件）
 make migrate           # alembic upgrade head（用 migrate 服務；只有它拿得到 RUNTIME_* 密碼）
 make seed              # 冪等 seed（含 12 個 Agent；有設定 SEED_ADMIN_* 時建立初始 System Admin）
 curl -s http://127.0.0.1:8000/health/ready
@@ -47,6 +48,8 @@ curl -s http://127.0.0.1:8000/health/ready
 `.env` 另外要設 `N8N_ENCRYPTION_KEY`、`N8N_WEBHOOK_SECRET`（各至少 32 字元）與 `N8N_DB_PASSWORD`，
 compose 缺值拒絕啟動。啟動順序：`n8n-db-init`（建 n8n 的受限 DB Role 與 schema）→ `n8n-nodes-build`
 （build 平台節點套件並裝進 n8n，需要連 npm registry，#63）→ `n8n-import`（匯入驗章範例流程）→ `n8n`；`event-dispatcher` 負責把事件送到 n8n（outbox 表要先 `make migrate`）。
+
+`event-dispatcher` 與 `worker` 一樣沒有對外 port，healthcheck 看心跳檔。`n8n` 的編輯器要用平台反向代理開，需要 `automation.manage`，第一次開啟會出現 n8n 的 owner 設定畫面，完成後到 Settings › n8n API 建立 API key 填進 `.env` 的 `N8N_API_KEY`，自動化中心才能「啟用」流程。
 
 `make down` 停止服務（保留資料 volume），`make logs`、`make ps` 看狀態，`make config` 驗證 compose 檔，`make help` 列出全部指令。`make up` 會把目前的 git commit 當 `ENGINE_VERSION` 傳給 image，`agent_executions.engine_version` 才記得到是哪一版 prompt 跑的。
 
@@ -136,6 +139,35 @@ make sandbox-images-push     # 選用：推到內部 registry（127.0.0.1:5001�
 - 建置日誌在 volume `build-logs`（`<service_id>/<build_id>.log`），`GET /api/v1/builds/{id}/log` 讀得到。
 - 服務要用 base image 快取裡沒有的套件時建置會失敗；改 `infrastructure/docker/sandbox-*/` 的相依清單並把 tag 加一（同步 `.env` 的 `SANDBOX_*_IMAGE`）。細節見 [CODE_SERVICES.md](CODE_SERVICES.md)「建置與品質檢查」。
 
+### 自動化、外部連線、通知的設定（Phase 6）
+
+下表是 Phase 6 新增的環境變數（預設值與說明以 `.env.example` 為準）。標「必填」的變數 compose 缺值就拒絕啟動。
+
+| 變數 | 預設 | 說明 |
+|---|---|---|
+| `N8N_ENCRYPTION_KEY`（必填）、`N8N_DB_PASSWORD`（必填）、`N8N_DB_USER` | — ／ — ／ `n8n` | n8n 加密 credential 的金鑰（設定後不要改，遺失就解不開）、n8n 受限 DB Role 的帳密（`n8n-db-init` 建立） |
+| `N8N_WEBHOOK_SECRET`（必填） | — | 事件投遞、執行回報的 HMAC 金鑰（至少 32 字元、只能用英數字與 `-`、`_`） |
+| `N8N_WEBHOOK_URL`、`N8N_INTERNAL_URL` | compose 內 `http://n8n:5678/…` | 事件 webhook 與 n8n 內部位址；`N8N_WEBHOOK_URL` 設成空字串＝不投遞（事件留在 outbox） |
+| `N8N_API_KEY`、`N8N_API_TIMEOUT_SECONDS` | 空、15 | 平台呼叫 n8n REST API 的 key（要先開編輯器建立）；沒設定時啟用流程回 503 `N8N_NOT_CONFIGURED` |
+| `N8N_EDITOR_BASE_URL`、`N8N_PATH`、`N8N_SECURE_COOKIE`、`N8N_LOG_LEVEL`、`N8N_HOST_PORT` | 見 `.env.example` | 編輯器對外網址與反向代理路徑、cookie、日誌、開發時綁在本機的 port |
+| `N8N_PROXY_SESSION_TTL_SECONDS` | 3600 | 編輯器代理 session cookie 有效秒數 |
+| `AUTOMATION_DELIVERY_INTERVAL_SECONDS`、`AUTOMATION_DELIVERY_BATCH_SIZE`、`AUTOMATION_DELIVERY_TIMEOUT_SECONDS` | 5、50、10 | 投遞程序輪詢間隔、每批筆數、單次 POST 逾時 |
+| `AUTOMATION_RETRY_BASE_SECONDS`、`AUTOMATION_RETRY_MAX_SECONDS` | 10、300 | 退避：第 n 次失敗後等 base × 2^(n-1) 秒、最多 max 秒（不設次數上限） |
+| `AUTOMATION_ALERT_FAILURE_THRESHOLD`、`AUTOMATION_ALERT_AFTER_SECONDS` | 5、300 | 連續失敗幾次或持續幾秒（先到先算）寫稽核 `automation.delivery_failed` |
+| `AUTOMATION_ALERT_CONNECTION_ID` | 空 | 投遞告警要寄信或送 Teams 用的外部連線 ID；空白＝只寫稽核 |
+| `AUTOMATION_SCHEDULE_INTERVAL_SECONDS`、`AUTOMATION_SCHEDULE_TIMEZONE` | 30、`Asia/Taipei` | 平台排程多久檢查一次、cron 用哪個時區解讀（錯過的不補發） |
+| `INTEGRATIONS_ENCRYPTION_KEY`、`INTEGRATIONS_ENCRYPTION_KEY_PREVIOUS` | 空 | 外部連線憑證加密金鑰（base64 的 32 bytes；staging／production 必填）與換金鑰期間的舊金鑰 |
+| `INTERNAL_SERVICE_SECRET` | 空 | 內部端點（resolve、收件人解析、通知渲染／寄送、外部連線代呼叫）的 HMAC 金鑰（至少 32 字元）；沒設定時這些端點回 503 |
+| `INTEGRATIONS_TEST_TIMEOUT_SECONDS`、`INTEGRATIONS_BLOCKED_HOSTS` | 5、`localhost,postgres,redis,api,worker,web,n8n` | 測試連線逾時與禁止的主機名稱（SSRF） |
+| `INTEGRATIONS_INVOKE_TIMEOUT_SECONDS`、`INTEGRATIONS_INVOKE_MAX_RESPONSE_BYTES` | 15、262144 | 平台代呼叫 HTTP 連線的逾時與回應大小上限 |
+| `NOTIFICATIONS_REDIRECT_TO`、`NOTIFICATIONS_ALLOWLIST` | 空 | 測試環境改寄／白名單（見下），正式環境不要設 |
+| `NOTIFICATIONS_SEND_TIMEOUT_SECONDS`、`WEB_BASE_URL` | 15、空（用 `FRONTEND_URL`） | 寄送逾時、通知「開啟」連結的前端網址 |
+| `SEED_DEMO_FLOW_PROJECT_ID`、`SEED_DEMO_FLOW_SMTP_CONNECTION_ID` | 空 | seed 把示範流程（文件確認通知 Project Owner）以草稿寫進這個 Project，並取代流程裡的 SMTP 連線佔位字串 |
+
+進階變數（程式讀得到，但 `.env.example` 與 compose 都沒有列，要用就自己加進 `environment`）：`INTERNAL_SIGNATURE_MAX_SKEW_SECONDS`（內部簽章允許的時間差，預設 300）、`N8N_PROXY_TICKET_TTL_SECONDS`、`N8N_PROXY_TIMEOUT_SECONDS`（編輯器代理的 ticket 有效秒數與上游逾時）、`ANTHROPIC_BASE_URL`、`VOYAGE_BASE_URL`，以及各功能的 Redis key 前綴（`AUTOMATION_REDIS_KEY_PREFIX`、`INTEGRATIONS_REDIS_KEY_PREFIX`、`SSE_REDIS_KEY_PREFIX`）。
+
+**測試環境不要打擾真人**：用 `NOTIFICATIONS_REDIRECT_TO=<測試信箱>`，白名單外的收件人（含所有 Project Owner、部門主管）一律改寄到那裡，信件頂部標示原收件人；Teams 的目的地是連線本身，請另建指向測試頻道的連線。`NOTIFICATIONS_REDIRECT_TO`、`NOTIFICATIONS_ALLOWLIST` 都沒設定時，通知會寄給真實收件人。
+
 ### 不用 docker 跑應用
 
 PostgreSQL（含 pgvector）與 Redis 仍需另外提供。**worker 要連真的 Redis**（Celery 用到 Lua 腳本；測試用的 fakeredis 伺服器撐不起真正的 worker，只能配 eager 模式，見下方）。
@@ -183,7 +215,7 @@ make test    # pytest（api tests ＋ agent-engine tests ＋ worker tests，設�
 make format  # ruff format＋ruff check --fix（同樣的範圍）
 ```
 
-各套件有自己的 `pyproject.toml` 與 ruff 設定（行寬 100；agent-engine 等另外忽略全形標點規則 RUF001～003），ruff 依檔案所在位置找最近的設定。`scripts/` 不在 lint 範圍內。
+各套件有自己的 `pyproject.toml` 與 ruff 設定（行寬 100；agent-engine 等另外忽略全形標點規則 RUF001～003），ruff 依檔案所在位置找最近的設定。`scripts/` 不在 lint 範圍內（`ai-smoke.py` 目前也有 E501 行寬違規；`phase6-smoke.py` 另外手動檢查過，指令見下方 phase6-smoke）。
 
 前端（repo 根目錄，涵蓋 `apps/web` 與 `packages/shared-types`）：
 
@@ -246,10 +278,10 @@ fake.requests                                       # 每次收到的（已遮�
 
 ### 臨時 PostgreSQL ＋ fakeredis 跑整合測試（不用 docker）
 
-沒有 docker 或不想動 compose 的資料時，可以在 scratchpad 起一個臨時資料庫與假 Redis。以下在 macOS＋Homebrew `postgresql@15` 實測過：後端測試全部通過（`uv run --frozen pytest -q -rs`，約 3 分鐘）。
+沒有 docker 或不想動 compose 的資料時，可以在 scratchpad 起一個臨時資料庫與假 Redis。**資料庫必須有 pgvector**（migration `0020` 起會 `CREATE EXTENSION vector`，沒裝 migration 會失敗）：compose 與 CI 用的 `pgvector/pgvector:0.8.7-pg18-trixie` 已內建；臨時資料庫在 macOS 用 Homebrew 的 `postgresql@18` 加 `brew install pgvector`（HNSW 索引與 `hnsw.iterative_scan` 需要 pgvector 0.8 以上）。以下步驟實測過：後端測試全部通過（`uv run --frozen pytest -q -rs`）。
 
 ```bash
-export PATH=/opt/homebrew/opt/postgresql@15/bin:$PATH
+export PATH=/opt/homebrew/opt/postgresql@18/bin:$PATH   # 需要 pgvector：brew install pgvector
 SCRATCH=$(mktemp -d)            # 用完整個刪掉即可，不碰任何專案資料
 
 # 1. 臨時 PostgreSQL（CI 用 pg18＋pgvector；migration 0020 起會 `CREATE EXTENSION vector`，臨時資料庫也要裝 pgvector）
@@ -330,6 +362,30 @@ uv run --frozen python ../../scripts/ai-smoke.py
 
 真實模式的步驟：以 `SEED_ADMIN_*` 登入 → `GET /ai/providers` 確認伺服器已設定 key → 建 Project → `POST /ai/generate` → `POST /ai/events/ticket` 換 ticket 訂閱任務 SSE 直到結束（自動回覆釐清問題）→ 把五份 Markdown 與 `REQUIREMENTS.json` 存到輸出目錄 → 印 Token 與成本。結束碼：0 成功（且有 5 份以上文件）、1 失敗、2 參數或設定錯誤、3 逾時或等待回覆未回覆。
 
+### phase6-smoke：Phase 6 的兩段手動情境
+
+`scripts/phase6-smoke.py` 驗證 `ai-smoke.py` 涵蓋不到的兩段端到端流程。**CI 不跑**；兩段都需要真服務，沒有 dry-run。另外寫一支而不是延伸 `ai-smoke.py`，是因為它的前置條件（n8n、SMTP、Voyage）與 `--dry-run` 語意完全不同。
+
+只讀環境變數（**不讀 `.env` 檔**、不印密碼與金鑰；伺服器端的 key 腳本碰不到）：`SEED_ADMIN_EMAIL`、`SEED_ADMIN_PASSWORD`（System Admin 登入）、`PHASE6_SMOKE_BASE_URL`（沒設依序看 `AI_SMOKE_BASE_URL`、`http://127.0.0.1:${API_HOST_PORT:-8000}`）。
+
+```bash
+cd apps/api
+set -a; source ../../.env; set +a                 # 腳本自己不讀 .env，由你載入環境變數
+uv run --frozen python ../../scripts/phase6-smoke.py notify --project-id <Project ID> --smtp-connection-id <smtp 連線 ID>
+uv run --frozen python ../../scripts/phase6-smoke.py knowledge
+```
+
+| 子指令 | 驗證 | 前置條件 |
+|---|---|---|
+| `notify` | 確認文件 → outbox 事件 → event-dispatcher 投遞 → n8n 執行示範流程 → 回報執行結果；請人工確認 Project Owner 收到通知 | `make up` 全部服務（含 `n8n`、`event-dispatcher`）、`.env` 的 `N8N_API_KEY` 已建立、`N8N_WEBHOOK_URL` 沒被清空、自動化中心已有 smtp 連線且**允許該 Project**；`--project-id` 的 Project 要有**草稿**規格文件（先跑 `ai-smoke.py`，它會印出 Project ID，且預設保留 Project）；要避免打擾真人，伺服器設 `NOTIFICATIONS_REDIRECT_TO`；有真 SMTP 才收得到信 |
+| `knowledge` | 上傳知識文件 → worker 切段與 embedding → 檢索命中 → 需求分析的文件與 `citations` 引用這份文件 | api 與 worker 都有 `VOYAGE_API_KEY`、`ANTHROPIC_API_KEY`；worker 在跑；`KNOWLEDGE_CLOUD_BLOCKED_CLASSIFICATIONS` 沒有封鎖 `--classification`（預設 `internal`）；會花錢（一份文件的 embedding 加一次需求分析，金額以腳本結尾印出的成本為準） |
+
+`notify` 的選項：`--project-id`（必填）、`--smtp-connection-id`（Project 還沒有示範流程時必填，腳本用 `integrations/n8n/workflows/jb-one-spec-confirmed-notify.json` 建立並啟用）、`--flow-name`、`--timeout`（等 n8n 執行結果，預設 180 秒）、`--keep-flow`（預設跑完會停用本次啟用的流程、刪除本次建立的流程）。`knowledge` 的選項：`--file`／`--title`（預設內建的差旅費用範例，不含個資）、`--classification`、`--query`（檢索用的問題）、`--request`（需求，要和文件內容相關）、`--embed-timeout`、`--timeout`、`--max-replies`、`--keep`（預設跑完刪除測試用的知識文件並封存 Project）。
+
+結束碼：0 通過；1 失敗（流程執行失敗、文件處理失敗、任務成功但沒有引用上傳的文件）；2 參數、設定或前置條件不足；3 逾時（不代表一定失敗，印出的提示列出該查哪裡）。通過**只代表機制運作**：通知信有沒有真的寄到、引用是否貼切，腳本無法判斷，要人工確認。
+
+這支腳本不在 `make lint` 範圍內；改動後手動檢查：`cd apps/api && uv run ruff check ../../scripts/phase6-smoke.py && uv run ruff format --check ../../scripts/phase6-smoke.py && uv run mypy ../../scripts/phase6-smoke.py`。
+
 ## Migration
 
 ```bash
@@ -380,6 +436,8 @@ uv run python ../../scripts/integrations-rekey.py               # 可加 --batch
 另有獨立的 **restore-drill** job（#46）：build api image、以 compose 啟 PostgreSQL／Redis、migrate＋seed（最小資料集）、ops-worker 真的跑一次 pg_dump，再執行 `infrastructure/deployment/restore-drill.sh`（臨時 PostgreSQL 還原並比對資料表數與每表筆數），報告寫進 job summary。這是必跑流程中唯一會 build Docker image、啟動 compose、執行 pg_dump 的地方；其他 job 都不會，也不會跑 `scripts/ai-smoke.py` 與 `scripts/code-service-smoke.py`。
 
 另有手動觸發的 `.github/workflows/loadtest.yml`（`workflow_dispatch`，不在必跑流程）：壓力測試與資安複檢，會 build image 並啟動 compose，見 [`OPERATIONS.md`](OPERATIONS.md)。
+
+CI 不跑 `scripts/ai-smoke.py`、`scripts/phase6-smoke.py`。**平台節點套件（`integrations/n8n/nodes`）沒有 CI job**：它的 lint、build、Jest 目前只在本機執行；建議在 `.github/workflows/ci.yml` 加一個 job（`npm ci && npm run lint && npm run build && npm test`，可加 `npm audit --omit=dev`），見 `PHASE_6_REPORT.md`。
 
 > 截至 2026-12-25，三個 job 都因 GitHub 帳單問題沒有啟動，見 `PHASE_0_REPORT.md`、`PHASE_2_REPORT.md`。
 

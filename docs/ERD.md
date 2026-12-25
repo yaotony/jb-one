@@ -798,8 +798,8 @@ compose 的一次性服務 `n8n-db-init`（`integrations/n8n/db-init.sh`）建�
 ## 與規格書 5.1、5.2 的差異
 
 - 連結表（`user_roles`、`role_permissions`）另有自己的 `id` 與時間欄位。
-- 規格書 5.1 列的 `created_by`、`deleted_at`：只有部分表有 `created_by`（`conversations`、`attachments`、`agent_tasks`），沒有任何表有 `deleted_at`；Project 與對話用 `status = archived` 封存，不實體刪除。
-- `status` 只有 `organizations`、`users`、`projects`、`conversations`、`agents`、`agent_tasks`、`agent_executions`、`specifications`、`applications`、`app_versions`、`deployments`、`app_repositories`、`code_services`、`code_service_builds`、`backup_runs`、`incidents`、`knowledge_documents`、`event_outbox`、`automation_flows`、`automation_flow_runs`、`notification_deliveries` 有。
+- 規格書 5.1 列的 `created_by`、`deleted_at`：只有部分表有 `created_by`（`conversations`、`attachments`、`agent_tasks`、`external_connections`、`knowledge_documents`、`automation_flows`、`automation_flow_versions`、`automation_flow_runs`），沒有任何表有 `deleted_at`；Project 與對話用 `status = archived` 封存，不實體刪除。
+- `status` 只有 `organizations`、`users`、`projects`、`conversations`、`agents`、`llm_calls`、`agent_tasks`、`agent_executions`、`specifications`、`applications`、`app_versions`、`deployments`、`app_repositories`、`code_services`、`code_service_builds`、`backup_runs`、`incidents`、`external_connections`、`knowledge_documents`（另有 `processing_status`）、`event_outbox`、`automation_flows`、`automation_flow_runs`、`notification_deliveries` 有。
 - 規格書 5.2 E 的 `data_models`、`pages`、`api_definitions`、`workflows` 不建表，都在 `app_versions.dsl` 裡（ADR-0001）；`applications` 沒有 `generation_mode`、`app_type`（ADR-0002）；`app_environments` 不建，改看 `deployments` 與 `applications.test_version_id`（#44）。
 - 母單 #43 的 `incidents` 另加 `rule_code`、`target`（組成指紋）、`title`、`summary`、`source_recovered_at`；`incident_events` 另加 `actor_user_id`；`alert_rules` 另加 `description`、`updated_by`（#48）。
 - 母單 #43 的 `remediation_actions` 另加 `triggered_by`、`triggered_by_user_id`、`task_id`、`reason`、`precheck`、`result`、`error`；`incidents` 加 `diagnosis_task_id`；新增 `ops_settings`（#57）。

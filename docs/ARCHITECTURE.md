@@ -1,8 +1,8 @@
 # 系統架構
 
-本文件分兩部分：**現在已經做出來的**（Phase 0～2），以及**已決定但還沒做的**（依 `docs/adr/`）。術語見 `GLOSSARY.md`。與規格書衝突時以 ADR 為準。
+本文件分兩部分：**現在已經做出來的**（Phase 0～2，以及 Phase 6 不依賴 Phase 3 的部分：事件 outbox、n8n 執行器、自動化流程、外部連線、通知、知識庫與 Agent 檢索），以及**已決定但還沒做的**（依 `docs/adr/`）。術語見 `GLOSSARY.md`。與規格書衝突時以 ADR 為準。
 
-## 一、目前的架構（Phase 0～2）
+## 一、目前的架構（Phase 0～2 與 Phase 6 的可獨立部分）
 
 ```mermaid
 flowchart LR
@@ -18,7 +18,14 @@ flowchart LR
     GW -->|"llm_calls"| P
     K -->|"agent_tasks、task_events、specifications"| P
     K -->|"PUBLISH project:id"| R
-    A -->|"測試連線、專案摘要重新整理"| GW
+    A -->|"測試連線、專案摘要重新整理、知識庫上傳與檢索"| GW
+    GW -->|"embed()：遮罩後的文字"| VOY["Voyage AI"]
+    DP["event-dispatcher<br/>（同 api image）"] -->|"認領 event_outbox、排程到期"| P
+    DP -->|"POST＋HMAC 簽章"| N8N["n8n（內部網路）"]
+    A -->|"啟用／停用流程：n8n REST API"| N8N
+    N8N -->|"平台節點：內部簽章呼叫"| A
+    A -->|"SMTP、Teams、外部 HTTP（憑證在平台）"| EXT["郵件伺服器、Teams、外部系統"]
+    N8N -.->|"n8n schema（受限 Role）"| P
     A -->|"建立應用 repo（integrations/git）"| G["gitea（內部 Gitea）"]
     A -->|"Celery（queue sandbox）"| R
     K -->|"程式碼階段：Agent token 讀寫 feature branch、開 PR（#53）"| G
@@ -38,28 +45,34 @@ P4-e（#53）加入程式碼階段：服務合約確認後，`worker` 依序執�
 
 - **agent-engine 與 AI Gateway 不是獨立服務**，而是以 path dependency 安裝的 Python 套件。`worker` 程序載入它們執行 Agent；`api` 程序也載入 Gateway（模型管理頁的「測試連線」、`POST /projects/{id}/context/refresh`）。
 - 長任務的狀態一律寫 PostgreSQL；Redis 只做 Celery 佇列、SSE 的 pub/sub、同時執行名額、熔斷與月用量快取、一次性 ticket、rate limit。
+- **event-dispatcher 與 n8n 是獨立的 compose 服務**：event-dispatcher 與 api 同一個 image，只需要 PostgreSQL，負責事件投遞與平台排程（不跟 Agent 任務搶 Celery 名額）；n8n 只在內部網路，資料放 PostgreSQL 的 `n8n` schema。邊界見 ADR-0016 與下方「事件管線與 n8n 邊界」。
 - 沒有任何程序連到應用的正式資料（目前也還沒有應用，ADR-0004）。
 
 | 元件 | 位置 | 內容 |
 |---|---|---|
-| web | `apps/web` | Next.js App Router。AI 工作區 `/projects/[id]/workspace`（三欄：對話列表、對話、進度與產出）、AI Agent 中心 `/agents`（Agent 管理）、`/agents/tasks`（任務管理與明細）、`/agents/models`（模型管理）、Dashboard、專案、設定（使用者、部門、角色、稽核） |
-| api | `apps/api` | FastAPI 應用工廠 `app.main:create_app`；`/api/v1` 的全部端點見 `API_SPEC.md`；建立任務並交給 Celery，負責權限、SSE 推播、稽核 |
-| worker | `apps/worker`（`jb_one_worker`） | Celery worker，queue `agents`。`TaskRunner` 逐階段執行任務、寫 `task_events` 並推播；`DbAgentRuntime` 是 agent-engine 要求的 `AgentRuntime` 的資料庫實作；`concurrency` 管全平台同時執行名額 |
+| web | `apps/web` | Next.js App Router。AI 工作區 `/projects/[id]/workspace`（三欄：對話列表、對話、進度與產出）、AI Agent 中心 `/agents`（Agent 管理）、`/agents/tasks`（任務管理與明細，含檢索的知識文件）、`/agents/models`（模型管理）、自動化中心 `/automation/*`（工作流程、排程管理、API 整合）、Dashboard、專案、設定（使用者、部門、角色、稽核、知識庫 `/settings/knowledge`、通知偏好） |
+| api | `apps/api` | FastAPI 應用工廠 `app.main:create_app`；`/api/v1` 的全部端點見 `API_SPEC.md`；建立任務並交給 Celery，負責權限、SSE 推播、稽核；寫事件 outbox（`services/events.py`）、自動化流程與 n8n 同步、n8n 編輯器反向代理、外部連線、通知收件人解析／渲染／寄送、知識庫上傳與檢索 |
+| worker | `apps/worker`（`jb_one_worker`） | Celery worker，queue `agents`。`TaskRunner` 逐階段執行任務、寫 `task_events` 並推播；`DbAgentRuntime` 是 agent-engine 要求的 `AgentRuntime` 的資料庫實作（含 `search_knowledge()`）；`concurrency` 管全平台同時執行名額；知識文件切段與 embedding 任務 `jb_one.process_knowledge_document` |
 | sandbox-worker | 同上（`jb_one_worker.builds`、`build_tasks`、`build_runtime`），compose 服務 `sandbox-worker` | 同一個 image、只聽 queue `sandbox`：`BuildRunner` 執行建置狀態機、寫 `code_service_builds` 與 `build.*` 事件、回報 Gitea 狀態檢查；`SANDBOX_MAX_CONCURRENT_BUILDS` 全平台併發上限（Redis，同 #29 的做法）。設定 `BuildWorkerSettings` 刻意不含 Gitea 管理 token 等平台秘密 |
 | sandbox | `apps/runtime/sandbox`（`jb_one_sandbox`） | Sandbox runner 介面（`build`、`run_checks`、`start_preview`、`stop_preview`、`release`）、Docker 實作 `DockerSandboxRunner`（docker SDK）、假實作 `testing.FakeSandbox`、秘密掃描與 Dockerfile 檢查（`static_checks`）。base image 在 `infrastructure/docker` |
-| agent-engine | `apps/agent-engine`（`jb_one_agents`） | A01 Orchestrator 的階段與狀態機（純邏輯，`orchestrator/`）、A02 Requirement Agent（`agents/requirement/`）、A03 Architect Agent 的服務合約子圖（`agents/architect/contract/`，#52；同一個 `agents/architect/` 模組之後由 #86 加 `dsl/` 子圖），各有 prompt、工具、LangGraph 圖；不碰資料庫，只依賴 `AgentRuntime` 介面 |
+| event-dispatcher | `apps/worker/jb_one_worker/dispatcher.py`（compose 服務，與 api 同一個 image） | `python -m jb_one_worker.dispatcher`：認領 `event_outbox` 簽章後送 n8n（at-least-once、退避、告警）；每 `AUTOMATION_SCHEDULE_INTERVAL_SECONDS`（預設 30）秒檢查到期的平台排程並發 `schedule.tick`；healthcheck 看心跳檔 |
+| n8n | compose `n8n`（`n8nio/n8n:1.123.112`）、`integrations/n8n/` | 自動化流程執行器；內部網路、不開 port（開發 override 綁 `127.0.0.1:5678`）；非 root、`cap_drop: ALL`；資料在 `n8n` schema；編輯器只經 api 反向代理給 `automation.manage` |
+| n8n-db-init、n8n-nodes-build、n8n-import | compose 一次性服務（`restart: "no"`） | 啟動順序 `n8n-db-init`（建 n8n 的受限 Role 與 schema）→ `n8n-nodes-build`（build 平台節點套件 `n8n-nodes-jb-one` 並裝進 n8n-data volume，需連 npm registry）→ `n8n-import`（匯入並啟用驗章範例流程）→ `n8n`；每次 `up` 都冪等重跑 |
+| agent-engine | `apps/agent-engine`（`jb_one_agents`） | A01 Orchestrator 的階段與狀態機（純邏輯，`orchestrator/`）、A02 Requirement Agent（`agents/requirement/`，工具含 `knowledge_search`）、A03 Architect Agent 的服務合約子圖（`agents/architect/contract/`，#52；同一個 `agents/architect/` 模組之後由 #86 加 `dsl/` 子圖），各有 prompt、工具、LangGraph 圖；不碰資料庫，只依賴 `AgentRuntime` 介面 |
 | AI Gateway | `integrations/llm`（`jb_one_llm`） | 唯一能呼叫模型的出口：遮罩、預算、熔斷、重試、`llm_calls`、成本；Provider：Anthropic 已實作，OpenAI 與本地模型只有骨架（ADR-0014）；`embed()` 的 embedding Provider：Voyage 已實作、OpenAI 骨架（ADR-0015） |
 | Gitea client | `integrations/git`（`jb_one_git`） | `GitClient` 介面（`create_repo`、`get_tree`、`resolve_ref`、`read_file`、`commit_files`、`open_pr`、`get_diff`、`comment_pr`、`merge_pr`、`set_status`、`protect_branch`、`create_repo_token`）、HTTP 實作 `GiteaClient`（Gitea API v1）、記憶體假實作 `testing.FakeGitClient`（測試注入 `app.state.git_client`） |
 | shared-types | `packages/shared-types` | 前後端共用型別（含 SSE 事件型別），對齊 `apps/api/app/schemas/` |
 | codegen | `apps/generator/code`（`jb_one_codegen`） | 程式碼服務模板（api＝FastAPI、page＝Next.js）、`jb-one.manifest.json` 的建置與驗證、代理簽章協定 v1（`signing.py` 只用標準函式庫，渲染 api 模板時原封不動複製進服務）、應用專屬衍生金鑰。api 以 path dependency 安裝。見 [CODE_SERVICES.md](CODE_SERVICES.md) |
 | application-dsl | `packages/application-dsl` | Python 套件 `jb_one_dsl`：Application DSL 的 JSON Schema（`dsl_version` 1.0）、Pydantic 模型、`validate()`／`load_dsl()`、MVP 範例 DSL；api 與 agent-engine 以 path dependency 安裝。TypeScript 型別在 `packages/shared-types`。見 [APPLICATION_DSL.md](APPLICATION_DSL.md) |
-| database | `database/` | Alembic migration `0001`～`0007`、`0009`～`0022`（`0010` 是 P3-b 的 runtime 資料庫角色、`0017` 是 P4-e 的 `llm_calls.metadata`，`0018`～`0022` 是 Phase 6 的事件 outbox、外部連線、知識庫、自動化流程、通知）、冪等 seed（含 12 個 Agent）、`vector` 擴充初始化 |
+| database | `database/` | Alembic migration `0001`～`0007`、`0009`～`0022`（`0010` 是 P3-b 的 runtime 資料庫角色、`0017` 是 P4-e 的 `llm_calls.metadata`，`0018`～`0022` 是 Phase 6 的事件 outbox、外部連線、知識庫、自動化流程、通知）；共 47 張資料表，見 `ERD.md`。冪等 seed（含 12 個 Agent；`SEED_DEMO_FLOW_PROJECT_ID` 有設定時寫入示範流程草稿）、`vector` 擴充初始化 |
 | postgres、redis | `docker-compose.yml` | 只在 compose 內部網路；開發 override 才綁 `127.0.0.1` |
 | gitea | `docker-compose.yml`（`gitea/gitea:28.5.0-rootless`） | 內部 Gitea（ADR-0006），每個 Application 一個私有 repo（org `jb-one-apps`）。SQLite，資料在 volume `gitea-data`、設定在 `gitea-config`；不開註冊、未登入看不到內容、沒有 SSH、不用 Gitea Actions。開發綁 `127.0.0.1:3001` |
 | registry | `docker-compose.yml`（`registry:3.1.5`） | 內部 image registry（`registry:5000`），資料在 volume `registry-data`；正式環境不對主機開 port，開發綁 `127.0.0.1:5001` |
 | attachments volume | compose volume `attachments` | 對話附件原檔；api 可寫，worker 唯讀（讀圖片附件辨識） |
 | build-logs volume | compose volume `build-logs` | 建置日誌（`<service_id>/<build_id>.log`，已遮掉秘密）；sandbox-worker 可寫，api 唯讀 |
 | knowledge volume | compose volume `knowledge` | 知識文件原檔（`KNOWLEDGE_ROOT`，`/data/knowledge`）；api 可寫，worker 唯讀（讀檔切段）。段落與向量在 PostgreSQL 的 `knowledge_chunks` |
+| n8n-data volume | compose volume `n8n-data` | n8n 的使用者設定目錄與社群節點（`nodes/node_modules/n8n-nodes-jb-one`）；n8n 的資料本身在 PostgreSQL 的 `n8n` schema，不在這個 volume |
+| 通知版型 | `apps/api/app/templates/notifications/` | Jinja2 版型（Email HTML＋純文字、Teams Adaptive Card）；版型在平台，不寫在 n8n 裡 |
 
 ### 依賴方向
 
@@ -190,7 +203,7 @@ middleware/   Request ID 與存取日誌
 
 ### 尚未建立的目錄
 
-`apps/generator` 只有 `code/`（程式碼服務模板，P4-b）；Metadata 生成還沒有。`apps/runtime` 只有 `sandbox/`（P4-c），Metadata Runtime 還沒有。`integrations/{entra-id,n8n,storage}`（Entra ID 的 SSO 實作在 `apps/api/app/services/sso.py`，不在這個目錄）、`packages/{ui-components,api-client,config}`、`infrastructure/*`（`docker/` 的 Sandbox base image 除外）目前只有 README。前端的 API client 在 `apps/web/lib/api-client.ts`，不在 `packages/api-client`。
+`apps/generator` 只有 `code/`（程式碼服務模板，P4-b）；Metadata 生成還沒有。`apps/runtime` 只有 `sandbox/`（P4-c），Metadata Runtime 還沒有。`integrations/{entra-id,storage}`（Entra ID 的 SSO 實作在 `apps/api/app/services/sso.py`，不在這個目錄）、`packages/{ui-components,api-client,config}`、`infrastructure/*`（`docker/` 的 Sandbox base image 除外）目前只有 README。前端的 API client 在 `apps/web/lib/api-client.ts`，不在 `packages/api-client`。`integrations/n8n/` 已有內容（驗章範例流程、示範流程、`nodes/` 平台節點套件、匯入與安裝腳本）。
 
 ## 監控層（#45，Phase 7 P7-a）
 
@@ -276,7 +289,7 @@ flowchart TB
     RT -.引用.-> CS["程式碼服務 container"]
 ```
 
-上圖中 API、Redis／Celery、agent-engine、AI Gateway、雲端模型已在 Phase 2 實作；Gitea 服務、Gitea client 與「建立 Application 時建應用 repo」在 P4-a（#47）實作，但 agent-engine 還沒有 repo 工具；程式碼服務的模板（P4-b）與 Sandbox 建置、品質檢查（P4-c）已實作，合併、部署與 runtime 代理尚未；Metadata Runtime、各應用 schema、n8n 尚未。
+上圖中 API、Redis／Celery、agent-engine、AI Gateway、雲端模型已在 Phase 2 實作；Gitea 服務、Gitea client 與「建立 Application 時建應用 repo」在 P4-a（#47）實作，但 agent-engine 還沒有 repo 工具；程式碼服務的模板（P4-b）與 Sandbox 建置、品質檢查（P4-c）已實作，合併、部署與 runtime 代理尚未；n8n 與事件 outbox 已在 Phase 6 的平台層實作（目前事件來自平台自己的業務：文件確認、AI 任務結束），**Metadata Runtime 的簽核與資料異動事件接進同一條 outbox 要等 Phase 3（P6-a2，#68）**；Metadata Runtime、各應用 schema 尚未。
 
 | 決策 | 內容 | 影響 |
 |---|---|---|
@@ -290,7 +303,7 @@ flowchart TB
 | [ADR-0008](adr/0008-production-publish-requires-human-approval.md) | 正式發布一律人工核准，回復可自動 | 需要發布申請與稽核 |
 | [ADR-0009](adr/0009-single-organization.md) | 單一公司 | 權限邊界是部門；查詢不帶 organization 條件 |
 | [ADR-0010](adr/0010-project-visibility.md) | Project 只有成員與管理者可見 | `project_members` 與一致的可見性檢查；**已實作**（Phase 1） |
-| [ADR-0011](adr/0011-approvals-run-in-metadata-runtime.md) | 簽核在 Metadata Runtime，n8n 只做周邊自動化 | runtime 需要事件 outbox |
+| [ADR-0011](adr/0011-approvals-run-in-metadata-runtime.md) | 簽核在 Metadata Runtime，n8n 只做周邊自動化 | runtime 需要事件 outbox；平台層的 outbox 與 n8n 已實作（P6-a，#69），Runtime 的簽核事件待 Phase 3 |
 | [ADR-0012](adr/0012-mvp-at-end-of-phase-3.md) | MVP 在 Phase 3 結束時驗證 | Phase 3 含簽核與 Dashboard，約 6 週 |
 | [ADR-0013](adr/0013-sso-binds-to-pre-provisioned-users.md) | SSO 只認預先建立的帳號 | 首次用 email 綁定，之後比對 `tid`＋`oid`；**已實作**（Phase 1） |
 | [ADR-0014](adr/0014-anthropic-primary-model-provider.md) | AI Gateway 以 Anthropic Claude 為主要供應商，預留 OpenAI | `agents.model_provider` 第一版只有 `anthropic`；價格表放設定；**已實作** |
@@ -298,6 +311,7 @@ flowchart TB
 | [ADR-0016](adr/0016-runtime-uses-platform-token-and-per-app-db-roles.md) | runtime 以平台 access token 認證，切換應用專屬 DB Role 隔離 | `runtime`／`runtime_admin` 角色；每個應用一個 schema 與 NOLOGIN 角色，請求時 `SET ROLE` |
 | [ADR-0017](adr/0017-department-manager-on-departments.md) | 部門主管記在 `departments.manager_user_id` | 簽核的「申請人部門主管」從這裡解析；空缺時送出失敗 |
 | [ADR-0015](adr/0015-embedding-provider.md) | embedding 走 AI Gateway 的 `embed()`，第一版用 Voyage AI（voyage-3.5、1024 維） | 只送遮罩後文字；維度寫死在 migration；OpenAI 只有骨架、本地 embedding 不做；**已實作**（P6-f，#70） |
+| [ADR-0016](adr/0016-n8n-as-controlled-executor.md) | n8n 只當受控執行器 | 流程定義由平台保管並為唯一真實來源（啟用時覆寫）；事件只由平台 outbox 送出；每條流程獨立 webhook；n8n 不保存業務狀態、不碰憑證；停用以平台為準；Code 節點風險與未來限制；**已實作**（P6-a／b／c，#69、#62、#63） |
 
 ## 事件管線與 n8n 邊界（已實作，#69）
 
@@ -320,13 +334,16 @@ flowchart LR
 | n8n | compose `n8n`（`n8nio/n8n:1.123.112`）、`integrations/n8n/` | 內部網路、不開 port；資料在 `n8n` schema、以受限 Role 連線（`n8n-db-init` 建立）；`n8n-import` 啟動前匯入驗章範例流程並套入 secret |
 | 編輯器代理 | `apps/api/app/api/v1/automation.py`、`app/services/n8n_proxy.py` | 一次性 ticket → session cookie；每個請求重查 `automation.manage`；不支援 WebSocket（n8n 改用 SSE） |
 
-邊界（ADR-0011、ADR-0004）：
+邊界（ADR-0011、ADR-0004、ADR-0016）：
 
 - n8n **不保存業務狀態**，只收事件；簽核狀態、文件、任務都在平台資料庫。
 - n8n 停機不影響業務：事件留在 outbox，恢復後自動補投；平台不會同步等 n8n。
 - 事件 payload 不含正式資料與遮罩前原文；n8n 要細節時經平台 API（受權限控管）取得。
 - n8n 的 webhook 只在內部網路；平台呼叫 n8n 一律帶簽章，n8n 端驗章失敗回 401。
 - 一般使用者不接觸 n8n 介面；只有 `automation.manage` 經平台反向代理開啟編輯器。
+- 流程定義由平台保管、為唯一真實來源：啟用時推送並覆寫 n8n 的 workflow，在 n8n 裡人工改的不會同步回平台（見下方「自動化流程」）。
+- n8n 不碰憑證：平台節點只以內部簽章呼叫平台，SMTP、Teams、外部系統的憑證在平台解密並代發（見下方「通知與平台節點」）。
+- 停用以平台為準：平台先停、n8n 盡力而為；啟用則 n8n 推送成功才算啟用。
 
 事件格式、簽章、重試規則與匯入方式：`integrations/n8n/README.md`。
 
@@ -357,6 +374,26 @@ flowchart LR
 **檢索（同步）**：`search_knowledge`（`services/knowledge_search.py`）先把查詢句經 `embed()` 轉向量（同樣遮罩、記 `llm_calls` 與 `user_id`），再在**一條 SQL** 裡以 cosine 距離排序並過濾：文件啟用中、`cloud_allowed`、分級未被封鎖、段落版本等於 `indexed_version`、部門為全公司或在使用者部門含下層（System Admin、IT Admin 不限）。命中的文件累加 `hit_count`、更新 `last_hit_at`。停用、刪除（軟刪除並清向量）與改分級在下一次查詢就生效。Agent 代使用者檢索走同一個函式與範圍（#64 接上）。
 
 規則與風險見 `SECURITY.md`，端點見 `API_SPEC.md` 的知識庫，選型理由見 ADR-0015。
+
+## Requirement Agent 的知識庫檢索與引用（已實作，P6-g1，#64）
+
+```mermaid
+flowchart LR
+    CTX["context<br/>專案上下文、對話"] --> VIS["vision<br/>圖片附件辨識"] --> RET["retrieve<br/>knowledge_search"]
+    RET -->|"AgentRuntime.search_knowledge"| RT["DbAgentRuntime（worker）"]
+    RT -->|"任務發起者＋任務的 Project<br/>min_score＝KNOWLEDGE_AGENT_MIN_SCORE"| S["search_knowledge<br/>（api 的 service，同 POST /knowledge/search）"]
+    S -->|"embed(input_type=query)"| GW["AI Gateway"]
+    S -->|"SQL 層過濾部門、分級、狀態"| PG[("knowledge_chunks")]
+    RET -->|"來源編號 K1…進 prompt"| GEN["generate<br/>submit_requirements／ask_clarification／answer_question"]
+    GEN --> OUT["程式依檢索結果產生<br/>「## 引用來源」與 structured.citations"]
+    RT -->|"每次檢索一筆執行日誌<br/>（文件 ID、段落 ID、分數；不含全文與查詢句）"| LOG[("agent_executions.log")]
+```
+
+- Agent 只定義工具介面（`apps/agent-engine/jb_one_agents/tools/knowledge.py`），檢索由 worker 的 `DbAgentRuntime` 以**任務發起者**的身分執行，Agent 拿不到 session 或資料表，也不能放大範圍（`AGENT_RULES.md`）。
+- 向量檢索不論相關與否都會回 top-k，所以 SQL 層有 `min_score` 門檻（預設 0.3，cosine）；低於門檻不算命中、不累加 `hit_count`。檢索失敗（embedding 未設定、供應商 503）只記 warning，任務照常完成、沒有引用區塊。
+- 模型只回報**引用了哪些編號**（`cited_sources`）；引用區塊與 `citations` 由程式產生，模型自己寫的區塊與不存在的編號一律丟棄。**純問答**（`answer_question`）沒有命中或答不出來時固定回「知識庫沒有相關文件」，不採用模型自己的內容。
+- 檢索結果在 prompt 裡當作資料而不是指令；知識文件內若夾帶惡意指令的抵抗力尚未用真模型驗證（`PHASE_6_REPORT.md`）。embedding 費用記在 `llm_calls`，**不計入任務 Token 預算**，只受每月成本上限約束。
+
 ## 自動化流程：排程與執行回報（已實作，#62）
 
 自動化流程（`automation_flows`）的定義存在平台、版本化；啟用時平台把目前版本推送到 n8n

@@ -17,7 +17,7 @@
 | A05 | Database Agent | 資料庫設計 | **是** | `claude-sonnet-5-5` | 300,000 | 900 | 3 | 4（程式碼服務的 migration，#53；見下） |
 | A06 | Backend Agent | 後端開發 | **是** | `claude-sonnet-5-5` | 600,000 | 1,800 | 3 | 4（#53） |
 | A07 | Frontend Agent | 前端開發 | **是** | `claude-sonnet-5-5` | 600,000 | 1,800 | 3 | 4（#53） |
-| A08 | Workflow Agent | 流程自動化 | 否 | `claude-sonnet-5-5` | 200,000 | 600 | 2 | 6 |
+| A08 | Workflow Agent | 流程自動化 | 否（**尚未實作，P6-g2，#72**） | `claude-sonnet-5-5` | 200,000 | 600 | 2 | 6（等 Phase 3） |
 | A09 | QA Agent | 自動測試 | 否 | `claude-sonnet-5-5` | 200,000 | 600 | 2 | 5 |
 | A10 | Security Agent | 資安檢查 | 否 | `claude-sonnet-5-5` | 200,000 | 600 | 2 | 5 |
 | A11 | DevOps Agent | 建置及部署 | 否 | `claude-sonnet-5-5` | 200,000 | 600 | 2 | 5 |
@@ -121,14 +121,14 @@ API 只能啟用／停用與調每小時上限（`PUT /ops/settings`），不能
 | 代碼 | 規劃的輸入 | 規劃的輸出 | 備註 |
 |---|---|---|---|
 | A04 UI | 需求、架構 | 頁面、表單、列表、選單的設計（DSL 頁面定義或設計稿） | 遵守 `DESIGN.md` |
-| A08 Workflow | `processes`、簽核需求 | 簽核與自動化流程定義 | 簽核在 Metadata Runtime（ADR-0011），n8n 只做周邊 |
+| A08 Workflow | 已確認需求的 `processes`、`roles`、應用 DSL（資料模型、簽核定義、頁面）、知識庫檢索結果 | 自動化流程定義清單（觸發、節點圖、收件人規則、需要的外部連線，以 draft 寫入 `automation_flows`）與「需人工提供」清單；簽核定義屬於 DSL，不由它產生自動化流程 | **P6-g2（#72），要等 Phase 3**（DSL 與簽核定義）；簽核在 Metadata Runtime（ADR-0011），n8n 只做周邊；產出前以白名單驗證節點（ADR-0016），**不得使用 Code 節點**；平台側的流程表、API、節點與收件人解析已在 P6-b、P6-c 完成 |
 | A09 QA | DSL 或程式碼、驗收條件 | 測試案例、測試報告、錯誤分析 | 只用合成資料（ADR-0004） |
 | A10 Security | DSL 或程式碼、相依套件 | 掃描報告與修正建議 | — |
 | A11 DevOps | 通過測試的版本 | 建置、測試環境部署紀錄 | 正式發布一律人工核准（ADR-0008） |
 
 ## Gateway 與知識庫給 Agent 的能力（P6-f，#70）
 
-Agent 只透過 `AgentRuntime` 與 AI Gateway 取得下列能力，不直連任何供應商或資料表。Requirement Agent 已在 #64 接上知識庫檢索（見上方 A02 的「知識庫」）；Workflow Agent 尚未實作。
+Agent 只透過 `AgentRuntime` 與 AI Gateway 取得下列能力，不直連任何供應商或資料表。Requirement Agent 已在 #64 接上知識庫檢索（見上方 A02 的「知識庫」）；Workflow Agent（A08）**尚未實作**，P6-g2（#72）等 Phase 3。
 
 ### Gateway：`embed()`
 

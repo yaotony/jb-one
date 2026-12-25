@@ -1,6 +1,6 @@
 # API 規格
 
-反映 `apps/api` 目前（Phase 2 結束，加上 P4-a #47 的 Application 端點，與 Phase 7 的監控底座 #45、資料庫備份 #46、異常紀錄 #48、Maintenance Agent #57、維運報告 #59）的實作；端點清單與 FastAPI 實際註冊的路由逐一核對過。開發環境可看互動文件 <http://127.0.0.1:8000/docs>（`/openapi.json`）；`APP_ENV=production` 時兩者都關閉。
+反映 `apps/api` 目前（Phase 2 結束，加上 P4-a #47 的 Application 端點，與 Phase 7 的監控底座 #45、資料庫備份 #46、異常紀錄 #48、Maintenance Agent #57、維運報告 #59，以及 Phase 6 不依賴 Phase 3 的 P6-a、b、c、d、f、g1；n8n 反向代理不在 OpenAPI）的實作；端點清單與 FastAPI 實際註冊的路由逐一核對過。開發環境可看互動文件 <http://127.0.0.1:8000/docs>（`/openapi.json`）；`APP_ENV=production` 時兩者都關閉。
 
 ## 總覽
 
@@ -30,7 +30,10 @@
 | 維運報告 | `/ops/reports` | 維運報告 |
 | 平台內通知 | `/notifications` | 平台內通知 |
 | 知識庫 | `/knowledge` | 知識庫 |
-| 通知 | `/me/notification-preferences`、`/automation/recipients/resolve`、`/notifications/*` | 通知與平台節點 |
+| 自動化：n8n 編輯器反向代理 | `/automation/editor-session`、`/automation/n8n/*` | 自動化：n8n 編輯器反向代理 |
+| 外部連線 | `/integrations/connections*` | 外部連線 |
+| 自動化流程 | `/automation/catalog`、`/automation-flows*`、`/projects/{id}/automation-flows*`、`/automation/runs/*` | 自動化流程 |
+| 通知與平台節點 | `/me/notification-preferences`、`/automation/recipients/resolve`、`/notifications/*`、`/integrations/connections/{id}/invoke` | 通知與平台節點 |
 
 ## 統一回應格式
 

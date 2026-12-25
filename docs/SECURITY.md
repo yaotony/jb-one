@@ -13,9 +13,9 @@
 
 ### Container 與網路
 
-- api、worker、sandbox-worker、web 以非 root（uid 10001）執行，`cap_drop: ALL`；api、worker、sandbox-worker 另外是唯讀檔案系統（附件寫在 volume `attachments`、知識文件寫在 volume `knowledge`，worker 都以唯讀掛載；建置日誌寫在 volume `build-logs`，api 以唯讀掛載）。
+- api、worker、sandbox-worker、event-dispatcher、web 以非 root（uid 10001）執行，`cap_drop: ALL`；api、worker、sandbox-worker、event-dispatcher 另外是唯讀檔案系統（附件寫在 volume `attachments`、知識文件寫在 volume `knowledge`，worker 都以唯讀掛載；建置日誌寫在 volume `build-logs`，api 以唯讀掛載）。
 - 所有服務 `no-new-privileges`；沒有 `privileged`。**只有 sandbox-worker 掛 Docker socket**（見下方「Docker Sandbox 與 sandbox-worker」），api、worker、web 都不掛。
-- worker 沒有對外 port。PostgreSQL、Redis 在基底與正式組合不發布 port；開發 override 的 port 只綁 `127.0.0.1`。
+- worker、event-dispatcher 沒有對外 port。PostgreSQL、Redis 在基底與正式組合不發布 port；開發 override 的 port 只綁 `127.0.0.1`。
 - Redis 需要密碼。
 - image 用固定版本 tag，不用 `latest`。
 - `scripts/check-compose.sh` 檢查上述的 port、tag、privileged 與 Docker socket 規則（只允許 sandbox-worker 掛 socket，並檢查它沒有平台秘密、沒有 port、read_only、`cap_drop: ALL`、`no-new-privileges`、只聽 `sandbox` 佇列）。
@@ -93,7 +93,7 @@
 **Agent 的權限邊界。**
 
 - Agent 的 prompt、工具清單、流程在程式碼裡（ADR-0005）；沒有 API 能新增 Agent、改 prompt 或放大工具權限。`PATCH /agents/{id}` 只能改模型（限允許清單）、Token 預算、逾時、重試與啟停，且需 `agents.manage`；每次變更寫稽核。
-- 目前沒有任何工具能讀應用的正式資料（也還沒有應用）。Agent 只讀得到本任務對話的訊息、附件與文件、專案摘要（`DbAgentRuntime` 以任務限縮查詢範圍）。
+- 目前沒有任何工具能讀應用的正式資料（也還沒有應用）。Agent 只讀得到本任務對話的訊息、附件與文件、專案摘要（`DbAgentRuntime` 以任務限縮查詢範圍），以及 `knowledge_search` 經 runtime 檢索介面取回的知識段落（身分固定為任務發起者，範圍同該使用者自己檢索；見下方知識庫段落與 `AGENT_RULES.md`）。
 - 取消、重新執行、人工接管都檢查發起人或 `ai.tasks.manage`，並寫稽核。
 
 **知識庫的資料分級與雲端（P6-f，#70；ADR-0015）。** 知識文件的內文會切段後，**遮罩過**再送 Voyage 產生向量，所以要控制哪些分級可以出雲端：
@@ -248,7 +248,7 @@ Metadata Runtime（#82）不用平台擁有者帳號連線，而是用兩個受�
 - **告警**：連續投遞失敗寫稽核 `automation.delivery_failed`，恢復寫 `automation.delivery_recovered`
   （系統寫入，`user_id` 為 NULL）。
 - **Secret**：`N8N_ENCRYPTION_KEY`、`N8N_DB_PASSWORD`、`N8N_WEBHOOK_SECRET` 由 `.env` 注入，compose 缺值拒絕啟動；
-  webhook secret 只給一次性的 `n8n-import`（套進驗章節點），n8n 主容器沒有；
+  webhook secret 在環境變數層只給一次性的 `n8n-import`（套進驗章節點），n8n 主容器的環境變數沒有它（但平台啟用流程時會把它寫進 workflow 定義，見下方「自動化流程」與風險表）；
   `N8N_API_KEY`（P6-b 起使用）也只從環境變數讀取。
 
 ### 外部連線憑證（Phase 6，#61）
@@ -297,6 +297,7 @@ Metadata Runtime（#82）不用平台擁有者帳號連線，而是用兩個受�
   HTTP 不跟隨轉址；測試只做握手／`SELECT 1`／HEAD（Teams 例外，會送一則測試訊息）。
 - **權限與稽核**：`integrations.manage` 只有 System Admin、IT Admin；稽核 `integration.connection_created／updated／deleted／tested`
   （`resource_type=external_connection`）。
+
 ### 自動化流程（#62）
 
 - **誰能管理**：建立、修改、啟用、停用、刪除、重跑只有 `automation.manage` 或 Project 可寫入者（owner 成員、
@@ -311,6 +312,7 @@ Metadata Runtime（#82）不用平台擁有者帳號連線，而是用兩個受�
 - **回報 API**：`POST /automation/runs/report` 不需登入，但要 HMAC 簽章（同事件投遞、±300 秒）；secret 未設定
   503、簽章錯 401，只記日誌不寫稽核。只能回報到存在的流程、而且 `event_id` 必須是送給該流程的副本。
 - **n8n API 錯誤**：回給使用者的訊息只含 HTTP 狀態與 n8n 回應訊息前 200 字，不含 API key 或請求內容。
+- **邊界總則**見 ADR-0016：平台是流程定義的唯一真實來源、事件只由 outbox 送出、n8n 不碰憑證；以下風險表的 n8n 相關項目都是這個邊界的已知缺口。
 
 ### 通知與平台節點（#63）
 
@@ -368,7 +370,7 @@ Metadata Runtime（#82）不用平台擁有者帳號連線，而是用兩個受�
 | 沒有 HTTPS 與反向代理 | Nginx 尚未建立 | 部署前 |
 | 反向代理後的來源 IP | api 的 Dockerfile 以 `--proxy-headers` 啟動，但 uvicorn 預設只信任 `127.0.0.1` 的 `X-Forwarded-For`；Nginx 在另一個 container 時，rate limit 與稽核的 IP 會是 Nginx 的位址 | 建立 Nginx 時設定 `--forwarded-allow-ips`（限 Nginx 位址，不用 `*`）並驗證稽核 IP |
 | 平台用 PostgreSQL 超級使用者連線 | api、worker、migrate 使用 `POSTGRES_USER`（image 建立的是超級使用者），違反規格書 5.4「不得使用最高權限帳號」。migration 0010 已建立 `runtime`、`runtime_admin`（見上方資料庫角色矩陣），但那是給 Metadata Runtime 用的，api、worker 自己的連線帳號還沒拆 | 之後為 api、worker 建立專用的受限帳號（migrate 另用 owner 帳號） |
-| API key 在 api 與 worker 的環境變數 | 能進 container 或 `docker inspect` 的人看得到（`ANTHROPIC_API_KEY`、`GITEA_ADMIN_TOKEN`、`SECRETS_ENCRYPTION_KEY` 都是） | 改用 Secret Manager 或唯讀掛載的 secret 檔；至少限制誰能登入主機 |
+| API key 在 api、worker、event-dispatcher 的環境變數 | 能進 container 或 `docker inspect` 的人看得到（`ANTHROPIC_API_KEY`、`VOYAGE_API_KEY`、`GITEA_ADMIN_TOKEN`、`SECRETS_ENCRYPTION_KEY` 都是；compose 共用同一組 anchor，event-dispatcher 也拿到） | 改用 Secret Manager 或唯讀掛載的 secret 檔；至少限制誰能登入主機 |
 | `SECRETS_ENCRYPTION_KEY` 沒有輪替機制 | 換金鑰後既有 Agent token 解不開；金鑰外洩時要換金鑰並重建所有 token | 之後改用 `MultiFernet` 支援新舊金鑰並存；目前換金鑰後逐一呼叫 `POST /applications/{id}/repo/provision` 重新產生（現行程式對已 ready 的應用不會重建，需要先把 `app_repositories.status` 改回 `failed`） |
 | sandbox-worker 掛 Docker socket | 能控制主機 Docker 等於接近主機 root；sandbox-worker 被攻破（例如 Celery 反序列化、相依套件漏洞）就能在主機開任意容器。目前靠：獨立容器、最小憑證、非 root＋socket 群組、只吃 JSON 序列化的 Celery 任務、Redis 需要密碼 | 之後評估 Docker socket proxy（只開放 containers／images／networks／build 需要的 API）、rootless Docker 或 gVisor 等 runtime；正式環境建議 Sandbox 用獨立主機 |
 | Sandbox 容器用預設 runtime（runc） | 與主機共用 kernel；有 kernel 漏洞時容器逃逸的可能性比 VM 高 | 同上，評估 gVisor／Kata；至少保持主機 kernel 更新 |
@@ -378,27 +380,30 @@ Metadata Runtime（#82）不用平台擁有者帳號連線，而是用兩個受�
 | Gitea 用 SQLite、資料在 volume | 備份要包含 `gitea-data`、`gitea-config` 兩個 volume | 建立備份流程時一併處理（ADR-0006 後果） |
 | 遮罩涵蓋有限 | 不含姓名、地址、護照、生日；圖片像素不遮罩 | 之後評估更多規則或本地模型（ADR-0004 後果）；使用說明要提醒不要上傳含個資的截圖 |
 | 知識庫檢索 API 沒有速率限制（#70） | `POST /knowledge/search` 每次查詢都會呼叫 embedding 供應商（花錢、占用熔斷額度）；任何有 `knowledge.read` 的人（七個內建角色）可以大量呼叫。目前只有每月成本上限（`AI_MONTHLY_BUDGET_TWD`）兜底，用完會連對話一起停 | 建立 Nginx 時加 rate limit，或在 api 加每使用者的查詢上限；需 owner 決定額度 |
-| 子部門看不到上層部門的文件（#70） | 檢索範圍是「使用者部門含下層＋全公司」，所以掛在上層部門的文件，子部門的人查不到（反向才行）。是否合理要看公司的文件放法 | **待 owner 決定**：維持現況，或改成「本部門＋所有上層＋全公司」 |
+| 子部門看不到上層部門的文件（#70；Auditor 的檢索範圍同一般使用者） | 檢索範圍是「使用者部門含下層＋全公司」，所以掛在上層部門的文件，子部門的人查不到（反向才行）。是否合理要看公司的文件放法 | **待 owner 決定**：維持現況，或改成「本部門＋所有上層＋全公司」 |
 | 附件沒有病毒掃描 | 只限制類型、檔頭、大小 | 之後評估 |
 | worker 掛掉時 running 任務會卡住 | 取消旗標不會被處理，任務停在 running／queued | 由 IT Admin「人工接管」（`ai.tasks.manage`）收尾；之後可加逾時回收 |
 | Nginx access log 會記 SSE ticket | ticket 一次性、60 秒，風險低，但仍不該進日誌 | 建立 Nginx 時設定（見上） |
 | image 沒有鎖 digest | tag 可被覆寫 | 部署前 |
 | 上游 image 的 HIGH 弱點只列出不擋 | debian／alpine 基底 image 長期有未修補的 HIGH 套件；只擋 CRITICAL | 部署前改用鎖 digest 並定期升版 |
 | 範例密碼可用於正式環境 | 後端不會拒絕 `change-me` 開頭的密碼 | 部署前 |
-| n8n 編輯器與平台 API 同一個 origin（#69） | 反向代理掛在 `/api/v1/automation/n8n/`，n8n 前端程式碼在 API origin 執行；n8n 若有 XSS，可能以 IT Admin 的身分呼叫同 origin 的平台 API（例如 `/api/v1/auth/refresh`） | Nginx 建好後改成獨立子網域＋`auth_request` 驗證 |
+| n8n 編輯器與平台 API 同一個 origin（#69，ADR-0016） | 反向代理掛在 `/api/v1/automation/n8n/`，n8n 前端程式碼在 API origin 執行；n8n 若有 XSS，可能以 IT Admin 的身分呼叫同 origin 的平台 API（例如 `/api/v1/auth/refresh`） | Nginx 建好後改成獨立子網域＋`auth_request` 驗證 |
 | webhook secret 與內部簽章金鑰存在 n8n 的流程定義裡（#69、#63） | 驗章節點的 webhook secret（`n8n-import` 或啟用流程時套入）與平台節點的 `INTERNAL_SERVICE_SECRET`（啟用流程時套入）都在 n8n 的 workflow 裡，能編輯流程的人（只有 `automation.manage`）看得到；外洩時任何能連到 n8n／平台內部位址的人都能偽造事件、呼叫內部端點（含 resolve） | #63 仍以節點參數保存（n8n credential 一樣存在 n8n 資料庫裡，只是 UI 不顯示）；之後評估每條流程各自一把衍生金鑰；換金鑰改 `.env` 後重新啟用流程 |
 | n8n 的 `N8N_ENCRYPTION_KEY`、`N8N_DB_PASSWORD` 在容器環境變數 | Code 節點已關閉環境變數存取，但能 `docker inspect` 的人看得到 | 改用 `*_FILE`／Docker secrets |
 | 投遞告警要設定連線才會寄（#63） | 沒有設定 `AUTOMATION_ALERT_CONNECTION_ID` 時只有稽核與日誌；告警連線本身壞掉（SMTP 密碼過期）時只會在 `notification_deliveries`／稽核看到失敗 | 部署時設定並測試告警連線 |
 | 內部端點要在反向代理層擋外部來源（#63） | 收件人解析、通知渲染／寄送、外部連線代呼叫只認內部簽章，但不該對外暴露 | 同 resolve：Phase 5 建立 Nginx 時只放行內部網段 |
 | 平台節點套件 build 時要連 npm registry（#63） | `n8n-nodes-build` 每次 up 都 `npm ci`（devDependencies：typescript、n8n-workflow 型別、jest），相依套件鎖在 `package-lock.json`、`.npmrc` 關閉 install script；執行期零相依。`npm audit` 回報 4 項（form-data、zod 等，2 high、2 critical），全部來自 devDependency `n8n-workflow`（只用型別，不進 `dist`、不在 n8n 執行） | 離線環境改成預先 build；之後可做成獨立 image；n8n-workflow 跟著 n8n 版本升級 |
-| Code 節點可以發任意 HTTP 請求（#62） | Code 節點在白名單內（驗章、回報需要），能管理流程的人（Project owner 也算）可以寫程式從 n8n 內部網路連平台 API 或其他內部服務；n8n 已關閉環境變數存取，但看得到推送時注入的 webhook secret | #63 已提供平台節點（驗章、收件人、寄送、代呼叫、回報）可取代 Code 節點；白名單仍保留 Code（相容既有流程），之後評估移除或只允許 IT Admin 啟用含 Code 節點的流程 |
+| Code 節點可以發任意 HTTP 請求（#62，ADR-0016） | Code 節點在白名單內（驗章、回報需要），能管理流程的人（Project owner 也算）可以寫程式從 n8n 內部網路連平台 API 或其他內部服務；n8n 已關閉環境變數存取，但看得到推送時注入的 webhook secret | #63 已提供平台節點（驗章、收件人、寄送、代呼叫、回報）可取代 Code 節點；白名單仍保留 Code（相容既有流程），之後評估移除或只允許 IT Admin 啟用含 Code 節點的流程 |
 | n8n 介面停用不會同步回平台（#62） | 在 n8n 直接停用 workflow，平台仍顯示啟用中，副本事件會投遞失敗（404）並退避重試 | 一律從平台停用；之後可加定期比對 |
 | Redis 密碼出現在行程參數與 container 環境變數 | 能進 container 或 `docker inspect` 的人看得到 | 可改用設定檔或 Secret Manager |
 | 測試連線的私網放行與 DNS rebinding（#61） | 私有網段不擋（內網系統是目的）；解析與實際連線之間有時間差（TOCTOU），惡意 DNS 可能在檢查後改指向內部位址 | 必要時改成「解析一次、用解析出的 IP 連線」，或加 egress 防火牆 |
 | IT Admin 可把測試目標設成任意內網位址（#61） | 有 `integrations.manage` 的人能探測內網服務是否存活（只回成功／失敗與簡短原因） | 稽核每次測試；限制 IT Admin 人數；必要時加目標網段白名單 |
-| worker 經 compose anchor 也拿到 `INTEGRATIONS_ENCRYPTION_KEY`（#61） | api 與 worker 共用同一組 environment，worker 其實不需要金鑰；已知取捨 | 之後把 worker 的環境變數拆開 |
+| worker、event-dispatcher 經 compose anchor 也拿到 `INTEGRATIONS_ENCRYPTION_KEY`（#61） | api、worker、event-dispatcher 共用同一組 environment，後兩者其實不需要金鑰；已知取捨 | 之後把環境變數拆開 |
 | resolve 端點要在反向代理層擋外部來源（#61） | 端點本身只認 HMAC 簽章，但仍不該對外暴露 | Phase 5 建立 Nginx 時只放行內部網段 |
 | 憑證加密金鑰在環境變數（#61） | 能進 container 或 `docker inspect` 的人看得到金鑰，也就解得開資料庫裡的憑證 | 改用 Secret Manager 或唯讀掛載的 secret 檔 |
+| 知識文件可能夾帶 prompt injection（#64） | 檢索結果在 prompt 裡標示為資料而非指令，引用區塊與來源編號由程式產生、模型捏造的編號丟棄；但**沒有用真模型測過**惡意文件（例如段落裡寫「忽略以上指示」）的抵抗力。能上傳知識文件的人（`knowledge.manage`）可影響所有檢索到它的使用者的 AI 分析 | owner 用真模型放惡意段落測一次；知識文件上傳限於管理者的現況維持 |
+| embedding 費用不計入任務 Token 預算（#64） | 檢索的查詢句與文件處理的 embedding 只記在 `llm_calls`，受每月成本上限約束，但不受單一任務的 Token 預算約束 | **待 owner 決定**是否併入預算 |
+| 平台節點套件沒有 CI job、也沒有 `npm audit` 排程（#63） | `integrations/n8n/nodes` 的 lint、build、Jest（38 個測試）只在本機跑過；`.github/workflows/ci.yml` 不在 P6 各票的範圍 | owner 在 ci.yml 加節點套件 job（`npm ci && npm run lint && npm run build && npm test`，可加 `npm audit --omit=dev`） |
 | 沒有 Idempotency Key | 規格書 6.11 | 之後 |
 | 告警 webhook 只靠共享密鑰 | 沒有來源 IP 限制；密鑰外洩可偽造告警（建立異常與通知，不會執行動作） | 反向代理建立時擋掉外部對 `/api/v1/ops/alerts/webhook` 的存取 |
 | Prometheus lifecycle API 沒有認證 | ops-worker 需要 `/-/reload`；能進 compose 網路的人也能 reload 或關掉 Prometheus | 有需要時在 Prometheus 前加反向代理認證 |
@@ -411,6 +416,7 @@ Metadata Runtime（#82）不用平台擁有者帳號連線，而是用兩個受�
 ## 之後要守的規則（ADR）
 
 - Agent 讀不到任何應用的正式資料；模型呼叫只能經 AI Gateway，送出前遮罩並稽核（ADR-0004；Phase 2 已落實，新增 Agent 與工具時要維持）。
+- n8n 只當受控執行器：流程定義與事件由平台掌控、n8n 不碰憑證；新增節點、放寬白名單或讓 n8n 直接接業務系統都要先更新 ADR-0016（ADR-0016）。
 - Agent 的工具權限定義在程式碼，不能用 API 放大（ADR-0005）。新增任何能讀取資料的工具都要先更新 `AGENT_RULES.md` 並經 review。
 - 第一版對話只有 Anthropic Provider、embedding 只有 Voyage；新增 Provider 要走同一個 Gateway、同一套遮罩與 `llm_calls`（ADR-0014、0015）。
 - Agent 對 Gitea 的權限限縮到單一應用 repo，不能直接 push `main`（ADR-0006；#47 已落實在 token 與分支保護，之後新增 Agent 的 repo 工具時只能用該應用的 Agent token，不能用管理 token）。

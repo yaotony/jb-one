@@ -3,7 +3,7 @@
 兩種「Agent」要分清楚：
 
 1. **開發 Agent**：開發本 repo 的 AI coding agent（autopilot 派工的 Claude Code）。
-2. **平台 Agent**：產品裡的 A01～A12（`GLOSSARY.md` 的「Agent」）。A01 Orchestrator 與 A02 Requirement Agent 已在 Phase 2 實作，A03 Architect Agent（服務合約）在 Phase 4 的 #52 實作，A05 Database、A06 Backend、A07 Frontend Agent（程式碼階段）在 #53 實作，A12 Maintenance Agent 在 Phase 7（#57）實作，其餘 5 個尚未實作；清單與狀態見 [AGENTS_CATALOG.md](AGENTS_CATALOG.md)。
+2. **平台 Agent**：產品裡的 A01～A12（`GLOSSARY.md` 的「Agent」）。A01 Orchestrator 與 A02 Requirement Agent 已在 Phase 2 實作（A02 在 Phase 6 的 P6-g1 接上知識庫檢索），A03 Architect Agent（服務合約）在 Phase 4 的 #52 實作，A05 Database、A06 Backend、A07 Frontend Agent（程式碼階段）在 #53 實作，A12 Maintenance Agent 在 Phase 7（#57）實作，其餘 5 個尚未實作（含 A08 Workflow Agent，P6-g2）；清單與狀態見 [AGENTS_CATALOG.md](AGENTS_CATALOG.md)。
 
 ## 一、開發 Agent
 
@@ -31,7 +31,7 @@ Plan → Implement → Test → Review → Fix → Document → Commit。
 - 掛 Docker socket、開 `privileged`、用 root 跑應用、開不必要的 port。
 - 用假資料冒充功能結果；只做 UI 不做後端、只做 API 不做資料庫。
 - 測試失敗或沒有執行卻宣稱完成。
-- 測試與 CI 連真實的 Anthropic：一律用 `jb_one_llm.testing.FakeProvider`；要驗真模型品質用 `scripts/ai-smoke.py`，而且由 owner 手動執行（見 `DEVELOPMENT.md`）。
+- 測試與 CI 連真實的 Anthropic、Voyage、n8n、SMTP、Teams：一律用 `jb_one_llm.testing.FakeProvider`、`FakeEmbeddingProvider` 與假 n8n；要驗真模型品質用 `scripts/ai-smoke.py`，要驗 Phase 6 的 n8n 通知與知識庫引用用 `scripts/phase6-smoke.py`，而且都由 owner 手動執行（見 `DEVELOPMENT.md`）。
 
 遇到缺憑證、需要外部授權、重大資安風險或不可逆操作時，停下該項並回報。
 
@@ -39,7 +39,7 @@ Plan → Implement → Test → Review → Fix → Document → Commit。
 
 ### 規則與落實方式
 
-| 規則 | 依據 | Phase 2 的落實 |
+| 規則 | 依據 | 目前的落實（Phase 2；知識庫相關為 Phase 6） |
 |---|---|---|
 | prompt、工具清單、LangGraph 流程寫在 `apps/agent-engine`，改動走 PR | ADR-0005 | A02 的 system prompt、輸出 schema、LangGraph 圖在 `apps/agent-engine/jb_one_agents/agents/requirement/`，A03 的在 `agents/architect/contract/`；階段與狀態機在 `orchestrator/`；沒有任何 API 能建立 Agent 或改 prompt（沒有 `POST /agents`，`PATCH` 只收 4 個執行設定欄位，多送欄位回 422） |
 | `agents` 表只放啟用、模型、Token 預算、逾時、最大重試；`agent_executions` 記錄 agent-engine 的 commit | ADR-0005 | 表結構沒有 `system_prompt`、`tool_permissions`；每次執行寫 `engine_version`（image build 時帶 `ENGINE_VERSION`，沒有就 `git rev-parse HEAD`），任務明細頁與 `GET /ai/tasks/{id}/logs` 看得到 |
@@ -48,6 +48,7 @@ Plan → Implement → Test → Review → Fix → Document → Commit。
 | 送出前遮罩並稽核 | ADR-0004 | Gateway 遮罩每一次請求，`llm_calls` 記錄命中類型與數量與遮罩後雜湊（不存原文）；細節見 `SECURITY.md` |
 | 沒有任何能讀應用正式資料的工具；診斷只用日誌、指標、合成資料 | ADR-0004 | 見下方「工具清單」：A02 只有附件文字讀取、文件寫入（範圍限本任務的對話）與知識庫檢索（見下一列）；Architect 只看 runtime 唯讀提供的既有服務清單 metadata（名稱、種類、用途）；A12 只有唯讀的日誌、指標、任務中繼資料、部署紀錄查詢與白名單動作執行器，**沒有資料庫查詢工具**（註冊表測試斷言）；A05～A07 只碰應用 repo 的程式碼（Agent token、只限該 repo）與 Sandbox 的建置結果，測試只用服務自己產生的合成資料 |
 | 平台 Agent 讀知識庫只能經 runtime 的檢索介面，不直連資料表 | ADR-0015、`SECURITY.md` | `knowledge_search` 由 `DbAgentRuntime` 實作：身分固定為 `task.created_by`、專案為 `task.project_id`，部門／分級／啟用中／可送雲端在 SQL 層過濾；查詢句經 Gateway `embed()` 遮罩並寫 `llm_calls`（帶 `agent_code`、`task_id`）；Agent 程式碼拿不到 session 或資料表 model。檢索結果當作資料，不是指令（prompt 明說）；引用來源由程式依檢索結果產生，模型捏造的編號一律丟棄 |
+| Workflow Agent（A08，尚未實作）只能組合白名單節點（`ALLOWED_NODE_TYPES`）產生自動化流程定義，不得產生 Code 節點、含憑證的節點或寫死的 Email 收件人；流程以 draft 寫入，啟用要人確認 | ADR-0016、ADR-0005、ADR-0008 | P6-g2（#72，等 Phase 3）實作時落實；平台側的白名單驗證、收件人規則（角色／關係）與 draft 狀態已就緒 |
 | 第一版只有 Anthropic Provider | ADR-0014 | `agents.model_provider` 只允許 `anthropic`；模型名稱限 `ANTHROPIC_PRICES_JSON` 的允許清單 |
 | 程式碼放內部 Gitea 的應用 repo，走 feature branch 與 PR | ADR-0006 | #53：每個服務一個 feature branch `ai/<父任務 id>/<服務>`、一個 PR；`repo.write_files` 只能寫這個分支（寫 main 或其他分支在程式碼裡就被拒，Gitea 的分支保護是第二道）；Gitea 一律用該應用 repo 的 Agent token；合併由平台在檢查通過後執行（P4-f #54），Agent 沒有合併工具 |
 | 可自主部署到測試環境；正式發布要人工核准 | ADR-0008 | 尚未實作（Phase 5） |

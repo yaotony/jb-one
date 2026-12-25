@@ -125,7 +125,9 @@ _避免使用_：預覽環境、staging。
 - **平台排程**：觸發型別是 `schedule.tick` 的流程帶 cron（5 欄位，以 Asia/Taipei 解讀），由事件投遞程序每
   30 秒檢查到期的發一次；錯過的不補發。
 
-畫面上在側欄「自動化中心」（分頁：工作流程、排程管理）。
+畫面上在側欄「自動化中心」（分頁：工作流程、排程管理、API 整合；API 整合只對 `integrations.manage` 顯示）。
+
+平台是流程定義的唯一真實來源：啟用時覆寫 n8n 裡的 workflow，在 n8n 裡人工改的不會同步回來；n8n 只是執行器，不保存業務狀態、不碰憑證。見 ADR-0016。
 
 _避免使用_：Workflow（規格書同時用它指簽核和自動化，容易混淆）。
 
@@ -134,7 +136,7 @@ _避免使用_：Workflow（規格書同時用它指簽核和自動化，容易�
 平台在某件業務發生後寫進 outbox（`event_outbox`）的一筆紀錄，例如「文件已確認」「Agent 任務已完成」。
 事件與觸發它的業務寫入在同一個資料庫交易；投遞程序以 at-least-once 送到 n8n，觸發自動化流程。
 每個事件有唯一的事件 ID（冪等鍵），payload 只放摘要，不含正式資料。型別名稱用 `<資源>.<過去式動作>`，
-例如 `specification.confirmed`。見 ADR-0011、`integrations/n8n/README.md`。
+例如 `specification.confirmed`。目前有 `specification.confirmed`、`agent_task.completed`、`agent_task.failed` 與平台排程的 `schedule.tick`；Phase 3 的簽核與資料異動事件之後沿用。見 ADR-0011、ADR-0016、`integrations/n8n/README.md`。
 
 一個事件寫進 outbox 時是一筆**廣播事件**（送到 n8n 的 `jb-one-events`），另外為每條訂閱它的啟用中自動化流程
 各寫一筆**副本**（`target_flow_id`＝該流程，送到 `jb-one-flows/{flow_id}`）。`schedule.tick`（平台排程到期）
@@ -143,6 +145,16 @@ _避免使用_：Workflow（規格書同時用它指簽核和自動化，容易�
 和「任務事件」（`task_events`，給 SSE 推播進度用）不同。
 
 _避免使用_：訊息、通知（通知是自動化流程收到事件後做的事）。
+
+## 投遞程序
+
+compose 服務 `event-dispatcher`（`python -m jb_one_worker.dispatcher`，與 api 同一個 image）：把 `event_outbox` 的事件簽章（HMAC-SHA256）後送到 n8n，at-least-once、失敗退避重試、連續失敗寫稽核並告警；同一個迴圈也負責平台排程（到期的 cron 發 `schedule.tick`）。不是 Celery worker，不跟 Agent 任務搶名額。
+
+_避免使用_：dispatcher worker、事件 worker。
+
+## 內部簽章
+
+n8n 的平台節點呼叫平台內部端點（收件人解析、通知渲染與寄送、外部連線代呼叫）用的 HMAC 簽章：以 `INTERNAL_SERVICE_SECRET` 簽「時間戳、方法、路徑、body 雜湊」，300 秒內有效、Redis 防重放，內部端點不吃 Bearer。和事件投遞的簽章（`N8N_WEBHOOK_SECRET`，平台 → n8n）是兩把不同的金鑰。
 
 ## Provider
 
@@ -160,7 +172,7 @@ Project 底下使用者與 AI 的訊息序列（`conversations`／`messages`）�
 
 IT Admin 在「自動化中心 › API 整合」維護的外部系統連線（`external_connections`）：HTTP API、SMTP、Teams Webhook、資料庫四種類型。
 憑證加密存放、只能寫入不能讀出（只顯示末 4 碼）；每條連線有「允許的 Project」清單，**清單為空＝沒有任何 Project 可以使用**。
-自動化流程（n8n）要用時，以 HMAC 簽章呼叫內部 resolve 端點取得憑證，每次都寫稽核。見 `docs/SECURITY.md`。
+自動化流程（n8n）用連線時，由平台節點以內部簽章呼叫平台，**平台解出憑證並代為寄送或發出 HTTP 請求**（`notifications/send`、`connections/{id}/invoke`），憑證不進 n8n；內部 resolve 端點（把明文交給 n8n）只保留給特殊情況，每次取用都寫稽核。見 `docs/SECURITY.md`。
 
 _避免使用_：Credential 管理（那是 n8n 自己的概念）、整合帳號。
 
@@ -171,6 +183,14 @@ _避免使用_：Credential 管理（那是 n8n 自己的概念）、整合帳�
 寄送與外部連線的憑證都在平台，不落 n8n。自動化流程的節點白名單以 `n8n-nodes-jb-one.<節點>` 表示。
 
 _避免使用_：自訂節點、外掛節點。
+
+## 收件人規則
+
+自動化流程描述「通知誰」的方式：申請人、部門主管（申請人部門的 Department Admin，沒有就往上層找）、指定角色（`project:owner`、`project:member` 或平台角色代碼）、指定使用者，而不是寫死 Email；由「收件人解析」節點在執行時交給平台解析。「目前簽核人」要等 Phase 3 的簽核引擎才提供。每位收件人最後能收到哪些管道，還要依通知偏好與對 Project 的可見性過濾。
+
+## 測試環境改寄
+
+伺服器設定 `NOTIFICATIONS_REDIRECT_TO` 時，不在 `NOTIFICATIONS_ALLOWLIST` 的收件人一律改寄到測試信箱，內容頂部標示原收件人；只設白名單則白名單外不寄。正式環境不設定。
 
 ## 通知偏好
 
