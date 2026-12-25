@@ -1,6 +1,7 @@
 import {
   AlertTriangle,
   AppWindow,
+  BookOpen,
   Bot,
   FileText,
   FolderKanban,
@@ -47,6 +48,8 @@ export const NAV_ITEMS: readonly NavItem[] = [
   { href: "/settings", label: "設定", icon: Settings, permission: "settings.manage" },
   // Auditor、Department Admin 沒有 settings.manage，所以操作稽核獨立列一項，依 audit_logs.read 顯示。
   { href: "/settings/audit", label: "操作稽核", icon: ScrollText, permission: "audit_logs.read" },
+  // Department Admin 也能管本部門知識文件但沒有 settings.manage，所以知識庫獨立一項，依 knowledge.manage 顯示。
+  { href: "/settings/knowledge", label: "知識庫", icon: BookOpen, permission: "knowledge.manage" },
 ];
 
 export function isActive(pathname: string, href: string): boolean {
