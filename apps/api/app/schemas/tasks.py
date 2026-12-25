@@ -122,6 +122,36 @@ class ExecutionData(BaseModel):
     completed_at: datetime | None
 
 
+class TaskListItem(BaseModel):
+    """管理者任務列表的一列（父任務；Token、成本由所有階段的 executions 彙總）。"""
+
+    id: uuid.UUID
+    project_id: uuid.UUID
+    project_name: str
+    created_by: uuid.UUID | None
+    creator_username: str | None
+    creator_employee_no: str | None
+    agent_code: str = Field(description="父任務的 Agent（Orchestrator）")
+    current_agent_code: str | None = Field(
+        description="目前（或最後）執行的階段 Agent；沒有可執行階段時為 null"
+    )
+    current_stage: str | None = Field(description="目前（或最後）階段的代碼")
+    current_stage_name: str | None = None
+    name: str
+    status: TaskStatus
+    error: TaskError | None
+    cancel_requested: bool
+    retry_count: int
+    max_retries: int
+    queue_position: int | None = Field(description="排隊中時第幾位，否則 null")
+    created_at: datetime
+    started_at: datetime | None
+    completed_at: datetime | None
+    input_tokens: int
+    output_tokens: int
+    cost_twd: float
+
+
 class TicketRequest(BaseModel):
     project_id: uuid.UUID
 

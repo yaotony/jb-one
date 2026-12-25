@@ -1,6 +1,7 @@
 "use client";
 
 import type { DashboardSummary } from "@jb-one/shared-types";
+import * as React from "react";
 import { useEffect, useState } from "react";
 
 import { ErrorState, LoadingState } from "@/components/ui/state";
@@ -11,18 +12,34 @@ type FiguresState =
   | { phase: "ready"; summary: DashboardSummary }
   | { phase: "error"; message: string };
 
-function Figure({ label, value, testId }: { label: string; value: number; testId: string }) {
+function Figure({
+  label,
+  value,
+  testId,
+  note,
+}: {
+  label: string;
+  value: React.ReactNode;
+  testId: string;
+  note?: React.ReactNode;
+}) {
   return (
     <div className="figure" data-testid={testId}>
       <dt className="text-ink-2">{label}</dt>
       <dd className="data figure-value">{value}</dd>
+      {note ? <dd className="mt-1 text-xs text-ink-3">{note}</dd> : null}
     </div>
   );
 }
 
+const isNumber = (value: unknown): value is number => typeof value === "number";
+const money = (value: number) => `NT$${value.toLocaleString("zh-TW", { maximumFractionDigits: 0 })}`;
+
 /**
  * Dashboard 上方的數字列：只顯示後端有回的指標。
- * 「我的專案」每個人都有；「使用者數」只有管理者的回應才有，沒有就不顯示（不補 0）。
+ * 「我的專案」每個人都有；其餘欄位後端沒回就整格不顯示（不補 0）：
+ * 「使用者數」只有管理者；「進行中 AI 任務」「等待我回覆的對話」依 conversations.read；
+ * 「本月模型成本／上限」「成功／失敗任務（7 日）」只有 ai.usage.read（管理者，#31）。
  */
 export function DashboardFigures({ clientOptions }: { clientOptions?: AuthedClientOptions }) {
   const [state, setState] = useState<FiguresState>({ phase: "loading" });
@@ -57,8 +74,38 @@ export function DashboardFigures({ clientOptions }: { clientOptions?: AuthedClie
   return (
     <dl className="figures mb-5" aria-label="我的數字">
       <Figure label="我的專案" value={summary.projects_count} testId="figure-projects" />
-      {typeof summary.users_count === "number" ? (
+      {isNumber(summary.users_count) ? (
         <Figure label="使用者數" value={summary.users_count} testId="figure-users" />
+      ) : null}
+      {isNumber(summary.ai_tasks_running) ? (
+        <Figure label="進行中 AI 任務" value={summary.ai_tasks_running} testId="figure-ai-running" />
+      ) : null}
+      {isNumber(summary.conversations_waiting_me) ? (
+        <Figure label="等待我回覆的對話" value={summary.conversations_waiting_me} testId="figure-waiting-me" />
+      ) : null}
+      {isNumber(summary.ai_cost_month_twd) ? (
+        <Figure
+          label="本月模型成本"
+          value={money(summary.ai_cost_month_twd)}
+          testId="figure-ai-cost"
+          note={isNumber(summary.ai_budget_pct) ? `佔每月上限 ${summary.ai_budget_pct.toFixed(1)}%` : undefined}
+        />
+      ) : null}
+      {summary.ai_tasks_7d ? (
+        <Figure
+          label="AI 任務（7 日）"
+          value={
+            <>
+              <span data-testid="ai-7d-succeeded">{summary.ai_tasks_7d.succeeded}</span>
+              <span className="text-ink-3"> / </span>
+              <span data-testid="ai-7d-failed" className={summary.ai_tasks_7d.failed > 0 ? "text-bad" : undefined}>
+                {summary.ai_tasks_7d.failed}
+              </span>
+            </>
+          }
+          testId="figure-ai-7d"
+          note="成功 / 失敗"
+        />
       ) : null}
     </dl>
   );

@@ -14,8 +14,8 @@ export const NAV_ITEMS: readonly NavItem[] = [
   { href: "/login", label: "登入", icon: LogIn },
   { href: "/dashboard", label: "儀表板", icon: LayoutDashboard },
   { href: "/projects", label: "專案", icon: FolderKanban, permission: "projects.read" },
-  // AI Agent 中心（規格書 7.1）：目前只有模型管理；Agent 管理、任務管理在 #30 加入分頁。
-  { href: "/agents/models", label: "AI Agent 中心", icon: Bot, permission: "agents.read" },
+  // AI Agent 中心（規格書 7.1）：預設進 Agent 管理，分頁有任務管理、模型管理（agent-center-tabs）。
+  { href: "/agents", label: "AI Agent 中心", icon: Bot, permission: "agents.read" },
   { href: "/settings", label: "設定", icon: Settings, permission: "settings.manage" },
   // Auditor、Department Admin 沒有 settings.manage，所以操作稽核獨立列一項，依 audit_logs.read 顯示。
   { href: "/settings/audit", label: "操作稽核", icon: ScrollText, permission: "audit_logs.read" },
