@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import ApplicationDetailPage from "@/app/applications/[id]/page";
 import MyApplicationsPage from "@/app/applications/mine/page";
 import ApplicationsPage from "@/app/applications/page";
+import IntegrationsPage from "@/app/automation/integrations/page";
 import DashboardPage from "@/app/dashboard/page";
 import HomePage from "@/app/page";
 import LoginPage from "@/app/login/page";
@@ -52,6 +53,7 @@ const ROUTES: { path: string; Page: ComponentType; heading: string; sidebarHref?
   // 側欄 current 都是「應用程式中心」（/applications），所以 sidebarHref 指定
   { path: "/applications", Page: ApplicationsPage, heading: "全部應用" },
   { path: "/applications/mine", Page: MyApplicationsPage, heading: "我的應用", sidebarHref: "/applications" },
+  { path: "/automation/integrations", Page: IntegrationsPage, heading: "API 整合" },
 ];
 
 describe.each(ROUTES)("路由 $path", ({ path, Page, heading, sidebarHref }) => {
@@ -170,6 +172,7 @@ describe("側欄選單", () => {
       "/ops/reports",
       "/ops/rules",
       "/ops/settings",
+      "/automation/integrations",
       "/settings",
       "/settings/audit",
     ]);

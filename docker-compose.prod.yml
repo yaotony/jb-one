@@ -8,6 +8,8 @@
 #   要開 SSO 另帶 --build-arg NEXT_PUBLIC_SSO_ENABLED=true；NEXT_PUBLIC_* 在 build 時寫進前端，run 時改無效）
 # - SSO 可以不開：SSO_ENABLED／ENTRA_*／SSO_REDIRECT_URI 由 .env 讀取（基底 compose 已轉進 api），不強制
 # - api 必須設定 JWT_SECRET、CORS_ORIGINS、FRONTEND_URL（寫在 .env）
+# - 外部連線（#61）：INTEGRATIONS_ENCRYPTION_KEY（base64 32 bytes）必填；INTERNAL_SERVICE_SECRET
+#   （n8n 取憑證的簽章金鑰）不強制，沒設定時 resolve 端點回 503
 # - api 與 worker 必須設定 SECRETS_ENCRYPTION_KEY（加密應用 repo 的 Agent token；換掉會讓既有 token 失效）
 # - api 與 worker 必須設定 SERVICE_SIGNING_SECRET（程式碼服務簽章的平台主金鑰；換掉之後所有服務都要重新部署才拿得到新的衍生金鑰）
 # - sandbox-worker（P4-c #51）：與 api 同一個固定版本 image；必須設定 SECRETS_ENCRYPTION_KEY 與
@@ -52,6 +54,8 @@ services:
       SERVICE_SIGNING_SECRET: ${SERVICE_SIGNING_SECRET:?請設定 SERVICE_SIGNING_SECRET（至少 32 字元）}
       METRICS_TOKEN: ${METRICS_TOKEN:?請設定 METRICS_TOKEN（Prometheus 抓指標用，至少 16 字元）}
       OPS_ALERT_WEBHOOK_TOKEN: ${OPS_ALERT_WEBHOOK_TOKEN:?請設定 OPS_ALERT_WEBHOOK_TOKEN（告警 webhook 共享密鑰，至少 16 字元）}
+      # 外部連線憑證的加密金鑰（base64 32 bytes）：正式環境必填，沒設定 api 不會啟動
+      INTEGRATIONS_ENCRYPTION_KEY: ${INTEGRATIONS_ENCRYPTION_KEY:?請設定 INTEGRATIONS_ENCRYPTION_KEY（base64 32 bytes）}
     ports:
       - "127.0.0.1:${API_HOST_PORT:-8000}:8000"
 

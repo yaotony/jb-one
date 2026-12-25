@@ -15,7 +15,7 @@ const AUDITOR = [
 const SYSTEM_ADMIN = [
   "users.read", "users.manage", "departments.read", "departments.manage", "roles.read", "roles.manage",
   "projects.read", "projects.create", "projects.manage", "audit_logs.read", "settings.manage", "system.health.read",
-  "agents.read", "agents.manage", "ai.usage.read",
+  "agents.read", "agents.manage", "ai.usage.read", "integrations.manage",
   "ops.overview.read", "ops.incidents.read", "ops.incidents.manage", "ops.rules.manage", "ops.settings.manage",
   "ops.reports.read", "ops.reports.manage",
 ];
@@ -42,6 +42,12 @@ describe("filterNavByPermissions", () => {
   it("應用程式中心沒有權限限制：沒有任何權限碼也看得到", () => {
     expect(labels([])).toContain("應用程式中心");
     expect(labels(GENERAL_USER)).toContain("應用程式中心");
+  });
+
+  it("IT Admin／System Admin 看得到自動化中心（integrations.manage）；Auditor、General User 看不到", () => {
+    expect(labels(SYSTEM_ADMIN)).toContain("自動化中心");
+    expect(labels(AUDITOR)).not.toContain("自動化中心");
+    expect(labels(GENERAL_USER)).not.toContain("自動化中心");
   });
 
   it("Auditor 看得到操作稽核；General User 看不到", () => {

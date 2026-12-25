@@ -15,6 +15,10 @@ set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
+# prod 組合強制 INTEGRATIONS_ENCRYPTION_KEY 非空（#61），而 .env.example 刻意留空（不放可用的金鑰）。
+# 只為了讓 `docker compose config` 能渲染而給一個佔位值；這支腳本不會啟動任何容器。
+export INTEGRATIONS_ENCRYPTION_KEY="${INTEGRATIONS_ENCRYPTION_KEY:-compose-check-placeholder}"
+
 fail() {
   echo "compose 檢查失敗：$*" >&2
   exit 1
