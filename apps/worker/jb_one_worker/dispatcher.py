@@ -1,4 +1,6 @@
-"""事件投遞程序（#69）：把 outbox 的事件送到 n8n。compose 服務 `event-dispatcher`：
+"""事件投遞程序（#69）：把 outbox 的事件送到 n8n，也負責平台排程（#62）。
+
+compose 服務 `event-dispatcher`：
 
     python -m jb_one_worker.dispatcher
 
@@ -9,6 +11,10 @@
 - 多個副本可以同時跑（`FOR UPDATE SKIP LOCKED` 認領＋`locked_until` 租約、鎖順序固定），
   第一版 compose 只跑一個。程序在送一批的途中掛掉，那批事件要等租約到期（預設約 9 分鐘）才重送。
 - `N8N_WEBHOOK_URL` 沒設定時不投遞，只在啟動與每 10 分鐘記一次日誌（事件留在 outbox，之後補投）。
+- **平台排程**（#62）：每 `AUTOMATION_SCHEDULE_INTERVAL_SECONDS`（預設 30 秒）在投遞前呼叫
+  `run_due_schedules`，為到期的排程流程發 `schedule.tick`（樂觀鎖，多副本只發一次；錯過不補發，
+  見 `app/services/automation_schedule.py`）。`N8N_WEBHOOK_URL` 沒設定時排程也照跑
+  （tick 留在 outbox）。
 - 每一輪更新心跳檔（`DISPATCHER_HEARTBEAT_PATH`），compose healthcheck 看它多久沒更新。
 - SIGTERM／SIGINT：送完手上這一筆後結束。
 """
@@ -22,9 +28,11 @@ import time
 from pathlib import Path
 
 import httpx
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.database import create_engine, create_session_factory
 from app.core.logging import configure_logging, get_logger
+from app.services.automation_schedule import run_due_schedules
 from app.services.event_delivery import USER_AGENT, OutboxDispatcher
 from jb_one_worker.settings import DispatcherSettings, load_dispatcher_settings
 
@@ -40,10 +48,23 @@ def _touch(path: str) -> None:
         logger.warning("event_dispatcher_heartbeat_failed", path=path, exc_info=True)
 
 
+async def _run_schedules(
+    factory: async_sessionmaker[AsyncSession], settings: DispatcherSettings
+) -> None:
+    try:
+        fired = await run_due_schedules(factory, settings)
+    except Exception:
+        logger.exception("automation_schedule_round_crashed")
+        return
+    if fired:
+        logger.info("automation_schedule_ticked", count=len(fired))
+
+
 async def run(settings: DispatcherSettings, stop: asyncio.Event) -> None:
     engine = create_engine(settings.database_url)
     factory = create_session_factory(engine)
     last_disabled_log = 0.0
+    schedule_due = 0.0
     try:
         async with httpx.AsyncClient(
             headers={"User-Agent": USER_AGENT}, follow_redirects=False
@@ -55,6 +76,9 @@ async def run(settings: DispatcherSettings, stop: asyncio.Event) -> None:
                 interval_seconds=settings.automation_delivery_interval_seconds,
             )
             while not stop.is_set():
+                if time.monotonic() >= schedule_due:
+                    await _run_schedules(factory, settings)
+                    schedule_due = time.monotonic() + settings.automation_schedule_interval_seconds
                 full_batch = False
                 try:
                     report = await dispatcher.dispatch_once()
