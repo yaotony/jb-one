@@ -106,7 +106,7 @@ describe("路由 /projects/[id]", () => {
 });
 
 describe("側欄選單", () => {
-  it("只有五個選項", () => {
+  it("未登入時列出全部六個選項（登入後依權限過濾）", () => {
     pathname = "/";
     render(<AppShell>{null}</AppShell>);
     const links = within(screen.getByRole("navigation", { name: "主選單" })).getAllByRole("link");
@@ -116,6 +116,7 @@ describe("側欄選單", () => {
       "/dashboard",
       "/projects",
       "/settings",
+      "/settings/audit",
     ]);
   });
 });

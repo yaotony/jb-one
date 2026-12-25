@@ -2,7 +2,7 @@
 
 from fastapi import APIRouter
 
-from app.api.v1 import auth, dashboard, departments, projects, roles, sso, users
+from app.api.v1 import audit_logs, auth, dashboard, departments, projects, roles, sso, users
 
 router = APIRouter(prefix="/api/v1")
 router.include_router(auth.router)
@@ -12,3 +12,4 @@ router.include_router(projects.router)
 router.include_router(users.router)
 router.include_router(departments.router)
 router.include_router(roles.router)
+router.include_router(audit_logs.router)

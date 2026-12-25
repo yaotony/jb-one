@@ -6,7 +6,7 @@ import { usePathname } from "next/navigation";
 import { useAuth } from "@/components/auth/auth-provider";
 import { cn } from "@/lib/utils";
 import { filterNavByPermissions } from "./filter-nav";
-import { isActive, NAV_ITEMS } from "./nav-items";
+import { activeHref, NAV_ITEMS } from "./nav-items";
 import { UserPanel } from "./user-panel";
 
 /**
@@ -21,6 +21,8 @@ export function Sidebar({ permissionCodes }: { permissionCodes?: readonly string
   const codes = permissionCodes ?? (status === "authenticated" && me ? me.permissions : undefined);
   const items = codes ? filterNavByPermissions(NAV_ITEMS, codes) : NAV_ITEMS;
 
+  const current = activeHref(pathname, items);
+
   return (
     <aside
       aria-label="側邊導覽"
@@ -33,7 +35,7 @@ export function Sidebar({ permissionCodes }: { permissionCodes?: readonly string
 
       <nav aria-label="主選單" className="flex flex-1 flex-col gap-0.5 p-2 max-tablet:flex-row max-tablet:p-1">
         {items.map(({ href, label, icon: Icon }) => {
-          const active = isActive(pathname, href);
+          const active = href === current;
           return (
             <Link
               key={href}

@@ -2,7 +2,7 @@ import { render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import { filterNavByPermissions } from "./filter-nav";
-import { NAV_ITEMS } from "./nav-items";
+import { activeHref, NAV_ITEMS } from "./nav-items";
 import { Sidebar } from "./sidebar";
 
 vi.mock("next/navigation", () => ({ usePathname: () => "/projects" }));
@@ -26,6 +26,11 @@ describe("filterNavByPermissions", () => {
 
   it("Auditor 只有唯讀權限，看不到設定", () => {
     expect(labels(AUDITOR)).not.toContain("設定");
+  });
+
+  it("Auditor 看得到操作稽核；General User 看不到", () => {
+    expect(labels(AUDITOR)).toContain("操作稽核");
+    expect(labels(GENERAL_USER)).not.toContain("操作稽核");
   });
 
   it("System Admin 看得到全部", () => {
@@ -71,5 +76,13 @@ describe("Sidebar 依權限碼過濾", () => {
   it("尚未提供權限碼（登入未接上）：不過濾", () => {
     render(<Sidebar />);
     expect(hrefs()).toContain("/settings");
+  });
+});
+
+describe("activeHref", () => {
+  it("/settings/audit 只點亮操作稽核，不同時點亮設定", () => {
+    expect(activeHref("/settings/audit", NAV_ITEMS)).toBe("/settings/audit");
+    expect(activeHref("/settings/users", NAV_ITEMS)).toBe("/settings");
+    expect(activeHref("/", NAV_ITEMS)).toBe("/");
   });
 });
