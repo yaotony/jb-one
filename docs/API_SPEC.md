@@ -5,7 +5,7 @@
 ## 總覽
 
 - **Base path**：`/api/v1`（健康檢查例外，在 `/health*`）。
-- **認證**：除健康檢查、`/auth/login`、`/auth/refresh`、`/auth/logout`、SSO 兩個端點、Alertmanager 告警 webhook（共享密鑰，見「異常紀錄與告警」）外，全部需要 `Authorization: Bearer <access token>`；沒帶或無效回 401。SSE 端點是例外，改用一次性 ticket（見「SSE 事件表」）。
+- **認證**：除健康檢查、`/auth/login`、`/auth/refresh`、`/auth/logout`、SSO 兩個端點、Alertmanager 告警 webhook（共享密鑰，見「異常紀錄與告警」）外，全部需要 `Authorization: Bearer <access token>`；沒帶或無效回 401。SSE 端點是例外，改用一次性 ticket（見「SSE 事件表」）。內部端點（resolve、收件人解析、通知渲染／寄送、外部連線代呼叫、執行回報）只認 HMAC 簽章，不吃 Bearer（見各章）。
 - **授權**：權限碼（`core/permissions.py`）決定能不能呼叫；Project 相關資源另外套用可見性（ADR-0010）：看不到所屬專案一律 404，看得到但不能寫回 403。部門範圍見「使用者、部門、角色」。
 - **資料格式**：JSON、UTF-8；時間為 ISO 8601（含時區）；ID 為 UUID。金額欄位 `cost_twd` 以 float（小數 4 位）回傳，只供顯示，資料庫存 `NUMERIC(14,4)`。
 - **端點分組**：
@@ -30,6 +30,7 @@
 | 維運報告 | `/ops/reports` | 維運報告 |
 | 平台內通知 | `/notifications` | 平台內通知 |
 | 知識庫 | `/knowledge` | 知識庫 |
+| 通知 | `/me/notification-preferences`、`/automation/recipients/resolve`、`/notifications/*` | 通知與平台節點 |
 
 ## 統一回應格式
 
@@ -664,6 +665,7 @@ IT Admin）。`automation.read`（七個內建角色都有）給下一節的自�
 | DELETE | `/integrations/connections/{id}` | 硬刪除（允許清單 CASCADE、憑證銷毀），回 `{message}`。稽核 `integration.connection_deleted` | 同上 |
 | POST | `/integrations/connections/{id}/test` | 回 `{ok, message, latency_ms, tested_at}`；**測試失敗也是 200**（`ok=false`）；停用中的連線也可測試；結果寫回 `last_test_*`。稽核 `integration.connection_tested` | 同上 |
 | POST | `/integrations/connections/{id}/resolve` | 內部服務取得明文憑證，見下方「簽章」 | HMAC 簽章（不用登入） |
+| POST | `/integrations/connections/{id}/invoke` | 平台代 n8n 呼叫 HTTP 連線（#63），見〈通知與平台節點〉 | 通用內部簽章（不用登入） |
 
 ### 請求與設定
 
@@ -714,6 +716,93 @@ signature = hmac.new(secret.encode(), message.encode(), hashlib.sha256).hexdiges
 （稽核 `integration.credential_resolve_denied`，`reason=project_not_allowed`）；連線已停用 → 409 `INTEGRATION_DISABLED`（`reason=disabled`）；
 解密失敗 → 503 `INTEGRATIONS_KEY_MISMATCH`。成功回 `{connection_id, name, type, config, credentials: {secret}}`
 （無憑證的連線 `credentials` 為 `{}`），標頭 `Cache-Control: no-store`，稽核 `integration.credential_resolved`（`user_id` 為 NULL）。
+## 通知與平台節點（`/api/v1`，P6-c，#63）
+
+n8n 的平台節點（`integrations/n8n/nodes`）呼叫的內部端點，與使用者的通知偏好。寄送邏輯在平台：SMTP／Teams／HTTP
+的憑證只在平台解密，不進 n8n。
+
+| Method | Path | 說明 | 認證 |
+|---|---|---|---|
+| GET | `/me/notification-preferences` | 自己的通知偏好：`{channels: [{code, label}], event_types: [{code, label}], preferences: [{project_id, event_type, channel, enabled}]}`；**沒有任何列＝全部開啟** | 任何登入者（Bearer） |
+| PUT | `/me/notification-preferences` | body `{preferences: [...]}`（≤500 列）**整份取代**自己的偏好，回應同 GET；有變更時稽核 `notification.preferences_updated`（`details.changed` 列出變更的鍵與新值，`null`＝回到預設） | 同上 |
+| POST | `/automation/recipients/resolve` | 收件人解析 | 通用內部簽章 |
+| POST | `/notifications/render` | 產生 Email／Teams 內容（不寄出） | 通用內部簽章 |
+| POST | `/notifications/send` | 平台解出憑證後寄送，每封寫 `notification_deliveries` | 通用內部簽章 |
+| POST | `/integrations/connections/{id}/invoke` | 平台代呼叫 HTTP 外部連線 | 通用內部簽章 |
+
+偏好驗證（422 `VALIDATION_ERROR`）：`event_type` 只能是 `specification.confirmed`、`agent_task.completed`、`agent_task.failed`
+或 `null`（全部事件；`schedule.tick` 不通知人）；`channel` 只能是 `email`／`teams`；`project_id` 必須存在；同一個
+`(project_id, event_type, channel)` 不能重複。判斷順序：(Project, 事件) > (Project, 全部事件) > (全部專案, 事件) >
+(全部專案, 全部事件) > 預設開。
+
+### 通用內部簽章
+
+```
+X-JB-Internal-Timestamp: <unix 秒>
+X-JB-Internal-Signature: hex(HMAC_SHA256(INTERNAL_SERVICE_SECRET, "{timestamp}.{METHOD}.{path}.{sha256_hex(body)}"))
+```
+
+`METHOD` 大寫、`path` 不含 query（例：`/api/v1/notifications/render`）、`body` 是送出的原始 bytes。時間差超過
+`INTERNAL_SIGNATURE_MAX_SKEW_SECONDS`（預設 300）、簽章不符、同一個簽章第二次使用（Redis 防重放）→ 一律 401
+`INTERNAL_SIGNATURE_INVALID`；`INTERNAL_SERVICE_SECRET` 沒設定 → 503 `INTERNAL_SERVICE_NOT_CONFIGURED`。
+**不看 `Authorization`**：只帶 Bearer 是 401。body 驗證失敗 422（`details` 只有 `loc`／`msg`）。
+固定向量：secret＝32 個 `k`、timestamp＝`1700000000`、`POST`、`/api/v1/notifications/render`、body＝`{"a":1}` →
+`46e5198d839ab75720cd98b49dbb7338a48996d0444fd3925d9239864751c890`（pytest 與 Jest 都驗）。
+resolve 端點的簽法維持 #61 的格式（見〈外部連線〉）。
+
+### 收件人解析
+
+request：`{project_id, event: <事件 envelope>, rules: [{type, role_code?, user_ids?}]（1～20 條）, channels?: ["email","teams"]}`
+
+| `type` | 解析 |
+|---|---|
+| `applicant` | 事件的 `actor_user_id` |
+| `department_manager` | 申請人部門的 Department Admin（排除申請人）；該部門沒有就往上層部門找 |
+| `role` | `role_code`＝`project:owner`（Project 的 owner 成員，含 `projects.owner_id`）、`project:member`（一般成員），或平台角色代碼（Project 成員中具該角色者；一個都沒有時退回全平台具該角色的人）；角色不存在 422 |
+| `users` | `user_ids`（≤200） |
+| `current_approver` | 501 `NOT_IMPLEMENTED`「目前簽核人由簽核引擎提供，Phase 3 起才能使用」 |
+
+只取 active 使用者、去重保留順序；`event.project_id` 與 `project_id` 不同 422、Project 不存在 404。
+response：`{recipients: [{user_id, display_name, email, channels, visibility: "full"|"limited", payload}], skipped: [{user_id, reason}]}`。
+`channels`＝請求的管道 ∩ 通知偏好，全部關閉的人列在 `skipped`（`channels_disabled`）；停用或不存在的人 `inactive_or_missing`。
+`payload`：看得到 Project（ADR-0010 的可見性）→ 原樣 envelope；看不到 → 只留 `event_type` 與 `data.project.name`
+（`actor_user_id` 也清掉）。
+
+### 渲染
+
+request：`{channel: "email"|"teams", event, recipient?: {user_id?, display_name?, email?}}`。有 `user_id` 時依該使用者的可見性
+**再過濾一次** payload。Email 回 `{channel, subject, html, text}`（HTML 自動跳脫），Teams 回 `{channel, card, text}`
+（Adaptive Card 1.4，重點欄位是 FactSet、「開啟」是 `Action.OpenUrl`）。內容：Project 名稱、事件名稱、重點欄位
+（文件檔名／版本／狀態、任務名稱／狀態／錯誤代碼、時間）、開啟連結 `{WEB_BASE_URL 或 FRONTEND_URL}/projects/{id}/workspace`；
+看不到 Project 的人沒有專案連結。版型：`apps/api/app/templates/notifications/`。
+
+### 寄送
+
+request：`{channel, connection_id, project_id, event_id?, event_type?, flow_id?, recipients: [{user_id?, display_name?, email?}]（1～200）, rendered: {subject?, html?, text, card?}}`
+
+- 連線：不存在 404；`email` 要 `smtp`、`teams` 要 `teams_webhook`，不符 422 `INTEGRATION_TYPE_NOT_SUPPORTED`；
+  Project 不在允許清單 403 `INTEGRATION_PROJECT_NOT_ALLOWED`；停用 409 `INTEGRATION_DISABLED`；解不開 503 `INTEGRATIONS_KEY_MISMATCH`。
+- 有 `user_id` 且有 `event_type` 的收件人，偏好關閉該管道 → skipped；Email 沒有地址時用平台使用者的 email。
+- 測試環境：`NOTIFICATIONS_REDIRECT_TO` 有值 → 不在 `NOTIFICATIONS_ALLOWLIST` 的收件人改寄到這些信箱，內容頂部加
+  「【測試環境改寄】原收件人：…」，`original_address` 記原收件人；只設白名單 → 白名單外 skipped。Teams 的目的地是頻道，
+  改寄模式下只在卡片頂部標示。
+- Email 每人一封；Teams 一次 send 只 POST 一次（`to_address`＝`teams:{頻道標籤或連線名稱}`）。
+- response：`{deliveries: [{id, recipient_user_id, to_address, original_address, status: "sent"|"failed"|"skipped", error}], sent, failed, skipped}`；
+  **部分失敗也是 200**。失敗另寫稽核 `notification.delivery_failed`（`user_id` NULL）。錯誤訊息不含憑證。
+
+### 外部連線代呼叫
+
+request：`{project_id, method: "GET"|"POST"|"PUT"|"PATCH"|"DELETE", path, query?: {k: 字串／數字／布林}, body?: 任意 JSON, flow_id?, event_id?}`
+
+- URL＝連線 `base_url`（去掉結尾 `/`）＋`/`＋`path`。`path` 不可含主機（`://`、`//` 開頭）、`\`、`?`、`#`、`..` 片段或
+  `%2e%2e`／`%2f`／`%5c` → 422。認證依連線的 `auth_mode` 由平台加上；不跟隨轉址；主機先過 SSRF 檢查。
+- 只支援 `http` 類型：`database`、`smtp`、`teams_webhook` → 422 `INTEGRATION_TYPE_NOT_SUPPORTED`。允許清單、停用同 resolve
+  （拒絕寫稽核 `integration.connection_invoke_denied`）。
+- response：`{status_code, ok, content_type, body, truncated}`（`Cache-Control: no-store`）；**外部系統回 4xx／5xx 也是 200**。
+  回應超過 `INTEGRATIONS_INVOKE_MAX_RESPONSE_BYTES`（預設 256 KB）截斷並回字串；JSON 才解析。連不上、逾時
+  （`INTEGRATIONS_INVOKE_TIMEOUT_SECONDS`）、目標不允許 → 502 `INTEGRATION_INVOKE_FAILED`。
+- 每次呼叫稽核 `integration.connection_invoked`（方法、路徑、狀態碼、Project、流程；不含 body 與憑證）。
+
 ## 自動化流程（`/api/v1`，#62）
 
 流程屬於一個 Project，定義是 n8n workflow JSON；平台負責驗證、版本、推送到 n8n、事件分送、排程與執行紀錄
@@ -874,6 +963,17 @@ cron 格式錯誤、觸發型別不在白名單是 422 `VALIDATION_ERROR`；回�
 | 503 | `INTERNAL_SERVICE_NOT_CONFIGURED` | 沒有設定 `INTERNAL_SERVICE_SECRET` |
 
 名稱重複回通用的 409 `CONFLICT`；允許清單裡的 Project 不存在回 422 `VALIDATION_ERROR` 並列出 id。
+
+### 通知與平台節點（#63）
+
+| HTTP | `code` | 情境 |
+|---|---|---|
+| 401 | `INTERNAL_SIGNATURE_INVALID` | 通用內部簽章無效、過期、重放，或只帶 Bearer |
+| 501 | `NOT_IMPLEMENTED` | 收件人規則 `current_approver`（Phase 3 起提供） |
+| 422 | `INTEGRATION_TYPE_NOT_SUPPORTED` | 寄送用錯連線類型；代呼叫非 `http` 連線 |
+| 502 | `INTEGRATION_INVOKE_FAILED` | 代呼叫時外部系統連不上、逾時或目標位址不允許 |
+
+連線的允許清單、停用、解密錯誤沿用上表（`INTEGRATION_PROJECT_NOT_ALLOWED`、`INTEGRATION_DISABLED`、`INTEGRATIONS_KEY_MISMATCH`）。
 
 ### SSO（302 `?error=`，不是 JSON）
 

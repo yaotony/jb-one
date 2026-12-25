@@ -29,6 +29,9 @@
 #   Prometheus、Alertmanager、Loki 不對主機開 port。/metrics 不可經反向代理對外公開
 # - `make migrate`（migrate 服務）必須設定 RUNTIME_DB_PASSWORD、RUNTIME_ADMIN_DB_PASSWORD
 #   （runtime 資料庫角色密碼，至少 16 字元英數與 -_）；api、worker 不會拿到這兩個值
+# - 平台節點（#63）：一次性服務 n8n-nodes-build 在 up 時 build integrations/n8n/nodes 並裝進 n8n-data，
+#   需要連 npm registry；平台節點呼叫內部 API 需要 INTERNAL_SERVICE_SECRET（沒設定時內部端點回 503）。
+#   通知改寄（NOTIFICATIONS_REDIRECT_TO／NOTIFICATIONS_ALLOWLIST）正式環境不要設定
 
 services:
   postgres:
@@ -128,6 +131,9 @@ services:
 
   n8n-db-init:
     image: pgvector/pgvector:0.8.7-pg18-trixie
+
+  n8n-nodes-build:
+    image: n8nio/n8n:1.123.112
 
   n8n-import:
     image: n8nio/n8n:1.123.112

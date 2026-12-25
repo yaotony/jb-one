@@ -312,6 +312,31 @@ Metadata Runtime（#82）不用平台擁有者帳號連線，而是用兩個受�
   503、簽章錯 401，只記日誌不寫稽核。只能回報到存在的流程、而且 `event_id` 必須是送給該流程的副本。
 - **n8n API 錯誤**：回給使用者的訊息只含 HTTP 狀態與 n8n 回應訊息前 200 字，不含 API key 或請求內容。
 
+### 通知與平台節點（#63）
+
+- **憑證不落 n8n**：平台節點（`n8n-nodes-jb-one`）沒有任何 n8n credential。寄 Email／送 Teams 由平台
+  `POST /notifications/send` 解出 SMTP 密碼／Webhook URL 後代發；呼叫 HTTP 外部系統由平台
+  `POST /integrations/connections/{id}/invoke` 代發（只支援 `http`，資料庫類型不支援）。n8n 的流程定義、執行紀錄、
+  節點輸出都看不到這些憑證（回應只有外部系統的狀態碼與 body；寄送結果只有地址與原因）。`resolve` 端點（把明文交給
+  n8n）仍保留給特殊情況，但示範流程與節點都不用它。
+- **內部簽章**：節點以 `INTERNAL_SERVICE_SECRET` 簽 `"{timestamp}.{METHOD}.{path}.{sha256(body)}"`，綁住方法、路徑與
+  整個 body（包含 `project_id`）；±300 秒、Redis 防重放、失敗一律 401，**內部端點不吃 Bearer**。金鑰在流程啟用時
+  才把節點參數的 `__JB_ONE_INTERNAL_SECRET__` 換成真值（資料庫只存佔位字串）；沒設定時保留佔位，節點拒絕送出。
+  已知取捨：金鑰因此存在 n8n 的 workflow 裡，能開 n8n 編輯器的人（只有 `automation.manage`）看得到，而它同時也能簽
+  resolve 請求（等同能取得已允許該 Project 的連線明文）。換金鑰：改 `.env` 後重新啟用流程。
+- **以 Project 為邊界**：寄送與代呼叫都檢查連線的允許清單（body 的 `project_id` 已被簽章綁住）；收件人解析的
+  payload 依每位收件人對 Project 的可見性（ADR-0010）過濾，看不到的人只拿到事件型別與 Project 名稱，渲染時再過濾
+  一次。通知版型只用事件 payload 裡的摘要欄位（沒有文件內容、對話原文、錯誤訊息全文）。
+- **SSRF**：SMTP 主機、Teams Webhook 主機、代呼叫的 `base_url` 主機都先過外部連線的 `ensure_allowed`（擋 loopback、
+  link-local、平台內部服務名稱）；代呼叫的 `path` 不可含主機、`..`、`?`、`#` 與編碼過的 `/`，不跟隨轉址，回應有大小上限。
+- **測試環境改寄**：`NOTIFICATIONS_REDIRECT_TO`（改寄信箱）／`NOTIFICATIONS_ALLOWLIST`（email 或 `@網域`）有設定時，
+  白名單外的收件人一律改寄到測試信箱（內容頂部標示原收件人，`notification_deliveries.original_address` 記原收件人）
+  或不寄。Teams 的目的地是連線本身，測試環境請另建測試頻道的連線。正式環境不要設定這兩個變數。
+- **稽核**：通知偏好變更 `notification.preferences_updated`；寄送失敗 `notification.delivery_failed`；代呼叫
+  `integration.connection_invoked`／`integration.connection_invoke_denied`。稽核與寄送紀錄都不含憑證與內文。
+- **投遞告警**：事件投遞連續失敗時，除了稽核，也用 `AUTOMATION_ALERT_CONNECTION_ID` 指定的連線寄給具
+  `automation.manage` 的使用者（系統告警：不看偏好、不受連線的 Project 清單限制；沒設定就只有稽核）。
+
 ### CI 與供應鏈
 
 - 第三方 GitHub Actions 鎖完整 commit SHA；workflow 權限只有 `contents: read`；不用任何 secret。
@@ -361,10 +386,12 @@ Metadata Runtime（#82）不用平台擁有者帳號連線，而是用兩個受�
 | 上游 image 的 HIGH 弱點只列出不擋 | debian／alpine 基底 image 長期有未修補的 HIGH 套件；只擋 CRITICAL | 部署前改用鎖 digest 並定期升版 |
 | 範例密碼可用於正式環境 | 後端不會拒絕 `change-me` 開頭的密碼 | 部署前 |
 | n8n 編輯器與平台 API 同一個 origin（#69） | 反向代理掛在 `/api/v1/automation/n8n/`，n8n 前端程式碼在 API origin 執行；n8n 若有 XSS，可能以 IT Admin 的身分呼叫同 origin 的平台 API（例如 `/api/v1/auth/refresh`） | Nginx 建好後改成獨立子網域＋`auth_request` 驗證 |
-| webhook secret 存在 n8n 的流程定義裡（#69） | 驗章節點的 secret 由 `n8n-import` 套進流程，能編輯流程的人（只有 `automation.manage`）看得到；外洩時任何能連到 n8n 內部位址的人都能偽造事件 | P6-c 的平台節點套件改用 n8n credential 保存；換 secret 只要改 `.env` 後 `docker compose up -d` |
+| webhook secret 與內部簽章金鑰存在 n8n 的流程定義裡（#69、#63） | 驗章節點的 webhook secret（`n8n-import` 或啟用流程時套入）與平台節點的 `INTERNAL_SERVICE_SECRET`（啟用流程時套入）都在 n8n 的 workflow 裡，能編輯流程的人（只有 `automation.manage`）看得到；外洩時任何能連到 n8n／平台內部位址的人都能偽造事件、呼叫內部端點（含 resolve） | #63 仍以節點參數保存（n8n credential 一樣存在 n8n 資料庫裡，只是 UI 不顯示）；之後評估每條流程各自一把衍生金鑰；換金鑰改 `.env` 後重新啟用流程 |
 | n8n 的 `N8N_ENCRYPTION_KEY`、`N8N_DB_PASSWORD` 在容器環境變數 | Code 節點已關閉環境變數存取，但能 `docker inspect` 的人看得到 | 改用 `*_FILE`／Docker secrets |
-| 投遞失敗告警只有稽核與日誌（#69） | 沒有 Email／Teams 通知 | P6-c |
-| Code 節點可以發任意 HTTP 請求（#62） | Code 節點在白名單內（驗章、回報需要），能管理流程的人（Project owner 也算）可以寫程式從 n8n 內部網路連平台 API 或其他內部服務；n8n 已關閉環境變數存取，但看得到推送時注入的 webhook secret | 之後改用平台節點套件（P6-c）取代 Code 節點，或只允許 IT Admin 啟用含 Code 節點的流程 |
+| 投遞告警要設定連線才會寄（#63） | 沒有設定 `AUTOMATION_ALERT_CONNECTION_ID` 時只有稽核與日誌；告警連線本身壞掉（SMTP 密碼過期）時只會在 `notification_deliveries`／稽核看到失敗 | 部署時設定並測試告警連線 |
+| 內部端點要在反向代理層擋外部來源（#63） | 收件人解析、通知渲染／寄送、外部連線代呼叫只認內部簽章，但不該對外暴露 | 同 resolve：Phase 5 建立 Nginx 時只放行內部網段 |
+| 平台節點套件 build 時要連 npm registry（#63） | `n8n-nodes-build` 每次 up 都 `npm ci`（devDependencies：typescript、n8n-workflow 型別、jest），相依套件鎖在 `package-lock.json`、`.npmrc` 關閉 install script；執行期零相依。`npm audit` 回報 4 項（form-data、zod 等，2 high、2 critical），全部來自 devDependency `n8n-workflow`（只用型別，不進 `dist`、不在 n8n 執行） | 離線環境改成預先 build；之後可做成獨立 image；n8n-workflow 跟著 n8n 版本升級 |
+| Code 節點可以發任意 HTTP 請求（#62） | Code 節點在白名單內（驗章、回報需要），能管理流程的人（Project owner 也算）可以寫程式從 n8n 內部網路連平台 API 或其他內部服務；n8n 已關閉環境變數存取，但看得到推送時注入的 webhook secret | #63 已提供平台節點（驗章、收件人、寄送、代呼叫、回報）可取代 Code 節點；白名單仍保留 Code（相容既有流程），之後評估移除或只允許 IT Admin 啟用含 Code 節點的流程 |
 | n8n 介面停用不會同步回平台（#62） | 在 n8n 直接停用 workflow，平台仍顯示啟用中，副本事件會投遞失敗（404）並退避重試 | 一律從平台停用；之後可加定期比對 |
 | Redis 密碼出現在行程參數與 container 環境變數 | 能進 container 或 `docker inspect` 的人看得到 | 可改用設定檔或 Secret Manager |
 | 測試連線的私網放行與 DNS rebinding（#61） | 私有網段不擋（內網系統是目的）；解析與實際連線之間有時間差（TOCTOU），惡意 DNS 可能在檢查後改指向內部位址 | 必要時改成「解析一次、用解析出的 IP 連線」，或加 egress 防火牆 |

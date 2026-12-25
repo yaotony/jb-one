@@ -45,8 +45,8 @@ curl -s http://127.0.0.1:8000/health/ready
 | n8n | `127.0.0.1:5678` | 只在開發 override 綁本機；webhook 與 `/healthz`。編輯器請經平台 `/api/v1/automation/n8n/` 開（見 `integrations/n8n/README.md`） |
 
 `.env` 另外要設 `N8N_ENCRYPTION_KEY`、`N8N_WEBHOOK_SECRET`（各至少 32 字元）與 `N8N_DB_PASSWORD`，
-compose 缺值拒絕啟動。啟動順序：`n8n-db-init`（建 n8n 的受限 DB Role 與 schema）→ `n8n-import`
-（匯入驗章範例流程）→ `n8n`；`event-dispatcher` 負責把事件送到 n8n（outbox 表要先 `make migrate`）。
+compose 缺值拒絕啟動。啟動順序：`n8n-db-init`（建 n8n 的受限 DB Role 與 schema）→ `n8n-nodes-build`
+（build 平台節點套件並裝進 n8n，需要連 npm registry，#63）→ `n8n-import`（匯入驗章範例流程）→ `n8n`；`event-dispatcher` 負責把事件送到 n8n（outbox 表要先 `make migrate`）。
 
 `make down` 停止服務（保留資料 volume），`make logs`、`make ps` 看狀態，`make config` 驗證 compose 檔，`make help` 列出全部指令。`make up` 會把目前的 git commit 當 `ENGINE_VERSION` 傳給 image，`agent_executions.engine_version` 才記得到是哪一版 prompt 跑的。
 
@@ -200,6 +200,13 @@ make test-templates   # api：uv sync、ruff check、ruff format --check、mypy�
 ```
 
 需要 uv、Node 24（`.nvmrc`）、pnpm 10.15.0，**第一次執行要連網**安裝套件，約 1～3 分鐘。這些測試標記 `toolchain`，沒設 `RUN_TEMPLATE_TOOLCHAIN=1` 時 skip（`make test-templates` 會設）；設了但找不到 uv 或 pnpm 會失敗，不是 skip。CI 的 `templates` job 必跑。不涵蓋 `next build` 與 docker build。見 [CODE_SERVICES.md](CODE_SERVICES.md)。
+
+平台節點套件（`integrations/n8n/nodes`，獨立的 npm 套件，不在 pnpm workspace；#63）：
+
+```bash
+cd integrations/n8n/nodes
+npm ci && npm run lint && npm run build && npm test
+```
 
 ### 整合測試需要的服務
 

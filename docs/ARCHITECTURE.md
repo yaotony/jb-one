@@ -399,6 +399,57 @@ flowchart LR
 | API | `apps/api/app/api/v1/automation_flows.py` |
 | 前端 | `apps/web/app/automation/`、`apps/web/components/automation/`（側欄「自動化中心」） |
 
+## 通知與平台節點（已實作，P6-c，#63）
+
+n8n 裡的「平台節點」（community node 套件 `n8n-nodes-jb-one`，`integrations/n8n/nodes/`）只負責**呼叫平台**；
+收件人解析、版型、寄送、外部系統的憑證都在平台。SMTP 密碼、Teams Webhook URL、HTTP API key 不進 n8n
+（不在 n8n credential、流程定義、執行紀錄裡）。
+
+```mermaid
+flowchart LR
+    OB[("event_outbox 副本")] -->|"POST /webhook/jb-one-flows/{flow_id}<br/>X-JB-Signature"| T["平台事件觸發<br/>驗章＋去重"]
+    T --> R["收件人解析"]
+    R -->|"內部簽章<br/>POST /automation/recipients/resolve"| API1["平台：規則 → 使用者<br/>通知偏好 → 管道<br/>可見性 → payload 過濾"]
+    R --> E["送 Email／送 Teams"]
+    E -->|"內部簽章<br/>POST /notifications/render"| API2["平台：Jinja2 版型<br/>（Email HTML＋純文字／Adaptive Card）"]
+    E -->|"內部簽章<br/>POST /notifications/send"| API3["平台：解出 SMTP／Teams 憑證<br/>偏好再檢查、測試環境改寄"]
+    API3 -->|"SMTP（to_thread）"| MAIL["郵件伺服器"]
+    API3 -->|"HTTPS"| TEAMS["Teams Incoming Webhook"]
+    API3 --> DEL[("notification_deliveries")]
+    X["呼叫外部連線"] -->|"內部簽章<br/>POST /integrations/connections/{id}/invoke"| API4["平台：解出憑證、代發 HTTP<br/>（SSRF 檢查、大小上限）"] --> EXT["外部系統"]
+    E --> RR["回報執行結果"] -->|"X-JB-Signature<br/>POST /automation/runs/report"| RUNS[("automation_flow_runs")]
+```
+
+- **內部簽章**（`app/services/internal_auth.py`）：`X-JB-Internal-Signature = HMAC_SHA256(INTERNAL_SERVICE_SECRET,
+  "{timestamp}.{METHOD}.{path}.{sha256(body)}")`，時間差 300 秒、Redis 防重放。綁住方法、路徑與整個 body
+  （包含 body 裡的 `project_id`），所以一組簽章不能改打別的端點或換 Project。內部端點不看 `Authorization`。
+  金鑰在流程啟用時由平台把節點參數裡的 `__JB_ONE_INTERNAL_SECRET__` 換成真值（資料庫只存佔位字串）。
+- **收件人解析**（`app/services/recipients.py`）：申請人＝事件 `actor_user_id`；部門主管＝申請人部門的
+  Department Admin（平台沒有部門主管欄位，該部門沒有就往上層找）；指定角色＝`project:owner`／`project:member`
+  或平台角色（專案成員中具該角色者，沒有就全平台）；指定使用者；目前簽核人回 501（Phase 3）。每位收件人的
+  管道＝請求的管道 ∩ 通知偏好；payload 依「這個人看不看得到 Project」（同 ADR-0010 的可見性規則）過濾，
+  看不到的人只拿到事件型別與 Project 名稱。渲染時再依收件人過濾一次。
+- **寄送**（`app/services/notification_delivery.py`）：Email 每人一封（一次 send 共用一條 SMTP 連線），Teams
+  一次 send 只 POST 一次（Incoming Webhook 是頻道）。偏好再檢查一次；`NOTIFICATIONS_REDIRECT_TO`／
+  `NOTIFICATIONS_ALLOWLIST` 開啟時改寄測試信箱（內容頂部標示原收件人）或略過白名單外的人。每封寫
+  `notification_deliveries`，失敗寫稽核 `notification.delivery_failed`。連線必須允許該 Project、必須 active。
+- **投遞告警**：`event_delivery.OutboxDispatcher` 寫完 `automation.delivery_failed` 稽核並 commit 後，交給
+  `AutomationAlerter`（`app/services/automation_alerts.py`），用 `AUTOMATION_ALERT_CONNECTION_ID` 的連線寄給
+  所有具 `automation.manage` 的使用者（系統告警，不看偏好、不受連線的 Project 清單限制）。
+- **安裝**：compose 一次性服務 `n8n-nodes-build`（n8n image）build 套件後放進 n8n-data volume 的
+  `nodes/node_modules/n8n-nodes-jb-one`（社群節點目錄）；用 `N8N_CUSTOM_EXTENSIONS` 的話節點型別會變成
+  `CUSTOM.*`，對不上平台白名單 `n8n-nodes-jb-one.*`。
+
+| 元件 | 位置 |
+|---|---|
+| 節點套件 | `integrations/n8n/nodes/`（安裝腳本 `integrations/n8n/build-nodes.sh`） |
+| 內部簽章 | `apps/api/app/services/internal_auth.py` |
+| 收件人、偏好、版型、寄送、告警 | `apps/api/app/services/{recipients,notification_preferences,notification_render,notification_delivery,automation_alerts}.py`、`apps/api/app/templates/notifications/` |
+| 外部連線代呼叫 | `apps/api/app/services/integration_invoke.py` |
+| API | `apps/api/app/api/v1/notification_delivery.py`、`apps/api/app/api/v1/integrations.py`（invoke） |
+| 前端 | `apps/web/components/settings/notification-preferences.tsx`（設定頁；側欄使用者區有入口） |
+| 示範流程 | `integrations/n8n/workflows/jb-one-spec-confirmed-notify.json`（seed 寫成草稿） |
+
 ## 部署原則
 
 On-Premise 放平台、資料庫、Redis、Gitea、Sandbox、應用執行環境、n8n 與日誌；雲端只提供模型 API。雲端服務不得直接連內部資料庫（規格書 4.1）。

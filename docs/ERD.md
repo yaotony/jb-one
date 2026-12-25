@@ -24,6 +24,7 @@
 | `0019` | `external_connections`、`external_connection_projects`（外部連線，P6-d #61） |
 | `0020` | `CREATE EXTENSION vector`；`knowledge_documents`、`knowledge_chunks`；`llm_calls.call_type`（P6-f，#70） |
 | `0021` | `automation_flows`、`automation_flow_versions`、`automation_flow_runs`；`event_outbox.target_flow_id`（自動化流程，P6-b #62） |
+| `0012` | `notification_preferences`、`notification_deliveries`（P6-c，#63；down_revision 是 0010） |
 
 ```mermaid
 erDiagram
@@ -109,6 +110,12 @@ erDiagram
     automation_flows |o--o{ event_outbox : "target_flow_id"
     event_outbox |o--o{ automation_flow_runs : "event_id"
     automation_flow_runs |o--o{ automation_flow_runs : "rerun_of"
+    users ||--o{ notification_preferences : "user_id"
+    projects |o--o{ notification_preferences : "project_id（NULL＝全部專案）"
+    external_connections |o--o{ notification_deliveries : "connection_id"
+    users |o--o{ notification_deliveries : "recipient_user_id"
+    automation_flows |o--o{ notification_deliveries : "flow_id"
+    projects |o--o{ notification_deliveries : "project_id"
 ```
 
 ## 共通欄位
@@ -700,6 +707,44 @@ CHECK：`user_id`、`department_id`、`platform_role_code` 恰好一個有值。
 `id` PK、`flow_id`（FK CASCADE）、`flow_version` int（建立時的 `active_version`）、`event_id`（FK → event_outbox，SET NULL）、`n8n_execution_id` varchar(64)、`status`（CHECK queued／running／succeeded／failed）、`started_at`、`finished_at`、`error` text（存前 2000 字）、`rerun_of`（FK → 自己，SET NULL）、`created_by`（FK → users，SET NULL；重跑的人）、`created_at`、`updated_at`。
 索引 `(flow_id, created_at)`、`(event_id)`；部分 UNIQUE `uq_automation_flow_runs_flow_execution`（`(flow_id, n8n_execution_id) WHERE n8n_execution_id IS NOT NULL`，同一次 n8n 執行只有一筆）。
 
+## notification_preferences（0012，#63）
+
+使用者的通知偏好（使用者 × Project × 事件型別 × 管道）。**沒有任何一列＝全部開啟**；判斷時越具體越優先：
+(Project, 事件) > (Project, 全部事件) > (全部專案, 事件) > (全部專案, 全部事件) > 預設開
+（`app/services/notification_preferences.py`）。
+
+| 欄位 | 型別 | 限制 |
+|---|---|---|
+| `id` | uuid，PK | |
+| `user_id` | uuid | NOT NULL，FK → `users.id`（CASCADE）；索引 |
+| `project_id` | uuid | 可 NULL（＝全部專案），FK → `projects.id`（CASCADE） |
+| `event_type` | varchar(100) | 可 NULL（＝全部事件）；API 只接受 `schedule.tick` 以外的事件型別 |
+| `channel` | varchar(20) | NOT NULL；CHECK `email`／`teams` |
+| `enabled` | boolean | NOT NULL，預設 true |
+| `created_at`、`updated_at` | timestamptz | NOT NULL |
+
+UNIQUE `uq_notification_preferences_scope`：`(user_id, project_id, event_type, channel)` **NULLS NOT DISTINCT**（PostgreSQL 15+），NULL 也算同一個值。`PUT /me/notification-preferences` 整份取代該使用者的列。
+
+## notification_deliveries（0012，#63）
+
+平台每寄一封信（或送一則 Teams）一列（`app/services/notification_delivery.py`）。只記摘要，不存內文。
+
+| 欄位 | 型別 | 限制 |
+|---|---|---|
+| `id` | uuid，PK | 也是失敗稽核 `notification.delivery_failed` 的 resource_id |
+| `channel` | varchar(20) | NOT NULL；CHECK `email`／`teams` |
+| `connection_id` | uuid | 可 NULL，FK → `external_connections.id`（SET NULL） |
+| `recipient_user_id` | uuid | 可 NULL，FK → `users.id`（SET NULL）；Teams 一則送整個頻道時為 NULL |
+| `to_address` | varchar(320) | NOT NULL；實際寄到的地址（改寄時是測試信箱；Teams 是 `teams:{頻道標籤或連線名稱}`） |
+| `original_address` | varchar(320) | 可 NULL；測試環境改寄時的原收件人 |
+| `event_id` | uuid | 可 NULL；**不設 FK**（outbox 之後可能清理，紀錄要留著）；索引 |
+| `flow_id` | uuid | 可 NULL，FK → `automation_flows.id`（SET NULL） |
+| `project_id` | uuid | 可 NULL，FK → `projects.id`（SET NULL）；投遞告警為 NULL |
+| `status` | varchar(20) | NOT NULL；CHECK `sent`／`failed`／`skipped` |
+| `error` | text | 可 NULL；不含憑證的中文原因（例：「SMTP 登入被拒」「使用者關閉了這個管道」「不在通知白名單」） |
+| `sent_at` | timestamptz | 可 NULL；sent 時的時間 |
+| `created_at` | timestamptz | NOT NULL；索引 |
+
 ## n8n schema（#69，不在 migration）
 
 compose 的一次性服務 `n8n-db-init`（`integrations/n8n/db-init.sh`）建立受限 Role `N8N_DB_USER` 與它擁有的
@@ -754,7 +799,7 @@ compose 的一次性服務 `n8n-db-init`（`integrations/n8n/db-init.sh`）建�
 
 - 連結表（`user_roles`、`role_permissions`）另有自己的 `id` 與時間欄位。
 - 規格書 5.1 列的 `created_by`、`deleted_at`：只有部分表有 `created_by`（`conversations`、`attachments`、`agent_tasks`），沒有任何表有 `deleted_at`；Project 與對話用 `status = archived` 封存，不實體刪除。
-- `status` 只有 `organizations`、`users`、`projects`、`conversations`、`agents`、`agent_tasks`、`agent_executions`、`specifications`、`applications`、`app_versions`、`deployments`、`app_repositories`、`code_services`、`code_service_builds`、`backup_runs`、`incidents`、`knowledge_documents`、`event_outbox`、`automation_flows`、`automation_flow_runs` 有。
+- `status` 只有 `organizations`、`users`、`projects`、`conversations`、`agents`、`agent_tasks`、`agent_executions`、`specifications`、`applications`、`app_versions`、`deployments`、`app_repositories`、`code_services`、`code_service_builds`、`backup_runs`、`incidents`、`knowledge_documents`、`event_outbox`、`automation_flows`、`automation_flow_runs`、`notification_deliveries` 有。
 - 規格書 5.2 E 的 `data_models`、`pages`、`api_definitions`、`workflows` 不建表，都在 `app_versions.dsl` 裡（ADR-0001）；`applications` 沒有 `generation_mode`、`app_type`（ADR-0002）；`app_environments` 不建，改看 `deployments` 與 `applications.test_version_id`（#44）。
 - 母單 #43 的 `incidents` 另加 `rule_code`、`target`（組成指紋）、`title`、`summary`、`source_recovered_at`；`incident_events` 另加 `actor_user_id`；`alert_rules` 另加 `description`、`updated_by`（#48）。
 - 母單 #43 的 `remediation_actions` 另加 `triggered_by`、`triggered_by_user_id`、`task_id`、`reason`、`precheck`、`result`、`error`；`incidents` 加 `diagnosis_task_id`；新增 `ops_settings`（#57）。

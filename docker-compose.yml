@@ -256,6 +256,19 @@ services:
       AUTOMATION_SCHEDULE_TIMEZONE: ${AUTOMATION_SCHEDULE_TIMEZONE:-Asia/Taipei}
       # 啟用／停用流程時呼叫 n8n REST API 的逾時秒數
       N8N_API_TIMEOUT_SECONDS: ${N8N_API_TIMEOUT_SECONDS:-15}
+      # ---- 通知與平台節點（#63）----
+      # 測試環境改寄：逗號分隔的 email（有設定時不在白名單的收件人一律改寄到這裡，內容標示原收件人）
+      NOTIFICATIONS_REDIRECT_TO: ${NOTIFICATIONS_REDIRECT_TO:-}
+      # 白名單：逗號分隔的 email 或 @網域（只設白名單時，不在白名單的收件人不寄）
+      NOTIFICATIONS_ALLOWLIST: ${NOTIFICATIONS_ALLOWLIST:-}
+      # 投遞連續失敗告警要用的外部連線 ID（smtp 或 teams_webhook）；空白＝只寫稽核
+      AUTOMATION_ALERT_CONNECTION_ID: ${AUTOMATION_ALERT_CONNECTION_ID:-}
+      NOTIFICATIONS_SEND_TIMEOUT_SECONDS: ${NOTIFICATIONS_SEND_TIMEOUT_SECONDS:-15}
+      # 通知「開啟」連結的前端網址；空白＝用 FRONTEND_URL
+      WEB_BASE_URL: ${WEB_BASE_URL:-}
+      # 平台代 n8n 呼叫 HTTP 外部連線（POST /integrations/connections/{id}/invoke）
+      INTEGRATIONS_INVOKE_TIMEOUT_SECONDS: ${INTEGRATIONS_INVOKE_TIMEOUT_SECONDS:-15}
+      INTEGRATIONS_INVOKE_MAX_RESPONSE_BYTES: ${INTEGRATIONS_INVOKE_MAX_RESPONSE_BYTES:-262144}
     volumes:
       # 容器是 read_only，附件只能寫在這個 volume
       - attachments:/data/attachments
@@ -668,6 +681,7 @@ services:
       TZ: Asia/Taipei
       N8N_LOG_LEVEL: ${N8N_LOG_LEVEL:-info}
     volumes:
+      # 平台節點套件（n8n-nodes-jb-one，#63）由 n8n-nodes-build 裝在這個 volume 的 nodes/node_modules
       - n8n-data:/home/node/.n8n
     depends_on:
       postgres:
@@ -709,6 +723,28 @@ services:
     depends_on:
       n8n-db-init:
         condition: service_completed_successfully
+      n8n-nodes-build:
+        condition: service_completed_successfully
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    restart: "no"
+
+  n8n-nodes-build:
+    # 一次性服務（#63）：build 平台節點套件 integrations/n8n/nodes（n8n-nodes-jb-one）並裝進 n8n 的社群節點目錄
+    # （n8n-data volume 的 nodes/node_modules/n8n-nodes-jb-one），n8n 啟動時載入六個平台節點。
+    # 用同一個 n8n image（內建 node／npm、uid 1000 與 n8n-data 的擁有者一致）；需要連 npm registry。
+    # 冪等，每次 up 都重新 build 並覆蓋。
+    image: n8nio/n8n:1.123.112
+    user: "1000:1000"
+    entrypoint:
+      - /bin/sh
+      - /seed/build-nodes.sh
+    volumes:
+      - ./integrations/n8n/nodes:/src:ro
+      - ./integrations/n8n/build-nodes.sh:/seed/build-nodes.sh:ro
+      - n8n-data:/home/node/.n8n
     cap_drop:
       - ALL
     security_opt:
