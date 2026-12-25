@@ -12,7 +12,7 @@
 
 | 群組 | 路徑前綴 | 章節 |
 |---|---|---|
-| 健康檢查 | `/health*` | 健康檢查 |
+| 健康檢查與指標 | `/health*`、`/metrics` | 健康檢查 |
 | 認證與 SSO | `/auth*` | 認證 |
 | Dashboard | `/dashboard` | Dashboard |
 | 使用者、部門、角色 | `/users`、`/departments`、`/permissions`、`/roles` | 使用者、部門、角色 |
@@ -51,8 +51,9 @@
 | GET | `/health/live` | 程序存活，不碰任何依賴 | 200 | — |
 | GET | `/health/ready` | PostgreSQL `SELECT 1`＋Redis `PING` | 200 | 503 |
 | GET | `/health` | 同 `ready`，另附版本與環境 | 200 | 503 |
+| GET | `/metrics` | Prometheus 指標（text 格式）；來源網段＋`Authorization: Bearer <METRICS_TOKEN>`，**不在 OpenAPI**（#45，見 `SECURITY.md`） | 200 | 403 `FORBIDDEN` |
 
-這三個端點不需要認證（`/health` 公開版本與環境名稱，見 `SECURITY.md`）。
+前三個端點不需要認證（`/health` 公開版本與環境名稱，見 `SECURITY.md`）。
 
 ### 回應格式
 

@@ -5,8 +5,22 @@
 # PostgreSQL 與 Redis 不對主機發布任何 port，只在 compose 內部網路可連；
 # 開發時需要從主機連線，由 override 綁定 127.0.0.1。
 # 所有密碼由 .env 注入（範本見 .env.example），這裡不寫任何預設密碼。
+#
+# 監控（#45，profile `monitoring`）：prometheus、alertmanager、grafana、loki、promtail、
+# postgres-exporter、redis-exporter、node-exporter。.env.example 預設 COMPOSE_PROFILES=monitoring，
+# 會一起啟動；設成空字串就只跑平台本身。api、worker 不依賴任何監控服務（不 depends_on、啟動時不連線），
+# 監控元件停掉不影響平台。說明見 infrastructure/monitoring/README.md。
 
 name: jb-one
+
+# 所有服務的日誌：json-file 加大小上限；把 compose 的服務／專案標籤寫進每行日誌的 attrs，
+# promtail 據此設定 Loki 的 service 標籤（不需要掛 Docker socket）。
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "20m"
+    max-file: "5"
+    labels: com.docker.compose.service,com.docker.compose.project
 
 services:
   postgres:
@@ -27,6 +41,7 @@ services:
       start_period: 10s
     security_opt:
       - no-new-privileges:true
+    logging: *default-logging
     restart: unless-stopped
 
   redis:
@@ -49,6 +64,7 @@ services:
       start_period: 5s
     security_opt:
       - no-new-privileges:true
+    logging: *default-logging
     restart: unless-stopped
 
   api:
@@ -125,6 +141,12 @@ services:
       AI_CONTEXT_MAX_MESSAGES: ${AI_CONTEXT_MAX_MESSAGES:-30}
       AI_CONTEXT_MAX_TOKENS: ${AI_CONTEXT_MAX_TOKENS:-60000}
       AI_CONTEXT_SUMMARY_MAX_TOKENS: ${AI_CONTEXT_SUMMARY_MAX_TOKENS:-800}
+      # ---- Prometheus 指標端點（#45）：來源網段＋bearer token 都要符合；token 未設定時一律 403 ----
+      # （開發 override 給固定的開發 token，prod 必填；Prometheus 以 config `metrics_token` 讀同一個值）
+      METRICS_TOKEN: ${METRICS_TOKEN:-}
+      METRICS_ALLOWED_CIDRS: ${METRICS_ALLOWED_CIDRS:-127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7}
+      # worker 主程序的指標 server（api 不使用）；0＝關閉
+      WORKER_METRICS_PORT: ${WORKER_METRICS_PORT:-9808}
     volumes:
       # 容器是 read_only，附件只能寫在這個 volume
       - attachments:/data/attachments
@@ -151,6 +173,7 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
+    logging: *default-logging
     restart: unless-stopped
 
   worker:
@@ -165,7 +188,10 @@ services:
       - --loglevel=INFO
       - --queues=agents
       - --concurrency=${AI_WORKER_CONCURRENCY:-4}
-    environment: *api-environment
+    environment:
+      <<: *api-environment
+      # prefork 子程序把指標寫到 tmpfs 的這個目錄，主程序的指標 server 彙總輸出（#45）
+      PROMETHEUS_MULTIPROC_DIR: /tmp/prometheus-multiproc
     volumes:
       # 圖片附件辨識要讀原檔；worker 只讀
       - attachments:/data/attachments:ro
@@ -189,6 +215,7 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
+    logging: *default-logging
     restart: unless-stopped
 
   web:
@@ -212,9 +239,198 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
+    logging: *default-logging
     restart: unless-stopped
+
+  # ======================= 監控（profile monitoring，#45） =======================
+  # 設定檔都在 infrastructure/monitoring/；版本在 prod 檔再固定一次（與 postgres／redis 相同做法）。
+
+  prometheus:
+    image: prom/prometheus:v3.17.0
+    profiles: [monitoring]
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=${PROMETHEUS_RETENTION:-15d}
+      # P7-c 產生告警規則後以 POST /-/reload 重新載入
+      - --web.enable-lifecycle
+    volumes:
+      - ./infrastructure/monitoring/prometheus:/etc/prometheus:ro
+      - prometheus-data:/prometheus
+    configs:
+      - source: metrics_token
+        target: /etc/prometheus-auth/metrics_token
+    depends_on:
+      - alertmanager
+    # 不設 read_only：compose 以 content 定義的 config 要在啟動時寫進容器，唯讀檔案系統不允許
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+    restart: unless-stopped
+
+  alertmanager:
+    image: prom/alertmanager:v0.35.1
+    profiles: [monitoring]
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+    volumes:
+      - ./infrastructure/monitoring/alertmanager:/etc/alertmanager:ro
+      - alertmanager-data:/alertmanager
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:13.4.1
+    profiles: [monitoring]
+    environment:
+      # 只給 IT Admin 的獨立帳號（不接平台 SSO）；密碼只在第一次建立資料庫時套用，
+      # 之後要改請用 grafana cli（見 infrastructure/monitoring/README.md）
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-itadmin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-}
+      GF_SERVER_ROOT_URL: ${GRAFANA_ROOT_URL:-http://127.0.0.1:3001}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_USERS_ALLOW_ORG_CREATE: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_AUTH_DISABLE_LOGIN_FORM: "false"
+      GF_SECURITY_DISABLE_GRAVATAR: "true"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      # 內部網路可能連不到外網：不在啟動時下載預裝外掛
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+    volumes:
+      - ./infrastructure/monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./infrastructure/monitoring/grafana/dashboards:/var/lib/grafana-dashboards:ro
+      - grafana-data:/var/lib/grafana
+    depends_on:
+      - prometheus
+      - loki
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+    restart: unless-stopped
+
+  loki:
+    image: grafana/loki:3.7.11
+    profiles: [monitoring]
+    command:
+      - -config.file=/etc/loki/loki.yml
+      - -config.expand-env=true
+    environment:
+      LOKI_RETENTION_PERIOD: ${LOKI_RETENTION_PERIOD:-336h}
+    volumes:
+      - ./infrastructure/monitoring/loki:/etc/loki:ro
+      - loki-data:/loki
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+    restart: unless-stopped
+
+  promtail:
+    # 讀 Docker json-file 日誌檔（唯讀），不掛 Docker socket；以 root 執行才能讀 root 擁有的日誌檔
+    image: grafana/promtail:3.6.11
+    profiles: [monitoring]
+    command:
+      - -config.file=/etc/promtail/promtail.yml
+    volumes:
+      - ./infrastructure/monitoring/promtail:/etc/promtail:ro
+      - ${DOCKER_CONTAINERS_DIR:-/var/lib/docker/containers}:/var/lib/docker/containers:ro
+      - promtail-data:/promtail
+    depends_on:
+      - loki
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+    restart: unless-stopped
+
+  postgres-exporter:
+    image: prometheuscommunity/postgres-exporter:v0.21.1
+    profiles: [monitoring]
+    environment:
+      DATA_SOURCE_URI: postgres:5432/${POSTGRES_DB}?sslmode=disable
+      DATA_SOURCE_USER: ${POSTGRES_USER}
+      DATA_SOURCE_PASS: ${POSTGRES_PASSWORD}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+    restart: unless-stopped
+
+  redis-exporter:
+    image: oliver006/redis_exporter:v1.100.0
+    profiles: [monitoring]
+    environment:
+      REDIS_ADDR: redis://redis:6379
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+    depends_on:
+      redis:
+        condition: service_healthy
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+    restart: unless-stopped
+
+  node-exporter:
+    # 主機的磁碟、記憶體、CPU（容量儀表板）；只讀掛載主機根目錄、/proc、/sys
+    image: prom/node-exporter:v1.13.1
+    profiles: [monitoring]
+    command:
+      - --path.rootfs=/host
+      - --path.procfs=/host/proc
+      - --path.sysfs=/host/sys
+      - --collector.filesystem.mount-points-exclude=^/(dev|proc|sys|run|var/lib/docker/.+)($$|/)
+    volumes:
+      - /:/host:ro
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+    restart: unless-stopped
+
+configs:
+  # Prometheus 抓 api／worker 指標用的 bearer token（與 api、worker 的 METRICS_TOKEN 相同）
+  metrics_token:
+    content: ${METRICS_TOKEN:-}
 
 volumes:
   postgres-data:
   redis-data:
   attachments:
+  prometheus-data:
+  alertmanager-data:
+  grafana-data:
+  loki-data:
+  promtail-data:

@@ -12,12 +12,13 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api import health
+from app.api import health, metrics
 from app.api.v1 import router as v1_router
 from app.core.config import ConfigurationError, Settings, load_settings
 from app.core.database import create_engine, create_session_factory
 from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging, get_logger
+from app.core.metrics import MetricsAccess
 from app.core.redis import RedisManager
 from app.middleware.request_context import REQUEST_ID_HEADER, RequestContextMiddleware
 from app.services.llm_calls import SqlCallLogStore
@@ -93,6 +94,11 @@ def create_app(
         call_log=SqlCallLogStore(app.state.session_factory),
     )
 
+    # Prometheus 指標端點的存取規則（來源網段＋bearer token，#45）；不連 Prometheus。
+    app.state.metrics_access = MetricsAccess.from_settings(settings)
+    if not app.state.metrics_access.enabled:
+        logger.info("metrics_endpoint_disabled", reason="METRICS_TOKEN 未設定，/metrics 一律 403")
+
     register_exception_handlers(app)
     # 後加的 middleware 在外層：RequestContext 包住 CORS，preflight 回應也帶 X-Request-ID。
     # refresh token 走 httpOnly cookie，所以要 allow_credentials（origin 不可用 *）。
@@ -108,5 +114,6 @@ def create_app(
     app.add_middleware(RequestContextMiddleware)
 
     app.include_router(health.router)
+    app.include_router(metrics.router)
     app.include_router(v1_router)
     return app

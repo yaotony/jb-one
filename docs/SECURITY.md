@@ -97,6 +97,25 @@
 
 **附件。** 白名單（PDF、docx、xlsx、PNG、JPEG、WebP、txt、md、csv）以副檔名＋宣告 MIME＋檔頭三者核對，單檔上限 `ATTACHMENT_MAX_BYTES`（預設 20 MB）；檔名不用在儲存路徑（`<aa>/<bb>/<uuid>`）；下載一律 `Content-Disposition: attachment`。**沒有病毒掃描**（第一版刻意不做）。
 
+### 監控與指標端點（#45）
+
+暴露面：
+
+| 端點 | 位置 | 保護 |
+|---|---|---|
+| api `GET /metrics` | api 容器 8000（與 API 同一個 port） | 來源 IP 必須在 `METRICS_ALLOWED_CIDRS`（預設 loopback＋私有網段）**且**帶 `Authorization: Bearer <METRICS_TOKEN>`；任一不符回 403（統一錯誤格式）。`METRICS_TOKEN` 未設定時一律 403。token 用常數時間比較。不在 OpenAPI 文件 |
+| worker `GET :9808/metrics` | worker 容器，只在 compose 內部網路（不對主機開 port） | 規則同上；`WORKER_METRICS_PORT=0` 可關閉 |
+| Grafana | 開發與 prod 都只綁 `127.0.0.1:3001` | IT Admin 獨立帳號（`GRAFANA_ADMIN_USER`／`GRAFANA_ADMIN_PASSWORD`，prod 必填）；不開放註冊、不允許匿名；不接平台 SSO |
+| Prometheus、Alertmanager | 開發只綁 `127.0.0.1`；prod 不對主機開 port | 沒有登入機制，只能靠網路隔離 |
+| Loki、promtail、exporter | 只在 compose 內部網路 | 沒有登入機制，只能靠網路隔離 |
+
+- 指標內容只有數字與低基數分類（路徑樣板、狀態碼、provider、model、agent_code、錯誤代碼），不含使用者資料、prompt、request_id 或路徑參數值；沒對到路由的請求一律記成 `unmatched`。
+- `METRICS_TOKEN` 在 api、worker、Prometheus 共用（Prometheus 以 compose config 掛成檔案讀取，不寫進設定檔）；prod 必填，開發 compose 有固定的開發 token。`.env.example` 的值是假值。
+- `/metrics` 不可經反向代理對外公開（Nginx 尚未建立，建立時要擋掉這個路徑）；uvicorn 的 `--proxy-headers` 只信任 127.0.0.1 送來的 `X-Forwarded-For`，來源 IP 不能被外部偽造。
+- promtail 讀 `/var/lib/docker/containers`（唯讀、以 root 執行才能讀 root 擁有的日誌檔、`cap_drop: ALL`），**不掛 Docker socket**；node-exporter 唯讀掛載主機 `/`、`/proc`、`/sys`。兩者都會讀到主機上其他 container 的日誌檔或檔案系統資訊，promtail 只送 compose 專案 `jb-one` 的日誌到 Loki。
+- 日誌集中到 Loki 之後，能進 Grafana 的人就看得到所有服務的日誌：Grafana 只給 IT Admin；應用日誌本來就不寫密碼、token 與原文 prompt（稽核與 Gateway 只存雜湊）。
+- postgres-exporter 目前沿用 `POSTGRES_USER` 連線（與平台相同的超級使用者，見下方已知風險），之後建立受限 DB Role 時一併改成唯讀監控帳號（`pg_monitor`）。
+
 ### CI 與供應鏈
 
 - 第三方 GitHub Actions 鎖完整 commit SHA；workflow 權限只有 `contents: read`；不用任何 secret。
@@ -128,6 +147,9 @@
 | 範例密碼可用於正式環境 | 後端不會拒絕 `change-me` 開頭的密碼 | 部署前 |
 | Redis 密碼出現在行程參數與 container 環境變數 | 能進 container 或 `docker inspect` 的人看得到 | 可改用設定檔或 Secret Manager |
 | 沒有 Idempotency Key | 規格書 6.11 | 之後 |
+| Prometheus／Alertmanager／Loki 沒有認證 | 只靠不對主機開 port 與 compose 內部網路隔離；能進 compose 網路的人可以讀全部指標與日誌 | 有需要時加反向代理認證 |
+| Grafana 沒有 HTTPS、沒有 MFA | 只綁 127.0.0.1；對外要等 Nginx＋HTTPS | 部署前（Nginx） |
+| postgres-exporter 用超級使用者連線 | 同「平台用 PostgreSQL 超級使用者連線」 | 改成 `pg_monitor` 唯讀帳號 |
 
 ## 之後要守的規則（ADR）
 

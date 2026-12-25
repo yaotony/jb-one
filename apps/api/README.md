@@ -8,6 +8,7 @@ AI Enterprise Builder 平台後端：Python 3.13、FastAPI、Pydantic 2、SQLAlc
 app/
   main.py            create_app() 應用工廠（uvicorn app.main:create_app --factory）
   api/health.py      /health、/health/live、/health/ready
+  api/metrics.py     GET /metrics（Prometheus；來源網段＋bearer token，不在 OpenAPI，#45）
   api/v1/            /api/v1 業務 API（auth.py：登入、refresh、登出、me、改密碼；sso.py：Entra ID SSO）
   api/deps.py        get_current_user、require_permissions（權限檢查 dependency）
   core/config.py     Pydantic Settings，缺必填環境變數時啟動失敗並列出變數名
@@ -17,6 +18,7 @@ app/
   core/redis.py      RedisManager（ping／set／get／delete／expire／ttl）
   core/errors.py     統一錯誤格式
   core/logging.py    JSON 結構化日誌（stdout）
+  core/metrics.py    HTTP 指標、指標端點存取規則（MetricsAccess）、多程序 registry
   middleware/        Request ID 與存取日誌
   models/            ORM model（Alembic 依此比對）
   schemas/           回應 schema
@@ -64,6 +66,8 @@ tests/               pytest（httpx AsyncClient 對 ASGI app 發請求）
 | `SSO_REDIS_KEY_PREFIX` | 否 | SSO 在 Redis 的 key 前綴，預設 `jb-one:sso` |
 | `SSO_RATE_LIMIT_IP_MAX` | 否 | SSO 端點每個 IP 在視窗內最多次數，預設 30 |
 | `SSO_RATE_LIMIT_WINDOW_SECONDS` | 否 | SSO 計數視窗秒數，預設 900 |
+| `METRICS_TOKEN` | 否 | Prometheus 抓 `/metrics` 用的 bearer token，至少 16 字元；未設定時 `/metrics` 一律 403（prod compose 必填） |
+| `METRICS_ALLOWED_CIDRS` | 否 | 允許抓 `/metrics` 的來源網段（CIDR，逗號分隔），預設 `127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7` |
 | `ANTHROPIC_API_KEY`、`AI_*` 等 | 否 | AI Gateway 設定，由 `integrations/llm` 的 `GatewaySettings` 讀取（不在 `app/core/config.py`）；完整清單與說明見根目錄 `.env.example` 的「AI Gateway」段落 |
 
 初始 System Admin 的 `SEED_ADMIN_*` 只有 seed 使用，見 `database/README.md`。

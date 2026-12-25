@@ -31,6 +31,11 @@ curl -s http://127.0.0.1:8000/health/ready
 | web | `127.0.0.1:3000` | Next.js |
 | postgres | `127.0.0.1:5432` | 只在開發 override 綁本機 |
 | redis | `127.0.0.1:6379` | 只在開發 override 綁本機 |
+| Grafana（監控） | `127.0.0.1:3001` | 帳號見 `infrastructure/monitoring/README.md` |
+| Prometheus（監控） | `127.0.0.1:9090` | |
+| Alertmanager（監控） | `127.0.0.1:9093` | |
+
+監控元件屬於 compose profile `monitoring`，`.env` 的 `COMPOSE_PROFILES=monitoring`（`.env.example` 預設值）時 `make up` 會一起啟動；設成空字串就只跑平台。`make monitoring-up`／`monitoring-down` 單獨啟停監控，平台不受影響。
 
 `make down` 停止服務（保留資料 volume），`make logs`、`make ps` 看狀態，`make config` 驗證 compose 檔，`make help` 列出全部指令。`make up` 會把目前的 git commit 當 `ENGINE_VERSION` 傳給 image，`agent_executions.engine_version` 才記得到是哪一版 prompt 跑的。
 
@@ -218,7 +223,7 @@ DATABASE_URL=postgresql+asyncpg://... uv run alembic -c ../../database/alembic.i
 |---|---|
 | frontend | install、lint、typecheck、test、build |
 | backend | ruff（api、database、integrations/llm、agent-engine、worker）、mypy（三組）、`alembic upgrade head`、`alembic check`、seed 兩次比對、pytest（含真實 PostgreSQL／Redis；testpaths 含 agent-engine、worker） |
-| infrastructure | `scripts/check-compose.sh`、gitleaks、pip-audit（排除 pillow 的 CVE-2026-137940，理由與解除條件見 `SECURITY.md`） |
+| infrastructure | `scripts/check-compose.sh`（含監控服務與解耦檢查）、`scripts/check-monitoring.sh`（promtool、amtool、loki、儀表板 JSON）、gitleaks、pip-audit（排除 pillow 的 CVE-2026-137940，理由與解除條件見 `SECURITY.md`） |
 
 CI 不會 build Docker image，也不會啟動 compose，更不會跑 `scripts/ai-smoke.py`。
 

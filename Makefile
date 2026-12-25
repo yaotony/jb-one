@@ -8,13 +8,14 @@ UV_RUN := cd $(API_DIR) && uv run --frozen
 
 .DEFAULT_GOAL := help
 .PHONY: help up down logs ps migrate seed migrate-local seed-local seed-verify \
-        install test test-unit lint format config
+        install test test-unit lint format config \
+        monitoring-up monitoring-down monitoring-check
 
 help: ## 列出所有指令
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-16s %s\n", $$1, $$2}'
 
 # ---- Docker Compose（開發） ----
-up: ## 啟動 PostgreSQL、Redis、API、worker、Web（開發模式，背景執行；Web 在 http://127.0.0.1:3000）
+up: ## 啟動 PostgreSQL、Redis、API、worker、Web（開發模式，背景執行；Web 在 http://127.0.0.1:3000）；.env 的 COMPOSE_PROFILES=monitoring 時連監控一起
 	ENGINE_VERSION=$$(git rev-parse HEAD 2>/dev/null || echo dev) $(COMPOSE) up -d --build
 
 down: ## 停止並移除 container（保留資料 volume）
@@ -35,6 +36,18 @@ migrate: ## 在 api container 執行 alembic upgrade head（應用啟動不會�
 
 seed: ## 在 api container 執行冪等 seed（可重複執行）
 	$(COMPOSE) run --rm api python /srv/database/seeds/seed.py
+
+# ---- 監控（#45；profile monitoring，說明見 infrastructure/monitoring/README.md） ----
+MONITORING_SERVICES := prometheus alertmanager grafana loki promtail postgres-exporter redis-exporter node-exporter
+
+monitoring-up: ## 只啟動／更新監控元件（Grafana 在 http://127.0.0.1:3001）
+	$(COMPOSE) --profile monitoring up -d $(MONITORING_SERVICES)
+
+monitoring-down: ## 只停止監控元件（平台照常運作）
+	$(COMPOSE) --profile monitoring stop $(MONITORING_SERVICES)
+
+monitoring-check: ## promtool／amtool／loki 驗證監控設定、儀表板 JSON 格式（需要 docker）
+	./scripts/check-monitoring.sh
 
 # ---- 不用 docker，直接在主機執行（需要 DATABASE_URL 等環境變數） ----
 install: ## 安裝後端相依套件（依 uv.lock）

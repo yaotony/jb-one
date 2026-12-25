@@ -1,0 +1,75 @@
+# Prometheus 設定（#45）。compose 服務 `prometheus` 以唯讀掛載本目錄到 /etc/prometheus。
+# - api、worker 的指標端點要 bearer token：token 由 compose 的 config `metrics_token`
+#   （內容＝環境變數 METRICS_TOKEN）掛到 /etc/prometheus-auth/metrics_token，不寫在這裡。
+# - api、worker 用 DNS 服務發現：`docker compose up --scale worker=3` 時每個副本都會被抓到。
+# - 告警規則在 rules/；P7-c 會改由平台依 alert_rules 表產生並呼叫 /-/reload。
+
+global:
+  scrape_interval: 15s
+  scrape_timeout: 10s
+  evaluation_interval: 15s
+  external_labels:
+    platform: jb-one
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["alertmanager:9093"]
+
+rule_files:
+  - /etc/prometheus/rules/*.yml
+
+scrape_configs:
+  # 平台 API：GET /metrics（HTTP、AI Gateway、Celery 佇列長度、熔斷狀態）
+  - job_name: api
+    metrics_path: /metrics
+    authorization:
+      type: Bearer
+      credentials_file: /etc/prometheus-auth/metrics_token
+    dns_sd_configs:
+      - names: ["api"]
+        type: A
+        port: 8000
+        refresh_interval: 30s
+
+  # worker（Celery）：主程序的指標 server，彙總所有 prefork 子程序（Celery 任務、AI Gateway）
+  - job_name: worker
+    metrics_path: /metrics
+    authorization:
+      type: Bearer
+      credentials_file: /etc/prometheus-auth/metrics_token
+    dns_sd_configs:
+      - names: ["worker"]
+        type: A
+        port: 9808
+        refresh_interval: 30s
+
+  - job_name: postgres
+    static_configs:
+      - targets: ["postgres-exporter:9187"]
+
+  - job_name: redis
+    static_configs:
+      - targets: ["redis-exporter:9121"]
+
+  # 主機：磁碟、記憶體、CPU（容量儀表板）
+  - job_name: node
+    static_configs:
+      - targets: ["node-exporter:9100"]
+
+  # 監控元件本身
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+
+  - job_name: alertmanager
+    static_configs:
+      - targets: ["alertmanager:9093"]
+
+  - job_name: loki
+    static_configs:
+      - targets: ["loki:3100"]
+
+  - job_name: promtail
+    static_configs:
+      - targets: ["promtail:9080"]
