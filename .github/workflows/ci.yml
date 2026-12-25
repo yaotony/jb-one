@@ -1,0 +1,145 @@
+# 平台 CI（ADR-0007：PR 綠燈才能 squash 合併回 main）
+# - 第三方 action 一律鎖完整 commit SHA（註解標示對應版本）
+# - workflow 只有 contents: read；不使用任何 repository／environment secret
+# - frontend job 由 #4 加入
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  UV_VERSION: "0.14.0"
+  PYTHON_VERSION: "3.13"
+
+jobs:
+  backend:
+    name: backend
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: apps/api
+
+    services:
+      postgres:
+        image: pgvector/pgvector:0.8.7-pg18-trixie
+        env:
+          POSTGRES_DB: jb_one_ci
+          POSTGRES_USER: jb_one_ci
+          # CI 專用的拋棄式資料庫密碼，不是 secret
+          POSTGRES_PASSWORD: ci-only-not-secret
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U jb_one_ci -d jb_one_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+      redis:
+        image: redis:8.12.2-trixie
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+
+    env:
+      DATABASE_URL: postgresql+asyncpg://jb_one_ci:ci-only-not-secret@127.0.0.1:5432/jb_one_ci
+      PSQL_URL: postgresql://jb_one_ci:ci-only-not-secret@127.0.0.1:5432/jb_one_ci
+      REDIS_URL: redis://127.0.0.1:6379/0
+      APP_ENV: test
+      # 服務不可用時讓整合測試失敗而不是 skip
+      REQUIRE_SERVICES: "1"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: ${{ env.PYTHON_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: apps/api/uv.lock
+
+      - name: Install dependencies (uv sync --frozen)
+        run: uv sync --frozen
+
+      - name: Ruff check
+        run: |
+          uv run --frozen ruff check . ../../database
+          uv run --frozen ruff format --check . ../../database
+
+      - name: Mypy
+        run: |
+          uv run --frozen mypy .
+          uv run --frozen mypy ../../database/seeds ../../database/migrations/env.py ../../database/migrations/versions
+
+      - name: Alembic upgrade head（乾淨資料庫）
+        run: uv run --frozen alembic -c ../../database/alembic.ini upgrade head
+
+      - name: Alembic check（model 與 migration 一致）
+        run: uv run --frozen alembic -c ../../database/alembic.ini check
+
+      - name: Seed 執行兩次並比對（冪等）
+        working-directory: .
+        run: ./scripts/verify-seed-idempotent.sh
+
+      - name: Pytest（含 PostgreSQL／Redis 整合測試）
+        run: uv run --frozen pytest -q -rs
+
+  infrastructure:
+    name: infrastructure
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GITLEAKS_VERSION: "8.30.1"
+      GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+      PIP_AUDIT_VERSION: "2.10.1"
+    steps:
+      - name: Checkout（完整歷史供 secret scanning）
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Docker compose config 與安全規則
+        run: |
+          cp .env.example .env
+          ./scripts/check-compose.sh
+
+      - name: Secret scanning（gitleaks）
+        run: |
+          curl -fsSL -o /tmp/gitleaks.tar.gz \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          echo "${GITLEAKS_SHA256}  /tmp/gitleaks.tar.gz" | sha256sum --check --strict
+          tar -xzf /tmp/gitleaks.tar.gz -C /tmp gitleaks
+          /tmp/gitleaks git --redact --verbose --exit-code 1 .
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: ${{ env.PYTHON_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: apps/api/uv.lock
+
+      - name: Dependency scanning（pip-audit，依 uv.lock）
+        working-directory: apps/api
+        run: |
+          uv export --frozen --all-groups --no-emit-project --format requirements-txt -o /tmp/requirements.txt
+          uvx "pip-audit==${PIP_AUDIT_VERSION}" --strict --require-hashes --disable-pip -r /tmp/requirements.txt

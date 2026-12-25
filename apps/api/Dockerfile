@@ -1,0 +1,51 @@
+# syntax=docker/dockerfile:1
+# 平台後端 image。build context 是 repo 根目錄（需要 apps/api 與 database/）：
+#   docker build -f apps/api/Dockerfile .
+# 以非 root 使用者執行；不需要也不應掛載 Docker socket。
+
+ARG PYTHON_IMAGE=python:3.13.18-slim-trixie
+ARG UV_IMAGE=ghcr.io/astral-sh/uv:0.14.0
+
+FROM ${UV_IMAGE} AS uv
+
+# ---- 安裝相依套件（只依 lockfile） ----
+FROM ${PYTHON_IMAGE} AS builder
+COPY --from=uv /uv /usr/local/bin/uv
+ENV UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy \
+    UV_PYTHON_DOWNLOADS=never \
+    UV_PROJECT_ENVIRONMENT=/opt/venv
+WORKDIR /srv/apps/api
+
+# 先只複製相依描述檔，讓相依層可以被快取
+COPY apps/api/pyproject.toml apps/api/uv.lock apps/api/README.md ./
+ARG UV_SYNC_ARGS="--no-dev"
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --frozen --no-install-project ${UV_SYNC_ARGS}
+
+COPY apps/api/app ./app
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --frozen ${UV_SYNC_ARGS}
+
+# ---- 執行環境 ----
+FROM ${PYTHON_IMAGE} AS runtime
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PATH="/opt/venv/bin:${PATH}"
+
+RUN groupadd --system --gid 10001 app \
+    && useradd --system --uid 10001 --gid app --home-dir /srv --shell /usr/sbin/nologin app
+
+WORKDIR /srv/apps/api
+COPY --from=builder --chown=app:app /opt/venv /opt/venv
+COPY --chown=app:app apps/api/ /srv/apps/api/
+COPY --chown=app:app database/ /srv/database/
+
+USER app
+EXPOSE 8000
+
+HEALTHCHECK --interval=15s --timeout=3s --start-period=20s --retries=3 \
+    CMD ["python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health/live', timeout=2).status == 200 else 1)"]
+
+# 啟動只跑 API，不執行 migration（migration 用 `make migrate` 另外執行）
+CMD ["uvicorn", "app.main:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--no-server-header"]

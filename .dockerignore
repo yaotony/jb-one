@@ -1,0 +1,18 @@
+# 不送進 Docker build context 的檔案
+.git
+.github
+**/.venv
+**/__pycache__
+**/*.pyc
+**/.pytest_cache
+**/.mypy_cache
+**/.ruff_cache
+**/node_modules
+**/.next
+.env
+.env.*
+!.env.example
+*.md
+!apps/api/README.md
+docs/
+.impeccable/

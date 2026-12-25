@@ -1,0 +1,5 @@
+# 沿用後端的 ruff 設定（database/ 的 Python 由 apps/api 的環境執行）
+extend = "../apps/api/pyproject.toml"
+
+[lint.isort]
+known-first-party = ["app"]
