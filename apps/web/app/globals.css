@@ -311,3 +311,24 @@
   border-color: var(--ink);
   box-shadow: 0 0 0 3px var(--copy4);
 }
+
+/* Dashboard 數字列 .figures：一列數字，之間用撕線隔開；沒有資料的指標不放 */
+.figures {
+  display: flex;
+  flex-wrap: wrap;
+  background: var(--paper);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius);
+}
+.figures .figure {
+  flex: 1 1 160px;
+  padding: 12px 16px;
+  border-right: 1px dashed var(--rule);
+}
+.figures .figure:last-child { border-right: 0; }
+.figures .figure-value {
+  font-size: 28px;
+  line-height: 1.2;
+  font-weight: 500;
+  color: var(--ink);
+}

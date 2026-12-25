@@ -556,3 +556,33 @@ async def test_unknown_user_returns_404(
         response = await client.get(f"{USERS}/{uuid.uuid4()}", headers=headers)
     assert response.status_code == 404
     assert response.json()["error"]["code"] == "NOT_FOUND"
+
+
+@pytest.mark.integration
+async def test_project_owner_can_add_cross_department_member_despite_users_scope(
+    make_auth_client: ClientFactory, migrated_database: str
+) -> None:
+    """#7 加成員走自己的查詢（員工編號），不受 GET /users 的部門範圍限制。"""
+    tree = await create_tree(migrated_database)
+    owner = await create_account(migrated_database, tree.root, "project_owner")
+    outsider = await create_account(migrated_database, tree.other, GENERAL_USER)
+    async with make_auth_client() as client:
+        headers = await token_for(client, owner)
+        # 範圍內看不到別的部門的人
+        assert (await client.get(f"{USERS}/{outsider.id}", headers=headers)).status_code == 403
+        listing = await client.get(USERS, headers=headers, params={"q": outsider.employee_no})
+        assert listing.json()["data"] == []
+
+        created = await client.post(
+            "/api/v1/projects",
+            headers=headers,
+            json={"name": f"跨部門專案{uuid.uuid4().hex[:6]}", "department_id": str(tree.root.id)},
+        )
+        assert created.status_code == 201, created.text
+        project_id = created.json()["data"]["id"]
+        added = await client.post(
+            f"/api/v1/projects/{project_id}/members",
+            headers=headers,
+            json={"employee_no": outsider.employee_no},
+        )
+    assert added.status_code == 201, added.text

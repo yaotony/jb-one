@@ -12,7 +12,7 @@ from app.models.identity import (
     User,
     UserRole,
 )
-from app.models.project import Project
+from app.models.project import Project, ProjectMember
 
 __all__ = [
     "AuditLog",
@@ -21,6 +21,7 @@ __all__ = [
     "Organization",
     "Permission",
     "Project",
+    "ProjectMember",
     "RefreshToken",
     "Role",
     "RolePermission",

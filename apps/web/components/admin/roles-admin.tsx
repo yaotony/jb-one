@@ -22,11 +22,13 @@ import type { ApiResult } from "@/lib/api-client";
 import { Checkbox, ConfirmBar, FailureNotice } from "./form-bits";
 import { SidePanel } from "./side-panel";
 import { RowActions, Table, Td, Th, Tr } from "./table";
+import { useCan } from "./use-can";
 import { useLoader } from "./use-loader";
 
 type Panel = { kind: "create" } | { kind: "edit"; role: RoleItem } | null;
 
 export function RolesAdmin() {
+  const canManage = useCan("roles.manage");
   const roles = useLoader(() => listRoles(), []);
   const permissions = useLoader(() => listPermissions(), []);
   const [panel, setPanel] = React.useState<Panel>(null);
@@ -56,10 +58,12 @@ export function RolesAdmin() {
     <div>
       <div className="mb-3 flex items-center justify-between gap-3">
         <p className="text-ink-3">七個內建角色唯讀、不可刪除；自訂角色可以調整權限。</p>
-        <Button onClick={() => setPanel({ kind: "create" })}>
-          <Plus aria-hidden="true" />
-          新增自訂角色
-        </Button>
+        {canManage ? (
+          <Button onClick={() => setPanel({ kind: "create" })}>
+            <Plus aria-hidden="true" />
+            新增自訂角色
+          </Button>
+        ) : null}
       </div>
       {notice ? (
         <p role="status" className="mb-3 rounded-[var(--radius)] bg-ok-bg px-3 py-2 text-ok">
@@ -114,9 +118,9 @@ export function RolesAdmin() {
                   <Td>
                     <RowActions>
                       <Button variant="text" onClick={() => setPanel({ kind: "edit", role })}>
-                        {role.builtin ? "檢視權限" : "編輯"}
+                        {role.builtin || !canManage ? "檢視權限" : "編輯"}
                       </Button>
-                      {!role.builtin ? (
+                      {!role.builtin && canManage ? (
                         <Button variant="text" onClick={() => setConfirmDelete(role)}>
                           刪除
                         </Button>
@@ -133,6 +137,7 @@ export function RolesAdmin() {
         <RoleFormPanel
           role={panel.kind === "edit" ? panel.role : null}
           permissions={permissionList}
+          canManage={canManage}
           onClose={() => setPanel(null)}
           onSaved={(message) => {
             setPanel(null);
@@ -158,15 +163,17 @@ function groupPermissions(list: PermissionItem[]): [string, PermissionItem[]][] 
 function RoleFormPanel({
   role,
   permissions,
+  canManage,
   onClose,
   onSaved,
 }: {
   role: RoleItem | null;
   permissions: PermissionItem[];
+  canManage: boolean;
   onClose: () => void;
   onSaved: (message: string) => void;
 }) {
-  const readOnly = role?.builtin ?? false;
+  const readOnly = (role?.builtin ?? false) || !canManage;
   const [code, setCode] = React.useState(role?.code ?? "");
   const [name, setName] = React.useState(role?.name ?? "");
   const [selected, setSelected] = React.useState<string[]>(role?.permissions ?? []);
@@ -200,11 +207,11 @@ function RoleFormPanel({
   }
 
   return (
-    <SidePanel title={role ? (readOnly ? "內建角色權限" : "編輯角色") : "新增自訂角色"} onClose={onClose}>
+    <SidePanel title={role ? (role.builtin ? "內建角色權限" : readOnly ? "角色權限" : "編輯角色") : "新增自訂角色"} onClose={onClose}>
       <form onSubmit={onSubmit} className="space-y-3" aria-label={role ? "編輯角色" : "新增自訂角色"}>
         {readOnly ? (
           <p className="rounded-[var(--radius)] bg-copy3 px-3 py-2 text-ink">
-            內建角色唯讀，不能修改名稱或權限，也不能刪除。
+            {role?.builtin ? "內建角色唯讀，不能修改名稱或權限，也不能刪除。" : "你沒有管理角色的權限，只能檢視。"}
           </p>
         ) : null}
         <div>

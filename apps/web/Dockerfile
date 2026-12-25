@@ -1,6 +1,7 @@
 # syntax=docker/dockerfile:1
 # 平台前端 image。build context 是 repo 根目錄（pnpm workspace 需要根檔與 packages/shared-types）：
-#   docker build -f apps/web/Dockerfile --build-arg NEXT_PUBLIC_API_URL=http://127.0.0.1:8000 .
+#   docker build -f apps/web/Dockerfile --build-arg NEXT_PUBLIC_API_URL=http://127.0.0.1:8000 \
+#     --build-arg NEXT_PUBLIC_SSO_ENABLED=false .
 # 以非 root 使用者執行（uid 10001）；不需要也不應掛載 Docker socket。
 
 ARG NODE_IMAGE=node:24.24-alpine3.25
@@ -21,7 +22,10 @@ RUN --mount=type=cache,target=/root/.local/share/pnpm/store \
 FROM deps AS builder
 # NEXT_PUBLIC_* 會在 build 時寫進前端程式碼：填「瀏覽器」連得到的後端位址
 ARG NEXT_PUBLIC_API_URL=http://127.0.0.1:8000
+# 只有 "true" 才顯示可用的「使用 Microsoft 登入」按鈕，要與 api 的 SSO_ENABLED 一致
+ARG NEXT_PUBLIC_SSO_ENABLED=false
 ENV NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL} \
+    NEXT_PUBLIC_SSO_ENABLED=${NEXT_PUBLIC_SSO_ENABLED} \
     NEXT_TELEMETRY_DISABLED=1
 COPY apps/web apps/web
 COPY packages/shared-types packages/shared-types

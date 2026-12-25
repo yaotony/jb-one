@@ -7,23 +7,21 @@
 - 範圍由角色決定，不由權限碼推測：自訂角色即使有 `users.manage` 也只有自己部門樹，
   是最小權限的預設。
 
-部門樹用 `departments.parent_id` 以遞迴 CTE 計算。
+部門樹遞迴計算在 `services/department_tree.py`（與 Project 可見性共用）。
 """
 
 from __future__ import annotations
 
 import uuid
-from collections.abc import Iterable
 from dataclasses import dataclass
 
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import CurrentUser
 from app.core.errors import AppError
 from app.core.permissions import AUDITOR, IT_ADMIN, SYSTEM_ADMIN
-from app.models import Department
 from app.schemas.common import ErrorCode
+from app.services.department_tree import department_subtree_ids
 
 UNRESTRICTED_ROLES: frozenset[str] = frozenset({SYSTEM_ADMIN, IT_ADMIN, AUDITOR})
 
@@ -46,20 +44,7 @@ class DepartmentScope:
             raise AppError(403, ErrorCode.FORBIDDEN, message)
 
 
-async def department_subtree_ids(
-    session: AsyncSession, root_ids: Iterable[uuid.UUID]
-) -> frozenset[uuid.UUID]:
-    """指定部門本身與所有下層部門的 id（遞迴）。"""
-    roots = list(root_ids)
-    if not roots:
-        return frozenset()
-    tree = select(Department.id).where(Department.id.in_(roots)).cte("tree", recursive=True)
-    tree = tree.union(select(Department.id).where(Department.parent_id == tree.c.id))
-    rows = await session.scalars(select(tree.c.id))
-    return frozenset(rows.all())
-
-
 async def resolve_department_scope(session: AsyncSession, current: CurrentUser) -> DepartmentScope:
     if UNRESTRICTED_ROLES & set(current.roles):
         return DepartmentScope(None)
-    return DepartmentScope(await department_subtree_ids(session, [current.user.department_id]))
+    return DepartmentScope(await department_subtree_ids(session, current.user.department_id))

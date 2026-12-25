@@ -8,11 +8,12 @@ from __future__ import annotations
 import uuid
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Response
+from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import CurrentUser, require_permissions
 from app.core.database import get_session
+from app.schemas.auth import MessageData
 from app.schemas.common import ErrorResponse, SuccessResponse
 from app.schemas.roles import (
     PermissionItem,
@@ -90,11 +91,15 @@ async def update_role(
     return SuccessResponse(data=await service.update_role(role_id, payload))
 
 
-@router.delete("/roles/{role_id}", status_code=204, responses=_errors(401, 403, 404, 409))
-async def delete_role(role_id: uuid.UUID, service: ManageService) -> Response:
+@router.delete(
+    "/roles/{role_id}",
+    response_model=SuccessResponse[MessageData],
+    responses=_errors(401, 403, 404, 409),
+)
+async def delete_role(role_id: uuid.UUID, service: ManageService) -> SuccessResponse[MessageData]:
     """內建角色、或還有使用者被指派的角色不能刪除（409）。"""
     await service.delete_role(role_id)
-    return Response(status_code=204)
+    return SuccessResponse(data=MessageData(message="角色已刪除"))
 
 
 @router.post(

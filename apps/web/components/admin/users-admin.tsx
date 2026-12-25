@@ -28,6 +28,7 @@ import {
 import type { ApiResult } from "@/lib/api-client";
 
 import { ConfirmBar, Checkbox, FailureNotice, Select } from "./form-bits";
+import { useCan } from "./use-can";
 import { SidePanel } from "./side-panel";
 import { RowActions, Table, Td, Th, Tr } from "./table";
 import { useLoader } from "./use-loader";
@@ -53,6 +54,7 @@ type Confirm =
   | null;
 
 export function UsersAdmin() {
+  const canManage = useCan("users.manage");
   const [q, setQ] = React.useState("");
   const [appliedQ, setAppliedQ] = React.useState("");
   const [departmentId, setDepartmentId] = React.useState("");
@@ -195,6 +197,7 @@ export function UsersAdmin() {
             搜尋
           </Button>
         </form>
+        {canManage ? (
         <div className="flex gap-2">
           <Button variant="secondary" onClick={() => setPanel({ kind: "import" })}>
             <Upload aria-hidden="true" />
@@ -205,6 +208,7 @@ export function UsersAdmin() {
             新增使用者
           </Button>
         </div>
+        ) : null}
       </div>
 
       {notice ? (
@@ -258,7 +262,7 @@ export function UsersAdmin() {
                   <Th>角色</Th>
                   <SortableTh label="狀態" sortKey="status" {...{ sort, descending, toggleSort }} />
                   <SortableTh label="最後登入" sortKey="last_login_at" {...{ sort, descending, toggleSort }} />
-                  <Th className="text-right">操作</Th>
+                  {canManage ? <Th className="text-right">操作</Th> : null}
                 </tr>
               </thead>
               <tbody>
@@ -287,6 +291,7 @@ export function UsersAdmin() {
                       </div>
                     </Td>
                     <Td className="data whitespace-nowrap">{formatDateTime(user.last_login_at)}</Td>
+                    {canManage ? (
                     <Td>
                       <RowActions>
                         <Button variant="text" onClick={() => setPanel({ kind: "edit", user })}>
@@ -308,6 +313,7 @@ export function UsersAdmin() {
                         ) : null}
                       </RowActions>
                     </Td>
+                    ) : null}
                   </Tr>
                 ))}
               </tbody>
@@ -330,7 +336,7 @@ export function UsersAdmin() {
         )
       ) : null}
 
-      {panel?.kind === "create" || panel?.kind === "edit" ? (
+      {canManage && (panel?.kind === "create" || panel?.kind === "edit") ? (
         <UserFormPanel
           user={panel.kind === "edit" ? panel.user : null}
           departments={departmentList}
@@ -339,7 +345,7 @@ export function UsersAdmin() {
           onSaved={saved}
         />
       ) : null}
-      {panel?.kind === "import" ? (
+      {canManage && panel?.kind === "import" ? (
         <ImportPanel
           onClose={() => setPanel(null)}
           onImported={(count) => saved(`已匯入 ${count} 位使用者`)}

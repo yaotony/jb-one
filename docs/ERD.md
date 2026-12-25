@@ -9,6 +9,8 @@ erDiagram
     departments ||--o{ users : "department_id"
     departments ||--o{ projects : "department_id"
     users ||--o{ projects : "owner_id"
+    projects ||--o{ project_members : "project_id"
+    users ||--o{ project_members : "user_id"
     users ||--o{ user_roles : "user_id"
     roles ||--o{ user_roles : "role_id"
     roles ||--o{ role_permissions : "role_id"
@@ -106,6 +108,18 @@ seed 的 12 個權限碼：`users.read`、`users.manage`、`departments.read`、
 | `department_id` | uuid | NOT NULL，FK → `departments.id`（RESTRICT），索引 |
 | `status` | varchar(30) | NOT NULL，預設 `active` |
 
+## project_members
+
+專案成員（ADR-0010，migration 0003）。
+
+| 欄位 | 型別 | 限制 |
+|---|---|---|
+| `project_id` | uuid | NOT NULL，FK → `projects.id`（CASCADE） |
+| `user_id` | uuid | NOT NULL，FK → `users.id`（CASCADE），索引 |
+| `role` | varchar(20) | NOT NULL，預設 `member`，只能是 `owner`／`member` |
+
+`(project_id, user_id)` unique。建立專案時建立者自動寫入 `owner`；`projects.owner_id` 是建立者，不能被移出成員。`projects.status` 目前使用 `active`、`published`、`archived`，封存（`archived`）預設不出現在列表。
+
 ## 與規格書 5.1、5.2 的差異
 
 - 連結表（`user_roles`、`role_permissions`）另有自己的 `id` 與時間欄位。
@@ -115,6 +129,6 @@ seed 的 12 個權限碼：`users.read`、`users.manage`、`departments.read`、
 
 ## 尚未建立
 
-`project_members`（ADR-0010，Phase 1）、`audit_logs`（Phase 1）、需求與規格、Agent 任務、應用與版本（含 `applications.project_id` unique，ADR-0003）、測試與部署、知識庫等表。`agents` 不含 `system_prompt`、`tool_permissions`（ADR-0005）。
+`audit_logs` 已在 migration 0002 建立，以下尚未建立：需求與規格、Agent 任務、應用與版本（含 `applications.project_id` unique，ADR-0003）、測試與部署、知識庫等表。`agents` 不含 `system_prompt`、`tool_permissions`（ADR-0005）。
 
 平台資料表目前建在 PostgreSQL 預設的 `public` schema；各應用獨立 schema 與 DB Role（規格書 5.4、ADR-0001）尚未實作。

@@ -33,8 +33,9 @@ from app.schemas.auth import DepartmentSummary, RoleSummary
 from app.schemas.common import ErrorCode
 from app.schemas.users import UserCreate, UserItem, UserUpdate
 from app.services.audit import AuditRecorder
+from app.services.department_tree import department_subtree_ids
 from app.services.identity import load_permission_codes, role_permission_map
-from app.services.scope import DepartmentScope, department_subtree_ids
+from app.services.scope import DepartmentScope
 
 USER_RESOURCE = "user"
 ACTIVE = "active"
@@ -114,7 +115,7 @@ class UserAdminService:
             filters.append(User.department_id.in_(self._scope.department_ids))
         if params.department_id is not None:
             self._scope.require(params.department_id)
-            subtree = await department_subtree_ids(self._session, [params.department_id])
+            subtree = await department_subtree_ids(self._session, params.department_id)
             filters.append(User.department_id.in_(subtree))
         if params.status:
             filters.append(User.status == params.status)

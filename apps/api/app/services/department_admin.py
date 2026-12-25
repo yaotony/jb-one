@@ -20,7 +20,8 @@ from app.models import Department, Organization, User
 from app.schemas.common import ErrorCode
 from app.schemas.departments import DepartmentCreate, DepartmentItem, DepartmentUpdate
 from app.services.audit import AuditRecorder
-from app.services.scope import DepartmentScope, department_subtree_ids
+from app.services.department_tree import department_subtree_ids
+from app.services.scope import DepartmentScope
 
 DEPARTMENT_RESOURCE = "department"
 DEPARTMENT_CREATED = "department.created"
@@ -167,7 +168,7 @@ class DepartmentAdminService:
                 422, ErrorCode.VALIDATION_ERROR, "找不到上層部門", details=[{"field": "parent_id"}]
             )
         self._scope.require(parent.id, "不能把部門移到你的範圍之外")
-        if parent.id in await department_subtree_ids(self._session, [department.id]):
+        if parent.id in await department_subtree_ids(self._session, department.id):
             raise _conflict("上層部門不能是自己或自己的下層部門")
 
     async def _ensure_code_free(self, code: str, exclude_id: uuid.UUID | None = None) -> None:

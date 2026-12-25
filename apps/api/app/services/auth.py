@@ -150,6 +150,16 @@ class AuthService:
             return "account_inactive"
         return None
 
+    async def issue_login(self, user: User, client: ClientInfo) -> IssuedTokens:
+        """其他登入方式（SSO）驗證通過後共用：更新 last_login_at、發 token 並 commit。
+
+        session 裡對 user 的其他變更（例如寫入 external_subject）會在同一個交易一起 commit。
+        """
+        user.last_login_at = _now()
+        tokens = await self._issue(user, client)
+        await self._session.commit()
+        return tokens
+
     async def _issue(self, user: User, client: ClientInfo) -> IssuedTokens:
         roles = await load_role_codes(self._session, user.id)
         access = create_access_token(self._settings, user_id=user.id, roles=roles)

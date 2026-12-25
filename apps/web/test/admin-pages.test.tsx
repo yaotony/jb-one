@@ -6,16 +6,24 @@ import DepartmentsPage from "@/app/settings/departments/page";
 import RolesPage from "@/app/settings/roles/page";
 import UsersPage from "@/app/settings/users/page";
 
-import { department, departments, fail, mockApi, ok, permissions, role, user } from "./admin-helpers";
+import { department, departments, fail, mockApi, ok, permissions as permissionCodes, role, user } from "./admin-helpers";
 
 let pathname = "/settings/users";
 vi.mock("next/navigation", () => ({ usePathname: () => pathname }));
+
+let permissions: string[] = [];
+vi.mock("@/components/auth/auth-provider", () => ({
+  useAuth: () => ({ status: "authenticated", me: { permissions }, signOut: async () => {} }),
+}));
+
+const MANAGE = ["users.manage", "departments.manage", "roles.manage"];
 
 const page = (total: number, p = 1) => ({ page: p, page_size: 20, total });
 
 describe("使用者管理頁 /settings/users", () => {
   beforeEach(() => {
     pathname = "/settings/users";
+    permissions = [...MANAGE];
   });
 
   it("渲染標題、分頁切換與使用者表格（沒有資料時不放假資料）", async () => {
@@ -208,6 +216,7 @@ describe("使用者管理頁 /settings/users", () => {
 describe("部門管理頁 /settings/departments", () => {
   beforeEach(() => {
     pathname = "/settings/departments";
+    permissions = [...MANAGE];
   });
 
   it("渲染階層列表，下層縮排、人數靠右", async () => {
@@ -270,6 +279,7 @@ describe("部門管理頁 /settings/departments", () => {
 describe("角色權限頁 /settings/roles", () => {
   beforeEach(() => {
     pathname = "/settings/roles";
+    permissions = [...MANAGE];
   });
 
   const roles = [
@@ -280,7 +290,7 @@ describe("角色權限頁 /settings/roles", () => {
   it("渲染角色列表，內建角色標示唯讀且沒有刪除鈕", async () => {
     mockApi({
       "GET /api/v1/roles": () => ok(roles),
-      "GET /api/v1/permissions": () => ok(permissions),
+      "GET /api/v1/permissions": () => ok(permissionCodes),
     });
     render(<RolesPage />);
 
@@ -296,7 +306,7 @@ describe("角色權限頁 /settings/roles", () => {
   it("內建角色的權限勾選是唯讀的", async () => {
     mockApi({
       "GET /api/v1/roles": () => ok(roles),
-      "GET /api/v1/permissions": () => ok(permissions),
+      "GET /api/v1/permissions": () => ok(permissionCodes),
     });
     const u = userEvent.setup();
     render(<RolesPage />);
@@ -324,7 +334,7 @@ describe("角色權限頁 /settings/roles", () => {
   it("新增自訂角色：勾選權限後送出", async () => {
     const api = mockApi({
       "GET /api/v1/roles": () => ok(roles),
-      "GET /api/v1/permissions": () => ok(permissions),
+      "GET /api/v1/permissions": () => ok(permissionCodes),
       "POST /api/v1/roles": () =>
         ok(role({ id: "r-3", code: "auditor_lite", name: "輕量稽核", builtin: false, permissions: ["users.read"] }), {}, 201),
     });
@@ -351,7 +361,7 @@ describe("角色權限頁 /settings/roles", () => {
   it("編輯自訂角色：改權限呼叫 /roles/{id}/permissions", async () => {
     const api = mockApi({
       "GET /api/v1/roles": () => ok(roles),
-      "GET /api/v1/permissions": () => ok(permissions),
+      "GET /api/v1/permissions": () => ok(permissionCodes),
       "POST /api/v1/roles/r-2/permissions": () => ok(roles[1]),
     });
     const u = userEvent.setup();
@@ -371,7 +381,7 @@ describe("角色權限頁 /settings/roles", () => {
   it("刪除自訂角色要二次確認；有使用者指派時顯示後端拒絕原因", async () => {
     const api = mockApi({
       "GET /api/v1/roles": () => ok(roles),
-      "GET /api/v1/permissions": () => ok(permissions),
+      "GET /api/v1/permissions": () => ok(permissionCodes),
       "DELETE /api/v1/roles/r-2": () => fail(409, "CONFLICT", "還有 2 位使用者被指派這個角色，請先移除指派"),
     });
     const u = userEvent.setup();
@@ -382,5 +392,50 @@ describe("角色權限頁 /settings/roles", () => {
     await u.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "確認刪除" }));
     expect(await screen.findByText("還有 2 位使用者被指派這個角色，請先移除指派")).toBeInTheDocument();
     expect(api.calls.filter((c) => c.method === "DELETE")).toHaveLength(1);
+  });
+});
+
+describe("沒有管理權限時隱藏操作按鈕", () => {
+  it("使用者頁：只有 users.read 看不到新增、匯入、編輯、停用", async () => {
+    pathname = "/settings/users";
+    permissions = ["users.read"];
+    mockApi({
+      "GET /api/v1/users": () => ok([user({ sso_bound: true })], page(1)),
+      "GET /api/v1/departments": () => ok(departments),
+      "GET /api/v1/roles": () => ok([role()]),
+    });
+    render(<UsersPage />);
+    await screen.findByRole("table", { name: "使用者列表" });
+    for (const name of ["新增使用者", "匯入 CSV", "編輯", "停用", "解除 SSO"]) {
+      expect(screen.queryByRole("button", { name })).not.toBeInTheDocument();
+    }
+    expect(screen.queryByRole("columnheader", { name: "操作" })).not.toBeInTheDocument();
+  });
+
+  it("部門頁：沒有 departments.manage 看不到新增與編輯", async () => {
+    pathname = "/settings/departments";
+    permissions = ["departments.read"];
+    mockApi({ "GET /api/v1/departments": () => ok(departments) });
+    render(<DepartmentsPage />);
+    await screen.findByRole("table", { name: "部門階層" });
+    expect(screen.queryByRole("button", { name: "新增部門" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "編輯" })).not.toBeInTheDocument();
+  });
+
+  it("角色頁：沒有 roles.manage 只能檢視權限，不能新增或刪除", async () => {
+    pathname = "/settings/roles";
+    permissions = ["roles.read"];
+    mockApi({
+      "GET /api/v1/roles": () => ok([role(), role({ id: "r-2", code: "qa", name: "品管", builtin: false })]),
+      "GET /api/v1/permissions": () => ok(permissionCodes),
+    });
+    const u = userEvent.setup();
+    render(<RolesPage />);
+    const table = await screen.findByRole("table", { name: "角色列表" });
+    expect(screen.queryByRole("button", { name: "新增自訂角色" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "刪除" })).not.toBeInTheDocument();
+    await u.click(within(within(table).getAllByRole("row")[2]!).getByRole("button", { name: "檢視權限" }));
+    const dialog = screen.getByRole("dialog", { name: "角色權限" });
+    expect(within(dialog).queryByRole("button", { name: "儲存" })).not.toBeInTheDocument();
   });
 });

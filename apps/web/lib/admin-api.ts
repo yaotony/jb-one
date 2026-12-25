@@ -14,36 +14,18 @@ import type {
   UserUpdate,
 } from "@jb-one/shared-types";
 
-import { apiFetch, type ApiClientOptions, type ApiResult } from "./api-client";
-import { API_URL } from "./config";
+import { authFetch, type ApiClientOptions, type ApiResult } from "./api-client";
 
 /**
  * 使用者、部門、角色管理 API 的呼叫函式（規格書 6.3）。
- *
- * access token 由登入流程（另一張票）提供：登入完成後呼叫 `setAccessTokenProvider`，
- * 之後這裡的每個請求都會帶 `Authorization: Bearer`。沒有 token 時照常送出，由後端回 401。
+ * 一律走 `authFetch`：自動帶 Bearer，401 時 refresh 一次再重試。
  */
-let accessTokenProvider: () => string | null = () => null;
-
-export function setAccessTokenProvider(provider: () => string | null): void {
-  accessTokenProvider = provider;
-}
-
-function authHeaders(extra: Record<string, string> = {}): Record<string, string> {
-  const token = accessTokenProvider();
-  return token ? { Authorization: `Bearer ${token}`, ...extra } : extra;
-}
-
 function request<T>(
   path: string,
   init: RequestInit,
   options?: ApiClientOptions,
 ): Promise<ApiResult<T>> {
-  return apiFetch<T>(
-    path,
-    { ...init, credentials: "include", headers: authHeaders(init.headers as Record<string, string>) },
-    options,
-  );
+  return authFetch<T>(path, init, options);
 }
 
 function jsonBody(method: string, body: unknown): RequestInit {
@@ -131,35 +113,8 @@ export const setRolePermissions = (id: string, codes: string[], options?: ApiCli
     options,
   );
 
-/** 刪除成功回 204 沒有本文，所以不走 apiFetch 的 JSON 解析。 */
-export async function deleteRole(id: string): Promise<ApiResult<null>> {
-  try {
-    const response = await fetch(`${API_URL}/api/v1/roles/${id}`, {
-      method: "DELETE",
-      credentials: "include",
-      headers: authHeaders({ Accept: "application/json" }),
-      cache: "no-store",
-    });
-    if (response.status === 204) return { ok: true, status: 204, data: null, meta: {} };
-    const body: unknown = await response.json().catch(() => null);
-    const error = (body as { error?: { code?: string; message?: string; details?: unknown[] } } | null)?.error;
-    if (error && typeof error.code === "string" && typeof error.message === "string") {
-      return {
-        ok: false,
-        kind: "http",
-        status: response.status,
-        error: { code: error.code, message: error.message, details: error.details ?? [] },
-      };
-    }
-    return { ok: false, kind: "invalid-response", status: response.status, message: "後端回應格式不符" };
-  } catch (error) {
-    return {
-      ok: false,
-      kind: "network",
-      message: error instanceof Error ? error.message : "無法連線到後端",
-    };
-  }
-}
+export const deleteRole = (id: string, options?: ApiClientOptions) =>
+  request<{ message: string }>(`/api/v1/roles/${id}`, { method: "DELETE" }, options);
 
 /** 把失敗結果轉成給使用者看的訊息（說發生什麼）。 */
 export function describeFailure(result: Extract<ApiResult<unknown>, { ok: false }>): string {

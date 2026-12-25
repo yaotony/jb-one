@@ -43,7 +43,7 @@ curl -s http://127.0.0.1:8000/health/ready
 
 其他指令：`make help`。停止服務用 `make down`（資料 volume 會保留）。
 
-> 已知問題：後端還沒有 CORS 設定，<http://127.0.0.1:3000/dashboard> 的健康狀態卡片會顯示連線錯誤。請用上面的 `curl` 確認後端狀態。
+登入帳號：`make seed` 會依 `.env` 的 `SEED_ADMIN_EMAIL`、`SEED_ADMIN_PASSWORD` 建立初始 System Admin（見 `database/README.md`），再到 <http://127.0.0.1:3000/login> 登入。
 
 ### 服務與 port
 
@@ -55,6 +55,15 @@ curl -s http://127.0.0.1:8000/health/ready
 | redis | `127.0.0.1:6379` | Redis 8（有密碼），只在開發 override 綁本機 |
 
 正式環境用 `docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d`：PostgreSQL、Redis 不開 port，api、web 必須指定固定版本的 image tag（`WEB_IMAGE_TAG`；web image 建置時要帶 `NEXT_PUBLIC_API_URL`）。
+
+## 登入流程
+
+- 員工在 `/login` 輸入員工編號或 Email 與密碼，前端呼叫 `POST /api/v1/auth/login`。成功後 access token 只放在瀏覽器記憶體（重新整理頁面就消失），refresh token 由後端設成 httpOnly cookie（Path `/api/v1/auth`，JavaScript 讀不到）。
+- 前端 API client 自動帶 `Authorization: Bearer`；收到 401 時呼叫 `/auth/refresh`（`credentials: include`）換新 token 並重試一次，同時只會送一個 refresh。refresh 失敗就清掉登入狀態並導向 `/login`。
+- 重新整理頁面後，前端會先 `/auth/refresh` 取回 access token，再載入 `/auth/me`（側欄底部的姓名、部門、角色）。
+- 因為 refresh cookie 的 Path 限定在 `/api/v1/auth`，Next.js middleware 看不到它；前端另外在登入／refresh 成功時設一個非 httpOnly 的標記 cookie `aeb_session=1`，middleware 用它判斷「有沒有登入過」：沒有標記就把非 `/login*` 的頁面導到 `/login?next=<原路徑>`。標記只是導向用的提示，不是憑證，資料權限一律由後端驗證 access token。
+- 「使用 Microsoft 公司帳號登入」連到 `${NEXT_PUBLIC_API_URL}/api/v1/auth/sso/login`（後端 SSO 由 #10 實作）；SSO 完成後導到 `/login/callback`，由它呼叫 `/auth/refresh` 取得 access token。SSO 失敗時後端導回 `/login?error=<代碼>`，登入頁會顯示對應訊息。
+- 後端與 compose 的登入相關環境變數（`JWT_SECRET`、`CORS_ORIGINS`、`FRONTEND_URL`、rate limit 等）見 `.env.example`；正式環境缺 `JWT_SECRET`、`CORS_ORIGINS`、`FRONTEND_URL` 時 `docker compose config` 會直接失敗。本機開發沒設 `JWT_SECRET` 會用固定的開發金鑰，且 `AUTH_COOKIE_SECURE` 預設 `false`（本機是 http://）。
 
 ## 測試與檢查
 

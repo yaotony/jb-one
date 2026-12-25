@@ -13,6 +13,7 @@ import type { ApiResult } from "@/lib/api-client";
 import { FailureNotice, Select } from "./form-bits";
 import { SidePanel } from "./side-panel";
 import { RowActions, Table, Td, Th, Tr } from "./table";
+import { useCan } from "./use-can";
 import { useLoader } from "./use-loader";
 
 type Panel = { kind: "create"; parentId: string } | { kind: "edit"; department: DepartmentItem } | null;
@@ -29,6 +30,7 @@ function selfAndDescendants(list: DepartmentItem[], id: string): Set<string> {
 }
 
 export function DepartmentsAdmin() {
+  const canManage = useCan("departments.manage");
   const departments = useLoader(() => listDepartments(), []);
   const [panel, setPanel] = React.useState<Panel>(null);
   const [notice, setNotice] = React.useState<string | null>(null);
@@ -37,12 +39,14 @@ export function DepartmentsAdmin() {
 
   return (
     <div>
-      <div className="mb-3 flex justify-end">
-        <Button onClick={() => setPanel({ kind: "create", parentId: "" })}>
-          <Plus aria-hidden="true" />
-          新增部門
-        </Button>
-      </div>
+      {canManage ? (
+        <div className="mb-3 flex justify-end">
+          <Button onClick={() => setPanel({ kind: "create", parentId: "" })}>
+            <Plus aria-hidden="true" />
+            新增部門
+          </Button>
+        </div>
+      ) : null}
       {notice ? (
         <p role="status" className="mb-3 rounded-[var(--radius)] bg-ok-bg px-3 py-2 text-ok">
           {notice}
@@ -63,7 +67,7 @@ export function DepartmentsAdmin() {
                 <Th>代碼</Th>
                 <Th numeric>人數</Th>
                 <Th numeric>下層</Th>
-                <Th className="text-right">操作</Th>
+                {canManage ? <Th className="text-right">操作</Th> : null}
               </tr>
             </thead>
             <tbody>
@@ -82,6 +86,7 @@ export function DepartmentsAdmin() {
                   <Td className="data">{department.code}</Td>
                   <Td numeric>{department.user_count}</Td>
                   <Td numeric>{department.child_count}</Td>
+                  {canManage ? (
                   <Td>
                     <RowActions>
                       <Button variant="text" onClick={() => setPanel({ kind: "edit", department })}>
@@ -95,13 +100,14 @@ export function DepartmentsAdmin() {
                       </Button>
                     </RowActions>
                   </Td>
+                  ) : null}
                 </Tr>
               ))}
             </tbody>
           </Table>
         )
       ) : null}
-      {panel ? (
+      {canManage && panel ? (
         <DepartmentFormPanel
           panel={panel}
           list={list}

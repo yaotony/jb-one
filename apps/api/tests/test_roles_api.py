@@ -115,7 +115,7 @@ async def test_custom_role_create_update_set_permissions_delete_with_audit(
         assert shrunk.json()["data"]["permissions"] == ["users.read"]
 
         deleted = await client.delete(f"{ROLES}/{role['id']}", headers=headers)
-        assert deleted.status_code == 204
+        assert deleted.status_code == 200
         missing = await client.delete(f"{ROLES}/{role['id']}", headers=headers)
         assert missing.status_code == 404
         listing = await client.get(ROLES, headers=headers)
@@ -156,7 +156,7 @@ async def test_role_with_assigned_users_cannot_be_deleted_until_unassigned(
         )
         assert unassign.status_code == 200
         allowed = await client.delete(f"{ROLES}/{role_id}", headers=headers)
-    assert allowed.status_code == 204
+    assert allowed.status_code == 200
 
 
 @pytest.mark.integration

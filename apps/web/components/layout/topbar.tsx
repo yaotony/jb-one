@@ -7,11 +7,27 @@ import { usePathname } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { NAV_ITEMS } from "./nav-items";
 
-/** 麵包屑：「首頁 / 目前頁」；路由都是單層，直接由選單表查標題。 */
+/** 子頁的麵包屑文字：路徑前綴 → 第二層文字。 */
+const SUBPAGE_LABELS: { prefix: string; parent: string; label: (rest: string) => string }[] = [
+  { prefix: "/projects/", parent: "/projects", label: (rest) => (rest === "new" ? "建立專案" : "專案明細") },
+];
+
+/** 麵包屑：「首頁 / 目前頁」；子頁多一層（例如「首頁 / 專案 / 專案明細」）。 */
 export function breadcrumbFor(pathname: string): { href: string; label: string }[] {
   const crumbs = [{ href: "/", label: "首頁" }];
   const current = NAV_ITEMS.find((item) => item.href !== "/" && item.href === pathname);
-  if (current) crumbs.push({ href: current.href, label: current.label });
+  if (current) {
+    crumbs.push({ href: current.href, label: current.label });
+    return crumbs;
+  }
+  for (const sub of SUBPAGE_LABELS) {
+    const rest = pathname.startsWith(sub.prefix) ? pathname.slice(sub.prefix.length) : "";
+    const parent = NAV_ITEMS.find((item) => item.href === sub.parent);
+    if (rest && !rest.includes("/") && parent) {
+      crumbs.push({ href: parent.href, label: parent.label }, { href: pathname, label: sub.label(rest) });
+      break;
+    }
+  }
   return crumbs;
 }
 
