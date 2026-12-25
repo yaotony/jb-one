@@ -295,6 +295,37 @@ flowchart TB
 | [ADR-0016](adr/0016-runtime-uses-platform-token-and-per-app-db-roles.md) | runtime 以平台 access token 認證，切換應用專屬 DB Role 隔離 | `runtime`／`runtime_admin` 角色；每個應用一個 schema 與 NOLOGIN 角色，請求時 `SET ROLE` |
 | [ADR-0017](adr/0017-department-manager-on-departments.md) | 部門主管記在 `departments.manager_user_id` | 簽核的「申請人部門主管」從這裡解析；空缺時送出失敗 |
 
+## 事件管線與 n8n 邊界（已實作，#69）
+
+ADR-0011 的「runtime 要有可靠的事件 outbox」先在平台層落地；Phase 3 的簽核事件（P6-a2）沿用同一條管線。
+
+```mermaid
+flowchart LR
+    BIZ["業務交易<br/>（文件確認、任務結束）"] -->|同一個交易| OB[("event_outbox<br/>pending")]
+    OB --> DP["event-dispatcher<br/>python -m jb_one_worker.dispatcher"]
+    DP -->|"POST＋HMAC 簽章<br/>X-JB-Event-Id"| N8N["n8n（內部網路）<br/>驗章 → 去重 → 自動化流程"]
+    DP -->|連續失敗／恢復| AU[("audit_logs<br/>automation.delivery_*")]
+    IT["IT Admin 瀏覽器"] -->|"/api/v1/automation/n8n/*<br/>automation.manage"| API["api 反向代理"] --> N8N
+```
+
+| 元件 | 位置 | 內容 |
+|---|---|---|
+| 寫事件 | `apps/api/app/services/events.py` | `emit_event(session, …)` 在呼叫端的交易裡新增 outbox 列；業務 rollback 時事件一起消失。第一批：`specification.confirmed`、`agent_task.completed`、`agent_task.failed`。payload 只放摘要 |
+| 投遞 | `apps/api/app/services/event_delivery.py`、`apps/worker/jb_one_worker/dispatcher.py` | 獨立程序（compose `event-dispatcher`），`FOR UPDATE SKIP LOCKED`＋`locked_until` 租約認領，at-least-once；2xx delivered、5xx／404／429／逾時退避重試、其他 4xx failed；連續失敗寫稽核 |
+| 通道狀態 | `automation_delivery_state` | 連續失敗次數、是否已告警；放資料庫（不放 Redis），與 outbox 更新同一個交易、多副本以列鎖序列化 |
+| n8n | compose `n8n`（`n8nio/n8n:1.123.112`）、`integrations/n8n/` | 內部網路、不開 port；資料在 `n8n` schema、以受限 Role 連線（`n8n-db-init` 建立）；`n8n-import` 啟動前匯入驗章範例流程並套入 secret |
+| 編輯器代理 | `apps/api/app/api/v1/automation.py`、`app/services/n8n_proxy.py` | 一次性 ticket → session cookie；每個請求重查 `automation.manage`；不支援 WebSocket（n8n 改用 SSE） |
+
+邊界（ADR-0011、ADR-0004）：
+
+- n8n **不保存業務狀態**，只收事件；簽核狀態、文件、任務都在平台資料庫。
+- n8n 停機不影響業務：事件留在 outbox，恢復後自動補投；平台不會同步等 n8n。
+- 事件 payload 不含正式資料與遮罩前原文；n8n 要細節時經平台 API（受權限控管）取得。
+- n8n 的 webhook 只在內部網路；平台呼叫 n8n 一律帶簽章，n8n 端驗章失敗回 401。
+- 一般使用者不接觸 n8n 介面；只有 `automation.manage` 經平台反向代理開啟編輯器。
+
+事件格式、簽章、重試規則與匯入方式：`integrations/n8n/README.md`。
+
 ## 部署原則
 
 On-Premise 放平台、資料庫、Redis、Gitea、Sandbox、應用執行環境、n8n 與日誌；雲端只提供模型 API。雲端服務不得直接連內部資料庫（規格書 4.1）。

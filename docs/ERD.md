@@ -587,6 +587,41 @@ CHECK：`user_id`、`department_id`、`platform_role_code` 恰好一個有值。
 
 `ops_settings` 另有 key `report_ai_summary_enabled`（bool）：報告是否加 AI 摘要，沒有那一列時用 `OPS_REPORT_AI_SUMMARY_ENABLED`。
 
+## event_outbox（0008，#69）
+
+平台業務事件的 outbox：與觸發它的業務寫入在同一個交易新增（`app/services/events.py`），
+投遞程序（`event-dispatcher`）以 at-least-once 送到 n8n（`app/services/event_delivery.py`）。
+
+| 欄位 | 型別 | 限制 |
+|---|---|---|
+| `id` | uuid，PK | 事件 ID＝冪等鍵（header `X-JB-Event-Id` 與 body `event_id`） |
+| `event_type` | varchar(100) | NOT NULL；`specification.confirmed`／`agent_task.completed`／`agent_task.failed`（程式碼白名單） |
+| `occurred_at` | timestamptz | NOT NULL，業務發生時間 |
+| `project_id` | uuid | 可 NULL，FK → `projects.id`（SET NULL） |
+| `actor_user_id` | uuid | 可 NULL，FK → `users.id`（SET NULL）；觸發者 |
+| `payload` | jsonb | NOT NULL，預設 `{}`；只放摘要（ID、名稱、狀態、Project），不含正式資料與遮罩前原文 |
+| `status` | varchar(20) | NOT NULL，預設 `pending`；CHECK pending／delivered／failed |
+| `attempts` | int | NOT NULL，預設 0，>= 0 |
+| `next_attempt_at` | timestamptz | NOT NULL，預設 `now()`；最早可送的時間（退避中＝下次重試時間） |
+| `locked_until` | timestamptz | 可 NULL；投遞程序認領後的租約到期時間，回寫結果時清掉（認領中的事件不會被別的副本再拿、恢復時也不會被重置） |
+| `last_error` | text | 可 NULL；最後一次失敗原因（`HTTP 503：…`、`逾時（ReadTimeout）`…） |
+| `delivered_at` | timestamptz | 可 NULL |
+| `created_at` | timestamptz | NOT NULL，預設 `now()` |
+
+索引 `(status, next_attempt_at)`（投遞程序撈到期的 pending）、`(project_id, occurred_at)`。
+
+## automation_delivery_state（0008，#69）
+
+每個投遞通道一筆（第一版只有 `n8n`）：`channel` varchar(50) PK、`consecutive_failures` int（>= 0）、
+`failing_since`、`alerting` bool（已寫 `automation.delivery_failed`、尚未恢復）、`last_error`、
+`last_failure_at`、`last_success_at`、`updated_at`。投遞程序在更新 outbox 的同一個交易裡以列鎖更新。
+
+## n8n schema（#69，不在 migration）
+
+compose 的一次性服務 `n8n-db-init`（`integrations/n8n/db-init.sh`）建立受限 Role `N8N_DB_USER` 與它擁有的
+`n8n` schema，給 n8n 放它自己的表（`DB_POSTGRESDB_SCHEMA=n8n`）。表由 n8n 管理，不在 ORM、migration
+與本文件內；Alembic 只比對 `public`。
+
 ## 與規格書 5.1、5.2 的差異
 
 - 連結表（`user_roles`、`role_permissions`）另有自己的 `id` 與時間欄位。
@@ -602,7 +637,7 @@ CHECK：`user_id`、`department_id`、`platform_role_code` 恰好一個有值。
 
 ## 尚未建立
 
-需求（requirements）、測試與正式部署、知識庫（`knowledge_*`，Phase 6）等表。
+需求（requirements）、測試與正式部署、自動化流程定義（P6-b）、知識庫（`knowledge_*`，Phase 6）等表。
 
 平台資料表目前建在 PostgreSQL 預設的 `public` schema；各應用獨立 schema 與 DB Role（規格書 5.4、ADR-0001）尚未實作，平台自己仍用 PostgreSQL 超級使用者連線（見 `SECURITY.md`）。
 

@@ -41,6 +41,12 @@ curl -s http://127.0.0.1:8000/health/ready
 監控元件屬於 compose profile `monitoring`，`.env` 的 `COMPOSE_PROFILES=monitoring`（`.env.example` 預設值）時 `make up` 會一起啟動；設成空字串就只跑平台。`make monitoring-up`／`monitoring-down` 單獨啟停監控，平台不受影響。
 
 壓力測試與上線前資安複檢：`make loadtest-up`／`loadtest`／`loadtest-down`、`make security-recheck`，說明見 [`OPERATIONS.md`](OPERATIONS.md)。
+| event-dispatcher | 無 | 事件投遞程序，把 outbox 事件簽章後送到 n8n；沒有對外 port |
+| n8n | `127.0.0.1:5678` | 只在開發 override 綁本機；webhook 與 `/healthz`。編輯器請經平台 `/api/v1/automation/n8n/` 開（見 `integrations/n8n/README.md`） |
+
+`.env` 另外要設 `N8N_ENCRYPTION_KEY`、`N8N_WEBHOOK_SECRET`（各至少 32 字元）與 `N8N_DB_PASSWORD`，
+compose 缺值拒絕啟動。啟動順序：`n8n-db-init`（建 n8n 的受限 DB Role 與 schema）→ `n8n-import`
+（匯入驗章範例流程）→ `n8n`；`event-dispatcher` 負責把事件送到 n8n（outbox 表要先 `make migrate`）。
 
 `make down` 停止服務（保留資料 volume），`make logs`、`make ps` 看狀態，`make config` 驗證 compose 檔，`make help` 列出全部指令。`make up` 會把目前的 git commit 當 `ENGINE_VERSION` 傳給 image，`agent_executions.engine_version` 才記得到是哪一版 prompt 跑的。
 

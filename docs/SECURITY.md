@@ -214,6 +214,30 @@ Metadata Runtime（#82）不用平台擁有者帳號連線，而是用兩個受�
 - **密碼只給 migrate 服務**（以及之後的 runtime 服務）：`RUNTIME_DB_PASSWORD`、`RUNTIME_ADMIN_DB_PASSWORD` 只在 compose 的 `migrate` 服務環境變數裡，api、worker 沒有；設定類別 `RuntimeRoleSettings` 也不在 api 的 `Settings`。格式限制英數與 `-_`（8～128 字元），staging／production 必填且至少 16 字元；一般執行時 alembic 的輸出不含密碼；但 `alembic upgrade --sql`（offline 模式）會把 `ALTER ROLE ... PASSWORD` 明文印出，PostgreSQL 若設 `log_statement=ddl` 也會記進伺服器日誌，正式環境不要用 offline 模式產 SQL（改送 SCRAM 雜湊留待之後）。改密碼後重跑 `make migrate`（`ALTER ROLE` 冪等）。
 - 驗證：`tests/test_runtime_db_roles.py` 以這兩個角色實際連線，確認可讀與被拒的範圍、屬性與沒有 membership。
 
+### 事件管線與 n8n（#69）
+
+- **簽章**：平台送到 n8n 的每個事件都帶 `X-JB-Signature: sha256=HMAC-SHA256(N8N_WEBHOOK_SECRET, timestamp + "." + body)`
+  與 `X-JB-Timestamp`；n8n 驗章範例流程用原始 body 以常數時間比對、拒絕時間差超過 300 秒，不符回 401。
+  `N8N_WEBHOOK_URL` 有設定時 `N8N_WEBHOOK_SECRET` 必填（至少 32 字元），平台不送沒有簽章的事件。
+- **冪等**：事件 ID 同時在 `X-JB-Event-Id` 與 body；投遞是 at-least-once，n8n 端以事件 ID 去重。
+- **payload 最小化**：只放 ID、名稱、狀態、Project 與觸發者；不含文件內容、對話與需求原文、模型輸出、
+  錯誤訊息全文與應用正式資料（ADR-0004）。
+- **n8n 邊界**：只在 compose 內部網路、基底與正式組合不開 port；以 image 內建的 node 使用者（非 root）
+  執行、`cap_drop: ALL`、`no-new-privileges`、不掛 Docker socket；關閉遙測、版本通知與範本庫。
+  資料在平台 PostgreSQL 的 `n8n` schema，n8n 以受限 Role（`N8N_DB_USER`）連線：只擁有 `n8n` schema、
+  在 public 沒有任何權限、不能建 Role 或資料庫（由一次性服務 `n8n-db-init` 建立，平台的超級使用者帳密
+  只在那個容器裡）。Code 節點不能讀環境變數（`N8N_BLOCK_ENV_ACCESS_IN_NODE=true`）。
+- **編輯器存取**：只有 `automation.manage`（System Admin、IT Admin）能經 `/api/v1/automation/n8n/*`
+  開啟；入口是 60 秒、一次性的 ticket（Redis GETDEL），換成 httpOnly、SameSite=Strict、只送到代理路徑的
+  session cookie（JWT，預設 1 小時）；每個請求都從資料庫重查權限。轉發時去掉平台的 `Authorization`、
+  refresh cookie 與代理 cookie；n8n 的 `Set-Cookie: Path=/` 改成代理路徑。開啟編輯器寫稽核
+  `automation.editor.open`。
+- **告警**：連續投遞失敗寫稽核 `automation.delivery_failed`，恢復寫 `automation.delivery_recovered`
+  （系統寫入，`user_id` 為 NULL）。
+- **Secret**：`N8N_ENCRYPTION_KEY`、`N8N_DB_PASSWORD`、`N8N_WEBHOOK_SECRET` 由 `.env` 注入，compose 缺值拒絕啟動；
+  webhook secret 只給一次性的 `n8n-import`（套進驗章節點），n8n 主容器沒有；
+  `N8N_API_KEY`（P6-b 起使用）也只從環境變數讀取。
+
 ### CI 與供應鏈
 
 - 第三方 GitHub Actions 鎖完整 commit SHA；workflow 權限只有 `contents: read`；不用任何 secret。
@@ -260,6 +284,10 @@ Metadata Runtime（#82）不用平台擁有者帳號連線，而是用兩個受�
 | image 沒有鎖 digest | tag 可被覆寫 | 部署前 |
 | 上游 image 的 HIGH 弱點只列出不擋 | debian／alpine 基底 image 長期有未修補的 HIGH 套件；只擋 CRITICAL | 部署前改用鎖 digest 並定期升版 |
 | 範例密碼可用於正式環境 | 後端不會拒絕 `change-me` 開頭的密碼 | 部署前 |
+| n8n 編輯器與平台 API 同一個 origin（#69） | 反向代理掛在 `/api/v1/automation/n8n/`，n8n 前端程式碼在 API origin 執行；n8n 若有 XSS，可能以 IT Admin 的身分呼叫同 origin 的平台 API（例如 `/api/v1/auth/refresh`） | Nginx 建好後改成獨立子網域＋`auth_request` 驗證 |
+| webhook secret 存在 n8n 的流程定義裡（#69） | 驗章節點的 secret 由 `n8n-import` 套進流程，能編輯流程的人（只有 `automation.manage`）看得到；外洩時任何能連到 n8n 內部位址的人都能偽造事件 | P6-c 的平台節點套件改用 n8n credential 保存；換 secret 只要改 `.env` 後 `docker compose up -d` |
+| n8n 的 `N8N_ENCRYPTION_KEY`、`N8N_DB_PASSWORD` 在容器環境變數 | Code 節點已關閉環境變數存取，但能 `docker inspect` 的人看得到 | 改用 `*_FILE`／Docker secrets |
+| 投遞失敗告警只有稽核與日誌（#69） | 沒有 Email／Teams 通知 | P6-c |
 | Redis 密碼出現在行程參數與 container 環境變數 | 能進 container 或 `docker inspect` 的人看得到 | 可改用設定檔或 Secret Manager |
 | 沒有 Idempotency Key | 規格書 6.11 | 之後 |
 | 告警 webhook 只靠共享密鑰 | 沒有來源 IP 限制；密鑰外洩可偽造告警（建立異常與通知，不會執行動作） | 反向代理建立時擋掉外部對 `/api/v1/ops/alerts/webhook` 的存取 |

@@ -55,6 +55,15 @@ celery -A jb_one_worker.celery_app worker --loglevel=INFO --queues=agents
 `ENGINE_VERSION`（image build 時寫入）、`AI_MAX_CONCURRENT_TASKS`、`TASK_REDIS_KEY_PREFIX`（預設 `jb-one:tasks`）、
 `LOG_LEVEL`、`METRICS_TOKEN`、`METRICS_ALLOWED_CIDRS`、`WORKER_METRICS_PORT`、`PROMETHEUS_MULTIPROC_DIR`（compose 設成 tmpfs 底下的目錄）。
 
+## 事件投遞程序（#69）
+
+`python -m jb_one_worker.dispatcher`（compose 服務 `event-dispatcher`，同一個 image）：把 `event_outbox`
+的事件簽章後 POST 到 n8n。獨立程序、不是 Celery 任務（Agent 任務會占滿 worker 名額好幾分鐘）。
+認領用 `FOR UPDATE SKIP LOCKED`＋租約，at-least-once；5xx／404／429／逾時／連線失敗指數退避、
+其他 4xx 標 failed；連續失敗寫稽核 `automation.delivery_failed`、恢復寫 `automation.delivery_recovered`。
+邏輯在 `app/services/event_delivery.py`，設定 `DATABASE_URL`、`N8N_WEBHOOK_URL`、`N8N_WEBHOOK_SECRET`、
+`AUTOMATION_*`（不需要 Redis）。每一輪更新 `/tmp/jb-one-event-dispatcher.heartbeat` 給 healthcheck。
+
 ## sandbox-worker（P4-c #51）
 
 同一個套件、同一個 image，compose 服務 `sandbox-worker` 只聽 `sandbox` 佇列：
