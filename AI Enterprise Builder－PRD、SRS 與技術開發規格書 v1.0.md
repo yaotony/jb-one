@@ -12,6 +12,30 @@
 
 ---
 
+## 已被 ADR 取代的章節
+
+本文件是 v1.0 原稿。下列章節的內容已被 `docs/adr/` 的決定取代或修改，**實作時以 ADR 為準**，不要照本文件原文開發。未列出的章節仍然有效。
+
+| 規格書章節 | ADR | 一句話 |
+|---|---|---|
+| 5.3 ERD：`PROJECTS ||--o{ APPLICATIONS`（一個 Project 多個 Application） | [ADR-0003](docs/adr/0003-one-project-one-application.md) | 改成一對一，`applications.project_id` 加 unique（該表在 Phase 3 建立） |
+| 5.2 D 段 `applications.generation_mode`（metadata／code／hybrid）、6.5 生成需求範例的 `generation_mode` | [ADR-0002](docs/adr/0002-code-services-attach-to-metadata-apps.md) | 取消這個欄位；每個應用都有 DSL，是不是 hybrid 看有沒有附掛程式碼服務 |
+| 2.2 M04、5.4、Phase 3（動態功能的產生方式） | [ADR-0001](docs/adr/0001-metadata-apps-run-on-shared-runtime.md) | Metadata 應用由共用 Metadata Runtime 直接讀 DSL 執行，不產生程式碼、不各自部署 |
+| 4.1、4.2（Hybrid Cloud + Local LLM、LLM Gateway）；Master Prompt 的「Local LLM」 | [ADR-0004](docs/adr/0004-cloud-models-agents-never-see-production-data.md) | 第一版只用雲端模型，Agent 永遠讀不到應用正式資料；本地模型只預留 provider 介面；Gateway 統稱 AI Gateway |
+| 6.6 `POST /agents`、5.2 C 段 `agents.system_prompt`／`tool_permissions` | [ADR-0005](docs/adr/0005-agents-defined-in-code.md) | 拿掉 `POST /agents`；Agent 的 prompt、工具、流程定義在程式碼，DB 只放啟用、模型、Token 預算、最大重試 |
+| 4.2 Code Repository（GitLab 或 GitHub Enterprise）、`app_versions.git_commit_hash` | [ADR-0006](docs/adr/0006-app-code-in-internal-gitea.md) | 應用的程式碼服務放內部 Gitea，每個應用一個 repo；平台本身仍在 GitHub |
+| 10.2 Git Branch 策略（`develop`、`feature/*`、`release/*`） | [ADR-0007](docs/adr/0007-trunk-based-with-autopilot.md) | 平台 repo 改 trunk-based：只有 `main` 與短命 issue 分支，由 autopilot 派工，CI 綠燈後 squash 合併 |
+| 10.4 Full Autonomy 的「執行低風險正式部署」；2.2 M09 的正式環境部署 | [ADR-0008](docs/adr/0008-production-publish-requires-human-approval.md) | 正式環境發布一律人工核准（依變更類型由 Project Owner 或再加 IT Admin）；只有回復可自動 |
+| 5.2 A 段 `organizations`、各表的 organization 歸屬（隱含多組織） | [ADR-0009](docs/adr/0009-single-organization.md) | 平台只服務一家公司，`organizations` 只 seed 一筆，權限以部門為邊界 |
+| 2.1、5.2 B 段（沒有 `project_members`）；Phase 1 專案管理 | [ADR-0010](docs/adr/0010-project-visibility.md) | Project 預設只有成員與管理者看得到；Phase 1 新增 `project_members` 表與可見性檢查 |
+| 2.2 M07、Phase 6「簽核流程」（n8n 執行核准的流程） | [ADR-0011](docs/adr/0011-approvals-run-in-metadata-runtime.md) | 簽核由 Metadata Runtime 的簽核引擎以狀態機執行，Phase 3 就要設計；n8n 只訂閱事件做通知、排程與外部串接 |
+| 第九章 Phase 3 範圍與預計週數（第 9～12 週）、第十一章 MVP 驗證時點 | [ADR-0012](docs/adr/0012-mvp-at-end-of-phase-3.md) | Phase 3 擴大（含簽核、Dashboard、權限綁定）、約 6 週，MVP 在 Phase 3 結束時驗證；Phase 4 之後順延 |
+| 5.2 A 段 `users.auth_provider`、6.2 的「帳密與 SSO 統一使用者識別」 | [ADR-0013](docs/adr/0013-sso-binds-to-pre-provisioned-users.md) | 一人一個帳號、兩種登入方式；SSO 只認預先建立的帳號，首次用 email 綁定 `external_subject`（`tid`＋`oid`）；`auth_provider` 的語意不再適用 |
+
+Phase 0 的實作與這張表的對應見 `docs/ARCHITECTURE.md`、`docs/ERD.md`、`docs/API_SPEC.md`。
+
+---
+
 # 第一章、產品概述（Product Overview）
 
 ## 1.1 產品願景
