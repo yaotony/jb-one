@@ -315,6 +315,63 @@ VIOLATIONS: list[tuple[str, Mutation, str, str]] = [
         "$.entities[0].fields[2].default.literal",
         "ref.invalid_value",
     ),
+    # #80 平行實作的設計決定（PR #96 review 時補上）
+    (
+        "沒有簽核步驟的 transition 至少一個角色",
+        lambda d: d["approvals"][0]["transitions"][1].__setitem__("roles", []),
+        "$.approvals[0].transitions[1].roles",
+        "schema.min_items",
+    ),
+    (
+        "department_manager 的 field 必須是 department 欄位",
+        lambda d: _submit(d)["steps"][0]["approvers"][0].__setitem__("field", "assignee"),
+        "$.approvals[0].transitions[0].steps[0].approvers[0].field",
+        "ref.invalid_field_type",
+    ),
+    (
+        "user 欄位不能寫死預設值",
+        lambda d: d["entities"][0]["fields"][6].__setitem__("default", {"literal": "u-001"}),
+        "$.entities[0].fields[6].default.literal",
+        "ref.invalid_value",
+    ),
+    (
+        "deleted_at 不能被引用",
+        lambda d: d["pages"][0]["columns"].append("deleted_at"),
+        "$.pages[0].columns[8]",
+        "ref.unknown_field",
+    ),
+    (
+        "實體代碼不能用 runtime 保留的表名",
+        lambda d: d["entities"].append(
+            {
+                "code": "outbox",
+                "name": "外寄",
+                "fields": [{"code": "x", "name": "x", "type": "text"}],
+            }
+        ),
+        "$.entities[1].code",
+        "ref.reserved_entity",
+    ),
+    (
+        "default 角色最多一個",
+        lambda d: d["roles"][1].__setitem__("default", True),
+        "$.roles[1].default",
+        "ref.multiple_default_roles",
+    ),
+    (
+        "選單最多兩層",
+        lambda d: d["menu"][0]["children"].append(
+            {"name": "第三層", "children": [{"name": "需求單", "page": "request_list"}]}
+        ),
+        "$.menu[0].children[2]",
+        "schema.one_of",
+    ),
+    (
+        "group_by 不接受 date 欄位",
+        lambda d: d["dashboards"][0]["widgets"][0].__setitem__("group_by", "expected_date"),
+        "$.dashboards[0].widgets[0].group_by",
+        "ref.invalid_field_type",
+    ),
     (
         "dsl_version 不支援",
         lambda d: d.__setitem__("dsl_version", "2.0"),
@@ -362,6 +419,28 @@ def test_structural_errors_skip_reference_checks() -> None:
     codes = {issue.code for issue in validate(dsl).issues}
 
     assert codes == {"schema.min_items"}
+
+
+def test_department_manager_can_point_to_a_department_field() -> None:
+    dsl = mvp_example()
+    _submit(dsl)["steps"][0]["approvers"][0]["field"] = "created_department_id"
+
+    assert validate(dsl).ok
+
+
+def test_user_and_department_defaults_come_from_context() -> None:
+    dsl = mvp_example()
+    dsl["entities"][0]["fields"][6]["default"] = {"from": "current_user"}
+    dsl["entities"][0]["fields"].append(
+        {
+            "code": "owner_department",
+            "name": "負責部門",
+            "type": "department",
+            "default": {"from": "current_user_department"},
+        }
+    )
+
+    assert validate(dsl).ok
 
 
 # ---- services（ADR-0002 預留段落） ----

@@ -131,7 +131,7 @@
         },
         "default": {
           "type": "boolean",
-          "description": "true 表示所有平台使用者自動擁有此角色。"
+          "description": "true 表示所有平台使用者自動擁有此角色；整份 DSL 最多一個。"
         }
       },
       "required": [
@@ -222,7 +222,8 @@
         "max_length": {
           "type": "integer",
           "minimum": 1,
-          "maximum": 10000
+          "maximum": 10000,
+          "description": "最大長度；runtime 建成 varchar(max_length)，省略時為 varchar(255)。"
         },
         "pattern": {
           "type": "string",
@@ -271,7 +272,8 @@
         "max_length": {
           "type": "integer",
           "minimum": 1,
-          "maximum": 100000
+          "maximum": 100000,
+          "description": "最大長度（只在寫入時檢查）；runtime 建成 text。"
         }
       },
       "required": [
@@ -1376,14 +1378,16 @@
           "items": {
             "$ref": "#/$defs/Approver"
           },
-          "minItems": 1
+          "minItems": 1,
+          "description": "核准群：每一項是一群人，群內任一人簽核即代表整群。"
         },
         "mode": {
           "type": "string",
           "enum": [
             "all",
             "any"
-          ]
+          ],
+          "description": "all：每一群都要同意，任一群退回即退回；any：任一群同意即通過，全部群都退回才退回。"
         }
       },
       "required": [
@@ -1569,7 +1573,8 @@
           "$ref": "#/$defs/Condition"
         },
         "group_by": {
-          "$ref": "#/$defs/Code"
+          "$ref": "#/$defs/Code",
+          "description": "分組欄位：enum、boolean、user、department、reference 欄位或 state。"
         },
         "aggregate": {
           "type": "string",

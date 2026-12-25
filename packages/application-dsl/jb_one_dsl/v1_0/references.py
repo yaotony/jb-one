@@ -22,12 +22,24 @@ SYSTEM_FIELD_TYPES: dict[str, str] = {
     "updated_at": "datetime",
     "deleted_at": "datetime",
 }
+# 不能被引用的系統欄位：軟刪除的記錄 runtime 一律不回傳，引用 deleted_at 沒有意義
+_UNREFERENCEABLE_SYSTEM_FIELDS = {"deleted_at"}
+# runtime 在應用 schema 裡自己用的表名，實體代碼不能和它們相同
+RESERVED_ENTITY_CODES = (
+    "approval_instances",
+    "approval_steps",
+    "record_history",
+    "outbox",
+    "schema_meta",
+)
 WITHIN_VALUES = ("today", "this_week", "this_month", "this_year", "last_7_days", "last_30_days")
 
 _NUMERIC = {"integer", "decimal"}
 _ORDERED = {"integer", "decimal", "date", "datetime"}
 _TEXTUAL = {"string", "text"}
-_GROUPABLE = {"enum", "boolean", "user", "department", "reference", "state", "date"}
+_GROUPABLE = {"enum", "boolean", "user", "department", "reference", "state"}
+# 這些型別的值是平台或應用裡的資料 id，DSL 不能寫死，只能由 runtime 帶入
+_NO_LITERAL_TYPES = {"user", "department", "reference"}
 _CONTEXT_SOURCE_TYPES = {
     "current_user": {"user"},
     "current_user_department": {"department"},
@@ -91,7 +103,7 @@ class _Checker:
                 if approval is None:
                     continue
                 infos[code] = FieldInfo(code, ftype, True, tuple(s.code for s in approval.states))
-            elif code == "deleted_at" and not entity.soft_delete:
+            elif code in _UNREFERENCEABLE_SYSTEM_FIELDS:
                 continue
             else:
                 infos[code] = FieldInfo(code, ftype, True)
@@ -112,7 +124,7 @@ class _Checker:
     ) -> FieldInfo | None:
         info = self.fields_of(entity).get(field)
         if info is None:
-            hint = "（state 只在實體有簽核流程時存在）" if field == "state" else ""
+            hint = _field_hint(field)
             self.add(
                 path,
                 "ref.unknown_field",
@@ -131,7 +143,21 @@ class _Checker:
     def run(self) -> list[ValidationIssue]:
         dsl = self.dsl
         self.roles = self.unique((r.code for r in dsl.roles), ("roles",), "code", "角色")
+        defaults = [i for i, r in enumerate(dsl.roles) if r.default]
+        for i in defaults[1:]:
+            self.add(
+                ("roles", i, "default"),
+                "ref.multiple_default_roles",
+                f"default 角色最多一個，已經有 {dsl.roles[defaults[0]].code!r}",
+            )
         self.unique((e.code for e in dsl.entities), ("entities",), "code", "實體")
+        for i, entity in enumerate(dsl.entities):
+            if entity.code in RESERVED_ENTITY_CODES:
+                self.add(
+                    ("entities", i, "code"),
+                    "ref.reserved_entity",
+                    f"{entity.code!r} 是 runtime 保留的表名，不能當實體代碼",
+                )
         self.entities = {}
         for entity in dsl.entities:
             self.entities.setdefault(entity.code, entity)
@@ -249,6 +275,18 @@ class _Checker:
                     f"欄位 {info.code!r} 是 {info.type}",
                 )
             return
+        if info.type in _NO_LITERAL_TYPES:
+            hint = {
+                "user": '請改用 {"from": "current_user"}',
+                "department": '請改用 {"from": "current_user_department"}',
+                "reference": "reference 欄位不能有預設值",
+            }[info.type]
+            self.add(
+                (*path, "literal"),
+                "ref.invalid_value",
+                f"{info.type} 欄位 {info.code!r} 不能寫死固定值，{hint}",
+            )
+            return
         problem = _literal_problem(source.literal, info)
         if problem is not None:
             self.add((*path, "literal"), "ref.invalid_value", problem)
@@ -341,7 +379,7 @@ class _Checker:
             return
         info = self.fields_of(entity).get(condition.field)
         if info is None:
-            hint = "（state 只在實體有簽核流程時存在）" if condition.field == "state" else ""
+            hint = _field_hint(condition.field)
             self.add(
                 (*path, "field"),
                 "ref.unknown_field",
@@ -524,6 +562,14 @@ class _Checker:
     def check_service(self, service: m.Service, path: tuple[PathPart, ...]) -> None:
         self.unique((e.code for e in service.endpoints), (*path, "endpoints"), "code", "端點")
         self.unique((p.code for p in service.pages), (*path, "pages"), "code", "服務頁面")
+
+
+def _field_hint(field: str) -> str:
+    if field == "state":
+        return "（state 只在實體有簽核流程時存在）"
+    if field in _UNREFERENCEABLE_SYSTEM_FIELDS:
+        return "（軟刪除的記錄不會被查出，deleted_at 不能引用）"
+    return ""
 
 
 def _literal_problem(value: m.Scalar, info: FieldInfo) -> str | None:

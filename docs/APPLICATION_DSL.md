@@ -88,7 +88,7 @@ TypeScript 型別只描述結構，驗證一律在後端做。
 { "code": "applicant", "name": "申請人", "description": "全公司員工都能提出需求", "default": true }
 ```
 
-`default: true` 表示所有平台使用者自動擁有這個角色，不用另外指派。其他角色由 Project Owner 在應用程式中心指派給使用者、部門或平台角色（`app_role_assignments`），DSL 本身不指定是誰。
+`default: true` 表示所有平台使用者自動擁有這個角色，不用另外指派。整份 DSL 最多只能有一個 default 角色（`ref.multiple_default_roles`）。其他角色由 Project Owner 在應用程式中心指派給使用者、部門或平台角色（`app_role_assignments`），DSL 本身不指定是誰。
 
 ## entities
 
@@ -109,14 +109,16 @@ TypeScript 型別只描述結構，驗證一律在後端做。
 | `title_field` | 這筆資料的顯示欄位（參照選單、簽核清單會用到），必須是自訂欄位 |
 | `indexes` | `{fields, unique?}`，欄位可以是自訂欄位或系統欄位 |
 
+實體代碼會成為應用 schema 裡的表名。`approval_instances`、`approval_steps`、`record_history`、`outbox`、`schema_meta` 是 runtime 自己用的表，不能拿來當實體代碼（`ref.reserved_entity`）。
+
 ### 欄位型別
 
 每個欄位都有 `code`、`name`、`type`，選填 `description`、`required`（預設 false）、`unique`、`default`。各型別另外可用的屬性如下：
 
 | `type` | 用途 | 型別專屬屬性 |
 |---|---|---|
-| `string` | 單行文字 | `min_length`、`max_length`（1～10000）、`pattern`（正規表示式，只比對） |
-| `text` | 多行文字 | `min_length`、`max_length` |
+| `string` | 單行文字，建成 `varchar(max_length)`，沒寫 `max_length` 時是 `varchar(255)` | `min_length`、`max_length`（1～10000）、`pattern`（正規表示式，只比對） |
+| `text` | 多行文字，建成 `text`（長度只在寫入時檢查） | `min_length`、`max_length` |
 | `integer` | 整數 | `min`、`max` |
 | `decimal` | 小數 | `min`、`max`、`scale`（小數位數 0～6，預設 2） |
 | `boolean` | 是／否 | — |
@@ -131,7 +133,7 @@ TypeScript 型別只描述結構，驗證一律在後端做。
 
 ### 系統欄位
 
-runtime 會為每個實體自動建立下列欄位。自訂欄位不能用這些代碼。頁面、條件、Dashboard 可以引用它們，表單與 transition 不能填寫它們。
+runtime 會為每個實體自動建立下列欄位。自訂欄位不能用這些代碼。列表、明細、篩選、排序、條件、索引、Dashboard 可以引用它們（`deleted_at` 除外，軟刪除的記錄 runtime 一律不回傳），表單與 transition 不能填寫它們。
 
 | 代碼 | 型別 | 說明 |
 |---|---|---|
@@ -140,13 +142,13 @@ runtime 會為每個實體自動建立下列欄位。自訂欄位不能用這些
 | `created_by` | user | 建立者（申請人） |
 | `created_department_id` | department | 建立者當時的部門（申請部門） |
 | `created_at`、`updated_at` | datetime | 建立與更新時間 |
-| `deleted_at` | datetime | 只在 `soft_delete` 為 true 時存在 |
+| `deleted_at` | datetime | 軟刪除時間。保留名稱，不能被引用 |
 
 ### 預設值與自動帶入（ValueSource）
 
 `default` 與 transition 的 `set_fields[].source` 使用同一種寫法，二選一：
 
-- `{ "literal": <字串／數字／布林> }`：固定值。必須和欄位型別相容，enum 欄位的值必須是它的選項之一。
+- `{ "literal": <字串／數字／布林> }`：固定值。必須和欄位型別相容，enum 欄位的值必須是它的選項之一。user、department、reference 欄位的值是資料 id，DSL 不能寫死，不能用 literal。
 - `{ "from": "current_user" | "current_user_department" | "now" | "today" }`：執行當下由 runtime 帶入。`current_user` 只能用在 user 欄位，`current_user_department` 只能用在 department 欄位，`now` 只能用在 datetime 欄位，`today` 只能用在 date 欄位。
 
 ## 條件語法
@@ -240,7 +242,7 @@ runtime 會為每個實體自動建立下列欄位。自訂欄位不能用這些
 | `code`、`name` | 按鈕與 API 路徑用的代碼與名稱 |
 | `from` | 可以從哪些狀態執行（至少一個） |
 | `to` | 完成後的狀態。可以等於 `from`，例如「更新進度」 |
-| `roles` | 哪些應用角色可以執行。仍受該角色的資料列範圍限制 |
+| `roles` | 哪些應用角色可以發動（至少一個）。仍受該角色的資料列範圍限制。有 `steps` 時，這裡是發動送簽的人（例如申請人），各步驟的簽核由核准人執行 |
 | `condition?` | 執行前提，條件不成立時按鈕不出現、API 回 409 |
 | `fields?` | `[{field, required?}]`，執行時可以一併填寫的自訂欄位 |
 | `set_fields?` | `[{field, source}]`，執行時自動寫入的值（例如結案時間 `{"from": "now"}`） |
@@ -264,8 +266,9 @@ runtime 會為每個實體自動建立下列欄位。自訂欄位不能用這些
 - 步驟依序執行。記錄停在某一步時，`state` 是該步的 `state`。
 - 有 `condition` 的步驟只在條件成立時才需要簽核，否則直接跳過。
 - 最後一步完成後，記錄進入 transition 的 `to`。
-- `mode` 必填：`all` 是所有核准人都要同意（平行會簽），`any` 是任一人同意即可。
-- 任何一步被退回，記錄回到 `reject_to`。退回目標狀態通常設成 `editable: true`，讓申請人補件後再送出。
+- `approvers[]` 每一項是一個**核准群**，例如「擁有 it_staff 角色的人」。群內任一人簽核，就代表整群。
+- `mode` 必填：`all` 是每一群都要同意（平行會簽），任一群退回就算退回；`any` 是任一群同意就通過，全部群都退回才算退回。只有一群時兩者相同。
+- 步驟被退回時，記錄回到 `reject_to`，退回一律必填意見。退回目標狀態通常設成 `editable: true`，讓申請人補件後再送出。
 
 核准人解析規則（`approvers[].type`）：
 
@@ -296,7 +299,7 @@ runtime 會為每個實體自動建立下列欄位。自訂欄位不能用這些
 | `sum` | `entity`、`field`（integer／decimal） | `condition` |
 | `group_by` | `entity`、`group_by`、`aggregate`（`count`／`sum`） | `field`（`aggregate` 為 sum 時必填）、`condition` |
 
-`group_by` 只能用 enum、boolean、user、department、reference、date 欄位或 `state`。數字一律套用目前使用者的資料列範圍。沒有資料時顯示 0。
+`group_by` 只能用 enum、boolean、user、department、reference 欄位或 `state`。數字一律套用目前使用者的資料列範圍。沒有資料時顯示 0。
 
 ## services（程式碼服務，預留）
 
@@ -318,14 +321,14 @@ runtime 會為每個實體自動建立下列欄位。自訂欄位不能用這些
 下列規則由 `jb_one_dsl` 在 Schema 驗證通過後檢查，錯誤代碼在括號內：
 
 - 各集合內的代碼不可重複：角色、實體、欄位、選項、頁面、Dashboard、widget、狀態、transition、步驟、服務、端點、服務頁面（`ref.duplicate_code`）。
-- 自訂欄位不可使用系統欄位代碼（`ref.reserved_field`）。
+- 自訂欄位不可使用系統欄位代碼（`ref.reserved_field`）。實體代碼不可使用 runtime 保留的表名（`ref.reserved_entity`）。default 角色最多一個（`ref.multiple_default_roles`）。
 - 頁面、索引、條件、Dashboard、transition 引用的欄位必須存在於對應實體（`ref.unknown_field`）。form 與 transition 不可填寫系統欄位（`ref.system_field`）。
 - 頁面、權限、簽核、widget、reference 欄位引用的實體必須存在（`ref.unknown_entity`）。
 - `initial_state`、`from`、`to`、`reject_to`、步驟的 `state`、條件比對的狀態值都必須是已宣告的狀態（`ref.unknown_state`）。
 - 權限、transition、核准人、頁面、選單引用的角色必須存在（`ref.unknown_role`）。
 - 選單引用的服務必須在 `services` 裡（`ref.unknown_service`）。選單引用的頁面、服務頁面必須存在（`ref.unknown_page`）。dashboard 頁面引用的 Dashboard 必須存在（`ref.unknown_dashboard`）。
 - 有簽核步驟的 transition 必須有 `reject_to`（`ref.missing_reject_to`）。每個實體只能有一個簽核流程（`ref.duplicate_approval`）。同一角色對同一實體只能有一筆權限（`ref.duplicate_permission`）。
-- 欄位型別必須符合用途，例如 sum 只能用數字欄位、`department_manager` 的 `field` 必須是 department 欄位（`ref.invalid_field_type`）。運算子、值與欄位型別要相容（`ref.invalid_condition`）。預設值、`pattern`、`min`／`max` 要合法（`ref.invalid_value`）。
+- 欄位型別必須符合用途，例如 sum 只能用數字欄位、`department_manager` 的 `field` 必須是 department 欄位（`ref.invalid_field_type`）。運算子、值與欄位型別要相容（`ref.invalid_condition`）。預設值、`pattern`、`min`／`max` 要合法，user／department／reference 欄位不能寫死值（`ref.invalid_value`）。
 - `permissions` 為空且沒有 `default` 角色（`ref.no_access`）。
 
 ## 版本與相容性
