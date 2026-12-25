@@ -64,6 +64,7 @@ from app.services.conversation_access import (
     visible_project,
 )
 from app.services.event_stream import event_stream, parse_last_event_id
+from app.services.events import emit_task_outcome
 from app.services.identity import load_permission_codes, load_role_codes
 from app.services.log_sanitizer import sanitize_log
 from app.services.project_scope import ProjectScope, build_scope, visible_projects
@@ -321,6 +322,7 @@ async def generate(
         await session.refresh(parent)
         if parent.status == "queued":
             tasks.transition(parent, "failed", error=error)
+            await emit_task_outcome(session, parent)
             failed = await record_event(
                 session,
                 task_id=parent.id,

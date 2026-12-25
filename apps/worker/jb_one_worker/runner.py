@@ -56,6 +56,7 @@ from app.core.logging import get_logger
 from app.models import Agent, AgentExecution, AgentTask, Conversation, TaskEvent
 from app.services import agent_tasks as tasks
 from app.services import task_controls as controls
+from app.services.events import emit_task_outcome
 from app.services.task_events import EventType, publish_events, record_event
 from app.services.task_failures import (
     AGENT_ERROR,
@@ -236,6 +237,8 @@ class TaskRunner:
             tasks.transition(
                 parent, final, result=result, error=None if failed is None else failed.error
             )
+            # agent_task.completed／failed 寫進 outbox（同一個交易，#69）
+            await emit_task_outcome(session, parent)
             if final in ("succeeded", "waiting_user") and parent.conversation_id is not None:
                 conversation = await session.get(
                     Conversation, parent.conversation_id, with_for_update=True

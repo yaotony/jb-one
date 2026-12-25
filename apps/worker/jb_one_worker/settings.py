@@ -6,7 +6,12 @@ from typing import Literal
 
 from pydantic import Field, SecretStr, ValidationError, field_validator, model_validator
 
-from app.core.config import AiContextSettings, ConfigurationError, DatabaseSettings
+from app.core.config import (
+    AiContextSettings,
+    AutomationSettings,
+    ConfigurationError,
+    DatabaseSettings,
+)
 
 
 class WorkerSettings(DatabaseSettings, AiContextSettings):
@@ -79,3 +84,23 @@ def load_worker_settings() -> WorkerSettings:
     except ValidationError as exc:
         names = sorted({".".join(str(p) for p in e["loc"]).upper() for e in exc.errors()})
         raise ConfigurationError("worker 設定缺少或格式錯誤：" + ", ".join(names)) from None
+
+
+class DispatcherSettings(DatabaseSettings, AutomationSettings):
+    """事件投遞程序（`jb_one_worker.dispatcher`，#69）：只需要資料庫與 n8n 設定，不需要 Redis。"""
+
+    log_level: str = "INFO"
+    dispatcher_heartbeat_path: str = Field(
+        default="/tmp/jb-one-event-dispatcher.heartbeat",  # noqa: S108 - container 的 tmpfs
+        description="每一輪更新的心跳檔（compose healthcheck 看它的修改時間）",
+    )
+
+
+def load_dispatcher_settings() -> DispatcherSettings:
+    try:
+        return DispatcherSettings()
+    except ValidationError as exc:
+        problems = sorted(
+            {".".join(str(p) for p in e["loc"]).upper() or e["msg"] for e in exc.errors()}
+        )
+        raise ConfigurationError("投遞程序設定缺少或格式錯誤：" + ", ".join(problems)) from None

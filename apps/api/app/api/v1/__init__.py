@@ -11,6 +11,7 @@ from app.api.v1 import (
     applications,
     audit_logs,
     auth,
+    automation,
     code_services,
     conversations,
     dashboard,
@@ -58,3 +59,4 @@ router.include_router(ops_rules.router)
 router.include_router(ops_overview.router)
 router.include_router(ops_reports.router)
 router.include_router(notifications.router)
+router.include_router(automation.router)
