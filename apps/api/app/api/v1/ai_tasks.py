@@ -3,7 +3,9 @@
 | 端點 | 權限 |
 |---|---|
 | `POST /ai/generate` | `conversations.write`＋可寫入該專案（成員或管理者）；本月成本達上限 429 |
-| `GET /ai/tasks/{id}`、`GET /ai/tasks/{id}/logs` | `conversations.read`＋看得到該專案 |
+| `GET /ai/tasks/{id}` | `conversations.read`＋看得到該專案 |
+| `GET /ai/tasks/{id}/logs` | 同上，且須是發起人，或有 `ai.tasks.manage`／`agents.read` |
+| `GET /ai/tasks`、`/ai/tasks/{id}/overview` | 見 `ai_task_admin.py`（管理者任務列表） |
 | `POST /ai/events/ticket` | `conversations.read`＋看得到該專案（綁使用者與專案、60 秒、一次性） |
 | `GET /ai/tasks/{id}/events`、`GET /projects/{id}/events` | `?ticket=`（不收 Bearer） |
 | `GET /projects/{id}/specifications`、`/specifications/{id}` | `conversations.read`＋看得到 |
@@ -53,6 +55,7 @@ from app.services.conversation_access import (
 )
 from app.services.event_stream import event_stream, parse_last_event_id
 from app.services.identity import load_permission_codes, load_role_codes
+from app.services.log_sanitizer import sanitize_log
 from app.services.project_scope import ProjectScope, build_scope, visible_projects
 from app.services.sse_tickets import consume_ticket, issue_ticket
 from app.services.task_events import publish_events, record_event
@@ -327,11 +330,26 @@ async def get_task(
     responses=_errors(401, 403, 404),
 )
 async def get_task_logs(
-    task_id: uuid.UUID, current: ReadUser, session: SessionDep
+    request: Request, task_id: uuid.UUID, current: ReadUser, session: SessionDep
 ) -> SuccessResponse[list[ExecutionData]]:
-    """任務（含子任務）的每一次執行：模型、Token、成本、engine 版本、步驟日誌（不含原文）。"""
+    """任務（含子任務）的每一次執行：模型、Token、成本、engine 版本、步驟日誌。
+
+    只有發起人與管理者（`ai.tasks.manage`、`agents.read`）看得到；同專案的其他成員 403，
+    看不到專案 404。日誌輸出前再清一次金鑰與遮罩前原文（見 `services/log_sanitizer.py`）。
+    """
     scope = await build_scope(session, current)
     task = await _visible_task(session, scope, task_id)
+    root = task
+    if task.parent_task_id is not None:
+        root = await session.get(AgentTask, task.parent_task_id) or task
+    is_initiator = root.created_by == current.user.id
+    if not (is_initiator or current.has("ai.tasks.manage") or current.has("agents.read")):
+        raise AppError(403, ErrorCode.FORBIDDEN, "只有任務的發起人或資訊中心可以查看執行日誌")
+    gateway: AIGateway = request.app.state.ai_gateway
+
+    def mask(text: str) -> str:
+        return gateway.mask_text(text).text
+
     children = await tasks.load_children(session, task.id)
     stages = {task.id: task.stage, **{c.id: c.stage for c in children}}
     rows = await session.scalars(
@@ -339,9 +357,12 @@ async def get_task_logs(
         .where(AgentExecution.task_id.in_(list(stages)))
         .order_by(AgentExecution.started_at, AgentExecution.attempt)
     )
-    return SuccessResponse(
-        data=[tasks.serialize_execution(row, stages.get(row.task_id)) for row in rows]
-    )
+    data = []
+    for row in rows:
+        execution = tasks.serialize_execution(row, stages.get(row.task_id))
+        execution.log = sanitize_log(execution.log, mask)
+        data.append(execution)
+    return SuccessResponse(data=data)
 
 
 # ---- SSE ----

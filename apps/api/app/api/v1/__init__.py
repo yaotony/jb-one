@@ -5,6 +5,7 @@ from fastapi import APIRouter
 from app.api.v1 import (
     agents,
     ai,
+    ai_task_admin,
     ai_task_controls,
     ai_tasks,
     audit_logs,
@@ -31,6 +32,7 @@ router.include_router(roles.router)
 router.include_router(audit_logs.router)
 router.include_router(ai.router)
 router.include_router(ai_tasks.router)
+router.include_router(ai_task_admin.router)
 router.include_router(ai_task_controls.router)
 router.include_router(project_documents.router)
 router.include_router(agents.router)

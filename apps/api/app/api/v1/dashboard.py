@@ -2,19 +2,25 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Annotated
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import CurrentUserDep
 from app.core.database import get_session
+from app.core.logging import get_logger
 from app.core.permissions import AUDITOR, DEPARTMENT_ADMIN, IT_ADMIN, SYSTEM_ADMIN
-from app.models import Project, User
+from app.models import AgentTask, Conversation, Project, ProjectMember, User
 from app.schemas.common import SuccessResponse
-from app.schemas.project import DashboardSummary
+from app.schemas.project import AiTasks7d, DashboardSummary
 from app.services.project_scope import ARCHIVED, build_scope, visible_projects
+from jb_one_llm import AIGateway
+
+logger = get_logger(__name__)
 
 router = APIRouter(prefix="/dashboard", tags=["dashboard"])
 
@@ -29,9 +35,16 @@ _USER_COUNT_ROLES = frozenset({SYSTEM_ADMIN, IT_ADMIN, DEPARTMENT_ADMIN, AUDITOR
     "/summary", response_model=SuccessResponse[DashboardSummary], response_model_exclude_unset=True
 )
 async def summary(
-    current: CurrentUserDep, session: SessionDep
+    request: Request, current: CurrentUserDep, session: SessionDep
 ) -> SuccessResponse[DashboardSummary]:
-    """`projects_count`：我看得到、未封存的專案數。`users_count`：只有管理者才有此欄位。"""
+    """Dashboard 數字；沒有資料來源或沒有權限的欄位整個不出現（不是 0、不是 null）。
+
+    - `projects_count`：我看得到、未封存的專案數（所有人）。
+    - `users_count`：只有管理者。
+    - `ai_tasks_running`、`conversations_waiting_me`：有 `conversations.read` 的人。前者是我看得到
+      的專案裡排隊或執行中的任務（父任務），後者是我是成員且狀態為 waiting_user 的對話。
+    - `ai_cost_month_twd`、`ai_budget_pct`、`ai_tasks_7d`：只有 `ai.usage.read`（管理者）。
+    """
     scope = await build_scope(session, current)
     visible = visible_projects(scope).where(Project.status != ARCHIVED)
     projects_count = await session.scalar(select(func.count()).select_from(visible.subquery())) or 0
@@ -42,4 +55,65 @@ async def summary(
         if not scope.sees_all:
             users = users.where(User.department_id.in_(scope.department_ids))
         data.users_count = await session.scalar(users) or 0
+
+    if current.has("conversations.read"):
+        running = (
+            select(func.count())
+            .select_from(AgentTask)
+            .where(
+                AgentTask.parent_task_id.is_(None),
+                AgentTask.status.in_(_RUNNING_STATUSES),
+                AgentTask.project_id.in_(visible_projects(scope).with_only_columns(Project.id)),
+            )
+        )
+        data.ai_tasks_running = await session.scalar(running) or 0
+        waiting = (
+            select(func.count())
+            .select_from(Conversation)
+            .join(ProjectMember, ProjectMember.project_id == Conversation.project_id)
+            .where(
+                ProjectMember.user_id == current.user.id,
+                Conversation.status == "waiting_user",
+            )
+        )
+        data.conversations_waiting_me = await session.scalar(waiting) or 0
+
+    if current.has("ai.usage.read"):
+        await _fill_ai_admin_figures(request, session, data)
     return SuccessResponse(data=data)
+
+
+_RUNNING_STATUSES = ("queued", "running")
+_TASKS_WINDOW = timedelta(days=7)
+
+
+async def _fill_ai_admin_figures(
+    request: Request, session: AsyncSession, data: DashboardSummary
+) -> None:
+    """管理者的 AI 數字：本月成本與上限百分比（Gateway 用量）、近 7 日成功／失敗任務。"""
+    try:
+        gateway: AIGateway = request.app.state.ai_gateway
+        usage = await gateway.monthly_usage()
+    except Exception:
+        # 用量來源（Redis）暫時不可用時整組成本欄位不顯示，不讓 Dashboard 其他數字跟著失敗
+        logger.exception("dashboard_ai_usage_unavailable")
+    else:
+        data.ai_cost_month_twd = float(
+            usage.usage.cost_twd.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        )
+        data.ai_budget_pct = usage.percent
+
+    since = datetime.now(UTC) - _TASKS_WINDOW
+    rows = await session.execute(
+        select(AgentTask.status, func.count())
+        .where(
+            AgentTask.parent_task_id.is_(None),
+            AgentTask.status.in_(("succeeded", "failed")),
+            AgentTask.completed_at >= since,
+        )
+        .group_by(AgentTask.status)
+    )
+    counts = {status: count for status, count in rows.all()}
+    data.ai_tasks_7d = AiTasks7d(
+        succeeded=counts.get("succeeded", 0), failed=counts.get("failed", 0)
+    )

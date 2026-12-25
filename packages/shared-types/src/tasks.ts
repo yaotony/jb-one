@@ -155,6 +155,50 @@ export interface TaskExecution {
   completed_at: string | null;
 }
 
+/**
+ * 任務管理列表的一列（`GET /ai/tasks`、`/ai/tasks/{id}/overview`，#31）：只有父任務；
+ * Token、成本由所有階段的 `agent_executions` 彙總。
+ */
+export interface TaskListItem {
+  id: string;
+  project_id: string;
+  project_name: string;
+  created_by: string | null;
+  creator_username: string | null;
+  creator_employee_no: string | null;
+  /** 父任務的 Agent（Orchestrator，A01） */
+  agent_code: string;
+  /** 目前（或最後）執行的階段 Agent；沒有可執行階段時為 null */
+  current_agent_code: string | null;
+  current_stage: string | null;
+  current_stage_name: string | null;
+  name: string;
+  status: TaskStatus;
+  error: TaskError | null;
+  cancel_requested: boolean;
+  retry_count: number;
+  max_retries: number;
+  /** 排隊中時第幾位 */
+  queue_position: number | null;
+  created_at: string;
+  started_at: string | null;
+  completed_at: string | null;
+  input_tokens: number;
+  output_tokens: number;
+  cost_twd: number;
+}
+
+/** `GET /ai/tasks` 的排序欄位（前面加 `-` 為由大到小）。 */
+export type TaskListSort =
+  | "created_at"
+  | "started_at"
+  | "completed_at"
+  | "status"
+  | "project"
+  | "input_tokens"
+  | "output_tokens"
+  | "cost_twd";
+
 export interface EventTicket {
   ticket: string;
   expires_in: number;

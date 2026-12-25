@@ -73,7 +73,19 @@ export interface AddProjectMemberRequest {
 }
 
 /** `GET /dashboard/summary` 的 data。`users_count` 只有管理者的回應才有（欄位不存在，不是 null）。 */
+/** `GET /dashboard/summary`：沒有資料來源或沒有權限的欄位整個不出現（不是 0、不是 null）。 */
 export interface DashboardSummary {
   projects_count: number;
+  /** 只有管理者 */
   users_count?: number;
+  /** 我看得到的專案中，排隊或執行中的 AI 任務數（有 conversations.read） */
+  ai_tasks_running?: number;
+  /** 我是成員、狀態為 waiting_user 的對話數（有 conversations.read） */
+  conversations_waiting_me?: number;
+  /** 本月模型成本 NT$（只有 ai.usage.read） */
+  ai_cost_month_twd?: number;
+  /** 本月成本佔每月上限的百分比（只有 ai.usage.read） */
+  ai_budget_pct?: number;
+  /** 近 7 日結束的任務（只有 ai.usage.read） */
+  ai_tasks_7d?: { succeeded: number; failed: number };
 }
