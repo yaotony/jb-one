@@ -101,6 +101,13 @@ class Settings(DatabaseSettings):
     sso_rate_limit_ip_max: int = Field(default=30, ge=1)
     sso_rate_limit_window_seconds: int = Field(default=900, ge=1)
 
+    # ---- 對話附件（P2-b）----
+    attachment_root: str = Field(
+        default="/data/attachments",
+        description="附件存放目錄（compose volume `attachments`）；路徑用 uuid 分層，不用原檔名",
+    )
+    attachment_max_bytes: int = Field(default=20 * 1024 * 1024, ge=1, le=200 * 1024 * 1024)
+
     @field_validator("redis_url")
     @classmethod
     def _require_redis_scheme(cls, value: str) -> str:

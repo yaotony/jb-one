@@ -181,6 +181,11 @@ export function ProjectDetail({
   return (
     <>
       <PageHeader title={project.name} />
+      <div className="-mt-2 mb-5">
+        <Button asChild>
+          <Link href={`/projects/${encodeURIComponent(project.id)}/workspace`}>開啟 AI 開發工作區</Link>
+        </Button>
+      </div>
       {actionError ? <ErrorState title="操作失敗" className="mb-4">{actionError}</ErrorState> : null}
       {notice ? (
         <p role="status" className="mb-4 rounded-[var(--radius)] bg-ok-bg px-3 py-2 text-ok">

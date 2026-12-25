@@ -94,6 +94,12 @@ services:
       REFRESH_RATE_LIMIT_IP_MAX: ${REFRESH_RATE_LIMIT_IP_MAX:-60}
       REFRESH_RATE_LIMIT_ACCOUNT_MAX: ${REFRESH_RATE_LIMIT_ACCOUNT_MAX:-30}
       REFRESH_RATE_LIMIT_WINDOW_SECONDS: ${REFRESH_RATE_LIMIT_WINDOW_SECONDS:-300}
+      # ---- 對話附件（存在 volume `attachments`；單檔上限位元組，預設 20 MB）----
+      ATTACHMENT_ROOT: /data/attachments
+      ATTACHMENT_MAX_BYTES: ${ATTACHMENT_MAX_BYTES:-20971520}
+    volumes:
+      # 容器是 read_only，附件只能寫在這個 volume
+      - attachments:/data/attachments
     depends_on:
       postgres:
         condition: service_healthy
@@ -145,3 +151,4 @@ services:
 volumes:
   postgres-data:
   redis-data:
+  attachments:

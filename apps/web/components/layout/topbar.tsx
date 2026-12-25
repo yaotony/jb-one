@@ -20,6 +20,16 @@ export function breadcrumbFor(pathname: string): { href: string; label: string }
     crumbs.push({ href: current.href, label: current.label });
     return crumbs;
   }
+  const workspace = /^\/projects\/([^/]+)\/workspace$/.exec(pathname);
+  const projects = NAV_ITEMS.find((item) => item.href === "/projects");
+  if (workspace && projects) {
+    crumbs.push(
+      { href: projects.href, label: projects.label },
+      { href: `/projects/${workspace[1]}`, label: "專案明細" },
+      { href: pathname, label: "AI 開發工作區" },
+    );
+    return crumbs;
+  }
   for (const sub of SUBPAGE_LABELS) {
     const rest = pathname.startsWith(sub.prefix) ? pathname.slice(sub.prefix.length) : "";
     const parent = NAV_ITEMS.find((item) => item.href === sub.parent);

@@ -12,6 +12,7 @@ import asyncpg
 import pytest
 from sqlalchemy.engine import make_url
 
+from app.core.permissions import PERMISSIONS
 from tests.conftest import SEED_SCRIPT, alembic_args, run_tool
 
 pytestmark = pytest.mark.integration
@@ -107,7 +108,7 @@ async def test_seed_without_admin_env_creates_no_user(scratch_database: str) -> 
     )
     counts = {row["code"]: row["n"] for row in mapping}
     assert len(counts) == 7
-    assert counts["system_admin"] == 12
+    assert counts["system_admin"] == len(PERMISSIONS)
 
 
 async def test_seed_with_admin_env_creates_admin_once(scratch_database: str) -> None:
