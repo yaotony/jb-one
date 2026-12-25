@@ -6,6 +6,7 @@ import DashboardPage from "@/app/dashboard/page";
 import HomePage from "@/app/page";
 import LoginPage from "@/app/login/page";
 import ProjectDetailPage from "@/app/projects/[id]/page";
+import WorkspacePage from "@/app/projects/[id]/workspace/page";
 import NewProjectPage from "@/app/projects/new/page";
 import ProjectsPage from "@/app/projects/page";
 import SettingsPage from "@/app/settings/page";
@@ -30,6 +31,7 @@ function routeFetch() {
     if (path === "/api/v1/projects") return jsonResponse(listBody([makeProject()]));
     if (path === "/api/v1/projects/p-1") return jsonResponse(ok(makeProject()));
     if (path === "/api/v1/projects/p-1/members") return jsonResponse(ok([makeMember()]));
+    if (path === "/api/v1/projects/p-1/conversations") return jsonResponse(listBody([]));
     return jsonResponse(errorBody("NOT_FOUND", "找不到請求的資源"), 404);
   });
 }
@@ -102,6 +104,25 @@ describe("路由 /projects/[id]", () => {
     expect(await screen.findByRole("heading", { level: 1, name: "請假系統" })).toBeInTheDocument();
     expect(screen.getByRole("region", { name: /專案成員/ })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "誰看得到這個專案" })).toBeInTheDocument();
+  });
+});
+
+describe("路由 /projects/[id]/workspace", () => {
+  it("掛載成功：三欄、麵包屑到 AI 開發工作區、側欄「專案」高亮", async () => {
+    pathname = "/projects/p-1/workspace";
+    vi.stubGlobal("fetch", routeFetch());
+    render(
+      <AppShell>
+        {await WorkspacePage({ params: Promise.resolve({ id: "p-1" }) })}
+      </AppShell>,
+    );
+    expect(await screen.findByRole("heading", { level: 1, name: "AI 開發工作區" })).toBeInTheDocument();
+    expect(await screen.findByTestId("workspace")).toHaveClass("ws");
+    expect(screen.getByText("送出需求後會在這裡看到 AI 的進度")).toBeInTheDocument();
+    const crumbs = screen.getByRole("navigation", { name: "麵包屑" });
+    expect(within(crumbs).getByText("AI 開發工作區")).toHaveAttribute("aria-current", "page");
+    const sidebar = screen.getByRole("complementary", { name: "側邊導覽" });
+    expect(within(sidebar).getByRole("link", { current: "page" })).toHaveAttribute("href", "/projects");
   });
 });
 

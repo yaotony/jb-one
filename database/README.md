@@ -70,3 +70,9 @@ organizations、departments（`parent_id` 自參照）、users、roles、permiss
   **append-only**：trigger `audit_logs_no_update_delete`、`audit_logs_no_truncate` 拒絕 UPDATE、DELETE、TRUNCATE。
   沒有改用「應用 DB role 只授 INSERT／SELECT」，因為目前應用連線用的是資料表擁有者，擁有者不受 GRANT 限制；trigger 對擁有者也有效。
 - `audit_logs.user_id` 外鍵 `ON DELETE RESTRICT`：使用者以停用代替刪除。
+
+## 對話與附件（0004）
+
+- `conversations`、`messages`、`attachments`，欄位見 `docs/ERD.md`。可見性沿用 Project（ADR-0010），表上不存權限。
+- `messages.task_id` 先不加 FK（`agent_tasks` 之後才建立）；`messages.attachments` 是附件 id 的 JSONB 陣列。
+- 降級只刪三張表，`ATTACHMENT_ROOT` 裡的檔案要另外清理。

@@ -164,7 +164,16 @@ def test_role_mapping_matches_decisions() -> None:
     assert "users.manage" not in it_admin
     assert "roles.manage" not in it_admin
     assert {"settings.manage", "audit_logs.read", "system.health.read"} <= it_admin
-    assert ROLES_BY_CODE[GENERAL_USER].permissions == {"projects.read", "projects.create"}
+    assert ROLES_BY_CODE[GENERAL_USER].permissions == {
+        "projects.read",
+        "projects.create",
+        "conversations.read",
+        "conversations.write",
+    }
     for code in (DEPARTMENT_ADMIN, PROJECT_OWNER, DEVELOPER, GENERAL_USER):
         assert "settings.manage" not in ROLES_BY_CODE[code].permissions
+        # 專案成員都能在對話發言；能進哪些專案由可見性過濾器決定（ADR-0010）
+        assert {"conversations.read", "conversations.write"} <= ROLES_BY_CODE[code].permissions
+    assert "conversations.read" in ROLES_BY_CODE[AUDITOR].permissions
+    assert "conversations.write" not in ROLES_BY_CODE[AUDITOR].permissions
     assert len(ROLES) == 7

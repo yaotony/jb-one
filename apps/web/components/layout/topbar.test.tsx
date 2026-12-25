@@ -20,6 +20,15 @@ describe("breadcrumbFor", () => {
     expect(breadcrumbFor("/projects/abc-123").map((c) => c.label)).toEqual(["首頁", "專案", "專案明細"]);
   });
 
+  it("/projects/[id]/workspace：首頁 / 專案 / 專案明細 / AI 開發工作區", () => {
+    expect(breadcrumbFor("/projects/abc-123/workspace")).toEqual([
+      { href: "/", label: "首頁" },
+      { href: "/projects", label: "專案" },
+      { href: "/projects/abc-123", label: "專案明細" },
+      { href: "/projects/abc-123/workspace", label: "AI 開發工作區" },
+    ]);
+  });
+
   it("不認得的路徑只有首頁", () => {
     expect(breadcrumbFor("/projects/a/b").map((c) => c.label)).toEqual(["首頁"]);
     expect(breadcrumbFor("/unknown").map((c) => c.label)).toEqual(["首頁"]);

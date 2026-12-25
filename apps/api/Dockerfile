@@ -34,7 +34,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PATH="/opt/venv/bin:${PATH}"
 
 RUN groupadd --system --gid 10001 app \
-    && useradd --system --uid 10001 --gid app --home-dir /srv --shell /usr/sbin/nologin app
+    && useradd --system --uid 10001 --gid app --home-dir /srv --shell /usr/sbin/nologin app \
+    # 附件目錄（compose volume `attachments` 掛在這裡）；先建好並交給 app，新 volume 會沿用這個擁有者
+    && mkdir -p /data/attachments \
+    && chown app:app /data/attachments
 
 WORKDIR /srv/apps/api
 COPY --from=builder --chown=app:app /opt/venv /opt/venv
