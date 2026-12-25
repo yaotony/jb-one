@@ -93,8 +93,28 @@ class MemberCreate(BaseModel):
         return self
 
 
+class AiTasks7d(BaseModel):
+    succeeded: int
+    failed: int
+
+
 class DashboardSummary(BaseModel):
     projects_count: int = Field(description="目前使用者看得到、未封存的專案數")
     users_count: int | None = Field(
         default=None, description="只有管理者的回應才有這個欄位（欄位不存在，不是 null）"
+    )
+    ai_tasks_running: int | None = Field(
+        default=None, description="我看得到的專案中，排隊或執行中的 AI 任務（父任務）數"
+    )
+    conversations_waiting_me: int | None = Field(
+        default=None, description="我是成員、狀態為 waiting_user 的對話數"
+    )
+    ai_cost_month_twd: float | None = Field(
+        default=None, description="只有管理者（ai.usage.read）的回應才有：本月模型成本（NT$）"
+    )
+    ai_budget_pct: float | None = Field(
+        default=None, description="只有管理者的回應才有：本月成本佔每月上限的百分比"
+    )
+    ai_tasks_7d: AiTasks7d | None = Field(
+        default=None, description="只有管理者的回應才有：近 7 日結束的任務（成功／失敗）"
     )

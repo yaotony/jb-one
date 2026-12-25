@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import uuid
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
 import pytest
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import create_async_engine
@@ -27,14 +31,15 @@ from tests.project_helpers import (
     make_project,
     sign_in,
 )
+from tests.task_seed import seed_task
 
 pytestmark = pytest.mark.integration
 
 
-async def _summary(actor: Actor) -> dict[str, int]:
+async def _summary(actor: Actor) -> dict[str, Any]:
     response = await actor.get(SUMMARY)
     assert response.status_code == 200, response.text
-    data: dict[str, int] = response.json()["data"]
+    data: dict[str, Any] = response.json()["data"]
     return data
 
 
@@ -59,7 +64,11 @@ async def test_projects_count_follows_visibility(
         admin = await sign_in(client, await create_user_in(db, other, SYSTEM_ADMIN))
 
         admin_before = (await _summary(admin))["projects_count"]
-        assert await _summary(owner) == {"projects_count": 0}
+        assert await _summary(owner) == {
+            "projects_count": 0,
+            "ai_tasks_running": 0,
+            "conversations_waiting_me": 0,
+        }
 
         first = await make_project(owner, "專案一")
         await make_project(owner, "專案二")
@@ -115,3 +124,102 @@ async def test_users_count_only_for_administrators(
 
         # Department Admin 只算自己的部門樹：root 內共 5 位（含額外建立的 1 位與本人）
         assert (await _summary(dept_admin))["users_count"] == 5
+
+
+_ADMIN_AI_FIELDS = {"ai_cost_month_twd", "ai_budget_pct", "ai_tasks_7d"}
+
+
+async def test_ai_figures_for_members_follow_visibility_and_membership(
+    migrated_database: str, make_auth_client: ClientFactory
+) -> None:
+    db = migrated_database
+    dept = await create_department(db)
+    async with make_auth_client() as client:
+        owner = await sign_in(client, await create_user_in(db, dept, GENERAL_USER))
+        member = await sign_in(client, await create_user_in(db, dept, GENERAL_USER))
+        outsider = await sign_in(client, await create_user_in(db, dept, GENERAL_USER))
+        project = await make_project(owner, "AI 數字專案")
+        other_project = await make_project(outsider, "別人的專案")
+        assert (await add_member(owner, str(project["id"]), member.account)).status_code == 201
+        pid = uuid.UUID(str(project["id"]))
+        other_id = uuid.UUID(str(other_project["id"]))
+
+        # 我看得到的專案：queued＋running 算進行中；waiting_user、succeeded 不算
+        for status in ("queued", "running", "waiting_user", "succeeded", "failed"):
+            await seed_task(db, project_id=pid, created_by=owner.id, status=status)
+        await seed_task(db, project_id=other_id, created_by=outsider.id, status="running")
+        # 等待我回覆的對話：我是成員且對話 waiting_user（只算一次，與任務數無關）
+        await seed_task(
+            db,
+            project_id=pid,
+            created_by=owner.id,
+            status="waiting_user",
+            conversation_status="waiting_user",
+        )
+        await seed_task(
+            db,
+            project_id=other_id,
+            created_by=outsider.id,
+            status="waiting_user",
+            conversation_status="waiting_user",
+        )
+
+        owner_summary = await _summary(owner)
+        member_summary = await _summary(member)
+        outsider_summary = await _summary(outsider)
+        assert (owner_summary["ai_tasks_running"], owner_summary["conversations_waiting_me"]) == (
+            2,
+            1,
+        )
+        assert (member_summary["ai_tasks_running"], member_summary["conversations_waiting_me"]) == (
+            2,
+            1,
+        )
+        assert (
+            outsider_summary["ai_tasks_running"],
+            outsider_summary["conversations_waiting_me"],
+        ) == (
+            1,
+            1,
+        )
+        # 一般成員沒有管理者欄位（欄位不存在，不是 null）
+        for summary in (owner_summary, member_summary, outsider_summary):
+            assert not (_ADMIN_AI_FIELDS & summary.keys())
+
+
+async def test_ai_admin_figures_only_for_usage_readers(
+    migrated_database: str, make_auth_client: ClientFactory
+) -> None:
+    db = migrated_database
+    dept = await create_department(db)
+    async with make_auth_client() as client:
+        member = await sign_in(client, await create_user_in(db, dept, GENERAL_USER))
+        dept_admin = await sign_in(client, await create_user_in(db, dept, DEPARTMENT_ADMIN))
+        admin = await sign_in(client, await create_user_in(db, dept, IT_ADMIN))
+        auditor = await sign_in(client, await create_user_in(db, dept, AUDITOR))
+        project = await make_project(member, "管理者數字專案")
+        pid = uuid.UUID(str(project["id"]))
+
+        before = (await _summary(admin))["ai_tasks_7d"]
+        now = datetime.now(UTC)
+        for status, completed in (
+            ("succeeded", now - timedelta(days=1)),
+            ("succeeded", now - timedelta(days=6)),
+            ("failed", now - timedelta(hours=2)),
+            ("succeeded", now - timedelta(days=8)),  # 超過 7 日不算
+            ("cancelled", now - timedelta(hours=1)),  # 取消不算成功也不算失敗
+        ):
+            await seed_task(
+                db, project_id=pid, created_by=member.id, status=status, completed_at=completed
+            )
+
+        for actor in (admin, auditor):
+            summary = await _summary(actor)
+            assert summary.keys() >= _ADMIN_AI_FIELDS
+            assert isinstance(summary["ai_cost_month_twd"], float)
+            assert isinstance(summary["ai_budget_pct"], float)
+        after = (await _summary(admin))["ai_tasks_7d"]
+        assert after["succeeded"] - before["succeeded"] == 2
+        assert after["failed"] - before["failed"] == 1
+        for actor in (member, dept_admin):
+            assert not (_ADMIN_AI_FIELDS & (await _summary(actor)).keys())

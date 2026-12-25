@@ -136,7 +136,7 @@ describe("側欄選單", () => {
       "/login",
       "/dashboard",
       "/projects",
-      "/agents/models",
+      "/agents",
       "/settings",
       "/settings/audit",
     ]);

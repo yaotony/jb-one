@@ -183,7 +183,9 @@ OIDC Authorization Code Flow + PKCE。兩個端點都是瀏覽器整頁導向，
 |---|---|---|---|
 | POST | `/ai/generate` | `{project_id, conversation_id?, request, attachment_ids?}`：寫入使用者訊息（沒給對話就新建）、建立父任務＋全部階段子任務（只有需求分析執行，其餘 `not_implemented`），交給 Celery worker；回 202 `{task_id, conversation_id, message, estimated_steps, task}`。對話已有進行中任務 409；需求分析 Agent 停用 409；佇列無法使用 503（任務記為 failed）；本月成本達上限 429 `AI_MONTHLY_BUDGET_EXCEEDED` | `conversations.write`＋可寫入 |
 | GET | `/ai/tasks/{id}` | 任務樹（children 為各階段）、status、error、累計 usage（Token／成本）、`last_event_id` | `conversations.read`＋看得到 |
-| GET | `/ai/tasks/{id}/logs` | 每次執行：模型、Token、成本、`engine_version`、`log`（不含 prompt 原文） | 同上 |
+| GET | `/ai/tasks/{id}/logs` | 每次執行：模型、Token、成本、`engine_version`、`log`（不含 prompt 原文）。輸出前再清一次金鑰（`api_key`、`Authorization`、`sk-ant-…`、Bearer／JWT）、遮罩前原文欄位（`prompt`、`raw`、`messages`…）與個資（#31） | 同上，且須是發起人或有 `ai.tasks.manage`／`agents.read`；同專案其他成員 403、看不到專案 404 |
+| GET | `/ai/tasks` | 任務管理列表（#31，只列父任務、全平台）：`id`、`project_id`／`project_name`、`created_by`／`creator_username`／`creator_employee_no`、`agent_code`（A01）、`current_agent_code`／`current_stage`／`current_stage_name`（目前或最後的階段）、`status`、`error`、`cancel_requested`、`retry_count`／`max_retries`、`queue_position`、`created_at`／`started_at`／`completed_at`、`input_tokens`／`output_tokens`／`cost_twd`（所有階段 `agent_executions` 彙總）。篩選 `status`、`project_id`、`agent_code`（父任務或任一階段）、`from`／`to`（建立時間，含）；`page`（1 起）、`page_size`（1～200，預設 20）、`sort`（`created_at`、`started_at`、`completed_at`、`status`、`project`、`input_tokens`、`output_tokens`、`cost_twd`，前面加 `-` 由大到小，預設 `-created_at`）；`meta` 有 `page`、`page_size`、`total`。不支援的排序、未知狀態、`from` 晚於 `to` 422 | `ai.tasks.manage`（管理）或 `agents.read`（唯讀，例如 Auditor），否則 403 |
+| GET | `/ai/tasks/{id}/overview` | 任務明細頁表頭（#31）：同列表的一列；`{id}` 可為父任務或子任務。任務樹與日誌用 `GET /ai/tasks/{id}`、`/logs` | 同 `GET /ai/tasks` |
 | POST | `/ai/events/ticket` | `{project_id}` → `{ticket, expires_in: 60}`：一次性（Redis GETDEL）、綁使用者與專案 | `conversations.read`＋看得到 |
 | GET | `/projects/{id}/events?ticket=` | 整個專案的任務事件（`text/event-stream`）。帶 `Last-Event-ID` header 或 `last_event_id` query 時先補發資料庫內較新的事件；沒帶只送新事件 | ticket |
 | GET | `/ai/tasks/{id}/events?ticket=` | 單一任務（含子任務）事件；沒帶 Last-Event-ID 時從頭補發，任務結束（succeeded／failed…）後關閉串流 | ticket |
@@ -211,6 +213,19 @@ SSE：ticket 無效／已用過／過期 401；ticket 不是這個專案或使�
 - **同時執行上限**：`AI_MAX_CONCURRENT_TASKS`（預設 10，全平台）。超過時任務維持 queued，`result.queue_position` 與 `task.status` 的 `queue_position` 為第幾位（依建立時間）；前面的任務結束後自動開始。
 - **預算與逾時**：建立任務時從 Agent 設定帶入 `budget_tokens`、`timeout_seconds`、`max_retries`；每次模型呼叫前傳 `task_budget_remaining_tokens` 給 Gateway，用量超過預算 → failed `budget_exceeded`；階段超過 `timeout_seconds` → failed `timeout`。
 - **SSE 重連**：前端 EventSource 出錯時關閉，指數退避（1 秒起、每次加倍、最多 30 秒）換新 ticket 並帶 `last_event_id` 重連；任務串流補發時以父任務目前狀態判斷是否結束（重新執行過的任務會補發到最新）。
+
+## Dashboard（`/api/v1/dashboard/summary`）
+
+`GET /dashboard/summary`（登入即可）。**沒有資料來源或沒有權限的欄位整個不出現**（不是 0、不是 null）：
+
+| 欄位 | 出現條件 | 說明 |
+|---|---|---|
+| `projects_count` | 所有人 | 我看得到、未封存的專案數 |
+| `users_count` | 管理角色且有 `users.read` | 使用者數（Department Admin 只算本部門樹） |
+| `ai_tasks_running` | `conversations.read` | 我看得到的專案中，queued／running 的 AI 任務（父任務）數 |
+| `conversations_waiting_me` | `conversations.read` | 我是專案成員、狀態為 `waiting_user` 的對話數 |
+| `ai_cost_month_twd`、`ai_budget_pct` | `ai.usage.read` | 本月（UTC）模型成本（NT$）與佔每月上限的百分比（Gateway 用量；Redis 暫時不可用時整組不出現） |
+| `ai_tasks_7d` | `ai.usage.read` | `{succeeded, failed}`：近 7 日結束的父任務數（取消、接管不計）；全平台 |
 
 ## Agent 管理（`/api/v1/agents`，#30）
 
