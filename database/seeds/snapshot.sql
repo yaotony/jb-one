@@ -8,3 +8,6 @@ SELECT 'role_permissions' AS t, rp.id::text, r.code, p.code
   FROM role_permissions rp JOIN roles r ON r.id = rp.role_id JOIN permissions p ON p.id = rp.permission_id
   ORDER BY r.code, p.code;
 SELECT 'users' AS t, count(*) FROM users;
+SELECT 'user_roles' AS t, ur.id::text, u.email, r.code
+  FROM user_roles ur JOIN users u ON u.id = ur.user_id JOIN roles r ON r.id = ur.role_id
+  ORDER BY u.email, r.code;

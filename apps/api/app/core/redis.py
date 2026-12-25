@@ -48,5 +48,14 @@ class RedisManager:
         """剩餘秒數；-1 表示沒有過期時間，-2 表示 key 不存在。"""
         return int(await self._client.ttl(key))
 
+    async def increment(self, key: str, *, window_seconds: int) -> tuple[int, int]:
+        """固定視窗計數：+1 並在第一次計數時設定過期。回傳（目前次數, 剩餘秒數）。"""
+        async with self._client.pipeline(transaction=True) as pipe:
+            pipe.incr(key)
+            pipe.expire(key, window_seconds, nx=True)
+            pipe.ttl(key)
+            count, _, ttl = await pipe.execute()
+        return int(count), max(int(ttl), 1)
+
     async def close(self) -> None:
         await self._client.aclose()

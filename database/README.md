@@ -3,7 +3,7 @@
 | 目錄 | 內容 |
 |---|---|
 | `alembic.ini`、`migrations/` | Alembic 設定與 migration（可升可降）。資料表定義在 `apps/api/app/models/` |
-| `seeds/seed.py` | 冪等 seed：1 個 organization（ADR-0009）、1 個預設部門、7 個角色、基本權限碼；不建立任何使用者 |
+| `seeds/seed.py` | 冪等 seed：1 個 organization（ADR-0009）、1 個預設部門、7 個角色、權限碼與角色權限對應（定義在 `apps/api/app/core/permissions.py`）、初始 System Admin（有設定環境變數時） |
 | `seeds/snapshot.sql` | 驗證 seed 冪等用的資料快照查詢 |
 | `init/` | PostgreSQL container 首次初始化時執行（只建立 `vector` 擴充） |
 | `schemas/` | schema 文件（之後） |
@@ -21,6 +21,26 @@ make migrate-local
 make seed-local
 make seed-verify # 執行兩次 seed 並比對（需要 psql）
 ```
+
+### 初始 System Admin
+
+seed 只有在設定下列環境變數時才建立第一個 System Admin，缺少時不建帳號並印出說明：
+
+| 變數 | 必填 | 說明 |
+|---|---|---|
+| `SEED_ADMIN_EMAIL` | 是 | 登入用 email |
+| `SEED_ADMIN_PASSWORD` | 是 | 至少 12 字元；只用來產生 Argon2id 雜湊，不會寫進日誌 |
+| `SEED_ADMIN_EMPLOYEE_NO` | 否 | 員工編號，預設 `admin` |
+| `SEED_ADMIN_USERNAME` | 否 | 預設 `admin` |
+
+帳號已存在（email、員工編號或 username 任一相同）時不覆寫密碼，只補上 System Admin 角色，可重複執行。
+api container 預設不帶這些變數，用 docker 時要另外傳入：
+
+```bash
+docker compose run --rm -e SEED_ADMIN_EMAIL -e SEED_ADMIN_PASSWORD api python /srv/database/seeds/seed.py
+```
+
+角色權限只新增、不刪除：之後在介面上調整的權限，重跑 seed 不會被蓋掉。
 
 ## 新增 migration
 
@@ -41,3 +61,12 @@ organizations、departments（`parent_id` 自參照）、users、roles、permiss
 - `users.password_hash` 可為 NULL（只用 SSO 的帳號）。
 - `user_roles`、`role_permissions` 有 `(user_id, role_id)`／`(role_id, permission_id)` unique。
 - `projects.owner_id`、`projects.department_id` 有外鍵與索引。
+
+## 登入與稽核（0002）
+
+- `users.password_login_enabled`（預設 true）：可依帳號停用帳密登入（例如只允許 SSO）。`external_subject` 維持 unique，格式 `<tid>:<oid>`；非空代表已綁定 SSO。
+- `refresh_tokens`：只存 token 的 SHA-256（`token_hash` unique）、`expires_at`、`revoked_at`、`replaced_by`（輪替後指向新的那一列）、`user_agent`、`ip`。
+- `audit_logs`：`user_id`（可 NULL，例如找不到帳號的登入失敗）、`action`、`resource_type`、`resource_id`、`ip`（INET）、`request_id`、`details`（JSONB）。
+  **append-only**：trigger `audit_logs_no_update_delete`、`audit_logs_no_truncate` 拒絕 UPDATE、DELETE、TRUNCATE。
+  沒有改用「應用 DB role 只授 INSERT／SELECT」，因為目前應用連線用的是資料表擁有者，擁有者不受 GRANT 限制；trigger 對擁有者也有效。
+- `audit_logs.user_id` 外鍵 `ON DELETE RESTRICT`：使用者以停用代替刪除。

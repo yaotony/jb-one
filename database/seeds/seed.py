@@ -3,9 +3,16 @@
 建立內容：
 - 1 個 organization（ADR-0009：平台只服務一家公司）
 - 1 個預設部門
-- 7 個角色（規格書 2.1）
-- 基本權限碼，並把全部權限指派給 System Admin
-不建立任何使用者（登入功能在 Phase 1）。
+- 7 個內建角色與權限碼，以及角色的權限對應（定義在 app/core/permissions.py）
+- 初始 System Admin（只有設定 SEED_ADMIN_EMAIL 與 SEED_ADMIN_PASSWORD 時才建立）
+
+初始 System Admin：
+- 必填 SEED_ADMIN_EMAIL、SEED_ADMIN_PASSWORD（至少 12 字元）；
+  選填 SEED_ADMIN_EMPLOYEE_NO（預設 admin）、SEED_ADMIN_USERNAME（預設 admin）。
+- 缺少必填變數時不建帳號，只印出說明。
+- 帳號已存在（email、員工編號或 username 任一相同）時不會覆寫密碼，只補上 System Admin 角色。
+
+角色權限只新增、不刪除：之後若有人在介面上調整，重跑 seed 不會把調整蓋掉。
 
 執行：DATABASE_URL=postgresql+asyncpg://... python database/seeds/seed.py
 （需要 apps/api 的 Python 環境；見 Makefile 的 seed／seed-local）
@@ -14,57 +21,78 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import sys
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 
 from app.core.config import ConfigurationError, load_database_settings
-from app.models import Department, Organization, Permission, Role, RolePermission
+from app.core.permissions import PERMISSIONS, ROLES, SYSTEM_ADMIN
+from app.core.security import hash_password
+from app.models import (
+    Department,
+    Organization,
+    Permission,
+    Role,
+    RolePermission,
+    User,
+    UserRole,
+)
+from app.schemas.auth import PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH
 
 ORGANIZATION_CODE = "jb"
 ORGANIZATION_NAME = "傑報"
 DEFAULT_DEPARTMENT_CODE = "default"
 DEFAULT_DEPARTMENT_NAME = "預設部門"
 
+ADMIN_EMAIL_ENV = "SEED_ADMIN_EMAIL"
+ADMIN_PASSWORD_ENV = "SEED_ADMIN_PASSWORD"  # noqa: S105 - 環境變數名稱，不是密碼
+ADMIN_EMPLOYEE_NO_ENV = "SEED_ADMIN_EMPLOYEE_NO"
+ADMIN_USERNAME_ENV = "SEED_ADMIN_USERNAME"
+DEFAULT_ADMIN_EMPLOYEE_NO = "admin"
+DEFAULT_ADMIN_USERNAME = "admin"
+
+
+class SeedInputError(ValueError):
+    """seed 的環境變數格式錯誤。"""
+
 
 @dataclass(frozen=True)
-class RoleSeed:
-    code: str
-    name: str
+class AdminSeed:
+    email: str
+    password: str
+    employee_no: str
+    username: str
 
 
-ROLES: tuple[RoleSeed, ...] = (
-    RoleSeed("system_admin", "System Admin"),
-    RoleSeed("it_admin", "IT Admin"),
-    RoleSeed("department_admin", "Department Admin"),
-    RoleSeed("project_owner", "Project Owner"),
-    RoleSeed("developer", "Developer"),
-    RoleSeed("general_user", "General User"),
-    RoleSeed("auditor", "Auditor"),
-)
+@dataclass(frozen=True)
+class SeedResult:
+    admin: str  # created／exists／skipped
 
-# 權限碼格式：<資源>.<動作>。各角色的完整對應在 Phase 1 做 RBAC 時再定，
-# Phase 0 只把全部權限給 System Admin（平台最高管理者）。
-PERMISSIONS: dict[str, str] = {
-    "users.read": "檢視使用者",
-    "users.manage": "建立、修改、停用使用者",
-    "departments.read": "檢視部門",
-    "departments.manage": "建立、修改部門",
-    "roles.read": "檢視角色與權限",
-    "roles.manage": "管理角色與權限指派",
-    "projects.read": "檢視專案",
-    "projects.create": "建立專案",
-    "projects.manage": "修改、封存專案",
-    "audit_logs.read": "檢視稽核紀錄",
-    "settings.manage": "管理平台設定",
-    "system.health.read": "檢視系統健康狀態",
-}
 
-SUPERUSER_ROLE_CODE = "system_admin"
+def admin_from_env(env: Mapping[str, str]) -> AdminSeed | None:
+    """讀取初始 System Admin 設定；缺少必填值回傳 None，格式錯誤丟出 SeedInputError。"""
+    email = env.get(ADMIN_EMAIL_ENV, "").strip()
+    password = env.get(ADMIN_PASSWORD_ENV, "")
+    if not email or not password:
+        return None
+    if "@" not in email:
+        raise SeedInputError(f"{ADMIN_EMAIL_ENV} 不是有效的 email")
+    if not PASSWORD_MIN_LENGTH <= len(password) <= PASSWORD_MAX_LENGTH:
+        raise SeedInputError(
+            f"{ADMIN_PASSWORD_ENV} 長度需介於 {PASSWORD_MIN_LENGTH}～{PASSWORD_MAX_LENGTH} 字元"
+        )
+    return AdminSeed(
+        email=email,
+        password=password,
+        employee_no=env.get(ADMIN_EMPLOYEE_NO_ENV, "").strip() or DEFAULT_ADMIN_EMPLOYEE_NO,
+        username=env.get(ADMIN_USERNAME_ENV, "").strip() or DEFAULT_ADMIN_USERNAME,
+    )
 
 
 async def _seed_organization(conn: AsyncConnection) -> uuid.UUID:
@@ -86,7 +114,7 @@ async def _seed_organization(conn: AsyncConnection) -> uuid.UUID:
     return created
 
 
-async def _seed_department(conn: AsyncConnection, organization_id: uuid.UUID) -> None:
+async def _seed_department(conn: AsyncConnection, organization_id: uuid.UUID) -> uuid.UUID:
     stmt = (
         insert(Department)
         .values(
@@ -97,6 +125,15 @@ async def _seed_department(conn: AsyncConnection, organization_id: uuid.UUID) ->
         .on_conflict_do_nothing(index_elements=[Department.organization_id, Department.code])
     )
     await conn.execute(stmt)
+    department_id = await conn.scalar(
+        select(Department.id).where(
+            Department.organization_id == organization_id,
+            Department.code == DEFAULT_DEPARTMENT_CODE,
+        )
+    )
+    if department_id is None:
+        raise RuntimeError("seed 失敗：無法建立預設部門")
+    return department_id
 
 
 async def _seed_roles(conn: AsyncConnection) -> None:
@@ -121,16 +158,19 @@ async def _seed_permissions(conn: AsyncConnection) -> None:
     await conn.execute(stmt)
 
 
-async def _seed_superuser_permissions(conn: AsyncConnection) -> None:
-    role_id = await conn.scalar(select(Role.id).where(Role.code == SUPERUSER_ROLE_CODE))
-    permission_ids = (
-        await conn.scalars(select(Permission.id).where(Permission.code.in_(PERMISSIONS)))
-    ).all()
-    if role_id is None or not permission_ids:
-        raise RuntimeError("seed 失敗：找不到 System Admin 角色或權限碼")
+async def _seed_role_permissions(conn: AsyncConnection) -> None:
+    role_ids = {code: rid for code, rid in await conn.execute(select(Role.code, Role.id))}
+    permission_ids = {
+        code: pid for code, pid in await conn.execute(select(Permission.code, Permission.id))
+    }
+    values = [
+        {"role_id": role_ids[role.code], "permission_id": permission_ids[code]}
+        for role in ROLES
+        for code in sorted(role.permissions)
+    ]
     stmt = (
         insert(RolePermission)
-        .values([{"role_id": role_id, "permission_id": pid} for pid in permission_ids])
+        .values(values)
         .on_conflict_do_nothing(
             index_elements=[RolePermission.role_id, RolePermission.permission_id]
         )
@@ -138,17 +178,66 @@ async def _seed_superuser_permissions(conn: AsyncConnection) -> None:
     await conn.execute(stmt)
 
 
-async def seed(database_url: str) -> None:
+async def _seed_admin(conn: AsyncConnection, admin: AdminSeed, department_id: uuid.UUID) -> str:
+    user_id = await conn.scalar(
+        select(User.id).where(
+            or_(
+                func.lower(User.email) == admin.email.lower(),
+                User.employee_no == admin.employee_no,
+                User.username == admin.username,
+            )
+        )
+    )
+    outcome = "exists"
+    if user_id is None:
+        password_hash = await asyncio.to_thread(hash_password, admin.password)
+        user_id = await conn.scalar(
+            insert(User)
+            .values(
+                employee_no=admin.employee_no,
+                username=admin.username,
+                email=admin.email,
+                password_hash=password_hash,
+                department_id=department_id,
+            )
+            .returning(User.id)
+        )
+        outcome = "created"
+    role_id = await conn.scalar(select(Role.id).where(Role.code == SYSTEM_ADMIN))
+    await conn.execute(
+        insert(UserRole)
+        .values(user_id=user_id, role_id=role_id)
+        .on_conflict_do_nothing(index_elements=[UserRole.user_id, UserRole.role_id])
+    )
+    return outcome
+
+
+async def seed(database_url: str, admin: AdminSeed | None = None) -> SeedResult:
     engine = create_async_engine(database_url)
     try:
         async with engine.begin() as conn:
             organization_id = await _seed_organization(conn)
-            await _seed_department(conn, organization_id)
+            department_id = await _seed_department(conn, organization_id)
             await _seed_roles(conn)
             await _seed_permissions(conn)
-            await _seed_superuser_permissions(conn)
+            await _seed_role_permissions(conn)
+            admin_outcome = "skipped"
+            if admin is not None:
+                admin_outcome = await _seed_admin(conn, admin, department_id)
     finally:
         await engine.dispose()
+    return SeedResult(admin=admin_outcome)
+
+
+_ADMIN_MESSAGES = {
+    "created": "已建立初始 System Admin",
+    "exists": "初始 System Admin 已存在（不覆寫密碼，只確認角色）",
+    "skipped": (
+        f"未設定 {ADMIN_EMAIL_ENV}／{ADMIN_PASSWORD_ENV}，略過建立初始 System Admin。"
+        f"需要時設定這兩個環境變數後重跑 seed"
+        f"（選填 {ADMIN_EMPLOYEE_NO_ENV}、{ADMIN_USERNAME_ENV}，預設都是 admin）"
+    ),
+}
 
 
 def main() -> int:
@@ -157,10 +246,16 @@ def main() -> int:
     except ConfigurationError as exc:
         print(f"seed 無法執行：{exc}", file=sys.stderr)
         return 2
-    asyncio.run(seed(settings.database_url))
+    try:
+        admin = admin_from_env(os.environ)
+    except SeedInputError as exc:
+        print(f"seed 無法執行：{exc}", file=sys.stderr)
+        return 2
+    result = asyncio.run(seed(settings.database_url, admin))
     print(
         f"seed 完成：organization 1、部門 1、角色 {len(ROLES)}、權限碼 {len(PERMISSIONS)}",
     )
+    print(_ADMIN_MESSAGES[result.admin])
     return 0
 
 

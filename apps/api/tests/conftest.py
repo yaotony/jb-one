@@ -12,23 +12,38 @@ from __future__ import annotations
 
 import asyncio
 import os
+import subprocess
+import sys
+import uuid
 from collections.abc import AsyncIterator, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from dataclasses import dataclass
+from pathlib import Path
 
 import asyncpg
 import httpx
 import pytest
 from fastapi import FastAPI
 from redis.asyncio import Redis
+from sqlalchemy import insert, select
+from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.core.config import Settings
+from app.core.security import hash_password
 from app.main import create_app
+from app.models import Department, Role, User, UserRole
 
 # 刻意指向沒有服務的位址（port 1），用來模擬依賴不可用。
 UNREACHABLE_DATABASE_URL = "postgresql+asyncpg://nobody:unused@127.0.0.1:1/unreachable"
 UNREACHABLE_REDIS_URL = "redis://127.0.0.1:1/0"
 
 _REQUIRE_SERVICES = os.environ.get("REQUIRE_SERVICES") == "1"
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+ALEMBIC_INI = REPO_ROOT / "database" / "alembic.ini"
+SEED_SCRIPT = REPO_ROOT / "database" / "seeds" / "seed.py"
+API_DIR = REPO_ROOT / "apps" / "api"
+TEST_PASSWORD = "correct-horse-battery-staple"
 
 
 def _env_database_url() -> str | None:
@@ -129,6 +144,118 @@ def make_client() -> ClientFactory:
         configure: Callable[[FastAPI], None] | None = None,
     ) -> AsyncIterator[httpx.AsyncClient]:
         app = create_app(build_settings(database_url, redis_url))
+        if configure is not None:
+            configure(app)
+        async with _client_for(app) as client:
+            yield client
+
+    return factory
+
+
+# ---- 登入／權限整合測試共用 ----
+
+
+def run_tool(
+    args: list[str], database_url: str, **extra_env: str
+) -> subprocess.CompletedProcess[str]:
+    """在子程序執行 alembic 或 seed（與正式指令相同的進入點）。"""
+    env = {key: value for key, value in os.environ.items() if not key.startswith("SEED_ADMIN_")}
+    env.update(DATABASE_URL=database_url, **extra_env)
+    return subprocess.run(  # noqa: S603 - 參數全部由測試程式決定
+        [sys.executable, *args],
+        cwd=API_DIR,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=120,
+    )
+
+
+def alembic_args(*command: str) -> list[str]:
+    return ["-m", "alembic", "-c", str(ALEMBIC_INI), *command]
+
+
+@pytest.fixture(scope="session")
+def migrated_database(database_url: str) -> str:
+    """確保測試資料庫已 migrate 到 head 並跑過 seed（兩者都冪等）。"""
+    for args in (alembic_args("upgrade", "head"), [str(SEED_SCRIPT)]):
+        result = run_tool(args, database_url)
+        assert result.returncode == 0, result.stderr
+    return database_url
+
+
+@dataclass(frozen=True)
+class AccountFixture:
+    id: uuid.UUID
+    employee_no: str
+    username: str
+    email: str
+    password: str
+
+
+async def create_user(
+    database_url: str,
+    *,
+    roles: tuple[str, ...] = (),
+    password: str | None = TEST_PASSWORD,
+    password_login_enabled: bool = True,
+    status: str = "active",
+) -> AccountFixture:
+    """直接在資料庫建立測試使用者（員工編號、email 都是唯一值），歸在預設部門。"""
+    suffix = uuid.uuid4().hex[:12]
+    engine = create_async_engine(database_url)
+    try:
+        async with engine.begin() as conn:
+            department_id = await conn.scalar(
+                select(Department.id).where(Department.code == "default")
+            )
+            assert department_id is not None, "找不到預設部門，請先執行 seed"
+            user_id = await conn.scalar(
+                insert(User)
+                .values(
+                    employee_no=f"T{suffix}",
+                    username=f"user_{suffix}",
+                    email=f"User.{suffix}@Example.com",
+                    password_hash=hash_password(password) if password else None,
+                    password_login_enabled=password_login_enabled,
+                    status=status,
+                    department_id=department_id,
+                )
+                .returning(User.id)
+            )
+            for code in roles:
+                role_id = await conn.scalar(select(Role.id).where(Role.code == code))
+                assert role_id is not None, f"找不到角色 {code}"
+                await conn.execute(insert(UserRole).values(user_id=user_id, role_id=role_id))
+    finally:
+        await engine.dispose()
+    assert user_id is not None
+    return AccountFixture(
+        id=user_id,
+        employee_no=f"T{suffix}",
+        username=f"user_{suffix}",
+        email=f"User.{suffix}@Example.com",
+        password=password or "",
+    )
+
+
+@pytest.fixture
+def make_auth_client(migrated_database: str, redis_url: str) -> ClientFactory:
+    """連真實 PostgreSQL／Redis 的 client。每次建立都用獨立的 rate limit key 前綴，
+    測試之間的計數互不影響；cookie 不設 Secure，httpx 才會在 http 測試連線送出。"""
+
+    @asynccontextmanager
+    async def factory(
+        configure: Callable[[FastAPI], None] | None = None,
+        **overrides: object,
+    ) -> AsyncIterator[httpx.AsyncClient]:
+        values: dict[str, object] = {
+            "auth_cookie_secure": False,
+            "rate_limit_key_prefix": f"jb-one-test:{uuid.uuid4().hex}",
+        }
+        values.update(overrides)
+        app = create_app(build_settings(migrated_database, redis_url, **values))
         if configure is not None:
             configure(app)
         async with _client_for(app) as client:
