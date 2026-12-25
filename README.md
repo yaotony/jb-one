@@ -2,7 +2,9 @@
 
 企業內用自然語言提出需求、由 AI Agent 團隊完成開發與部署的平台。產品定位見 `PRODUCT.md`，術語見 `GLOSSARY.md`，架構決策見 `docs/adr/`（與規格書衝突時以 ADR 為準）。
 
-目前進度：**Phase 0 工程底座**（後端、前端、資料庫、Docker Compose、CI）。開發文件由 #5 補上。
+目前進度：**Phase 0 工程底座**（後端、前端、資料庫、Docker Compose、CI）。完成狀況與尚未驗證的項目見 [PHASE_0_REPORT.md](PHASE_0_REPORT.md)。
+
+文件：[架構](docs/ARCHITECTURE.md)｜[ERD](docs/ERD.md)｜[API](docs/API_SPEC.md)｜[資安](docs/SECURITY.md)｜[開發指南](docs/DEVELOPMENT.md)｜[Agent 規則](docs/AGENT_RULES.md)｜[PRD](docs/PRD.md)｜[SRS](docs/SRS.md)
 
 ## 目錄
 
@@ -30,7 +32,7 @@ docs/             ADR、agent 設定與開發文件
 ## 啟動
 
 ```bash
-cp .env.example .env      # 修改裡面的 change-me 密碼
+cp .env.example .env      # 修改 change-me 密碼（DATABASE_URL、REDIS_URL 裡的也要一起改）
 make up                   # docker compose up -d --build：postgres、redis、api、web
 make migrate              # 建立資料表（應用啟動不會自動 migrate）
 make seed                 # 建立 organization、預設部門、7 個角色、權限碼（可重複執行）
@@ -40,6 +42,8 @@ curl -s http://127.0.0.1:8000/health/ready
 `/health/ready` 回 200 且 `data.checks` 的 database、redis 都是 `ok` 就代表啟動完成。API 文件在 <http://127.0.0.1:8000/docs>（`APP_ENV=production` 時關閉）。
 
 其他指令：`make help`。停止服務用 `make down`（資料 volume 會保留）。
+
+> 已知問題：後端還沒有 CORS 設定，<http://127.0.0.1:3000/dashboard> 的健康狀態卡片會顯示連線錯誤。請用上面的 `curl` 確認後端狀態。
 
 ### 服務與 port
 

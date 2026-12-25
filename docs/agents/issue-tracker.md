@@ -51,4 +51,4 @@ Used by `/wayfinder`. The **map** is a single issue with **child** issues as tic
 
 ## autopilot
 
-This repo is not wired to autopilot yet (no `/Volumes/ExSSD/src/autopilot/repos/jb-one.conf`). Once that file exists, open every issue with `zsh ~/bin/create-issue.sh --repo jb-one ...` instead of bare `gh issue create`, and include a standalone `影響範圍：<dirs>` line in the body.
+This repo is wired to autopilot (`/Volumes/ExSSD/src/autopilot/repos/jb-one.conf`). Open every issue with `zsh ~/bin/create-issue.sh --repo jb-one ...` instead of bare `gh issue create`, and include a standalone `影響範圍：<dirs>` line in the body.

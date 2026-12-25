@@ -1,0 +1,120 @@
+# 資料庫 ERD
+
+反映 Alembic migration `0001`（`database/migrations/versions/0001_initial_platform_tables.py`）與 ORM（`apps/api/app/models/`）。目前共**八張表**。改 schema 一律新增 migration，並同步本文件。
+
+```mermaid
+erDiagram
+    organizations ||--o{ departments : "organization_id"
+    departments |o--o{ departments : "parent_id"
+    departments ||--o{ users : "department_id"
+    departments ||--o{ projects : "department_id"
+    users ||--o{ projects : "owner_id"
+    users ||--o{ user_roles : "user_id"
+    roles ||--o{ user_roles : "role_id"
+    roles ||--o{ role_permissions : "role_id"
+    permissions ||--o{ role_permissions : "permission_id"
+```
+
+## 共通欄位
+
+八張表都有下列三欄：
+
+| 欄位 | 型別 | 說明 |
+|---|---|---|
+| `id` | uuid，PK | 預設 `gen_random_uuid()`（ORM 端另有 `uuid4`） |
+| `created_at` | timestamptz，NOT NULL | 預設 `now()` |
+| `updated_at` | timestamptz，NOT NULL | 預設 `now()`；只有經 ORM／seed 更新時才會改，資料庫沒有 trigger |
+
+## organizations
+
+| 欄位 | 型別 | 限制 |
+|---|---|---|
+| `name` | varchar(150) | NOT NULL |
+| `code` | varchar(50) | NOT NULL，unique |
+| `status` | varchar(20) | NOT NULL，預設 `active` |
+
+第一版只有一筆（ADR-0009）。
+
+## departments
+
+| 欄位 | 型別 | 限制 |
+|---|---|---|
+| `organization_id` | uuid | NOT NULL，FK → `organizations.id`（RESTRICT），索引 |
+| `parent_id` | uuid | 可 NULL，FK → `departments.id`（RESTRICT），索引 |
+| `name` | varchar(150) | NOT NULL |
+| `code` | varchar(50) | NOT NULL；`(organization_id, code)` unique |
+
+## users
+
+| 欄位 | 型別 | 限制 |
+|---|---|---|
+| `employee_no` | varchar(50) | NOT NULL，unique |
+| `username` | varchar(100) | NOT NULL，unique |
+| `email` | varchar(255) | NOT NULL，unique |
+| `password_hash` | varchar(255) | 可 NULL（只用 SSO 的帳號） |
+| `auth_provider` | varchar(30) | NOT NULL，預設 `local` |
+| `external_subject` | varchar(255) | 可 NULL，unique；Entra ID 的 `tid`＋`oid`（ADR-0013） |
+| `department_id` | uuid | NOT NULL，FK → `departments.id`（RESTRICT），索引 |
+| `status` | varchar(20) | NOT NULL，預設 `active` |
+| `last_login_at` | timestamptz | 可 NULL |
+
+Phase 0 只建欄位，沒有登入功能，seed 不建立任何使用者。
+
+## roles
+
+| 欄位 | 型別 | 限制 |
+|---|---|---|
+| `name` | varchar(100) | NOT NULL，unique |
+| `code` | varchar(50) | NOT NULL，unique |
+
+seed 的角色代碼：`system_admin`、`it_admin`、`department_admin`、`project_owner`、`developer`、`general_user`、`auditor`。
+
+## permissions
+
+| 欄位 | 型別 | 限制 |
+|---|---|---|
+| `code` | varchar(100) | NOT NULL，unique，格式 `<資源>.<動作>` |
+| `description` | text | 可 NULL |
+
+seed 的 12 個權限碼：`users.read`、`users.manage`、`departments.read`、`departments.manage`、`roles.read`、`roles.manage`、`projects.read`、`projects.create`、`projects.manage`、`audit_logs.read`、`settings.manage`、`system.health.read`。
+
+## user_roles
+
+| 欄位 | 型別 | 限制 |
+|---|---|---|
+| `user_id` | uuid | NOT NULL，FK → `users.id`（CASCADE） |
+| `role_id` | uuid | NOT NULL，FK → `roles.id`（CASCADE），索引 |
+
+`(user_id, role_id)` unique。
+
+## role_permissions
+
+| 欄位 | 型別 | 限制 |
+|---|---|---|
+| `role_id` | uuid | NOT NULL，FK → `roles.id`（CASCADE） |
+| `permission_id` | uuid | NOT NULL，FK → `permissions.id`（CASCADE），索引 |
+
+`(role_id, permission_id)` unique。seed 只把全部權限指派給 `system_admin`，其他角色的對應留到 Phase 1。
+
+## projects
+
+| 欄位 | 型別 | 限制 |
+|---|---|---|
+| `name` | varchar(200) | NOT NULL |
+| `description` | text | 可 NULL |
+| `owner_id` | uuid | NOT NULL，FK → `users.id`（RESTRICT），索引 |
+| `department_id` | uuid | NOT NULL，FK → `departments.id`（RESTRICT），索引 |
+| `status` | varchar(30) | NOT NULL，預設 `active` |
+
+## 與規格書 5.1、5.2 的差異
+
+- 連結表（`user_roles`、`role_permissions`）另有自己的 `id` 與時間欄位。
+- 規格書 5.1 列的 `created_by`、`deleted_at` 目前沒有任何表有。
+- `status` 只有 `organizations`、`users`、`projects` 有。
+- `projects` 多了 `department_id`（ADR-0010 的部門可見範圍需要）。
+
+## 尚未建立
+
+`project_members`（ADR-0010，Phase 1）、`audit_logs`（Phase 1）、需求與規格、Agent 任務、應用與版本（含 `applications.project_id` unique，ADR-0003）、測試與部署、知識庫等表。`agents` 不含 `system_prompt`、`tool_permissions`（ADR-0005）。
+
+平台資料表目前建在 PostgreSQL 預設的 `public` schema；各應用獨立 schema 與 DB Role（規格書 5.4、ADR-0001）尚未實作。
