@@ -100,7 +100,8 @@ class DispatcherSettings(
 
     log_level: str = "INFO"
     frontend_url: str = Field(
-        default="http://localhost:3000", description="告警信「開啟」連結的後備網址（WEB_BASE_URL 優先）"
+        default="http://localhost:3000",
+        description="告警信「開啟」連結的後備網址（WEB_BASE_URL 優先）",
     )
     dispatcher_heartbeat_path: str = Field(
         default="/tmp/jb-one-event-dispatcher.heartbeat",  # noqa: S108 - container 的 tmpfs
