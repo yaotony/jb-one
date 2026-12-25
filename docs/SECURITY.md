@@ -238,6 +238,53 @@ Metadata Runtime（#82）不用平台擁有者帳號連線，而是用兩個受�
   webhook secret 只給一次性的 `n8n-import`（套進驗章節點），n8n 主容器沒有；
   `N8N_API_KEY`（P6-b 起使用）也只從環境變數讀取。
 
+### 外部連線憑證（Phase 6，#61）
+
+自動化流程與 Agent 要連的外部系統（HTTP API、SMTP、Teams Webhook、資料庫）由 IT Admin 在「自動化中心 › API 整合」
+維護；憑證**只能寫入、不能讀出**。
+
+- **演算法與密文格式**：AES-256-GCM（`cryptography`），每次加密用 `os.urandom(12)` 當 nonce。
+  資料庫 `external_connections.encrypted_credentials` 存 `v1.<kid>.<base64url(nonce ‖ 密文＋tag)>`；
+  `kid` 是金鑰 SHA-256 的前 8 碼，換金鑰期間用來挑解密的金鑰。明文是 `{"secret": "..."}`。
+- **AAD**：`jb-one:external_connection:<連線 id>`。密文被搬到別列（或別條連線）就解不開，GCM 驗證失敗。
+- **金鑰來源**：只讀環境變數 `INTEGRATIONS_ENCRYPTION_KEY`（base64，標準或 urlsafe，解碼後剛好 32 bytes）。
+  格式錯誤 → 啟動失敗（訊息只說「必須是 base64 編碼的 32 bytes」，不含值）；
+  staging／production 沒設定 → 啟動失敗；development／test 沒設定 → 啟動 log warning
+  `integrations_not_configured`，API 回 503 `INTEGRATIONS_NOT_CONFIGURED`。
+  正式環境的 compose 以 `${INTEGRATIONS_ENCRYPTION_KEY:?…}` 強制必填。
+  產生方式：`python -c "import base64,secrets;print(base64.b64encode(secrets.token_bytes(32)).decode())"`。
+- **換金鑰 SOP**（`scripts/integrations-rekey.py`，指令見 `DEVELOPMENT.md`）：
+  1. 產生新金鑰。
+  2. 把新金鑰設成 `INTEGRATIONS_ENCRYPTION_KEY`、舊金鑰移到 `INTEGRATIONS_ENCRYPTION_KEY_PREVIOUS`（逗號分隔可多把），重啟 api。
+     這段期間新舊密文都解得開，新寫入的用新金鑰。
+  3. 執行 rekey（先 `--dry-run` 看筆數），直到輸出 `failed=0`；有解不開的列會印出 id（結束碼 1），
+     原因通常是舊金鑰沒放進 `_PREVIOUS`，或該列早就損毀，後者要到畫面重新輸入憑證。
+  4. 再跑一次，確認 `rekeyed=0`。
+  5. 拿掉 `INTEGRATIONS_ENCRYPTION_KEY_PREVIOUS`，重啟。
+  腳本不讀 `.env`、不印出任何金鑰。
+- **只寫不讀**：所有回應只有 `credentials_set` 與 `credential_hint`（末 4 碼；8 字元以內只顯示 `****`）。
+  PATCH 沒帶 `secret` ＝ 保留原憑證；config 改成不需要憑證（例如 HTTP 認證改 `none`）時，密文與提示一併清空。
+  `config` 是 `extra="forbid"`，password、token 這類欄位放進 config 會被 422 拒絕，驗證錯誤不回傳輸入值。
+- **遮罩範圍**：稽核 details 不含 secret 或密文（只有名稱、類型、改了哪些欄位名稱、是否換了憑證、末 4 碼、允許的 Project；
+  稽核 key 含 `credentials`、`webhook_url` 的值會被移除）；執行日誌清理新增金鑰類 key
+  （`credentials`、`webhook_url`、`connection_string`、`dsn`、`internal_signature`…）與 Teams／Power Automate webhook URL、
+  URL 內嵌密碼（`scheme://user:密碼@host` 只遮密碼）；測試連線訊息先把 secret 原文換掉再套同一組規則。
+  `credential_hint` 刻意保持可見。
+- **resolve 邊界**（`POST /integrations/connections/{id}/resolve`，唯一會回傳明文憑證的端點，只給 n8n 等內部服務）：
+  不用登入，只認 HMAC-SHA256 簽章（`INTERNAL_SERVICE_SECRET`，至少 32 字元；簽 `timestamp.連線id.project_id`，
+  所以簽章綁定連線與 Project）；時間差超過 300 秒、簽章不符、標頭缺漏或格式錯誤一律回同一個 401，原因只記日誌；
+  通過驗證的簽章在 Redis `SET NX EX` 記 600 秒，**同一個簽章只能用一次**（防重放）；
+  Project 必須在連線的允許清單內（清單為空＝沒有任何 Project 可用）且連線為啟用中；
+  每次成功與被拒都寫稽核（`integration.credential_resolved`／`credential_resolve_denied`，`user_id` 為 NULL）；
+  回應帶 `Cache-Control: no-store`。`INTERNAL_SERVICE_SECRET` 沒設定時回 503，不強制設定。
+- **SSRF 規則**（測試連線；四種類型都適用，MSSQL 因不連網而略過）：主機名稱在 `INTEGRATIONS_BLOCKED_HOSTS`
+  （預設 `localhost,postgres,redis,api,worker,web,n8n`）或以 `.localhost` 結尾 → 拒絕；主機解析出的任一位址落在
+  `127.0.0.0/8`、`::1`、`169.254.0.0/16`（含雲端 metadata）、`fe80::/10`、`0.0.0.0/8`、`::`，或 `::ffff:` 映射到上述範圍 → 拒絕；
+  **私有網段（10/8、172.16/12、192.168/16）放行**，因為企業內網的 API 與資料庫正是這個功能的對象；
+  HTTP 不跟隨轉址；測試只做握手／`SELECT 1`／HEAD（Teams 例外，會送一則測試訊息）。
+- **權限與稽核**：`integrations.manage` 只有 System Admin、IT Admin；稽核 `integration.connection_created／updated／deleted／tested`
+  （`resource_type=external_connection`）。
+
 ### CI 與供應鏈
 
 - 第三方 GitHub Actions 鎖完整 commit SHA；workflow 權限只有 `contents: read`；不用任何 secret。
@@ -289,6 +336,11 @@ Metadata Runtime（#82）不用平台擁有者帳號連線，而是用兩個受�
 | n8n 的 `N8N_ENCRYPTION_KEY`、`N8N_DB_PASSWORD` 在容器環境變數 | Code 節點已關閉環境變數存取，但能 `docker inspect` 的人看得到 | 改用 `*_FILE`／Docker secrets |
 | 投遞失敗告警只有稽核與日誌（#69） | 沒有 Email／Teams 通知 | P6-c |
 | Redis 密碼出現在行程參數與 container 環境變數 | 能進 container 或 `docker inspect` 的人看得到 | 可改用設定檔或 Secret Manager |
+| 測試連線的私網放行與 DNS rebinding（#61） | 私有網段不擋（內網系統是目的）；解析與實際連線之間有時間差（TOCTOU），惡意 DNS 可能在檢查後改指向內部位址 | 必要時改成「解析一次、用解析出的 IP 連線」，或加 egress 防火牆 |
+| IT Admin 可把測試目標設成任意內網位址（#61） | 有 `integrations.manage` 的人能探測內網服務是否存活（只回成功／失敗與簡短原因） | 稽核每次測試；限制 IT Admin 人數；必要時加目標網段白名單 |
+| worker 經 compose anchor 也拿到 `INTEGRATIONS_ENCRYPTION_KEY`（#61） | api 與 worker 共用同一組 environment，worker 其實不需要金鑰；已知取捨 | 之後把 worker 的環境變數拆開 |
+| resolve 端點要在反向代理層擋外部來源（#61） | 端點本身只認 HMAC 簽章，但仍不該對外暴露 | Phase 5 建立 Nginx 時只放行內部網段 |
+| 憑證加密金鑰在環境變數（#61） | 能進 container 或 `docker inspect` 的人看得到金鑰，也就解得開資料庫裡的憑證 | 改用 Secret Manager 或唯讀掛載的 secret 檔 |
 | 沒有 Idempotency Key | 規格書 6.11 | 之後 |
 | 告警 webhook 只靠共享密鑰 | 沒有來源 IP 限制；密鑰外洩可偽造告警（建立異常與通知，不會執行動作） | 反向代理建立時擋掉外部對 `/api/v1/ops/alerts/webhook` 的存取 |
 | Prometheus lifecycle API 沒有認證 | ops-worker 需要 `/-/reload`；能進 compose 網路的人也能 reload 或關掉 Prometheus | 有需要時在 Prometheus 前加反向代理認證 |

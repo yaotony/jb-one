@@ -141,6 +141,15 @@ Project 底下使用者與 AI 的訊息序列（`conversations`／`messages`）�
 
 使用者送出需求後由 Orchestrator 建立的 `agent_tasks` 樹：父任務代表整次生成，子任務對應各 Agent 的階段。進度以 SSE 推播。
 
+## 外部連線
+
+IT Admin 在「自動化中心 › API 整合」維護的外部系統連線（`external_connections`）：HTTP API、SMTP、Teams Webhook、資料庫四種類型。
+憑證加密存放、只能寫入不能讀出（只顯示末 4 碼）；每條連線有「允許的 Project」清單，**清單為空＝沒有任何 Project 可以使用**。
+自動化流程（n8n）要用時，以 HMAC 簽章呼叫內部 resolve 端點取得憑證，每次都寫稽核。見 `docs/SECURITY.md`。
+
+_避免使用_：Credential 管理（那是 n8n 自己的概念）、整合帳號。
+
+
 ## 異常紀錄
 
 一個告警或平台內部事件（任務卡住、Agent 連續失敗、AI Gateway 熔斷、備份失敗）對應的、可以追蹤到關閉的工作項目（資料表 `incidents`）。同一條告警規則、同一個目標在未關閉前再次觸發只會合併、遞增次數；關閉（已解決或誤報）後再觸發才開新的一筆。告警來源恢復不會自動關閉異常紀錄。見 #48。
