@@ -44,7 +44,26 @@ class DatabaseSettings(BaseSettings):
         return value
 
 
-class Settings(DatabaseSettings):
+class AiContextSettings(BaseSettings):
+    """專案上下文組裝的上限（#28）；api（手動重新整理摘要）與 worker（Agent）共用。"""
+
+    model_config = SettingsConfigDict(case_sensitive=False, extra="ignore")
+
+    ai_context_max_messages: int = Field(
+        default=30, ge=1, le=500, description="每次帶入本對話最近幾則使用者訊息"
+    )
+    ai_context_max_tokens: int = Field(
+        default=60_000,
+        ge=1_000,
+        le=1_000_000,
+        description="進模型前上下文的 token 估計上限；超過先截舊訊息，再要求重摘要",
+    )
+    ai_context_summary_max_tokens: int = Field(
+        default=800, ge=100, le=8_000, description="AI 專案摘要的 token 上限"
+    )
+
+
+class Settings(DatabaseSettings, AiContextSettings):
     """後端 API 的完整設定。"""
 
     redis_url: str = Field(description="Redis 連線字串：redis://host:port/db")

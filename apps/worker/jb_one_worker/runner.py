@@ -1,16 +1,20 @@
 """執行一個父任務：依 Orchestrator 逐階段跑 Agent，維護狀態機與事件。
 
-流程（此票的狀態機 `queued → running → succeeded | failed`）：
+流程（狀態機 `queued → running → waiting_user → running → succeeded | failed`）：
 
 1. 父任務 queued → running（`task.status`）；不是 queued 就略過（Celery 重送時不重複執行）。
+   例外（#28）：waiting_user 且有回覆後重新排入（queued）的子任務時接手，
+   轉 running 並把對話改回 open。
 2. `next_runnable()` 取下一個階段：子任務 queued → running（`stage.started`），
    建 `agent_executions`，跑 Agent（逾時＝子任務的 `timeout_seconds`）。
 3. 成功 → succeeded（`stage.completed`）；失敗 → failed（`stage.failed`，`error`＝人話原因）。
 4. 沒有可執行的階段時，父任務狀態由子任務彙總（`aggregate_status`），成功時對話狀態改 completed。
 
+等待釐清（#28）：Agent 回傳 `AgentResult(waiting_user=True)` 時子任務 running → waiting_user
+（`result.checkpoint` 存接續用的 LangGraph state，推 `task.status`），父任務彙總成 waiting_user、
+對話狀態 waiting_user；回覆後 api 把子任務改回 queued 再排入佇列，從 checkpoint 接續。
+
 後續票的掛勾：
-- `waiting_user`：Agent 丟出要求釐清的結果時，子任務 running → waiting_user，`aggregate_status` 會把
-  父任務也彙總成 waiting_user（父任務 running → waiting_user 是合法轉換）；回覆後重新排入 queued。
 - 取消：API 設 `cancel_requested=True`；後續票在 `_start_stage` 前與
   `DbAgentRuntime._prepare`（每次模型呼叫前）檢查，轉成 cancelled 並推 `task.status`。
 """
@@ -69,10 +73,12 @@ class TaskRunner:
             if parent is None:
                 logger.warning("agent_task_missing", task_id=str(task_id))
                 return "missing"
-            if parent.parent_task_id is not None or parent.status != "queued":
+            if parent.parent_task_id is not None or not await tasks.can_start(session, parent):
                 logger.info("agent_task_skipped", task_id=str(task_id), status=parent.status)
                 return "skipped"
-            tasks.transition(parent, "running")
+            if tasks.transition(parent, "running") == "waiting_user":
+                # 使用者回覆了釐清問題：接續執行（#28）
+                await tasks.set_conversation_status(session, parent.conversation_id, "open")
             event = await self._emit(
                 session, parent, "task.status", tasks.task_status_payload(parent)
             )
@@ -102,15 +108,17 @@ class TaskRunner:
             for c in children:
                 if c.status == "succeeded" and c.result:
                     result.update({k: v for k, v in c.result.items() if k != "error"})
+            if final == "waiting_user":
+                result.update(_waiting_result(children))
             tasks.transition(
                 parent, final, result=result, error=None if failed is None else failed.error
             )
-            if final == "succeeded" and parent.conversation_id is not None:
+            if final in ("succeeded", "waiting_user") and parent.conversation_id is not None:
                 conversation = await session.get(
                     Conversation, parent.conversation_id, with_for_update=True
                 )
                 if conversation is not None and conversation.status != "archived":
-                    conversation.status = "completed"
+                    conversation.status = "completed" if final == "succeeded" else "waiting_user"
             event = await self._emit(
                 session, parent, "task.status", tasks.task_status_payload(parent)
             )
@@ -216,6 +224,11 @@ class TaskRunner:
             assert child is not None and execution is not None  # noqa: S101
             if child.status in TERMINAL_STATUSES:
                 return
+            if error is None and result is not None and result.waiting_user:
+                await self._commit(
+                    session, [await self._pause_stage(session, child, execution, result)]
+                )
+                return
             moment = tasks.now()
             if error is None and result is not None:
                 tasks.transition(
@@ -237,3 +250,41 @@ class TaskRunner:
             payload["result"] = None if child.status != "succeeded" else child.result
             event = await self._emit(session, child, event_type, payload)
             await self._commit(session, [event])
+
+    async def _pause_stage(
+        self,
+        session: AsyncSession,
+        child: AgentTask,
+        execution: AgentExecution,
+        result: AgentResult,
+    ) -> TaskEvent:
+        """Agent 提出釐清問題（#28）：子任務 running → waiting_user，checkpoint 存在 `result`。
+
+        這次執行本身已完成（execution succeeded）；使用者回覆後子任務改回 queued，
+        下一次執行（attempt+1）從 checkpoint 接續。
+        """
+        moment = tasks.now()
+        tasks.transition(
+            child, "waiting_user", at=moment, result={"summary": result.summary, **result.data}
+        )
+        questions = list(result.data.get("questions") or [])
+        execution.status = "succeeded"
+        execution.completed_at = moment
+        execution.log = [
+            *execution.log,
+            log_entry("status", status="waiting_user", stage=child.stage, questions=len(questions)),
+        ]
+        payload = tasks.task_status_payload(child)
+        payload["questions"] = questions
+        return await self._emit(session, child, "task.status", payload)
+
+
+def _waiting_result(children: list[AgentTask]) -> dict[str, Any]:
+    """父任務彙總成 waiting_user 時，帶上等待中子任務的問題（不含 checkpoint）。"""
+    for child in children:
+        if child.status == "waiting_user" and child.result:
+            return {
+                "waiting_stage": child.stage,
+                "questions": list(child.result.get("questions") or []),
+            }
+    return {}

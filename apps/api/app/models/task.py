@@ -7,7 +7,10 @@
 - `task_events`：SSE 的來源。事件先寫這張表（`id` 是 SSE 的 event id）再經 Redis pub/sub 推播，
   斷線重連時以 `Last-Event-ID` 從這裡補發。
 - `specifications`：Requirement Agent 產出的文件（規格書 5.2 B 調整）：五份 Markdown 存 `content`，
-  結構化 JSON 存 `structured`；同一對話每次產出 version +1。
+  結構化 JSON 存 `structured`；同一對話每次產出 version +1，
+  `supersedes_id` 指向同對話同類型的上一版。
+  status：draft → confirmed（Owner 確認，同專案同類型只能有一個）→ superseded（確認了別的版本）。
+- `project_context`（#28）：每個專案一筆 AI 專案摘要（任務成功後由 Agent 更新，或手動重新整理）。
 """
 
 from __future__ import annotations
@@ -57,7 +60,7 @@ DOCUMENT_TYPES = (
     "business_rules",
     "structured",
 )
-SPECIFICATION_STATUSES = ("draft", "confirmed")
+SPECIFICATION_STATUSES = ("draft", "confirmed", "superseded")
 
 
 def _in(column: str, values: tuple[str, ...]) -> str:
@@ -181,6 +184,14 @@ class Specification(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         ),
         UniqueConstraint("conversation_id", "document_type", "version"),
         Index("ix_specifications_project_id_created_at", "project_id", "created_at"),
+        # 同專案同類型只能有一份已確認（Phase 3 只讀它）
+        Index(
+            "uq_specifications_confirmed_project_type",
+            "project_id",
+            "document_type",
+            unique=True,
+            postgresql_where=text("status = 'confirmed'"),
+        ),
     )
 
     project_id: Mapped[uuid.UUID] = mapped_column(
@@ -197,3 +208,29 @@ class Specification(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     structured: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
     version: Mapped[int] = mapped_column(Integer, nullable=False)
     status: Mapped[str] = mapped_column(String(20), nullable=False, server_default="draft")
+    supersedes_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("specifications.id", ondelete="SET NULL"), nullable=True
+    )
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    confirmed_by: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+
+
+class ProjectContext(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """AI 記得的專案摘要（每個專案最多一筆）。"""
+
+    __tablename__ = "project_context"
+    __table_args__ = (CheckConstraint("token_estimate >= 0", name="token_estimate_non_negative"),)
+
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, unique=True
+    )
+    summary: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    token_estimate: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
+    source_task_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("agent_tasks.id", ondelete="SET NULL"), nullable=True
+    )
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )

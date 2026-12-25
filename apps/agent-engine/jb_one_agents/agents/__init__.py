@@ -7,9 +7,12 @@ from jb_one_agents.agents.base import (
     AgentResult,
     AgentRuntime,
     AttachmentInput,
+    ContextDocument,
+    ContextLimits,
     ConversationMessage,
     DocumentRef,
     DocumentType,
+    ProjectContext,
 )
 from jb_one_agents.agents.registry import AGENT_DEFINITIONS, AgentDefinition, agent_for_stage
 
@@ -22,8 +25,11 @@ __all__ = [
     "AgentResult",
     "AgentRuntime",
     "AttachmentInput",
+    "ContextDocument",
+    "ContextLimits",
     "ConversationMessage",
     "DocumentRef",
     "DocumentType",
+    "ProjectContext",
     "agent_for_stage",
 ]

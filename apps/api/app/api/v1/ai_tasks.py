@@ -36,6 +36,7 @@ from app.schemas.tasks import (
     GenerateResult,
     SpecificationData,
     SpecificationItem,
+    SpecificationStatus,
     TaskData,
     TicketData,
     TicketRequest,
@@ -450,16 +451,40 @@ async def list_specifications(
     session: SessionDep,
     conversation_id: Annotated[uuid.UUID | None, Query()] = None,
     document_type: Annotated[DocumentType | None, Query()] = None,
-    latest: Annotated[bool, Query(description="每段對話每種文件只回最新版本")] = True,
+    type_: Annotated[
+        DocumentType | None, Query(alias="type", description="同 document_type（簡寫）")
+    ] = None,
+    status: Annotated[
+        SpecificationStatus | None, Query(description="draft／confirmed／superseded")
+    ] = None,
+    version: Annotated[int | None, Query(ge=1)] = None,
+    latest: Annotated[
+        bool | None,
+        Query(
+            description=(
+                "每段對話每種文件只回最新版本；沒給時，有 status 或 version 篩選就列全部版本"
+            )
+        ),
+    ] = None,
 ) -> SuccessResponse[list[SpecificationItem]]:
-    """專案的規格文件（不含內容）；預設只列最新版本，新的在前。"""
+    """專案的規格文件（不含內容）；預設只列最新版本，新的在前。
+
+    `type`／`status`／`version` 可篩選（例如 `?type=prd&status=confirmed` 取已確認的 PRD）。
+    """
     scope = await build_scope(session, current)
     project = await visible_project(session, scope, project_id)
     stmt = select(Specification).where(Specification.project_id == project.id)
     if conversation_id is not None:
         stmt = stmt.where(Specification.conversation_id == conversation_id)
+    document_type = document_type or type_
     if document_type is not None:
         stmt = stmt.where(Specification.document_type == document_type)
+    if status is not None:
+        stmt = stmt.where(Specification.status == status)
+    if version is not None:
+        stmt = stmt.where(Specification.version == version)
+    if latest is None:
+        latest = status is None and version is None
     if latest:
         newest = (
             select(

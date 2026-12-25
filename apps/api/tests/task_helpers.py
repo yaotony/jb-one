@@ -1,7 +1,10 @@
 """AI 任務測試的共用輔助：假 Provider 的 worker（Celery eager）、SSE 讀取。
 
 - `agent_worker(fake, ...)`：worker 的設定指向測試資料庫／Redis，Gateway 注入 FakeProvider，
-  Celery 改 eager（`POST /ai/generate` 回應前就在同一個請求裡跑完任務）。
+  Celery 改 eager（`POST /ai/generate` 回應前就在同一個請求裡跑完任務）；上下文上限用環境變數
+  （例如 `AI_CONTEXT_MAX_TOKENS`）調整。
+- 假 Provider 腳本：`submit_step()`（產出文件）、`summary_step()`（成功後更新專案摘要）、
+  `ask_step([...])`（提出釐清問題）。
 - `read_sse()`：直接驅動 ASGI app 讀 SSE（httpx 的 ASGITransport 會等整個回應結束，
   不適合不會結束的串流）；讀到指定事件或逾時就送 disconnect。
 """
@@ -23,7 +26,7 @@ from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.services.llm_calls import SqlCallLogStore
-from jb_one_agents.agents.requirement import SUBMIT_TOOL_NAME
+from jb_one_agents.agents.requirement import ASK_TOOL_NAME, SUBMIT_TOOL_NAME
 from jb_one_agents.testing import sample_requirements
 from jb_one_llm import AIGateway, RedisStateStore
 from jb_one_llm.testing import FakeProvider, FakeStep, gateway_test_settings
@@ -37,6 +40,8 @@ TASKS = "/api/v1/ai/tasks"
 
 SUBMIT_INPUT_TOKENS = 1200
 SUBMIT_OUTPUT_TOKENS = 3400
+SUMMARY_INPUT_TOKENS = 300
+SUMMARY_OUTPUT_TOKENS = 120
 
 
 def submit_step(call_id: str = "toolu_submit", **overrides: Any) -> FakeStep:
@@ -45,6 +50,25 @@ def submit_step(call_id: str = "toolu_submit", **overrides: Any) -> FakeStep:
         tool_calls=[(call_id, SUBMIT_TOOL_NAME, sample_requirements(**overrides))],
         input_tokens=SUBMIT_INPUT_TOKENS,
         output_tokens=SUBMIT_OUTPUT_TOKENS,
+    )
+
+
+def summary_step(text: str = "專案摘要：設備借用與歸還") -> FakeStep:
+    """任務成功後更新專案摘要的第二次模型呼叫（#28）。"""
+    return FakeStep.reply(
+        text, input_tokens=SUMMARY_INPUT_TOKENS, output_tokens=SUMMARY_OUTPUT_TOKENS
+    )
+
+
+def ask_step(
+    questions: list[str], call_id: str = "toolu_ask", reason: str = "範圍不明"
+) -> FakeStep:
+    """Requirement Agent 選擇提出釐清問題（#28）。"""
+    return FakeStep.reply(
+        "",
+        tool_calls=[(call_id, ASK_TOOL_NAME, {"questions": questions, "reason": reason})],
+        input_tokens=500,
+        output_tokens=80,
     )
 
 
@@ -71,7 +95,9 @@ def agent_worker(
         )
 
     worker_settings = WorkerSettings(
-        database_url=database_url, redis_url=redis_url, attachment_root=str(attachment_root)
+        database_url=database_url,
+        redis_url=redis_url,
+        attachment_root=str(attachment_root),
     )
     previous = celery_app.conf.task_always_eager
     celery_app.conf.task_always_eager = True

@@ -42,6 +42,7 @@ from app.schemas.conversation import (
     MessageData,
 )
 from app.services import attachment_files as files
+from app.services import clarification
 from app.services.audit import AuditRecorder, get_audit_recorder
 from app.services.conversation_access import (
     claim_attachments,
@@ -55,6 +56,7 @@ from app.services.conversation_access import (
     visible_project,
 )
 from app.services.project_scope import build_scope
+from app.services.task_events import publish_events
 
 
 class _UploadSizeLimitRoute(APIRoute):
@@ -245,12 +247,18 @@ async def list_messages(
     responses=_errors(401, 403, 404, 409, 422),
 )
 async def create_message(
+    request: Request,
     conversation_id: uuid.UUID,
     payload: MessageCreate,
     current: WriteUser,
     session: SessionDep,
 ) -> SuccessResponse[MessageData]:
-    """使用者發言（role=user）。附件必須是同一專案、還沒掛到其他訊息的。"""
+    """使用者發言（role=user）。附件必須是同一專案、還沒掛到其他訊息的。
+
+    對話有等待回覆（waiting_user）的 AI 任務時，訊息視為回覆它（或用 `reply_to_task_id` 指定）：
+    任務接著執行（見 `services/clarification.py`）。AI 執行中送出的其他訊息是補充，
+    下一次執行時會納入上下文。
+    """
     scope = await build_scope(session, current)
     conversation, project = await visible_conversation(session, scope, conversation_id)
     await ensure_writable(session, scope, project)
@@ -271,10 +279,22 @@ async def create_message(
     for attachment in attachments:
         attachment.message_id = message.id
         attachment.conversation_id = conversation.id
+    parent, events = await clarification.attach_reply(
+        session, conversation, message, payload.reply_to_task_id
+    )
+    await session.flush()
     await session.refresh(message)
     conversation.last_message_at = message.created_at
+    if parent is not None:
+        data = (await serialize_messages(session, [message], current.user.id))[0]
+        payload_json = data.model_dump(mode="json") | {"is_mine": False}
+        events.insert(0, await clarification.message_event(session, parent, payload_json))
     await session.commit()
     await session.refresh(message)
+    if parent is not None:
+        # 依事件 id 推播（SSE 以 id 去重，順序要一致）
+        await publish_events(request.app.state.redis.client, sorted(events, key=lambda e: e.id))
+        await clarification.resume(request, session, parent.id)
     return SuccessResponse(data=(await serialize_messages(session, [message], current.user.id))[0])
 
 

@@ -8,13 +8,15 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from jb_one_llm import ToolDefinition
 
 SUBMIT_TOOL_NAME = "submit_requirements"
+ASK_TOOL_NAME = "ask_clarification"
+MAX_CLARIFICATION_QUESTIONS = 5
 
 
 def _string_list(description: str) -> dict[str, Any]:
@@ -105,6 +107,18 @@ SUBMIT_REQUIREMENTS_TOOL = ToolDefinition(
             "user_stories": _markdown("USER_STORIES.md"),
             "acceptance_criteria": _markdown("ACCEPTANCE_CRITERIA.md"),
             "business_rules": _markdown("BUSINESS_RULES.md"),
+            "mode": {
+                "type": "string",
+                "enum": ["new", "revision"],
+                "description": "new＝新需求；revision＝依使用者的修改指令更新本對話目前的文件"
+                "（沒有目前的文件時一律 new）",
+            },
+            "change_summary": {
+                "type": "string",
+                "description": (
+                    "mode=revision 時必填：依文件與段落列出這版改了什麼（新增／修改／刪除）"
+                ),
+            },
             "structured": {
                 "type": "object",
                 "properties": {
@@ -134,6 +148,29 @@ SUBMIT_REQUIREMENTS_TOOL = ToolDefinition(
             "business_rules",
             "structured",
         ],
+    },
+)
+
+
+ASK_CLARIFICATION_TOOL = ToolDefinition(
+    name=ASK_TOOL_NAME,
+    description=(
+        "需求缺少關鍵資訊、無法合理產出文件時，向使用者提出釐清問題（最多 5 題）。"
+        "提出後會等使用者回覆再繼續；能用一般企業慣例補上的細節不要問。"
+    ),
+    input_schema={
+        "type": "object",
+        "properties": {
+            "questions": {
+                "type": "array",
+                "items": {"type": "string"},
+                "minItems": 1,
+                "maxItems": MAX_CLARIFICATION_QUESTIONS,
+                "description": "要問使用者的問題，每題一句、可以直接回答",
+            },
+            "reason": {"type": "string", "description": "為什麼需要先釐清這些問題"},
+        },
+        "required": ["questions", "reason"],
     },
 )
 
@@ -198,7 +235,22 @@ class StructuredRequirements(_Lenient):
     conflicts: list[Conflict] = Field(default_factory=list)
 
 
+class ClarificationRequest(BaseModel):
+    questions: list[str] = Field(min_length=1, max_length=MAX_CLARIFICATION_QUESTIONS)
+    reason: str = ""
+
+    @field_validator("questions")
+    @classmethod
+    def _questions_not_blank(cls, value: list[str]) -> list[str]:
+        cleaned = [q.strip() for q in value]
+        if any(not q for q in cleaned):
+            raise ValueError("問題不可空白")
+        return cleaned
+
+
 class RequirementOutput(BaseModel):
+    mode: Literal["new", "revision"] = "new"
+    change_summary: str = ""
     prd: str
     srs: str
     user_stories: str

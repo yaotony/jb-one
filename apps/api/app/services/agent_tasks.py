@@ -15,7 +15,7 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import Agent, AgentExecution, AgentTask, Specification, TaskEvent
+from app.models import Agent, AgentExecution, AgentTask, Conversation, Specification, TaskEvent
 from app.schemas.tasks import (
     ExecutionData,
     SpecificationData,
@@ -24,6 +24,7 @@ from app.schemas.tasks import (
     TaskError,
     TaskUsage,
 )
+from app.services.task_events import record_event
 from jb_one_agents.agents import DOCUMENT_FILENAMES, agent_for_stage
 from jb_one_agents.orchestrator import (
     TERMINAL_STATUSES,
@@ -295,6 +296,9 @@ def specification_item(spec: Specification) -> SpecificationItem:
         filename=DOCUMENT_FILENAMES.get(spec.document_type, spec.document_type),
         version=spec.version,
         status=spec.status,
+        supersedes_id=spec.supersedes_id,
+        confirmed_at=spec.confirmed_at,
+        confirmed_by=spec.confirmed_by,
         created_at=spec.created_at,
     )
 
@@ -305,3 +309,69 @@ def specification_data(spec: Specification) -> SpecificationData:
         content=spec.content,
         structured=spec.structured,
     )
+
+
+# ---- 等待釐清與接續（#28）----
+
+
+async def can_start(session: AsyncSession, parent: AgentTask) -> bool:
+    """worker 可以接手的父任務：queued，或 waiting_user 且有回覆後重新排入（queued）的子任務。"""
+    if parent.status == "queued":
+        return True
+    if parent.status != "waiting_user":
+        return False
+    queued = await session.scalar(
+        select(func.count())
+        .select_from(AgentTask)
+        .where(AgentTask.parent_task_id == parent.id, AgentTask.status == "queued")
+    )
+    return bool(queued)
+
+
+async def set_conversation_status(
+    session: AsyncSession, conversation_id: uuid.UUID | None, status: str
+) -> None:
+    """改對話狀態（已封存的不動）。"""
+    if conversation_id is None:
+        return
+    conversation = await session.get(Conversation, conversation_id, with_for_update=True)
+    if conversation is not None and conversation.status != "archived":
+        conversation.status = status
+
+
+async def waiting_parent(
+    session: AsyncSession, conversation_id: uuid.UUID, task_id: uuid.UUID | None = None
+) -> AgentTask | None:
+    """對話中等待使用者回覆的父任務（鎖定）；給 task_id 時只找那一個。"""
+    stmt = select(AgentTask).where(
+        AgentTask.conversation_id == conversation_id,
+        AgentTask.parent_task_id.is_(None),
+        AgentTask.status == "waiting_user",
+    )
+    if task_id is not None:
+        stmt = stmt.where(AgentTask.id == task_id)
+    return await session.scalar(
+        stmt.order_by(AgentTask.created_at.desc()).limit(1).with_for_update()
+    )
+
+
+async def requeue_after_reply(session: AsyncSession, parent: AgentTask) -> list[TaskEvent]:
+    """使用者回覆釐清：等待中的子任務改回 queued。
+
+    父任務維持 waiting_user，worker 接手時才轉 running。
+    """
+    events: list[TaskEvent] = []
+    for child in await load_children(session, parent.id):
+        if child.status != "waiting_user":
+            continue
+        transition(child, "queued")
+        events.append(
+            await record_event(
+                session,
+                task_id=child.id,
+                project_id=child.project_id,
+                event_type="task.status",
+                payload=task_status_payload(child),
+            )
+        )
+    return events

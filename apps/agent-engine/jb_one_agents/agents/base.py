@@ -63,11 +63,61 @@ class DocumentRef:
 
 
 @dataclass(frozen=True)
+class ContextLimits:
+    """上下文組裝的上限（worker 由環境變數設定，見 `jb_one_worker.settings`）。
+
+    - `max_messages`：本對話最近 N 則使用者訊息
+    - `max_tokens`：system prompt＋user prompt 的 token 估計上限；超過先截舊訊息，仍超過就重摘要
+    - `summary_max_tokens`：專案摘要的上限（約 800 tokens）
+    """
+
+    max_messages: int = 30
+    max_tokens: int = 60_000
+    summary_max_tokens: int = 800
+
+
+@dataclass(frozen=True)
+class ContextDocument:
+    """組裝上下文用的規格文件（Markdown 或結構化 JSON）。"""
+
+    id: uuid.UUID
+    document_type: str
+    version: int
+    status: str
+    content: str | None = None
+    structured: dict[str, Any] | None = None
+
+
+@dataclass(frozen=True)
+class ProjectContext:
+    """進模型前的專案上下文（#28）。
+
+    - `summary`：AI 的專案摘要（`project_context.summary`），沒有時為 None
+    - `documents`：專案內各 document_type 的已確認版（沒有就最新版），不含 `previous` 已列的
+    - `previous`：本對話最新一版的文件（有的話，這次可能是修改指令）
+    """
+
+    summary: str | None = None
+    documents: tuple[ContextDocument, ...] = ()
+    previous: tuple[ContextDocument, ...] = ()
+    limits: ContextLimits = field(default_factory=ContextLimits)
+
+    @property
+    def previous_version(self) -> int | None:
+        return max((d.version for d in self.previous), default=None)
+
+
+@dataclass(frozen=True)
 class AgentResult:
-    """Agent 成功結束的摘要（寫進 `agent_tasks.result`）。"""
+    """Agent 結束的摘要（寫進 `agent_tasks.result`）。
+
+    `waiting_user=True`：Agent 提出釐清問題，子任務轉 `waiting_user`；`data` 帶 questions、reason
+    與 `checkpoint`（接續執行時的 LangGraph state，存在子任務的 `result.checkpoint`）。
+    """
 
     summary: str
     data: dict[str, Any] = field(default_factory=dict)
+    waiting_user: bool = False
 
 
 class AgentError(Exception):
@@ -118,4 +168,18 @@ class AgentRuntime(Protocol):
 
     async def log(self, entry_type: str, **data: Any) -> None:
         """附加一筆執行日誌（`agent_executions.log`）。"""
+        ...
+
+    # ---- #28：專案上下文與釐清接續 ----
+
+    async def load_project_context(self) -> ProjectContext:
+        """專案摘要、各類已確認（否則最新）文件、本對話上一版文件與上下文上限。"""
+        ...
+
+    async def save_project_summary(self, summary: str, token_estimate: int) -> None:
+        """寫入（或更新）`project_context`；source_task_id＝本任務。"""
+        ...
+
+    async def load_checkpoint(self) -> dict[str, Any] | None:
+        """上一次執行因等待釐清而暫停時留下的 checkpoint（沒有就 None）。"""
         ...

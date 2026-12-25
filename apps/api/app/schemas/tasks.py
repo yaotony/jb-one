@@ -28,6 +28,7 @@ TaskStatus = Literal[
 DocumentType = Literal[
     "prd", "srs", "user_stories", "acceptance_criteria", "business_rules", "structured"
 ]
+SpecificationStatus = Literal["draft", "confirmed", "superseded"]
 
 
 class GenerateRequest(BaseModel):
@@ -134,10 +135,37 @@ class SpecificationItem(BaseModel):
     document_type: DocumentType
     filename: str
     version: int
-    status: Literal["draft", "confirmed"]
+    status: SpecificationStatus = Field(
+        description=(
+            "draft 草稿；confirmed 已確認（同專案同類型只有一份）；superseded 已被新確認版取代"
+        )
+    )
+    supersedes_id: uuid.UUID | None = Field(
+        default=None, description="同對話同類型的上一版（修改指令產生的新版本）"
+    )
+    confirmed_at: datetime | None = None
+    confirmed_by: uuid.UUID | None = None
     created_at: datetime
 
 
 class SpecificationData(SpecificationItem):
     content: str | None = Field(description="Markdown（structured 類型為 null）")
     structured: dict[str, Any] | None = Field(description="結構化 JSON（只有 structured 類型）")
+
+
+class ProjectContextData(BaseModel):
+    """AI 記得的專案摘要（#28）。還沒有摘要時 summary 為空字串、updated_at 為 null。"""
+
+    project_id: uuid.UUID
+    summary: str
+    token_estimate: int = Field(description="摘要的 token 估計")
+    source_task_id: uuid.UUID | None = Field(
+        description="最後一次更新摘要的任務；手動重新整理為 null"
+    )
+    updated_at: datetime | None
+    max_tokens: int = Field(description="進模型前上下文的 token 上限")
+    max_messages: int = Field(description="每次帶入本對話最近幾則訊息")
+    summary_max_tokens: int = Field(description="摘要的 token 上限")
+    documents: list[SpecificationItem] = Field(
+        default_factory=list, description="組裝上下文時帶入的文件：各類型已確認版，沒有就最新版"
+    )
