@@ -166,4 +166,48 @@ describe("DashboardFigures", () => {
     expect(screen.queryByTestId("figure-last-backup")).not.toBeInTheDocument();
     expect(screen.queryByText("最近一次備份")).not.toBeInTheDocument();
   });
+
+  it("未關閉異常：依嚴重度顯示筆數並連到異常紀錄", async () => {
+    const fetchImpl = asFetch(
+      vi.fn(async () =>
+        jsonResponse(
+          ok({
+            projects_count: 3,
+            open_incidents: { open_total: 3, by_severity: { critical: 1, high: 0, medium: 2, low: 0 } },
+          }),
+        ),
+      ),
+    );
+    render(<DashboardFigures clientOptions={clientOptions(fetchImpl)} />);
+    const figure = await screen.findByTestId("figure-open-incidents");
+    expect(figure).toHaveTextContent("未關閉異常");
+    expect(screen.getByTestId("open-incidents-total")).toHaveTextContent("3");
+    expect(screen.getByTestId("open-incidents-total")).toHaveAttribute("href", "/ops/incidents");
+    expect(figure).toHaveTextContent("嚴重 1、中 2");
+    expect(screen.queryByTestId("open-incidents-none")).not.toBeInTheDocument();
+  });
+
+  it("未關閉異常 0 筆：顯示「無異常」（有資料的狀態），不是隱藏", async () => {
+    const fetchImpl = asFetch(
+      vi.fn(async () =>
+        jsonResponse(
+          ok({
+            projects_count: 3,
+            open_incidents: { open_total: 0, by_severity: { critical: 0, high: 0, medium: 0, low: 0 } },
+          }),
+        ),
+      ),
+    );
+    render(<DashboardFigures clientOptions={clientOptions(fetchImpl)} />);
+    expect(await screen.findByTestId("open-incidents-none")).toHaveTextContent("無異常");
+    expect(screen.getByTestId("figure-open-incidents")).toHaveTextContent("未關閉異常");
+  });
+
+  it("後端沒回 open_incidents（沒有 ops.incidents.read）：整格不顯示", async () => {
+    const fetchImpl = asFetch(vi.fn(async () => jsonResponse(ok({ projects_count: 3 }))));
+    render(<DashboardFigures clientOptions={clientOptions(fetchImpl)} />);
+    await screen.findByTestId("figure-projects");
+    expect(screen.queryByTestId("figure-open-incidents")).not.toBeInTheDocument();
+    expect(screen.queryByText("無異常")).not.toBeInTheDocument();
+  });
 });

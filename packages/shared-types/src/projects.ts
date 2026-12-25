@@ -90,6 +90,8 @@ export interface DashboardSummary {
   ai_tasks_7d?: { succeeded: number; failed: number };
   /** 最後結束（成功或失敗）的一次資料庫備份（有 ops.backups.read 且有紀錄才有，#46） */
   last_backup?: LastBackup;
+  /** 未關閉異常數（依嚴重度）；有 ops.incidents.read 才有，0 筆也回（#56） */
+  open_incidents?: { open_total: number; by_severity: Record<"critical" | "high" | "medium" | "low", number> };
 }
 
 /** Dashboard「最近一次備份」。 */

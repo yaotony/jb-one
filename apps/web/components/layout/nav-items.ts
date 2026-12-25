@@ -1,4 +1,16 @@
-import { Bot, Home, FolderKanban, LayoutDashboard, LogIn, ScrollText, Settings, type LucideIcon } from "lucide-react";
+import {
+  AlertTriangle,
+  Bot,
+  FolderKanban,
+  Home,
+  LayoutDashboard,
+  LogIn,
+  ScrollText,
+  Settings,
+  SlidersHorizontal,
+  Activity,
+  type LucideIcon,
+} from "lucide-react";
 
 export interface NavItem {
   href: string;
@@ -6,6 +18,8 @@ export interface NavItem {
   icon: LucideIcon;
   /** 看到這個項目需要的權限碼；沒寫代表所有人都看得到。過濾見 `filterNavByPermissions`。 */
   permission?: string;
+  /** 群組名稱；同一群組的相鄰項目在側欄前面顯示一個小標題（手機橫列不顯示）。 */
+  group?: string;
 }
 
 /** 側欄選單：Phase 0 只放這幾項（規格書 7.1 其餘項目之後的 Phase 才出現）。 */
@@ -16,6 +30,10 @@ export const NAV_ITEMS: readonly NavItem[] = [
   { href: "/projects", label: "專案", icon: FolderKanban, permission: "projects.read" },
   // AI Agent 中心（規格書 7.1）：預設進 Agent 管理，分頁有任務管理、模型管理（agent-center-tabs）。
   { href: "/agents", label: "AI Agent 中心", icon: Bot, permission: "agents.read" },
+  // 維運中心（規格書 7.1，P7-d）：三個項目各依自己的權限碼顯示；一般成員三項都看不到，群組標題隨之消失。
+  { href: "/ops/monitoring", label: "系統監控", icon: Activity, permission: "ops.overview.read", group: "維運中心" },
+  { href: "/ops/incidents", label: "異常紀錄", icon: AlertTriangle, permission: "ops.incidents.read", group: "維運中心" },
+  { href: "/ops/rules", label: "告警規則", icon: SlidersHorizontal, permission: "ops.rules.manage", group: "維運中心" },
   { href: "/settings", label: "設定", icon: Settings, permission: "settings.manage" },
   // Auditor、Department Admin 沒有 settings.manage，所以操作稽核獨立列一項，依 audit_logs.read 顯示。
   { href: "/settings/audit", label: "操作稽核", icon: ScrollText, permission: "audit_logs.read" },

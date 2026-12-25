@@ -156,6 +156,7 @@ OIDC Authorization Code Flow + PKCE。兩個端點都是瀏覽器整頁導向，
 | `ai_cost_month_twd`、`ai_budget_pct` | `ai.usage.read` | 本月（UTC）模型成本（NT$）與佔每月上限的百分比（Gateway 用量；Redis 暫時不可用時整組不出現） |
 | `ai_tasks_7d` | `ai.usage.read` | `{succeeded, failed}`：近 7 日結束的父任務數（取消、接管不計）；全平台 |
 | `last_backup` | `ops.backups.read` 且至少有一筆結束的備份 | 最後結束（成功或失敗）的一次資料庫備份：`{id, kind, status, started_at, finished_at, size_bytes}`；進行中的不算（#46） |
+| `open_incidents` | `ops.incidents.read` | 未關閉異常數：`{open_total, by_severity: {critical, high, medium, low}}`；0 筆也回（有資料的狀態，不是不出現）（#56） |
 
 ## 使用者、部門、角色（`/api/v1`）
 

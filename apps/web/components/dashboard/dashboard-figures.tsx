@@ -1,9 +1,11 @@
 "use client";
 
 import type { DashboardSummary } from "@jb-one/shared-types";
+import Link from "next/link";
 import * as React from "react";
 import { useEffect, useState } from "react";
 
+import { SEVERITIES, SEVERITY_LABEL } from "@/components/ops/ops-format";
 import { ErrorState, LoadingState } from "@/components/ui/state";
 import { formatBytes } from "@/components/workspace/workspace-format";
 import { describeFailure, getDashboardSummary, type AuthedClientOptions } from "@/lib/projects-api";
@@ -52,6 +54,7 @@ const BACKUP_STATUS: Record<string, string> = { succeeded: "成功", failed: "�
  * 「使用者數」只有管理者；「進行中 AI 任務」「等待我回覆的對話」依 conversations.read；
  * 「本月模型成本／上限」「成功／失敗任務（7 日）」只有 ai.usage.read（管理者，#31）。
  * 「最近一次備份」只有 ops.backups.read，且至少有一筆結束的備份才出現（#46）。
+ * 「未關閉異常」只有 ops.incidents.read；0 筆是有資料的狀態，顯示「無異常」而不是隱藏（#56）。
  */
 export function DashboardFigures({ clientOptions }: { clientOptions?: AuthedClientOptions }) {
   const [state, setState] = useState<FiguresState>({ phase: "loading" });
@@ -136,6 +139,30 @@ export function DashboardFigures({ clientOptions }: { clientOptions?: AuthedClie
               <time dateTime={summary.last_backup.finished_at}>{formatMinute(summary.last_backup.finished_at)}</time>
               {isNumber(summary.last_backup.size_bytes) ? ` · ${formatBytes(summary.last_backup.size_bytes)}` : null}
             </>
+          }
+        />
+      ) : null}
+      {summary.open_incidents ? (
+        <Figure
+          label="未關閉異常"
+          value={
+            summary.open_incidents.open_total === 0 ? (
+              <span data-testid="open-incidents-none" className="text-ok">
+                無異常
+              </span>
+            ) : (
+              <Link href="/ops/incidents" data-testid="open-incidents-total" className="underline-offset-2 hover:underline">
+                {summary.open_incidents.open_total}
+              </Link>
+            )
+          }
+          testId="figure-open-incidents"
+          note={
+            summary.open_incidents.open_total === 0
+              ? undefined
+              : SEVERITIES.filter((severity) => summary.open_incidents!.by_severity[severity] > 0)
+                  .map((severity) => `${SEVERITY_LABEL[severity].label} ${summary.open_incidents!.by_severity[severity]}`)
+                  .join("、")
           }
         />
       ) : null}
