@@ -3,10 +3,10 @@ import type { ApiResult } from "../api-client";
 /** `/login?error=<code>`（SSO 失敗時由後端導回）對應的訊息：說發生什麼、怎麼辦。 */
 const SSO_ERROR_MESSAGES: Record<string, string> = {
   SSO_NOT_LINKED: "這個 Microsoft 帳號還沒對到員工帳號，請聯絡資訊中心。",
-  SSO_USER_DISABLED: "這個員工帳號已停用，請聯絡資訊中心。",
-  SSO_ALREADY_BOUND: "這個員工帳號已綁定另一個 Microsoft 帳號，請聯絡資訊中心解除綁定。",
-  SSO_STATE_INVALID: "登入已逾時或被重複使用，請再按一次「使用 Microsoft 公司帳號登入」。",
-  SSO_FAILED: "Microsoft 登入沒有完成，請再試一次；仍失敗請聯絡資訊中心。",
+  SSO_REJECTED: "Microsoft 登入未通過驗證，請再試一次；持續發生請聯絡資訊中心。",
+  SSO_UNAVAILABLE: "Microsoft 登入服務暫時無法使用。",
+  RATE_LIMITED: "嘗試次數太多，請稍後再試。",
+  SSO_DISABLED: "目前未啟用 Microsoft 登入。",
 };
 
 const SSO_FALLBACK = "Microsoft 登入沒有完成，請再試一次；仍失敗請聯絡資訊中心。";
