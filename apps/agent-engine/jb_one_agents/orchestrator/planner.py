@@ -41,7 +41,8 @@ TERMINAL_STATUSES: frozenset[str] = frozenset({"succeeded", "failed", "cancelled
 TRANSITIONS: dict[str, frozenset[str]] = {
     "queued": frozenset({"running", "failed", "cancelled", "handed_over"}),
     "running": frozenset({"waiting_user", "succeeded", "failed", "cancelled", "handed_over"}),
-    "waiting_user": frozenset({"running", "failed", "cancelled", "handed_over"}),
+    # 使用者回覆釐清後子任務改回 queued 等 worker 接手（#28）；父任務由 worker 轉 running
+    "waiting_user": frozenset({"queued", "running", "failed", "cancelled", "handed_over"}),
     "succeeded": frozenset(),
     # 重新執行（#29 `POST /ai/tasks/{id}/retry`）：失敗的任務與子任務回到 queued
     "failed": frozenset({"queued"}),

@@ -41,6 +41,8 @@ import { ConversationList } from "./conversation-list";
 import { MessageThread, type ThreadMessage } from "./message-thread";
 import { ProgressPanel } from "./progress-panel";
 import type { TaskActions } from "./task-controls";
+import { applyConfirmed } from "./document-preview";
+import { ProjectSummary } from "./project-summary";
 import { TaskProgress, type TaskView } from "./task-progress";
 import { CONVERSATION_STATUS } from "./workspace-format";
 
@@ -156,6 +158,8 @@ export function Workspace({
   // 每段對話最新的任務與產出文件
   const [taskViews, setTaskViews] = useState<Record<string, TaskView>>({});
   const [documents, setDocuments] = useState<Record<string, SpecificationItem[]>>({});
+  // 任務完成後 Agent 會更新專案摘要：遞增讓右欄重新載入（#28）
+  const [summaryKey, setSummaryKey] = useState(0);
   // 事件處理器與送訊息時讀最新的任務狀態（effect 裡同步，不在 render 時寫 ref）
   const taskViewsRef = useRef(taskViews);
   useEffect(() => {
@@ -302,9 +306,15 @@ export function Workspace({
         case "task.status": {
           const payload = event.payload;
           if (payload.parent_task_id !== null) {
+            // 子任務轉 waiting_user 時帶 Agent 的釐清問題（#28）
+            const questions = payload.questions?.length ? { result: { questions: payload.questions } } : {};
             updateView(conversationOfTask(payload.task_id), (view) => ({
               ...view,
-              task: patchChild(view.task, payload.task_id, { status: payload.status, error: payload.error }),
+              task: patchChild(view.task, payload.task_id, {
+                status: payload.status,
+                error: payload.error,
+                ...questions,
+              }),
             }));
             break;
           }
@@ -326,11 +336,27 @@ export function Workspace({
               if (result.ok) setTask(conversationId, result.data);
             });
           }
-          if (payload.status === "succeeded") {
+          // 對話狀態：完成 → completed；等待釐清 → waiting_user；回覆後接續 → open（#28）
+          const nextStatus =
+            payload.status === "succeeded"
+              ? "completed"
+              : payload.status === "waiting_user"
+                ? "waiting_user"
+                : payload.status === "running" || payload.status === "queued"
+                  ? "open"
+                  : null;
+          if (nextStatus) {
             setConversations((current) =>
-              current.map((c) => (c.id === conversationId && c.status !== "archived" ? { ...c, status: "completed" } : c)),
+              current.map((c) =>
+                c.id === conversationId &&
+                c.status !== "archived" &&
+                (nextStatus !== "open" || c.status === "waiting_user")
+                  ? { ...c, status: nextStatus }
+                  : c,
+              ),
             );
           }
+          if (payload.status === "succeeded") setSummaryKey((key) => key + 1);
           break;
         }
         case "stage.started":
@@ -564,14 +590,34 @@ export function Workspace({
     };
   };
 
-  const defaultProgress = (context: ProgressContext) => (
-    <TaskProgress
-      view={context.task}
-      documents={context.documents}
-      clientOptions={clientOptions}
-      actions={taskActions(context)}
-    />
-  );
+  // ---- 文件確認（#28）：同類型原本已確認的版本改成 superseded ----
+  const markConfirmed = (spec: SpecificationItem) => {
+    setDocuments((current) =>
+      Object.fromEntries(Object.entries(current).map(([id, list]) => [id, applyConfirmed(list, spec)])),
+    );
+  };
+
+  const defaultProgress = (context: ProgressContext) => {
+    const archived = context.project.status === "archived";
+    return (
+      <>
+        <TaskProgress
+          view={context.task}
+          documents={context.documents}
+          clientOptions={clientOptions}
+          actions={taskActions(context)}
+          canConfirm={!archived && context.project.can_write}
+          onConfirmed={markConfirmed}
+        />
+        <ProjectSummary
+          projectId={context.project.id}
+          canRefresh={!archived && (context.project.my_role !== null || context.project.can_write)}
+          reloadKey={summaryKey}
+          clientOptions={clientOptions}
+        />
+      </>
+    );
+  };
 
   const select = (id: string) => {
     setSelectedId(id);
@@ -679,6 +725,11 @@ export function Workspace({
                   onDiscard={discard}
                   clientOptions={clientOptions}
                 />
+              ) : null}
+              {selectedId && taskViews[selectedId]?.task.status === "waiting_user" && canWrite ? (
+                <p className="ws-waiting-hint" data-testid="waiting-hint">
+                  AI 正在等你回覆上面的問題，直接在下方輸入回覆即可，任務會接著完成。
+                </p>
               ) : null}
               {canWrite && !archivedConversation ? (
                 <Composer

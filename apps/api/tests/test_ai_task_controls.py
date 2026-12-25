@@ -512,7 +512,7 @@ async def test_eleventh_task_queues_then_starts_when_slot_frees(world: World) ->
     ]
     task = await world.task(eleventh_id)
     assert task["status"] == "succeeded" and "queue_position" not in task["result"]
-    assert fake.calls == 1
+    assert fake.calls == 2  # 產生文件＋更新專案摘要（#28）
     agent_messages = await _rows(
         world.database_url,
         select(Message.role).where(Message.task_id == uuid.UUID(eleventh_id)),

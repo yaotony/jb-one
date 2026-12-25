@@ -121,6 +121,10 @@ services:
       SSE_HEARTBEAT_SECONDS: ${SSE_HEARTBEAT_SECONDS:-15}
       # 全平台同時執行的 AI 任務上限（超過的排隊，Redis 計數；#29）
       AI_MAX_CONCURRENT_TASKS: ${AI_MAX_CONCURRENT_TASKS:-10}
+      # 專案上下文：最近 N 則訊息、token 估計上限（超過先截舊訊息再重摘要）、專案摘要上限（#28）
+      AI_CONTEXT_MAX_MESSAGES: ${AI_CONTEXT_MAX_MESSAGES:-30}
+      AI_CONTEXT_MAX_TOKENS: ${AI_CONTEXT_MAX_TOKENS:-60000}
+      AI_CONTEXT_SUMMARY_MAX_TOKENS: ${AI_CONTEXT_SUMMARY_MAX_TOKENS:-800}
     volumes:
       # 容器是 read_only，附件只能寫在這個 volume
       - attachments:/data/attachments

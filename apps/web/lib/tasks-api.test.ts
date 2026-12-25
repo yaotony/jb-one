@@ -2,7 +2,13 @@ import { describe, expect, it, vi } from "vitest";
 
 import { fakeEventSources, sse } from "@/test/event-source";
 import { jsonResponse } from "@/test/helpers";
-import { subscribeProjectEvents } from "./tasks-api";
+import {
+  confirmSpecification,
+  getProjectContext,
+  listSpecifications,
+  refreshProjectContext,
+  subscribeProjectEvents,
+} from "./tasks-api";
 
 function ticketBackend() {
   let seq = 0;
@@ -88,5 +94,33 @@ describe("subscribeProjectEvents", () => {
     const stop = subscribeProjectEvents("p-1", () => {}, { fetchImpl: backend.fetchImpl });
     stop();
     expect(backend.calls).toEqual([]);
+  });
+});
+
+describe("規格文件與專案上下文 API（#28）", () => {
+  it("篩選參數、確認文件、讀取與重新整理摘要都打到正確的路徑", async () => {
+    const calls: { method: string; url: string }[] = [];
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push({ method: init?.method ?? "GET", url: String(input) });
+      return jsonResponse({ success: true, data: [], meta: {} });
+    }) as unknown as typeof fetch;
+    const options = { baseUrl: "http://api.test", fetchImpl };
+
+    await listSpecifications("p-1", "c-1", options, { type: "prd", status: "confirmed", version: 2, latest: false });
+    await listSpecifications("p-1", null, options);
+    await confirmSpecification("s-1", options);
+    await getProjectContext("p-1", options);
+    await refreshProjectContext("p-1", options);
+
+    expect(calls).toEqual([
+      {
+        method: "GET",
+        url: "http://api.test/api/v1/projects/p-1/specifications?conversation_id=c-1&type=prd&status=confirmed&version=2&latest=false",
+      },
+      { method: "GET", url: "http://api.test/api/v1/projects/p-1/specifications?" },
+      { method: "POST", url: "http://api.test/api/v1/specifications/s-1/confirm" },
+      { method: "GET", url: "http://api.test/api/v1/projects/p-1/context" },
+      { method: "POST", url: "http://api.test/api/v1/projects/p-1/context/refresh" },
+    ]);
   });
 });

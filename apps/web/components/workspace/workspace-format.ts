@@ -5,7 +5,7 @@ import type { PillTone } from "@/components/ui/pill";
 
 export const CONVERSATION_STATUS: Record<ConversationStatus, { label: string; tone: PillTone }> = {
   open: { label: "進行中", tone: "info" },
-  waiting_user: { label: "等你回覆", tone: "warn" },
+  waiting_user: { label: "等待你的回覆", tone: "warn" },
   completed: { label: "已完成", tone: "ok" },
   archived: { label: "已封存", tone: "gray" },
 };

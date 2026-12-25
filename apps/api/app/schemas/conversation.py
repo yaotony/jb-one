@@ -93,6 +93,10 @@ class MessageCreate(BaseModel):
     attachment_ids: list[uuid.UUID] = Field(
         default_factory=list, max_length=MAX_ATTACHMENTS_PER_MESSAGE
     )
+    reply_to_task_id: uuid.UUID | None = Field(
+        default=None,
+        description="回覆哪個等待釐清的任務；不給時，對話有等待回覆的任務就視為回覆它",
+    )
 
     @model_validator(mode="after")
     def _content_or_attachment(self) -> Self:

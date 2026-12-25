@@ -3,7 +3,9 @@ import type {
   EventTicket,
   GenerateRequest,
   GenerateResult,
+  ProjectContext,
   Specification,
+  SpecificationFilter,
   SpecificationItem,
   TaskEvent,
   TaskEventType,
@@ -51,11 +53,38 @@ export function createEventTicket(projectId: string, options?: ApiClientOptions)
   );
 }
 
-/** 每段對話每種文件的最新版本（不含內容）。 */
-export function listSpecifications(projectId: string, conversationId: string | null, options?: ApiClientOptions) {
+/**
+ * 專案的規格文件（不含內容）。預設每段對話每種文件只回最新版本；
+ * `filter` 可依類型、狀態、版本篩選，`latest: false` 列出全部版本（版本切換用）。
+ */
+export function listSpecifications(
+  projectId: string,
+  conversationId: string | null,
+  options?: ApiClientOptions,
+  filter: Omit<SpecificationFilter, "conversation_id"> = {},
+) {
   const query = new URLSearchParams();
   if (conversationId) query.set("conversation_id", conversationId);
+  if (filter.type) query.set("type", filter.type);
+  if (filter.status) query.set("status", filter.status);
+  if (filter.version !== undefined) query.set("version", String(filter.version));
+  if (filter.latest !== undefined) query.set("latest", String(filter.latest));
   return jsonFetch<SpecificationItem[]>(`/api/v1/projects/${enc(projectId)}/specifications?${query}`, {}, options);
+}
+
+/** 把這一版標成已確認（Owner 或管理者）；同專案同類型原本已確認的那份改成 superseded。 */
+export function confirmSpecification(id: string, options?: ApiClientOptions) {
+  return jsonFetch<Specification>(`/api/v1/specifications/${enc(id)}/confirm`, { method: "POST" }, options);
+}
+
+/** AI 記得的專案摘要與組裝上下文時帶入的文件。 */
+export function getProjectContext(projectId: string, options?: ApiClientOptions) {
+  return jsonFetch<ProjectContext>(`/api/v1/projects/${enc(projectId)}/context`, {}, options);
+}
+
+/** 要求 AI 重新整理專案摘要（成員可用；會呼叫模型）。 */
+export function refreshProjectContext(projectId: string, options?: ApiClientOptions) {
+  return jsonFetch<ProjectContext>(`/api/v1/projects/${enc(projectId)}/context/refresh`, { method: "POST" }, options);
 }
 
 export function getSpecification(id: string, options?: ApiClientOptions) {

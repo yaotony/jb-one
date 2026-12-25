@@ -24,6 +24,7 @@ from sqlalchemy import func, select
 
 from app.models import AgentExecution, AgentTask, Attachment, Conversation, Message, Specification
 from app.models import User as UserModel
+from app.services import project_context as contexts
 from app.services.agent_tasks import money
 from app.services.attachment_files import resolve_stored
 from app.services.conversation_access import serialize_messages
@@ -34,6 +35,7 @@ from jb_one_agents.agents import (
     ConversationMessage,
     DocumentRef,
     DocumentType,
+    ProjectContext,
 )
 from jb_one_llm import (
     BudgetExceededError,
@@ -375,6 +377,7 @@ class DbAgentRuntime:
                 structured=structured,
                 version=version,
                 status="draft",
+                supersedes_id=await self._previous_spec_id(session, document_type, version),
             )
             session.add(spec)
             await session.flush()
@@ -427,3 +430,59 @@ class DbAgentRuntime:
                 return
             execution.log = [*execution.log, log_entry(entry_type, **data)]
             await session.commit()
+
+    # ---- 專案上下文與釐清接續（#28）----
+
+    async def _previous_spec_id(
+        self, session: Any, document_type: str, version: int
+    ) -> uuid.UUID | None:
+        """同對話同類型的上一版（新版本的 `supersedes_id`）。"""
+        previous: uuid.UUID | None = await session.scalar(
+            select(Specification.id)
+            .where(
+                Specification.conversation_id == self._task.conversation_id,
+                Specification.document_type == document_type,
+                Specification.version < version,
+            )
+            .order_by(Specification.version.desc())
+            .limit(1)
+        )
+        return previous
+
+    async def load_project_context(self) -> ProjectContext:
+        async with self._res.session_factory() as session:
+            record = await contexts.get_project_context(session, self._task.project_id)
+            previous = await contexts.latest_conversation_specifications(
+                session, self._task.conversation_id
+            )
+            documents = contexts.exclude(
+                await contexts.context_specifications(session, self._task.project_id),
+                {spec.id for spec in previous},
+            )
+        return ProjectContext(
+            summary=record.summary if record is not None and record.summary else None,
+            documents=tuple(contexts.to_context_document(s) for s in documents),
+            previous=tuple(contexts.to_context_document(s) for s in previous),
+            limits=contexts.context_limits(self._res.settings),
+        )
+
+    async def save_project_summary(self, summary: str, token_estimate: int) -> None:
+        async with self._res.session_factory() as session:
+            await contexts.save_summary(
+                session,
+                self._task.project_id,
+                summary,
+                token_estimate,
+                source_task_id=self._task.parent_task_id,
+                updated_by=None,
+            )
+            await session.commit()
+        await self.log("tool", tool="save_project_summary", token_estimate=token_estimate)
+
+    async def load_checkpoint(self) -> dict[str, Any] | None:
+        async with self._res.session_factory() as session:
+            result = await session.scalar(
+                select(AgentTask.result).where(AgentTask.id == self._task.id)
+            )
+        checkpoint = (result or {}).get("checkpoint")
+        return checkpoint if isinstance(checkpoint, dict) else None

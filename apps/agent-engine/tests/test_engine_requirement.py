@@ -70,9 +70,10 @@ async def test_full_graph_produces_five_documents_and_json() -> None:
     [summary] = runtime.posted
     assert "功能模組：2 個" in summary and "角色：3 個" in summary
     assert "待釐清問題：1 個" in summary and "PRD.md" in summary
-    # 強制呼叫 submit_requirements，metadata 帶任務資訊
+    # 一定要呼叫工具（submit_requirements 或 ask_clarification），metadata 帶任務資訊
     request = fake.requests[0]
-    assert request.tool_choice is not None and request.tool_choice.name == SUBMIT_TOOL_NAME
+    assert request.tool_choice is not None and request.tool_choice.type == "any"
+    assert [t.name for t in request.tools] == [SUBMIT_TOOL_NAME, "ask_clarification"]
     assert request.metadata.task_id == runtime.task_id
     assert request.metadata.agent_code == "A02"
     assert request.metadata.task_budget_remaining_tokens == 300_000
@@ -87,7 +88,13 @@ async def test_full_graph_produces_five_documents_and_json() -> None:
         "generate",
         "documents",
         "documents",
+        "summary",
+        "summary",
     ]
+    # 第二次模型呼叫更新專案摘要（假 Provider 預設回 "OK"）
+    assert [step for step, _ in runtime.calls] == ["generate", "summary"]
+    assert runtime.summaries == [("OK", 1)]
+    assert result.data["project_summary_updated"] is True
 
 
 async def test_retries_when_model_skips_tool_or_sends_invalid_output() -> None:
@@ -101,7 +108,7 @@ async def test_retries_when_model_skips_tool_or_sends_invalid_output() -> None:
     )
     runtime = _runtime(fake)
     await run_requirement_agent(runtime)
-    assert fake.calls == 3
+    assert fake.calls == 4  # 3 次產生文件＋1 次更新摘要
     # 第三次請求：assistant 的 tool_use 後面接著 is_error 的 tool_result
     third = fake.requests[2].messages
     assert [m.role for m in third] == ["user", "assistant", "user", "assistant", "user"]
@@ -163,7 +170,7 @@ async def test_image_attachment_is_recognized_masked_and_saved() -> None:
     assert isinstance(prompt, str)
     assert "表單.png（圖片辨識結果）" in prompt and "借用需主管簽核" in prompt
     assert "0912345678" not in prompt
-    assert [step for step, _ in runtime.calls] == ["vision", "generate"]
+    assert [step for step, _ in runtime.calls] == ["vision", "generate", "summary"]
     assert "圖片附件辨識結果" in runtime.posted[0]
 
 

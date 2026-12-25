@@ -15,7 +15,13 @@ from app.models.identity import (
     UserRole,
 )
 from app.models.project import Project, ProjectMember
-from app.models.task import AgentExecution, AgentTask, Specification, TaskEvent
+from app.models.task import (
+    AgentExecution,
+    AgentTask,
+    ProjectContext,
+    Specification,
+    TaskEvent,
+)
 
 __all__ = [
     "Agent",
@@ -31,6 +37,7 @@ __all__ = [
     "Organization",
     "Permission",
     "Project",
+    "ProjectContext",
     "ProjectMember",
     "RefreshToken",
     "Role",

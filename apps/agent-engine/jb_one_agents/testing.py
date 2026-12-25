@@ -11,7 +11,7 @@ runtime.documents, runtime.posted, runtime.logs
 from __future__ import annotations
 
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from jb_one_agents.agents.base import (
@@ -19,6 +19,7 @@ from jb_one_agents.agents.base import (
     ConversationMessage,
     DocumentRef,
     DocumentType,
+    ProjectContext,
 )
 from jb_one_llm import (
     AIGateway,
@@ -56,6 +57,10 @@ class InMemoryAgentRuntime:
     saved_texts: dict[uuid.UUID, str] = field(default_factory=dict)
     logs: list[dict[str, Any]] = field(default_factory=list)
     calls: list[tuple[str, GatewayResponse]] = field(default_factory=list)
+    # #28：專案上下文、摘要、checkpoint
+    project_context: ProjectContext = field(default_factory=ProjectContext)
+    summaries: list[tuple[str, int]] = field(default_factory=list)
+    checkpoint: dict[str, Any] | None = None
 
     def _prepare(self, request: GatewayRequest) -> GatewayRequest:
         remaining = self.budget_tokens - self.used_tokens
@@ -119,9 +124,25 @@ class InMemoryAgentRuntime:
 
     async def post_message(self, content: str) -> None:
         self.posted.append(content)
+        self.messages.append(ConversationMessage("agent", content))
 
     async def log(self, entry_type: str, **data: Any) -> None:
         self.logs.append({"type": entry_type, **data})
+
+    async def load_project_context(self) -> ProjectContext:
+        if self.summaries:
+            return replace(self.project_context, summary=self.summaries[-1][0])
+        return self.project_context
+
+    async def save_project_summary(self, summary: str, token_estimate: int) -> None:
+        self.summaries.append((summary, token_estimate))
+
+    async def load_checkpoint(self) -> dict[str, Any] | None:
+        return self.checkpoint
+
+    async def post_user_message(self, content: str) -> None:
+        """測試用：模擬使用者在對話中回覆（接續執行前呼叫）。"""
+        self.messages.append(ConversationMessage("user", content))
 
 
 def sample_requirements(**overrides: Any) -> dict[str, Any]:

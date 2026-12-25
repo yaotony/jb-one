@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from pydantic import Field, ValidationError, field_validator
 
-from app.core.config import ConfigurationError, DatabaseSettings
+from app.core.config import AiContextSettings, ConfigurationError, DatabaseSettings
 
 
-class WorkerSettings(DatabaseSettings):
+class WorkerSettings(DatabaseSettings, AiContextSettings):
     redis_url: str = Field(description="Redis：Celery broker、result backend 與 SSE pub/sub")
     attachment_root: str = "/data/attachments"
     log_level: str = "INFO"

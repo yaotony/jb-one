@@ -39,6 +39,8 @@ from tests.task_helpers import (
     GENERATE,
     SUBMIT_INPUT_TOKENS,
     SUBMIT_OUTPUT_TOKENS,
+    SUMMARY_INPUT_TOKENS,
+    SUMMARY_OUTPUT_TOKENS,
     TASKS,
     TICKET,
     SseEvent,
@@ -47,6 +49,7 @@ from tests.task_helpers import (
     open_sse,
     parse_sse,
     submit_step,
+    summary_step,
 )
 
 pytestmark = pytest.mark.integration
@@ -60,6 +63,7 @@ EXPECTED_SEQUENCE = [
         ("document.created", t)
         for t in ("prd", "srs", "user_stories", "acceptance_criteria", "business_rules")
     ],
+    ("usage.updated", "summary"),
     ("stage.completed", "requirement"),
     ("task.status", "succeeded"),
 ]
@@ -175,7 +179,7 @@ async def _task_events(world: World, task_id: str, **query: str) -> tuple[int, l
 
 
 async def test_generate_runs_requirement_agent_to_completion(world: World) -> None:
-    fake = FakeProvider([submit_step()])
+    fake = FakeProvider([submit_step(), summary_step()])
     with _worker(world, fake):
         response = await world.generate()
     assert response.status_code == 202, response.text
@@ -183,16 +187,16 @@ async def test_generate_runs_requirement_agent_to_completion(world: World) -> No
     task = data["task"]
     assert task["status"] == "succeeded"
     assert task["agent_code"] == "A01" and task["task_type"] == "generate"
-    assert data["estimated_steps"] == 4
+    assert data["estimated_steps"] == 5
     assert data["message"]["role"] == "user" and data["message"]["task_id"] == task["id"]
     children = task["children"]
     assert len(children) == 10
     assert children[0]["stage"] == "requirement" and children[0]["status"] == "succeeded"
     assert {c["status"] for c in children[1:]} == {"not_implemented"}
     assert task["usage"] == {
-        "input_tokens": SUBMIT_INPUT_TOKENS,
-        "output_tokens": SUBMIT_OUTPUT_TOKENS,
-        "cost_twd": pytest.approx((1200 * 2 + 3400 * 10) / 1_000_000 * 32, abs=0.0001),
+        "input_tokens": SUBMIT_INPUT_TOKENS + SUMMARY_INPUT_TOKENS,
+        "output_tokens": SUBMIT_OUTPUT_TOKENS + SUMMARY_OUTPUT_TOKENS,
+        "cost_twd": pytest.approx((1500 * 2 + 3520 * 10) / 1_000_000 * 32, abs=0.0001),
     }
     assert task["result"]["version"] == 1 and len(task["result"]["documents"]) == 6
     assert task["last_event_id"] is not None
@@ -232,7 +236,7 @@ async def test_generate_runs_requirement_agent_to_completion(world: World) -> No
     [execution] = await _rows(
         world.database_url, select(AgentExecution).where(AgentExecution.task_id == child_id)
     )
-    assert (execution.token_input, execution.token_output) == (1200, 3400)
+    assert (execution.token_input, execution.token_output) == (1500, 3520)
     assert execution.cost_twd > 0 and execution.engine_version
     assert execution.status == "succeeded" and execution.agent_code == "A02"
     assert execution.model_name == "claude-sonnet-5-5"
@@ -245,8 +249,9 @@ async def test_generate_runs_requirement_agent_to_completion(world: World) -> No
     assert request.metadata.user_id == world.member.id
     assert request.metadata.task_budget_remaining_tokens == 300_000
     assert request.model == "claude-sonnet-5-5"
-    [call] = await _rows(world.database_url, select(LlmCall).where(LlmCall.task_id == child_id))
-    assert call.agent_code == "A02" and call.user_id == world.member.id
+    calls = await _rows(world.database_url, select(LlmCall).where(LlmCall.task_id == child_id))
+    assert len(calls) == 2  # 產生文件＋更新專案摘要
+    assert all(c.agent_code == "A02" and c.user_id == world.member.id for c in calls)
 
     # 任務查詢與執行日誌
     detail = (await world.member.get(f"{TASKS}/{task_id}")).json()["data"]
@@ -276,7 +281,7 @@ async def test_generate_runs_requirement_agent_to_completion(world: World) -> No
 
 
 async def test_second_generate_in_same_conversation_creates_version_two(world: World) -> None:
-    fake = FakeProvider([submit_step(), submit_step("toolu_2")])
+    fake = FakeProvider([submit_step(), summary_step(), submit_step("toolu_2"), summary_step()])
     with _worker(world, fake):
         first = (await world.generate()).json()["data"]
         second = await world.generate(conversation_id=first["conversation_id"], request="再加盤點")
@@ -295,7 +300,7 @@ async def test_second_generate_in_same_conversation_creates_version_two(world: W
 
 
 async def test_task_events_sequence_and_last_event_id_replay(world: World) -> None:
-    with _worker(world, FakeProvider([submit_step()])):
+    with _worker(world, FakeProvider([submit_step(), summary_step()])):
         task_id = (await world.generate()).json()["data"]["task_id"]
 
     status, events = await _task_events(world, task_id)
@@ -329,7 +334,7 @@ async def test_project_events_stream_live_then_replay(world: World) -> None:
     try:
         assert stream.status == 200
         assert stream.headers["content-type"].startswith("text/event-stream")
-        with _worker(world, FakeProvider([submit_step()])):
+        with _worker(world, FakeProvider([submit_step(), summary_step()])):
             task_id = (await world.generate()).json()["data"]["task_id"]
         events = await stream.wait_for(
             lambda evs: any(_key(e) == ("task.status", "succeeded") for e in evs)
@@ -433,7 +438,7 @@ async def test_ticket_and_subscription_permissions(world: World) -> None:
 
 
 async def test_task_access_and_generate_permissions(world: World) -> None:
-    with _worker(world, FakeProvider([submit_step()])):
+    with _worker(world, FakeProvider([submit_step(), summary_step()])):
         task_id = (await world.generate()).json()["data"]["task_id"]
         assert (await world.generate(world.auditor)).status_code == 403
         assert (await world.generate(world.outsider)).status_code == 404
@@ -543,6 +548,7 @@ async def test_image_attachment_recognized_and_masked(world: World) -> None:
                 "借用人：王小明 手機 0912345678\n欄位：設備編號、借用日期", input_tokens=900
             ),
             submit_step(),
+            summary_step(),
         ]
     )
     with _worker(world, fake):
@@ -554,7 +560,7 @@ async def test_image_attachment_recognized_and_masked(world: World) -> None:
     assert response.status_code == 202, response.text
     task = response.json()["data"]["task"]
     assert task["status"] == "succeeded"
-    assert task["usage"]["input_tokens"] == 900 + SUBMIT_INPUT_TOKENS
+    assert task["usage"]["input_tokens"] == 900 + SUBMIT_INPUT_TOKENS + SUMMARY_INPUT_TOKENS
 
     [row] = await _rows(
         world.database_url,
@@ -571,4 +577,4 @@ async def test_image_attachment_recognized_and_masked(world: World) -> None:
         world.database_url,
         select(LlmCall.agent_code).where(LlmCall.task_id == uuid.UUID(task["children"][0]["id"])),
     )
-    assert len(calls) == 2
+    assert len(calls) == 3  # 辨識圖片、產生文件、更新專案摘要

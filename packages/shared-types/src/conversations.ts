@@ -75,6 +75,8 @@ export interface Message {
 export interface CreateMessageRequest {
   content: string;
   attachment_ids?: string[];
+  /** 回覆哪個等待釐清的任務；不給時，對話有等待回覆的任務就視為回覆它（#28） */
+  reply_to_task_id?: string | null;
 }
 
 /** 附件白名單（與後端 `attachment_files.py` 一致）。 */
