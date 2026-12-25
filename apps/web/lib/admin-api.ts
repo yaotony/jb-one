@@ -1,4 +1,5 @@
 import type {
+  AuditLogItem,
   DepartmentCreate,
   DepartmentItem,
   DepartmentUpdate,
@@ -126,3 +127,39 @@ export function describeFailure(result: Extract<ApiResult<unknown>, { ok: false 
   if (result.kind === "network") return `無法連線到後端：${result.message}`;
   return result.message;
 }
+
+export interface ListAuditLogsQuery {
+  page?: number;
+  pageSize?: number;
+  /** ISO 8601 */
+  from?: string;
+  to?: string;
+  userId?: string;
+  /** 前綴比對，例如 `auth.` */
+  action?: string;
+  resourceType?: string;
+  requestId?: string;
+}
+
+export type AuditLogsPage = { items: AuditLogItem[]; meta: PageMeta };
+
+export async function listAuditLogs(
+  query: ListAuditLogsQuery = {},
+  options?: ApiClientOptions,
+): Promise<ApiResult<AuditLogsPage>> {
+  const params = new URLSearchParams();
+  params.set("page", String(query.page ?? 1));
+  params.set("page_size", String(query.pageSize ?? 50));
+  if (query.from) params.set("from", query.from);
+  if (query.to) params.set("to", query.to);
+  if (query.userId) params.set("user_id", query.userId);
+  if (query.action) params.set("action", query.action);
+  if (query.resourceType?.trim()) params.set("resource_type", query.resourceType.trim());
+  if (query.requestId?.trim()) params.set("request_id", query.requestId.trim());
+  const result = await request<AuditLogItem[]>(`/api/v1/audit-logs?${params}`, {}, options);
+  if (!result.ok) return result;
+  return { ...result, data: { items: result.data, meta: toPageMeta(result.meta) } };
+}
+
+export const listAuditActions = (options?: ApiClientOptions) =>
+  request<string[]>("/api/v1/audit-logs/actions", {}, options);

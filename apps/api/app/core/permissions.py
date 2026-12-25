@@ -50,6 +50,7 @@ AUDITOR = "auditor"
 # - IT Admin：技術、部署、模型與整合管理。不含使用者管理（users.manage）與角色指派
 #   （roles.manage，能指派角色就能把自己升成 System Admin，等同使用者管理）。
 # - Department Admin：部門使用者及應用管理（範圍限本部門含下層，由 services/scope.py 過濾）；
+#   可查稽核紀錄（audit_logs.read），但只看操作者屬於本部門樹的紀錄（services/audit_query.py）；
 #   departments.manage 只能維護自己部門樹內的部門，不能建立頂層部門。
 # - Project Owner：專案與需求管理；需要查使用者才能加專案成員。
 # - Developer：開發專案與程式檢視，可建立專案，不能改別人的專案設定。
@@ -75,6 +76,7 @@ ROLES: tuple[RoleDefinition, ...] = (
                 "projects.read",
                 "projects.create",
                 "projects.manage",
+                "audit_logs.read",
             }
         ),
     ),

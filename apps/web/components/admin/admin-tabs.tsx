@@ -5,18 +5,23 @@ import { usePathname } from "next/navigation";
 
 import { cn } from "@/lib/utils";
 
-const TABS = [
+import { useCan } from "./use-can";
+
+const TABS: readonly { href: string; label: string; permission?: string }[] = [
   { href: "/settings/users", label: "使用者" },
   { href: "/settings/departments", label: "部門" },
   { href: "/settings/roles", label: "角色權限" },
-] as const;
+  { href: "/settings/audit", label: "操作稽核", permission: "audit_logs.read" },
+];
 
-/** 三個管理頁之間的切換（不動側欄，所以放在頁面內）。 */
+/** 管理頁之間的切換（不動側欄，所以放在頁面內）；操作稽核只有具 `audit_logs.read` 的人看得到。 */
 export function AdminTabs() {
   const pathname = usePathname();
+  const canAudit = useCan("audit_logs.read");
+  const tabs = TABS.filter((tab) => tab.permission === undefined || canAudit);
   return (
     <nav aria-label="管理分頁" className="mb-4 flex gap-1 border-b border-dashed border-rule">
-      {TABS.map((tab) => {
+      {tabs.map((tab) => {
         const active = pathname === tab.href;
         return (
           <Link

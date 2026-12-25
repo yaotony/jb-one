@@ -135,6 +135,23 @@ OIDC Authorization Code Flow + PKCE。兩個端點都是瀏覽器整頁導向，
 
 稽核 action：`user.created`、`user.updated`、`user.disabled`、`user.enabled`、`user.roles_changed`、`user.credential_reset`、`user.sso_unbound`、`user.imported`、`department.created`、`department.updated`、`role.created`、`role.updated`、`role.permissions_changed`、`role.deleted`。
 
+## 稽核查詢（`/api/v1/audit-logs`）
+
+唯讀。權限碼 `audit_logs.read`（System Admin、IT Admin、Auditor、Department Admin）；沒有此權限碼回 403，未登入回 401。
+
+**範圍**：System Admin、IT Admin、Auditor 看全部，含系統事件（`user` 為 null，例如查無此帳號的 SSO 失敗）。Department Admin（及其他持有此權限碼的自訂角色）只看「操作者屬於自己部門含下層」的紀錄，看不到系統事件；指定範圍外的 `user_id` 篩選回空清單（不洩漏該使用者是否存在）。
+
+| Method | Path | 說明 |
+|---|---|---|
+| GET | `/audit-logs` | 分頁列表。`page`、`page_size`（預設 50，上限 200）、`sort`（`-` 開頭為遞減，預設 `-created_at`；可用 `created_at`、`action`、`resource_type`）。篩選：`from`／`to`（ISO 8601，含邊界；沒帶時區視為 UTC；`from` 晚於 `to` 回 422）、`user_id`、`action`（**前綴**比對，例如 `auth.`；`%`、`_` 不當萬用字元）、`resource_type`（完全相符）、`request_id`（完全相符） |
+| GET | `/audit-logs/actions` | 目前（在可見範圍內）出現過的 `action` 清單，已排序，給前端下拉 |
+
+每筆：`id`、`created_at`、`user`（`{id, username, employee_no}`，系統事件為 null）、`action`、`resource_type`、`resource_id`、`ip`、`request_id`、`details`。列表 `meta` 為 `page`、`page_size`、`total`。
+
+**敏感值**：寫入時 `app/services/audit.py` 會遞迴移除名稱含 `password`、`token`、`secret`、`authorization`、`cookie` 的欄位；查詢回應再遮蔽一次（值為 `[已移除]`），即使舊資料或直接寫入的資料帶了這類鍵也不會外洩。
+
+目前會寫入的 action 前綴：`auth.`（登入成敗、rate limit、登出、refresh 重用、改密碼、`auth.sso.*`）、`user.`、`department.`、`role.`、`project.`（含 `project.member.add`／`remove`）。
+
 ## Request ID
 
 每個回應都帶 `X-Request-ID`。請求帶了合法值（`A-Z a-z 0-9 . _ : -`，最長 128 字元）就沿用，否則產生 UUID。同一個值會出現在該請求的日誌 `request_id` 欄位。
