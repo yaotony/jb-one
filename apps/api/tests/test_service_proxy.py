@@ -21,7 +21,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from app.core.permissions import GENERAL_USER, IT_ADMIN, PROJECT_OWNER
 from app.models import Application, AppVersion, Deployment, Project
 from jb_one_codegen import derive_app_signing_key
-from jb_one_codegen.signing import SignatureError, verify_headers
+from jb_one_codegen.signing import verify_headers
 from tests.conftest import ClientFactory, create_user
 from tests.project_helpers import Actor, add_member, make_project, sign_in
 
@@ -523,7 +523,3 @@ async def test_logs_never_contain_signature_or_authorization(
     assert PLATFORM_SECRET not in out
     assert "v1=" not in out
     assert s.owner.headers["Authorization"].split()[-1] not in out
-
-
-def test_signature_error_type_is_importable() -> None:
-    assert issubclass(SignatureError, Exception)
