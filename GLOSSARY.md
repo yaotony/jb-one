@@ -1,0 +1,89 @@
+# Glossary
+
+AI Enterprise Builder 的領域術語。程式碼、issue 標題、測試名稱都用這裡的說法。
+
+## Application DSL
+
+平台自訂、用 JSON Schema 驗證的應用程式描述格式，內容涵蓋資料模型、頁面、欄位、驗證規則、選單、權限、簽核流程與報表。它只描述結構，不包含任意程式碼。
+
+## Metadata Runtime
+
+平台上唯一一個共用的執行環境，執行時讀取 Application DSL，提供 Metadata 應用的畫面與 API。見 ADR-0001。
+
+## Metadata 應用
+
+完全由 Application DSL 描述、跑在 Metadata Runtime 上的應用程式。不產生程式碼，也不各自部署。
+
+_避免使用_：動態應用、低程式碼應用。
+
+## 程式碼服務
+
+AI 為某個應用撰寫、DSL 做不到的部分，以獨立 container build 與部署，DSL 用宣告式引用它的 API 或頁面。一個應用可以有零到多個。見 ADR-0002。
+
+_避免使用_：extension、plugin、自訂程式。
+
+## Hybrid 應用
+
+有附掛至少一個程式碼服務的應用。這是描述，不是一種要另外設定的模式。
+
+## Project（專案）
+
+開發一個應用的工作空間，放對話、需求、規格文件、Agent 任務。一個 Project 只對應一個 Application。見 ADR-0003。
+
+## Application（應用程式）
+
+Project 的產出物：一份 Application DSL 加上零到多個程式碼服務，有自己的版本與部署。
+
+_避免使用_：系統、App（「App ID」這類固定欄位名稱除外）。
+
+## AI Gateway
+
+平台內唯一可以呼叫模型的出口，負責模型路由、資料遮罩、送出內容稽核、Token 與成本統計。見 ADR-0004。
+
+_避免使用_：LLM Gateway（規格書 Phase 2 的寫法，指的是同一個東西）。
+
+## 正式資料
+
+應用在執行中產生的業務資料，存放在各應用的 schema 或 Database。Agent 永遠讀不到。
+
+## Agent
+
+`apps/agent-engine` 裡用程式碼定義的一個工作角色（A01 Orchestrator 到 A12 Maintenance），有固定的 prompt、工具清單與流程。資料庫只存它的執行設定。見 ADR-0005。
+
+## Agent 任務
+
+Orchestrator 分派給某個 Agent 的一件工作（`agent_tasks`），一次任務可能有多次執行（`agent_executions`）。
+
+## 應用 repo
+
+內部 Gitea 上存放某個 Application 程式碼服務的 Git repo，一個應用一個。和平台本身在 GitHub 上的 repo 是不同的東西。見 ADR-0006。
+
+## 發布
+
+把 Application 的某個版本部署到正式環境。一律要人工核准，核准者依變更類型而定。見 ADR-0008。部署到測試環境不叫發布。
+
+_避免使用_：上線（容易和「平台正式上線」混淆）。
+
+## 回復
+
+把正式環境退回上一個已發布的版本。健康檢查失敗時可以自動執行。
+
+_避免使用_：Rollback（中文文件裡統一用「回復」，API 路徑維持 `/rollback`）。
+
+## 專案成員
+
+被加入某個 Project、可以參與對話與需求的使用者（`project_members`）。和「應用使用者」不同。見 ADR-0010。
+
+## 應用使用者
+
+有權使用某個已發布 Application 的員工，由應用的 DSL 權限決定，和專案成員無關。
+
+## 簽核
+
+應用裡要等人處理的審核流程，寫在 DSL、由 Metadata Runtime 的簽核引擎執行。見 ADR-0011。
+
+## 自動化流程
+
+由 n8n 執行、不需要等人的流程：通知、排程、外部系統串接。由 runtime 事件觸發。
+
+_避免使用_：Workflow（規格書同時用它指簽核和自動化，容易混淆；`workflows` 資料表名稱等設計時再確認）。
