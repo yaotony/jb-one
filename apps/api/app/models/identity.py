@@ -1,7 +1,9 @@
 """使用者與權限（規格書 5.2 A 段）。
 
 - 單一 organization（ADR-0009），權限邊界是部門。
-- `users.external_subject` 儲存 Entra ID 的 `tid`＋`oid`（ADR-0013），Phase 0 只建欄位。
+- `users.external_subject` 儲存 Entra ID 的 `<tid>:<oid>`（ADR-0013），unique；
+  非空代表已綁定 SSO。
+- `users.password_login_enabled`：能否用帳密登入（可依帳號停用，例如只允許 SSO）。
 """
 
 from __future__ import annotations
@@ -9,7 +11,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from sqlalchemy import DateTime, ForeignKey, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, DateTime, ForeignKey, String, Text, UniqueConstraint, true
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
@@ -45,7 +47,11 @@ class User(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     email: Mapped[str] = mapped_column(String(255), nullable=False, unique=True)
     password_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
     auth_provider: Mapped[str] = mapped_column(String(30), nullable=False, server_default="local")
+    # 格式 `<tid>:<oid>`（Entra ID tenant id 與 object id），SSO 首次登入時寫入
     external_subject: Mapped[str | None] = mapped_column(String(255), nullable=True, unique=True)
+    password_login_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=true()
+    )
     department_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("departments.id", ondelete="RESTRICT"), nullable=False, index=True
     )

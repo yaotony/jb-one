@@ -1,0 +1,111 @@
+"""權限碼與內建角色的唯一定義處。
+
+- 權限碼格式 `<資源>.<動作>`；`*.read` 是唯讀，其餘都視為寫入。
+- `database/seeds/seed.py` 把這裡的內容寫進 `permissions`、`roles`、`role_permissions`。
+- 端點用 `require_permissions("users.read")` 宣告需要的權限碼，宣告不存在的碼會在
+  啟動時直接報錯，避免打錯字變成「誰都進不去」或「誰都進得去」。
+- 這裡管的是平台層級的權限。部門範圍（Department Admin 只管本部門）與 Project 可見性
+  （ADR-0010）由各資源的查詢過濾另外處理，不在權限碼裡表達。
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+PERMISSIONS: dict[str, str] = {
+    "users.read": "檢視使用者",
+    "users.manage": "建立、修改、停用使用者",
+    "departments.read": "檢視部門",
+    "departments.manage": "建立、修改部門",
+    "roles.read": "檢視角色與權限",
+    "roles.manage": "管理角色與權限指派",
+    "projects.read": "檢視專案",
+    "projects.create": "建立專案",
+    "projects.manage": "修改、封存專案",
+    "audit_logs.read": "檢視稽核紀錄",
+    "settings.manage": "管理平台設定",
+    "system.health.read": "檢視系統健康狀態",
+}
+
+READ_PERMISSIONS: frozenset[str] = frozenset(code for code in PERMISSIONS if code.endswith(".read"))
+
+
+@dataclass(frozen=True)
+class RoleDefinition:
+    code: str
+    name: str
+    permissions: frozenset[str]
+
+
+SYSTEM_ADMIN = "system_admin"
+IT_ADMIN = "it_admin"
+DEPARTMENT_ADMIN = "department_admin"
+PROJECT_OWNER = "project_owner"
+DEVELOPER = "developer"
+GENERAL_USER = "general_user"
+AUDITOR = "auditor"
+
+# 規格書 2.1 的七個內建角色。對應理由：
+# - System Admin：平台最高管理者，全部權限。
+# - IT Admin：技術、部署、模型與整合管理。不含使用者管理（users.manage）與角色指派
+#   （roles.manage，能指派角色就能把自己升成 System Admin，等同使用者管理）。
+# - Department Admin：部門使用者及應用管理（範圍限本部門，由查詢過濾處理）。
+# - Project Owner：專案與需求管理；需要查使用者才能加專案成員。
+# - Developer：開發專案與程式檢視，可建立專案，不能改別人的專案設定。
+# - General User：提出需求，只有專案的最小權限（看得到自己參與的專案、建立專案）。
+# - Auditor：只有各資源的 read。
+ROLES: tuple[RoleDefinition, ...] = (
+    RoleDefinition(SYSTEM_ADMIN, "System Admin", frozenset(PERMISSIONS)),
+    RoleDefinition(
+        IT_ADMIN,
+        "IT Admin",
+        frozenset(PERMISSIONS) - {"users.manage", "roles.manage"},
+    ),
+    RoleDefinition(
+        DEPARTMENT_ADMIN,
+        "Department Admin",
+        frozenset(
+            {
+                "users.read",
+                "users.manage",
+                "departments.read",
+                "roles.read",
+                "projects.read",
+                "projects.create",
+                "projects.manage",
+            }
+        ),
+    ),
+    RoleDefinition(
+        PROJECT_OWNER,
+        "Project Owner",
+        frozenset(
+            {
+                "users.read",
+                "departments.read",
+                "projects.read",
+                "projects.create",
+                "projects.manage",
+            }
+        ),
+    ),
+    RoleDefinition(
+        DEVELOPER,
+        "Developer",
+        frozenset({"users.read", "departments.read", "projects.read", "projects.create"}),
+    ),
+    RoleDefinition(GENERAL_USER, "General User", frozenset({"projects.read", "projects.create"})),
+    RoleDefinition(AUDITOR, "Auditor", READ_PERMISSIONS),
+)
+
+ROLES_BY_CODE: dict[str, RoleDefinition] = {role.code: role for role in ROLES}
+
+
+def _validate() -> None:
+    for role in ROLES:
+        unknown = role.permissions - PERMISSIONS.keys()
+        if unknown:
+            raise RuntimeError(f"角色 {role.code} 引用了不存在的權限碼：{sorted(unknown)}")
+
+
+_validate()

@@ -2,13 +2,24 @@
 
 from __future__ import annotations
 
-from typing import Literal
+import secrets
+from typing import Literal, Self
 
-from pydantic import Field, ValidationError, field_validator
+from pydantic import Field, SecretStr, ValidationError, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 AppEnv = Literal["development", "test", "staging", "production"]
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
+JwtAlgorithm = Literal["HS256", "HS384", "HS512"]
+SameSite = Literal["lax", "strict"]
+
+# JWT_SECRET 一定要設定的環境；其他環境沒設定時每次啟動隨機產生（重啟後舊 token 失效）。
+_SECRET_REQUIRED_ENVS: frozenset[str] = frozenset({"staging", "production"})
+JWT_SECRET_MIN_LENGTH = 32
+
+
+def _split_origins(value: str) -> list[str]:
+    return [origin.strip() for origin in value.split(",") if origin.strip()]
 
 
 class ConfigurationError(RuntimeError):
@@ -41,12 +52,71 @@ class Settings(DatabaseSettings):
     log_level: LogLevel = "INFO"
     health_check_timeout_seconds: float = Field(default=2.0, gt=0, le=30)
 
+    # ---- CORS（前端與 API 不同 origin 時；逗號分隔，不可用 *）----
+    cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
+
+    # ---- 登入與 Token ----
+    jwt_secret: SecretStr | None = Field(
+        default=None, description="簽發 access token 的金鑰；staging／production 必填"
+    )
+    jwt_algorithm: JwtAlgorithm = "HS256"
+    jwt_issuer: str = "jb-one"
+    access_token_ttl_seconds: int = Field(default=900, ge=1, le=3600)
+    refresh_token_ttl_seconds: int = Field(default=14 * 24 * 3600, ge=60, le=90 * 24 * 3600)
+    auth_cookie_name: str = "jb_one_refresh"
+    auth_cookie_secure: bool = True
+    auth_cookie_samesite: SameSite = "strict"
+    auth_cookie_path: str = "/api/v1/auth"
+
+    # ---- Rate limiting（Redis 固定視窗計數）----
+    rate_limit_key_prefix: str = "jb-one:ratelimit"
+    login_rate_limit_ip_max: int = Field(default=30, ge=1)
+    login_rate_limit_account_max: int = Field(default=5, ge=1)
+    login_rate_limit_window_seconds: int = Field(default=900, ge=1)
+    refresh_rate_limit_ip_max: int = Field(default=60, ge=1)
+    refresh_rate_limit_account_max: int = Field(default=30, ge=1)
+    refresh_rate_limit_window_seconds: int = Field(default=300, ge=1)
+
     @field_validator("redis_url")
     @classmethod
     def _require_redis_scheme(cls, value: str) -> str:
         if not value.startswith(("redis://", "rediss://")):
             raise ValueError("必須以 redis:// 或 rediss:// 開頭")
         return value
+
+    @field_validator("cors_origins")
+    @classmethod
+    def _validate_cors_origins(cls, value: str) -> str:
+        for origin in _split_origins(value):
+            if origin == "*" or not origin.startswith(("http://", "https://")):
+                raise ValueError("每個 origin 都要以 http:// 或 https:// 開頭，不可使用 *")
+            if origin.endswith("/"):
+                raise ValueError("origin 結尾不可有 /")
+        return value
+
+    @property
+    def cors_origin_list(self) -> list[str]:
+        return _split_origins(self.cors_origins)
+
+    @field_validator("jwt_secret")
+    @classmethod
+    def _secret_length(cls, value: SecretStr | None) -> SecretStr | None:
+        if value is not None and len(value.get_secret_value()) < JWT_SECRET_MIN_LENGTH:
+            raise ValueError(f"長度至少 {JWT_SECRET_MIN_LENGTH} 字元")
+        return value
+
+    @model_validator(mode="after")
+    def _require_secret_outside_development(self) -> Self:
+        if self.jwt_secret is None:
+            if self.app_env in _SECRET_REQUIRED_ENVS:
+                raise ValueError(f"JWT_SECRET 在 {self.app_env} 環境必填")
+            self.jwt_secret = SecretStr(secrets.token_urlsafe(48))
+        return self
+
+    @property
+    def jwt_secret_value(self) -> str:
+        assert self.jwt_secret is not None  # noqa: S101 - model validator 保證有值
+        return self.jwt_secret.get_secret_value()
 
 
 def _describe(error: ValidationError) -> str:
