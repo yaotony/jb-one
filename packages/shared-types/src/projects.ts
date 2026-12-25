@@ -1,0 +1,79 @@
+/**
+ * Project、專案成員、Dashboard 數字的型別。
+ * 後端對應：apps/api/app/schemas/project.py（`/api/v1/projects`、`/api/v1/dashboard/summary`）。
+ */
+
+/** 專案狀態；`archived` 是封存（DELETE），預設不出現在列表。 */
+export type ProjectStatus = "active" | "published" | "archived";
+
+/** 專案成員角色（ADR-0010）。 */
+export type ProjectMemberRole = "owner" | "member";
+
+export interface DepartmentRef {
+  id: string;
+  code: string;
+  name: string;
+}
+
+export interface UserRef {
+  id: string;
+  employee_no: string;
+  username: string;
+}
+
+export interface Project {
+  id: string;
+  name: string;
+  description: string | null;
+  status: ProjectStatus;
+  department: DepartmentRef;
+  owner: UserRef;
+  member_count: number;
+  /** 目前使用者的成員角色；不是成員（例如管理者、Auditor）時為 null。 */
+  my_role: ProjectMemberRole | null;
+  /** 能否修改、封存、異動成員（owner 成員與管理者；Auditor 為 false）。 */
+  can_write: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+/** `GET /projects` 的 `meta`。 */
+export interface ProjectListMeta {
+  page: number;
+  page_size: number;
+  total: number;
+}
+
+export interface CreateProjectRequest {
+  name: string;
+  description?: string | null;
+  /** 預設為建立者所屬部門。 */
+  department_id?: string | null;
+}
+
+export interface UpdateProjectRequest {
+  name?: string;
+  description?: string | null;
+}
+
+export interface ProjectMember {
+  user_id: string;
+  employee_no: string;
+  username: string;
+  email: string;
+  role: ProjectMemberRole;
+  created_at: string;
+}
+
+/** `user_id` 與 `employee_no` 擇一提供。 */
+export interface AddProjectMemberRequest {
+  user_id?: string;
+  employee_no?: string;
+  role?: ProjectMemberRole;
+}
+
+/** `GET /dashboard/summary` 的 data。`users_count` 只有管理者的回應才有（欄位不存在，不是 null）。 */
+export interface DashboardSummary {
+  projects_count: number;
+  users_count?: number;
+}

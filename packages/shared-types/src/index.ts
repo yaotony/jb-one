@@ -69,3 +69,5 @@ export interface HealthStatus extends ReadyStatus {
   version: string;
   environment: string;
 }
+
+export * from "./projects";

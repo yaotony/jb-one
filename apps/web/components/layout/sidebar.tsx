@@ -4,14 +4,18 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 
 import { cn } from "@/lib/utils";
+import { filterNavByPermissions } from "./filter-nav";
 import { isActive, NAV_ITEMS } from "./nav-items";
 
 /**
  * 側欄：筆墨底、232px；目前頁白底。窄於 820px 變成頂部橫列。
  * 底部使用者區：Phase 0 尚未登入，如實顯示「尚未登入」。
+ * 傳入 `permissionCodes`（`/auth/me` 的權限碼）時，選單只顯示有權限的項目。
  */
-export function Sidebar() {
+export function Sidebar({ permissionCodes }: { permissionCodes?: readonly string[] }) {
   const pathname = usePathname() ?? "/";
+  // 權限碼還沒取得（尚未接上登入）時不過濾；取得後只顯示有權限的項目
+  const items = permissionCodes ? filterNavByPermissions(NAV_ITEMS, permissionCodes) : NAV_ITEMS;
 
   return (
     <aside
@@ -24,7 +28,7 @@ export function Sidebar() {
       </div>
 
       <nav aria-label="主選單" className="flex flex-1 flex-col gap-0.5 p-2 max-tablet:flex-row max-tablet:p-1">
-        {NAV_ITEMS.map(({ href, label, icon: Icon }) => {
+        {items.map(({ href, label, icon: Icon }) => {
           const active = isActive(pathname, href);
           return (
             <Link

@@ -5,13 +5,32 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import DashboardPage from "@/app/dashboard/page";
 import HomePage from "@/app/page";
 import LoginPage from "@/app/login/page";
+import ProjectDetailPage from "@/app/projects/[id]/page";
+import NewProjectPage from "@/app/projects/new/page";
 import ProjectsPage from "@/app/projects/page";
 import SettingsPage from "@/app/settings/page";
 import { AppShell } from "@/components/layout/app-shell";
 import { jsonResponse, readyOk } from "./helpers";
+import { errorBody, listBody, makeMember, makeProject, ok, summaryAdmin } from "./project-fixtures";
 
 let pathname = "/";
-vi.mock("next/navigation", () => ({ usePathname: () => pathname }));
+vi.mock("next/navigation", () => ({
+  usePathname: () => pathname,
+  useRouter: () => ({ push: vi.fn() }),
+}));
+
+/** 各頁會打不同端點；依路徑回應，沒有對應的回 404。 */
+function routeFetch() {
+  return vi.fn(async (input: RequestInfo | URL) => {
+    const { pathname: path } = new URL(String(input));
+    if (path === "/health/ready") return jsonResponse(readyOk);
+    if (path === "/api/v1/dashboard/summary") return jsonResponse(ok(summaryAdmin));
+    if (path === "/api/v1/projects") return jsonResponse(listBody([makeProject()]));
+    if (path === "/api/v1/projects/p-1") return jsonResponse(ok(makeProject()));
+    if (path === "/api/v1/projects/p-1/members") return jsonResponse(ok([makeMember()]));
+    return jsonResponse(errorBody("NOT_FOUND", "找不到請求的資源"), 404);
+  });
+}
 
 const ROUTES: { path: string; Page: ComponentType; heading: string }[] = [
   { path: "/", Page: HomePage, heading: "JB One" },
@@ -24,7 +43,7 @@ const ROUTES: { path: string; Page: ComponentType; heading: string }[] = [
 describe.each(ROUTES)("路由 $path", ({ path, Page, heading }) => {
   beforeEach(() => {
     pathname = path;
-    vi.stubGlobal("fetch", vi.fn(async () => jsonResponse(readyOk)));
+    vi.stubGlobal("fetch", routeFetch());
   });
 
   it("掛載成功且 layout（側欄、頂欄）存在", async () => {
@@ -43,8 +62,43 @@ describe.each(ROUTES)("路由 $path", ({ path, Page, heading }) => {
     expect(screen.getByRole("heading", { level: 1, name: heading })).toBeInTheDocument();
     expect(within(sidebar).getByRole("link", { current: "page" })).toHaveAttribute("href", path);
 
-    // Dashboard 會非同步載入健康狀態，等它完成避免 act 警告
-    if (path === "/dashboard") await screen.findByText("所有依賴都可用");
+    // 會非同步載入資料的頁面，等它完成避免 act 警告
+    if (path === "/dashboard") {
+      await screen.findByText("所有依賴都可用");
+      await screen.findByTestId("figure-projects");
+    }
+    if (path === "/projects") await screen.findByRole("link", { name: "請假系統" });
+  });
+});
+
+describe("路由 /projects/new", () => {
+  it("掛載成功，側欄「專案」維持高亮，有建立表單", () => {
+    pathname = "/projects/new";
+    vi.stubGlobal("fetch", routeFetch());
+    render(
+      <AppShell>
+        <NewProjectPage />
+      </AppShell>,
+    );
+    expect(screen.getByRole("heading", { level: 1, name: "建立專案" })).toBeInTheDocument();
+    const sidebar = screen.getByRole("complementary", { name: "側邊導覽" });
+    expect(within(sidebar).getByRole("link", { current: "page" })).toHaveAttribute("href", "/projects");
+    expect(screen.getByRole("form", { name: "建立專案" })).toBeInTheDocument();
+  });
+});
+
+describe("路由 /projects/[id]", () => {
+  it("掛載成功，顯示專案名稱與成員", async () => {
+    pathname = "/projects/p-1";
+    vi.stubGlobal("fetch", routeFetch());
+    render(
+      <AppShell>
+        {await ProjectDetailPage({ params: Promise.resolve({ id: "p-1" }) })}
+      </AppShell>,
+    );
+    expect(await screen.findByRole("heading", { level: 1, name: "請假系統" })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: /專案成員/ })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "誰看得到這個專案" })).toBeInTheDocument();
   });
 });
 
@@ -72,9 +126,25 @@ describe("頁面內容", () => {
     expect(screen.getByRole("button", { name: "使用 Microsoft 公司帳號登入" })).toBeInTheDocument();
   });
 
-  it("projects 顯示空狀態而不是假資料", () => {
+  it("projects 沒有資料時顯示空狀態而不是假資料", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => jsonResponse(listBody([]))));
     render(<ProjectsPage />);
-    expect(screen.getByText("尚未有資料")).toBeInTheDocument();
+    expect(await screen.findByText("你還沒有可見的專案")).toBeInTheDocument();
+  });
+
+  it("dashboard 的 /summary 沒有 users_count 時不顯示使用者數", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) =>
+        new URL(String(input)).pathname === "/health/ready"
+          ? jsonResponse(readyOk)
+          : jsonResponse(ok({ projects_count: 2 })),
+      ),
+    );
+    render(<DashboardPage />);
+    expect(await screen.findByTestId("figure-projects")).toHaveTextContent("2");
+    expect(screen.queryByText("使用者數")).not.toBeInTheDocument();
+    await screen.findByText("所有依賴都可用");
   });
 
   it("settings 有設計系統範例區塊", () => {
