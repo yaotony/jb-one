@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import secrets
+import uuid
 from typing import Literal, Self
 
 from pydantic import Field, SecretStr, ValidationError, field_validator, model_validator
@@ -77,6 +78,29 @@ class Settings(DatabaseSettings):
     refresh_rate_limit_account_max: int = Field(default=30, ge=1)
     refresh_rate_limit_window_seconds: int = Field(default=300, ge=1)
 
+    # ---- Entra ID SSO（OIDC Authorization Code Flow + PKCE，ADR-0013）----
+    sso_enabled: bool = False
+    entra_tenant_id: str | None = Field(
+        default=None, description="Entra ID 目錄（tenant）ID，GUID；SSO_ENABLED=true 時必填"
+    )
+    entra_client_id: str | None = Field(default=None, description="應用程式（client）ID")
+    entra_client_secret: SecretStr | None = Field(default=None, description="用戶端密碼")
+    entra_authority_host: str = "https://login.microsoftonline.com"
+    sso_redirect_uri: str | None = Field(
+        default=None,
+        description="Entra 應用程式註冊的 redirect URI，指向 /api/v1/auth/sso/callback",
+    )
+    frontend_url: str = Field(
+        default="http://localhost:3000", description="SSO 完成或失敗後導回的前端網址"
+    )
+    sso_state_ttl_seconds: int = Field(default=600, ge=30, le=3600)
+    sso_metadata_cache_ttl_seconds: int = Field(default=3600, ge=60, le=7 * 24 * 3600)
+    sso_http_timeout_seconds: float = Field(default=10.0, gt=0, le=60)
+    sso_redis_key_prefix: str = "jb-one:sso"
+    sso_state_cookie_name: str = "jb_one_sso_state"
+    sso_rate_limit_ip_max: int = Field(default=30, ge=1)
+    sso_rate_limit_window_seconds: int = Field(default=900, ge=1)
+
     @field_validator("redis_url")
     @classmethod
     def _require_redis_scheme(cls, value: str) -> str:
@@ -97,6 +121,41 @@ class Settings(DatabaseSettings):
     @property
     def cors_origin_list(self) -> list[str]:
         return _split_origins(self.cors_origins)
+
+    @field_validator("frontend_url", "entra_authority_host")
+    @classmethod
+    def _validate_base_url(cls, value: str) -> str:
+        if not value.startswith(("http://", "https://")):
+            raise ValueError("必須以 http:// 或 https:// 開頭")
+        if value.endswith("/"):
+            raise ValueError("結尾不可有 /")
+        return value
+
+    @model_validator(mode="after")
+    def _require_sso_settings_when_enabled(self) -> Self:
+        if not self.sso_enabled:
+            return self
+        missing = [
+            name.upper()
+            for name in ("entra_tenant_id", "entra_client_id", "entra_client_secret")
+            if not getattr(self, name)
+        ]
+        if not self.sso_redirect_uri:
+            missing.append("SSO_REDIRECT_URI")
+        if missing:
+            raise ValueError("SSO_ENABLED=true 時必填：" + ", ".join(missing))
+        try:
+            uuid.UUID(str(self.entra_tenant_id))
+        except ValueError:
+            raise ValueError("ENTRA_TENANT_ID 必須是 tenant 的 GUID") from None
+        if not str(self.sso_redirect_uri).startswith(("http://", "https://")):
+            raise ValueError("SSO_REDIRECT_URI 必須以 http:// 或 https:// 開頭")
+        return self
+
+    @property
+    def entra_client_secret_value(self) -> str:
+        assert self.entra_client_secret is not None  # noqa: S101 - SSO 啟用時 validator 保證有值
+        return self.entra_client_secret.get_secret_value()
 
     @field_validator("jwt_secret")
     @classmethod
