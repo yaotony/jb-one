@@ -1,0 +1,37 @@
+# 環境變數與 secret
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+*.egg-info/
+dist/
+build/
+
+# Node／Next.js（#4）
+node_modules/
+.next/
+out/
+.pnpm-store/
+*.tsbuildinfo
+.turbo/
+
+# 編輯器與系統
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# 本機工具
+.codegraph/
