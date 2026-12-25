@@ -87,7 +87,7 @@ describe("Sidebar 使用 AuthProvider 的權限碼", () => {
 
   it("自動化中心依 automation.read 顯示，指向工作流程頁", () => {
     auth.status = "authenticated";
-    auth.me = me(["projects.read", "agents.read"]);
+    auth.me = me(["projects.read", "integrations.manage"]);
     const { unmount } = render(<Sidebar />);
     expect(hrefs()).not.toContain("/automation/flows");
     expect(screen.queryByRole("link", { name: /自動化中心/ })).not.toBeInTheDocument();
@@ -96,6 +96,7 @@ describe("Sidebar 使用 AuthProvider 的權限碼", () => {
     auth.me = me(["projects.read", "automation.read"]);
     render(<Sidebar />);
     expect(hrefs()).toContain("/automation/flows");
+    expect(hrefs()).not.toContain("/automation/integrations");
     expect(screen.getByRole("link", { name: /自動化中心/ })).toBeInTheDocument();
   });
 });

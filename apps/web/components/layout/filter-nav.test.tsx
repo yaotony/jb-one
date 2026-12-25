@@ -114,6 +114,9 @@ describe("activeHref", () => {
     expect(activeHref("/settings/audit", NAV_ITEMS)).toBe("/settings/audit");
     expect(activeHref("/settings/users", NAV_ITEMS)).toBe("/settings");
     expect(activeHref("/", NAV_ITEMS)).toBe("/");
+    // 自動化中心的分頁都點亮同一個項目
+    expect(activeHref("/automation/schedules", NAV_ITEMS)).toBe("/automation/flows");
+    expect(activeHref("/automation/integrations", NAV_ITEMS)).toBe("/automation/flows");
   });
 });
 

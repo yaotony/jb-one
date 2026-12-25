@@ -58,7 +58,7 @@ export function isActive(pathname: string, href: string): boolean {
   return href === "/" ? pathname === "/" : pathname === href || pathname.startsWith(`${href}/`);
 }
 
-/** 目前頁對應的選單項目：符合的項目中取最長的 href（`/settings/audit` 不同時點亮 `/settings`）。 */
+/** 目前頁對應的選單項目：符合的項目中取最長的前綴（`/settings/audit` 不同時點亮 `/settings`）。 */
 export function activeHref(pathname: string, items: readonly NavItem[]): string | undefined {
   return items
     .filter((item) => isActive(pathname, item.matchPrefix ?? item.href))

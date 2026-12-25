@@ -44,6 +44,11 @@ describe("側欄使用者區", () => {
     expect(await screen.findByText("王小明")).toBeInTheDocument();
     expect(screen.getByText("資訊中心")).toBeInTheDocument();
     expect(screen.getByText("系統管理員")).toBeInTheDocument();
+    // 任何登入者都看得到「通知偏好」入口（#63）
+    expect(screen.getByRole("link", { name: "通知偏好" })).toHaveAttribute(
+      "href",
+      "/settings#notification-preferences-title",
+    );
   });
 
   it("重新整理後（只有標記 cookie）先 refresh 再載入 /auth/me", async () => {
