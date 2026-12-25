@@ -19,6 +19,8 @@
 #   （主機 port 3002，3001 給 Gitea）；
 # - 異常紀錄（#48）：OPS_ALERT_WEBHOOK_TOKEN 必填（Alertmanager 呼叫平台告警 webhook 的共享密鑰）；
 #   Prometheus、Alertmanager、Loki 不對主機開 port。/metrics 不可經反向代理對外公開
+# - `make migrate`（migrate 服務）必須設定 RUNTIME_DB_PASSWORD、RUNTIME_ADMIN_DB_PASSWORD
+#   （runtime 資料庫角色密碼，至少 16 字元英數與 -_）；api、worker 不會拿到這兩個值
 
 services:
   postgres:
@@ -138,6 +140,14 @@ services:
 
   node-exporter:
     image: prom/node-exporter:v1.13.1
+
+  migrate:
+    image: ${API_IMAGE:?請設定 API_IMAGE}:${API_IMAGE_TAG:?請設定 API_IMAGE_TAG（固定版本，不可用 latest）}
+    pull_policy: missing
+    environment:
+      APP_ENV: production
+      RUNTIME_DB_PASSWORD: ${RUNTIME_DB_PASSWORD:?請設定 RUNTIME_DB_PASSWORD（runtime 資料庫角色密碼，至少 16 字元英數）}
+      RUNTIME_ADMIN_DB_PASSWORD: ${RUNTIME_ADMIN_DB_PASSWORD:?請設定 RUNTIME_ADMIN_DB_PASSWORD（runtime_admin 資料庫角色密碼，至少 16 字元英數）}
 
 configs:
   metrics_token:

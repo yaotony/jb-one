@@ -45,6 +45,7 @@ export const department = (over: Partial<DepartmentItem> = {}): DepartmentItem =
   depth: 0,
   user_count: 3,
   child_count: 1,
+  manager: null,
   ...over,
 });
 

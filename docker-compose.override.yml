@@ -203,6 +203,19 @@ services:
     ports:
       - "127.0.0.1:${GRAFANA_HOST_PORT:-3002}:3000"
 
+  migrate:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+      args:
+        ENGINE_VERSION: ${ENGINE_VERSION:-dev}
+    environment:
+      APP_ENV: development
+    volumes:
+      - ./apps/api/app:/srv/apps/api/app:ro
+      - ./database:/srv/database:ro
+      - ./packages/application-dsl/jb_one_dsl:/srv/packages/application-dsl/jb_one_dsl:ro
+
 configs:
   metrics_token:
     content: ${METRICS_TOKEN:-dev-only-metrics-token-change-me}

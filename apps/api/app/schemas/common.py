@@ -63,3 +63,5 @@ class ErrorCode:
     PAYLOAD_TOO_LARGE = "PAYLOAD_TOO_LARGE"
     # 維運：白名單修復（#57）
     REMEDIATION_ACTION_UNKNOWN = "REMEDIATION_ACTION_UNKNOWN"
+    # Application DSL 驗證失敗（#81）：details 帶 JSON 路徑（path、code、message）
+    DSL_INVALID = "DSL_INVALID"

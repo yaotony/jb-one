@@ -29,6 +29,8 @@ export const ErrorCode = {
   /** 應用 repo（Gitea）：尚未設定 Gitea、建立失敗（#47） */
   GIT_NOT_CONFIGURED: "GIT_NOT_CONFIGURED",
   GIT_PROVISION_FAILED: "GIT_PROVISION_FAILED",
+  /** Application DSL 驗證失敗（#81）；`details` 是 `{path, code, message}`，path 為 JSON 路徑。 */
+  DSL_INVALID: "DSL_INVALID",
 } as const;
 
 export type ErrorCode = (typeof ErrorCode)[keyof typeof ErrorCode];

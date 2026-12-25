@@ -73,6 +73,9 @@ class Actor:
     async def post(self, path: str, body: dict[str, Any]) -> httpx.Response:
         return await self.client.post(path, headers=self.headers, json=body)
 
+    async def put(self, path: str, body: dict[str, Any]) -> httpx.Response:
+        return await self.client.put(path, headers=self.headers, json=body)
+
     async def patch(self, path: str, body: dict[str, Any]) -> httpx.Response:
         return await self.client.patch(path, headers=self.headers, json=body)
 

@@ -1,6 +1,6 @@
 # 資料庫 ERD
 
-反映 Alembic migration `0001`～`0007`、`0009`、`0011`～`0016`（`database/migrations/versions/`；`0008` 保留給 #69 的 event_outbox，`0010` 保留給 #81；Phase 7 的四個 migration 整合時從 `0008`～`0011` 重編為 `0013`～`0016`）與 ORM（`apps/api/app/models/`）。目前共 **36 張資料表**（不含 Alembic 自己的 `alembic_version`），以 PostgreSQL 實際 `alembic upgrade head` 後的結構核對過。改 schema 一律新增 migration，並同步本文件。
+反映 Alembic migration `0001`～`0007`、`0009`、`0011`～`0016`、`0010`（`database/migrations/versions/`；套用順序 0009 → 0011～0016 → 0010，`0008` 保留給 #69 的 event_outbox；Phase 7 的四個 migration 整合時從 `0008`～`0011` 重編為 `0013`～`0016`）與 ORM（`apps/api/app/models/`）。目前共 **36 張資料表**（不含 Alembic 自己的 `alembic_version`），以 PostgreSQL 實際 `alembic upgrade head` 後的結構核對過。改 schema 一律新增 migration，並同步本文件。
 
 | migration | 新增 |
 |---|---|
@@ -18,6 +18,7 @@
 | `0014` | `incidents`、`incident_events`、`alert_rules`、`notifications`（異常紀錄、告警規則、平台內通知，Phase 7 #48） |
 | `0015` | `remediation_actions`、`ops_settings`；`incidents.diagnosis_task_id`；`agent_tasks.project_id` 改可 NULL（A12 診斷任務，Phase 7 #57） |
 | `0016` | `ops_reports`（維運報告：週報、月報，Phase 7 #59） |
+| `0010` | 資料庫角色 `runtime`、`runtime_admin`（cluster 層級，不是資料表；P3-b #81，見下方「資料庫角色」） |
 
 ```mermaid
 erDiagram
@@ -121,7 +122,7 @@ erDiagram
 | `parent_id` | uuid | 可 NULL，FK → `departments.id`（RESTRICT），索引 |
 | `name` | varchar(150) | NOT NULL |
 | `code` | varchar(50) | NOT NULL；`(organization_id, code)` unique |
-| `manager_user_id` | uuid | 可 NULL，FK → `users.id`（SET NULL），索引（0009）；部門主管，給 Phase 3 簽核的「申請人部門主管」用，設定介面在 #81 |
+| `manager_user_id` | uuid | 可 NULL，FK → `users.id`（SET NULL），索引（0009）；部門主管，給 Phase 3 簽核的「申請人部門主管」用；由 `PATCH /departments/{id}` 設定（#81），必須是啟用中的使用者 |
 
 ## users
 
@@ -405,7 +406,7 @@ SSE 的來源（事件先寫這張表、commit 後才經 Redis 推播）；沒�
 
 ## app_role_assignments（0009）
 
-把使用者、部門或平台角色指派到 DSL 宣告的應用角色（API 在 #81）。
+把使用者、部門或平台角色指派到 DSL 宣告的應用角色（`GET`／`PUT /applications/{id}/role-assignments`，#81；整組取代）。
 
 | 欄位 | 型別 | 限制 |
 |---|---|---|
@@ -602,3 +603,16 @@ CHECK：`user_id`、`department_id`、`platform_role_code` 恰好一個有值。
 需求（requirements）、測試與正式部署、知識庫（`knowledge_*`，Phase 6）等表。
 
 平台資料表目前建在 PostgreSQL 預設的 `public` schema；各應用獨立 schema 與 DB Role（規格書 5.4、ADR-0001）尚未實作，平台自己仍用 PostgreSQL 超級使用者連線（見 `SECURITY.md`）。
+
+## 資料庫角色（0010）
+
+migration 0010 建立兩個 PostgreSQL 角色，給之後的 Metadata Runtime（#82）使用。角色屬於整個 cluster（不是某個資料庫），所以建立、設定屬性與 GRANT 都冪等；密碼來自 `RUNTIME_DB_PASSWORD`、`RUNTIME_ADMIN_DB_PASSWORD`（只有 migrate 服務讀，見 `docs/SECURITY.md`）。
+
+| 角色 | 屬性 | 權限 |
+|---|---|---|
+| `runtime` | LOGIN、**NOINHERIT**、NOSUPERUSER、NOCREATEDB、NOCREATEROLE、NOREPLICATION、NOBYPASSRLS | `CONNECT` 資料庫、`USAGE` schema `public`；`SELECT`：`applications`、`app_versions`、`app_role_assignments`、`departments`、`user_roles`、`roles`；`users` 只有欄位層級的 `SELECT (id, employee_no, username, email, department_id, status, created_at, updated_at)`（沒有 `password_hash`、`external_subject`、`auth_provider`、`password_login_enabled`、`last_login_at`）。沒有 `app_repositories`、`audit_logs`、`llm_calls` 與其他任何表的權限，也不能寫入 |
+| `runtime_admin` | LOGIN、**CREATEROLE**、NOINHERIT、NOSUPERUSER、NOCREATEDB、NOREPLICATION、NOBYPASSRLS | `CONNECT` 資料庫、`CREATE` 資料庫（之後建立 `app_<code>_test` schema 與應用角色）；**沒有任何資料表權限** |
+
+- NOINHERIT：之後 #82 把各應用的 NOLOGIN 角色 GRANT 給 `runtime` 時，只能靠 `SET ROLE` 取得，不會自動繼承全部應用的權限。
+- 兩個角色都不 GRANT 給任何人（包含 api、worker 使用的平台擁有者帳號）。
+- 降級：收回上述權限並 `DROP OWNED`；若其他資料庫仍有該角色的權限，`DROP ROLE` 會失敗，migration 只發出 NOTICE 並保留角色。

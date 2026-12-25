@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ipaddress
+import re
 import secrets
 import uuid
 from typing import Literal, Self
@@ -318,6 +319,52 @@ class Settings(DatabaseSettings, AiContextSettings, MetricsSettings):
         return self.service_signing_secret.get_secret_value()
 
 
+RUNTIME_PASSWORD_PATTERN = re.compile(r"^[A-Za-z0-9_-]{8,128}$")
+RUNTIME_PASSWORD_STRICT_MIN_LENGTH = 16
+
+
+class RuntimeRoleSettings(BaseSettings):
+    """migration 0010 建立 `runtime`／`runtime_admin` 資料庫角色時用的密碼。
+
+    只有 migrate 服務讀這兩個值：刻意不放進 api／worker 用的 `Settings`，
+    讓 api、worker 拿不到 runtime 角色的密碼。
+    """
+
+    model_config = SettingsConfigDict(case_sensitive=False, extra="ignore")
+
+    app_env: AppEnv = "development"
+    runtime_db_password: SecretStr | None = None
+    runtime_admin_db_password: SecretStr | None = None
+
+    @field_validator("runtime_db_password", "runtime_admin_db_password", mode="before")
+    @classmethod
+    def _empty_is_unset(cls, value: object) -> object:
+        return None if isinstance(value, str) and not value else value
+
+    @field_validator("runtime_db_password", "runtime_admin_db_password")
+    @classmethod
+    def _password_format(cls, value: SecretStr | None) -> SecretStr | None:
+        # 密碼會直接放進 ALTER ROLE 的字串字面值，所以只允許英數與 - _
+        if value is not None and not RUNTIME_PASSWORD_PATTERN.fullmatch(value.get_secret_value()):
+            raise ValueError("只能包含英數字、- 與 _，長度 8～128 字元")
+        return value
+
+    @model_validator(mode="after")
+    def _require_outside_development(self) -> Self:
+        if self.app_env not in _SECRET_REQUIRED_ENVS:
+            return self
+        for name in ("runtime_db_password", "runtime_admin_db_password"):
+            value: SecretStr | None = getattr(self, name)
+            if value is None:
+                raise ValueError(f"{name.upper()} 在 {self.app_env} 環境必填")
+            if len(value.get_secret_value()) < RUNTIME_PASSWORD_STRICT_MIN_LENGTH:
+                raise ValueError(
+                    f"{name.upper()} 在 {self.app_env} 環境長度至少 "
+                    f"{RUNTIME_PASSWORD_STRICT_MIN_LENGTH} 字元"
+                )
+        return self
+
+
 def _describe(error: ValidationError) -> str:
     missing: list[str] = []
     invalid: list[str] = []
@@ -346,5 +393,13 @@ def load_settings() -> Settings:
 def load_database_settings() -> DatabaseSettings:
     try:
         return DatabaseSettings()
+    except ValidationError as exc:
+        raise ConfigurationError(_describe(exc)) from None
+
+
+def load_runtime_role_settings() -> RuntimeRoleSettings:
+    """讀取 runtime 資料庫角色的密碼設定（只給 migration 用）；錯誤訊息不含密碼。"""
+    try:
+        return RuntimeRoleSettings()
     except ValidationError as exc:
         raise ConfigurationError(_describe(exc)) from None

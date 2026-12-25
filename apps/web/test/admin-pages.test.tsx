@@ -276,6 +276,116 @@ describe("部門管理頁 /settings/departments", () => {
   });
 });
 
+describe("部門主管（#81）", () => {
+  beforeEach(() => {
+    pathname = "/settings/departments";
+    permissions = [...MANAGE, "users.read"];
+  });
+
+  const withManager = [
+    department({ manager: { id: "u-1", employee_no: "E0001", username: "王小明" } }),
+    departments[1]!,
+  ];
+  const userList = [
+    user(),
+    user({ id: "u-2", employee_no: "E0002", username: "李小華" }),
+    user({ id: "u-3", employee_no: "E0003", username: "已離職", status: "disabled" }),
+  ];
+  const usersRoute = () => ok(userList, { page: 1, page_size: 100, total: 3 });
+
+  it("表格有「主管」欄：有值顯示姓名與員工編號，沒有顯示「—」", async () => {
+    mockApi({ "GET /api/v1/departments": () => ok(withManager) });
+    render(<DepartmentsPage />);
+    const table = await screen.findByRole("table", { name: "部門階層" });
+    const rows = within(table).getAllByRole("row");
+    expect(within(table).getByRole("columnheader", { name: "主管" })).toBeInTheDocument();
+    expect(within(rows[1]!).getByText("王小明")).toBeInTheDocument();
+    expect(within(rows[1]!).getByText("E0001")).toHaveClass("data");
+    expect(within(rows[2]!).getByText("—")).toBeInTheDocument();
+  });
+
+  it("編輯選主管：停用的使用者不在選項；送出 manager_user_id", async () => {
+    const api = mockApi({
+      "GET /api/v1/departments": () => ok(withManager),
+      "GET /api/v1/users": usersRoute,
+      "PATCH /api/v1/departments/d-it": () => ok(department({ id: "d-it", manager: { id: "u-2", employee_no: "E0002", username: "李小華" } })),
+    });
+    const u = userEvent.setup();
+    render(<DepartmentsPage />);
+    const table = await screen.findByRole("table", { name: "部門階層" });
+    await u.click(within(within(table).getAllByRole("row")[2]!).getByRole("button", { name: "編輯" }));
+    const dialog = screen.getByRole("dialog", { name: "編輯部門" });
+    const select = within(dialog).getByLabelText("主管");
+    await waitFor(() => expect(within(select).getAllByRole("option")).toHaveLength(3));
+    expect(within(select).getAllByRole("option").map((o) => o.textContent)).toEqual([
+      "（不設定）",
+      "王小明（E0001）",
+      "李小華（E0002）",
+    ]);
+    expect(api.calls.find((c) => c.key === "GET /api/v1/users")!.url.searchParams.get("page_size")).toBe("100");
+
+    await u.selectOptions(select, "u-2");
+    await u.click(within(dialog).getByRole("button", { name: "儲存" }));
+    await screen.findByText("已更新部門 總公司");
+    expect(JSON.parse(api.calls.find((c) => c.method === "PATCH")!.body!)).toMatchObject({ manager_user_id: "u-2" });
+  });
+
+  it("清除主管送 null；沒改主管就不送這個欄位", async () => {
+    const api = mockApi({
+      "GET /api/v1/departments": () => ok(withManager),
+      "GET /api/v1/users": usersRoute,
+      "PATCH /api/v1/departments/d-root": () => ok(department()),
+    });
+    const u = userEvent.setup();
+    render(<DepartmentsPage />);
+    const table = await screen.findByRole("table", { name: "部門階層" });
+
+    await u.click(within(within(table).getAllByRole("row")[1]!).getByRole("button", { name: "編輯" }));
+    let dialog = screen.getByRole("dialog", { name: "編輯部門" });
+    await u.click(within(dialog).getByRole("button", { name: "儲存" }));
+    await screen.findByText("已更新部門 總公司");
+    expect(JSON.parse(api.calls.find((c) => c.method === "PATCH")!.body!)).not.toHaveProperty("manager_user_id");
+
+    await u.click(within(within(await screen.findByRole("table", { name: "部門階層" })).getAllByRole("row")[1]!).getByRole("button", { name: "編輯" }));
+    dialog = screen.getByRole("dialog", { name: "編輯部門" });
+    await u.selectOptions(within(dialog).getByLabelText("主管"), "");
+    await u.click(within(dialog).getByRole("button", { name: "儲存" }));
+    await waitFor(() => expect(api.calls.filter((c) => c.method === "PATCH")).toHaveLength(2));
+    expect(JSON.parse(api.calls.filter((c) => c.method === "PATCH")[1]!.body!)).toMatchObject({ manager_user_id: null });
+  });
+
+  it("409：顯示後端訊息", async () => {
+    mockApi({
+      "GET /api/v1/departments": () => ok(withManager),
+      "GET /api/v1/users": usersRoute,
+      "PATCH /api/v1/departments/d-it": () => fail(409, "CONFLICT", "停用的使用者不能設為部門主管"),
+    });
+    const u = userEvent.setup();
+    render(<DepartmentsPage />);
+    const table = await screen.findByRole("table", { name: "部門階層" });
+    await u.click(within(within(table).getAllByRole("row")[2]!).getByRole("button", { name: "編輯" }));
+    const dialog = screen.getByRole("dialog", { name: "編輯部門" });
+    const select = within(dialog).getByLabelText("主管");
+    await waitFor(() => expect(within(select).getAllByRole("option").length).toBeGreaterThan(1));
+    await u.selectOptions(select, "u-2");
+    await u.click(within(dialog).getByRole("button", { name: "儲存" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("停用的使用者不能設為部門主管");
+  });
+
+  it("沒有 users.read：唯讀顯示目前主管，不查使用者", async () => {
+    permissions = [...MANAGE];
+    const api = mockApi({ "GET /api/v1/departments": () => ok(withManager) });
+    const u = userEvent.setup();
+    render(<DepartmentsPage />);
+    const table = await screen.findByRole("table", { name: "部門階層" });
+    await u.click(within(within(table).getAllByRole("row")[1]!).getByRole("button", { name: "編輯" }));
+    const dialog = screen.getByRole("dialog", { name: "編輯部門" });
+    expect(within(dialog).queryByLabelText("主管")).not.toBeInTheDocument();
+    expect(within(dialog).getByText("王小明（E0001）")).toBeInTheDocument();
+    expect(api.calls.some((c) => c.key === "GET /api/v1/users")).toBe(false);
+  });
+});
+
 describe("角色權限頁 /settings/roles", () => {
   beforeEach(() => {
     pathname = "/settings/roles";

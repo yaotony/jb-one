@@ -10,6 +10,7 @@ import { NAV_ITEMS } from "./nav-items";
 /** 子頁的麵包屑文字：路徑前綴 → 第二層文字。 */
 const SUBPAGE_LABELS: { prefix: string; parent: string; label: (rest: string) => string }[] = [
   { prefix: "/projects/", parent: "/projects", label: (rest) => (rest === "new" ? "建立專案" : "專案明細") },
+  { prefix: "/applications/", parent: "/applications", label: (rest) => (rest === "mine" ? "我的應用" : "應用明細") },
 ];
 
 /** 麵包屑：「首頁 / 目前頁」；子頁多一層（例如「首頁 / 專案 / 專案明細」）。 */

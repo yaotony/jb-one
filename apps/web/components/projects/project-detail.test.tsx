@@ -1,8 +1,9 @@
-import type { Project, ProjectMember } from "@jb-one/shared-types";
+import type { Application, Project, ProjectMember } from "@jb-one/shared-types";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
+import { makeApplication } from "@/test/application-fixtures";
 import { jsonResponse } from "@/test/helpers";
 import { clientOptions, errorBody, makeMember, makeProject, ok } from "@/test/project-fixtures";
 import { ProjectDetail } from "./project-detail";
@@ -14,6 +15,8 @@ interface World {
   members: ProjectMember[];
   calls: { method: string; path: string; body: unknown }[];
   failNext?: { status: number; code: string; message: string };
+  /** 專案對應的應用；null 代表 `/projects/p-1/application` 回 404。 */
+  application?: Application | null;
 }
 
 /** 假後端：依 method＋path 回應，並記錄呼叫，讓測試檢查實際送出的請求。 */
@@ -28,6 +31,11 @@ function fakeBackend(world: World) {
       const { status, code, message } = world.failNext;
       world.failNext = undefined;
       return jsonResponse(errorBody(code, message), status);
+    }
+    if (path === "/api/v1/projects/p-1/application" && method === "GET") {
+      return world.application
+        ? jsonResponse(ok(world.application))
+        : jsonResponse(errorBody("NOT_FOUND", "找不到這個應用"), 404);
     }
     if (path === "/api/v1/projects/p-1" && method === "GET") return jsonResponse(ok(world.project));
     if (path === "/api/v1/projects/p-1" && method === "PATCH") {
@@ -92,6 +100,30 @@ describe("ProjectDetail", () => {
     expect(panel).toHaveTextContent("Auditor");
     expect(panel).toHaveTextContent("唯讀");
     expect(panel).toHaveTextContent("看不到");
+  });
+
+  it("有應用時顯示「應用」區塊：名稱、測試版本、測試環境狀態與開啟連結", async () => {
+    renderDetail(newWorld({ application: makeApplication() }));
+    const block = await screen.findByRole("region", { name: "應用" });
+    expect(within(block).getByText("IT 需求單")).toBeInTheDocument();
+    expect(within(block).getByText("v2")).toBeInTheDocument();
+    expect(within(block).getByText("已部署")).toBeInTheDocument();
+    expect(within(block).getByRole("link", { name: "開啟應用" })).toHaveAttribute("href", "/applications/a-1");
+  });
+
+  it("應用還沒有測試版本時顯示「—」", async () => {
+    renderDetail(
+      newWorld({ application: makeApplication({ test_version: null, test_environment_status: null, status: "draft" }) }),
+    );
+    const block = await screen.findByRole("region", { name: "應用" });
+    expect(within(block).getAllByText("—")).toHaveLength(2);
+  });
+
+  it("取不到應用（404）：不顯示「應用」區塊，其他內容照常", async () => {
+    renderDetail(newWorld());
+    await screen.findByRole("heading", { level: 1, name: "請假系統" });
+    expect(screen.queryByRole("region", { name: "應用" })).not.toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "專案資訊" })).toBeInTheDocument();
   });
 
   it("有「開啟 AI 開發工作區」按鈕連到 /projects/{id}/workspace", async () => {

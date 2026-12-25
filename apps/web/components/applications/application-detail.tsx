@@ -1,0 +1,107 @@
+"use client";
+
+import type { Application } from "@jb-one/shared-types";
+import Link from "next/link";
+import * as React from "react";
+
+import { useLoader } from "@/components/admin/use-loader";
+import { PageHeader } from "@/components/layout/page-header";
+import { Button } from "@/components/ui/button";
+import { ErrorState, LoadingState } from "@/components/ui/state";
+import { getApplication } from "@/lib/applications-api";
+import { describeFailure } from "@/lib/projects-api";
+import { cn } from "@/lib/utils";
+
+import { applicationStatusLabel } from "./application-status";
+import { ApplicationDeployments } from "./application-deployments";
+import { ApplicationOverview } from "./application-overview";
+import { ApplicationRoles } from "./application-roles";
+import { ApplicationVersions } from "./application-versions";
+
+const TABS = [
+  { id: "overview", label: "概覽" },
+  { id: "versions", label: "版本" },
+  { id: "deployments", label: "部署紀錄" },
+  { id: "roles", label: "應用角色指派" },
+] as const;
+
+type TabId = (typeof TABS)[number]["id"];
+
+/** 應用明細：概覽、版本、部署紀錄、應用角色指派四個分頁（頁內切換）。 */
+export function ApplicationDetail({ applicationId }: { applicationId: string }) {
+  const loader = useLoader(() => getApplication(applicationId), [applicationId]);
+  const [tab, setTab] = React.useState<TabId>("overview");
+  const [updated, setUpdated] = React.useState<Application | null>(null);
+  const baseId = React.useId();
+
+  const state = loader.state;
+  if (state.status === "loading") {
+    return (
+      <>
+        <PageHeader title="應用明細" />
+        <LoadingState label="正在載入應用…" />
+      </>
+    );
+  }
+  if (state.status === "error") {
+    const notFound = state.result.kind === "http" && state.result.status === 404;
+    return (
+      <>
+        <PageHeader title="應用明細" />
+        <ErrorState title={notFound ? "找不到這個應用，或你沒有權限查看" : "無法載入應用"}>
+          {notFound ? null : describeFailure(state.result)}{" "}
+          <Link href="/applications" className="text-ink-2 underline">
+            回到應用列表
+          </Link>
+        </ErrorState>
+      </>
+    );
+  }
+
+  const application = updated?.id === applicationId ? updated : state.data;
+
+  return (
+    <>
+      <PageHeader
+        title={application.name}
+        description={`代碼 ${application.code}・狀態 ${applicationStatusLabel(application.status)}`}
+      />
+      <div className="-mt-2 mb-4 flex items-center justify-end gap-3">
+        <Button variant="secondary" disabled>
+          發布到正式環境
+        </Button>
+        <span className="text-ink-3">Phase 5 起提供</span>
+      </div>
+
+      <div role="tablist" aria-label="應用明細分頁" className="mb-4 flex gap-1 border-b border-dashed border-rule">
+        {TABS.map((item) => {
+          const selected = tab === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              role="tab"
+              id={`${baseId}-tab-${item.id}`}
+              aria-selected={selected}
+              aria-controls={`${baseId}-panel-${item.id}`}
+              onClick={() => setTab(item.id)}
+              className={cn(
+                "-mb-px border-b-2 px-3 py-1.5 text-ink-2 hover:text-ink",
+                selected ? "border-ink font-bold text-ink" : "border-transparent",
+              )}
+            >
+              {item.label}
+            </button>
+          );
+        })}
+      </div>
+
+      <div role="tabpanel" id={`${baseId}-panel-${tab}`} aria-labelledby={`${baseId}-tab-${tab}`}>
+        {tab === "overview" ? <ApplicationOverview application={application} onUpdated={setUpdated} /> : null}
+        {tab === "versions" ? <ApplicationVersions applicationId={application.id} /> : null}
+        {tab === "deployments" ? <ApplicationDeployments applicationId={application.id} /> : null}
+        {tab === "roles" ? <ApplicationRoles applicationId={application.id} /> : null}
+      </div>
+    </>
+  );
+}

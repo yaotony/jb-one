@@ -9,8 +9,9 @@
   已被使用時把 id 加長到 8、10…碼。符合 Application DSL 的 AppCode
   （`^[a-z][a-z0-9_]*$`，2～40 字），
   同時是 Gitea repo 名稱與之後的應用 schema 名稱（`app_<code>_test`）。
-- 可見性：有 `applications.read` 看全部；否則要有 `projects.read` 且看得到所屬 Project（ADR-0010）。
-  兩個碼都沒有回 403，看不到回 404。
+- 可見性：有 `applications.read` 看全部；否則要有 `projects.read`，且看得到所屬 Project
+  （ADR-0010），或在這個應用有明確的應用角色指派（本人、本人部門、上層部門且含下層、本人的平台角色；
+  不算 DSL 的預設角色）。兩個碼都沒有回 403，看不到回 404。
 - 管理（重建 repo）：Project 的 owner 成員，或有 `applications.manage`。
 - Agent token 用 `SecretCipher` 加密後存在 `app_repositories.token_ciphertext`，只有
   `load_repo_token`（給 worker）會解密；不寫進日誌、稽核或任何 API 回應。
@@ -25,7 +26,8 @@ from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from sqlalchemy import select
+from sqlalchemy import ColumnElement, Select, and_, func, or_, select
+from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import CurrentUser
@@ -35,6 +37,7 @@ from app.core.logging import get_logger
 from app.models import (
     Application,
     AppRepository,
+    AppRoleAssignment,
     AppVersion,
     Department,
     Deployment,
@@ -50,6 +53,7 @@ from app.schemas.application import (
 from app.schemas.common import ErrorCode
 from app.schemas.project import DepartmentRef, UserRef
 from app.services.audit import AuditRecorder
+from app.services.department_tree import department_ancestor_ids
 from app.services.project_scope import OWNER, build_scope, membership_roles, visible_projects
 from jb_one_git import GitClient, GiteaSettings, GitError
 
@@ -135,6 +139,59 @@ async def _access(
     return ApplicationAccess(application, project, can_manage)
 
 
+async def accesses_for(
+    session: AsyncSession, current: CurrentUser, rows: Sequence[tuple[Application, Project]]
+) -> list[ApplicationAccess]:
+    """批次算多個應用的管理權限（一次查全部 Project 的成員角色，避免 N+1）。"""
+    if current.has("applications.manage"):
+        return [ApplicationAccess(a, p, True) for a, p in rows]
+    roles = await membership_roles(session, current.user.id, [p.id for _, p in rows])
+    return [ApplicationAccess(a, p, roles.get(p.id) == OWNER) for a, p in rows]
+
+
+async def assigned_application_ids(
+    session: AsyncSession, current: CurrentUser
+) -> Select[uuid.UUID]:
+    """目前使用者有明確應用角色指派的應用 id（不算 DSL 的預設角色）。
+
+    指派對象符合任一：本人、本人所屬部門、本人上層部門且指派含下層、本人持有的平台角色。
+    """
+    department_id = current.user.department_id
+    ancestors = (await department_ancestor_ids(session, department_id)) - {department_id}
+    conditions: list[ColumnElement[bool]] = [
+        AppRoleAssignment.user_id == current.user.id,
+        AppRoleAssignment.department_id == department_id,
+    ]
+    if ancestors:
+        conditions.append(
+            and_(
+                AppRoleAssignment.department_id.in_(ancestors),
+                AppRoleAssignment.include_descendants.is_(True),
+            )
+        )
+    if current.roles:
+        conditions.append(AppRoleAssignment.platform_role_code.in_(current.roles))
+    return select(AppRoleAssignment.application_id).where(or_(*conditions))
+
+
+async def application_visibility(
+    session: AsyncSession, current: CurrentUser
+) -> ColumnElement[bool] | None:
+    """Application 的可見性條件；None 代表全部看得到（`applications.read`）。
+
+    兩個權限碼都沒有回 403。其他人：看得到所屬 Project，或有應用角色指派。
+    """
+    if current.has("applications.read"):
+        return None
+    if not current.has("projects.read"):
+        raise AppError(403, ErrorCode.FORBIDDEN, "沒有執行此操作的權限")
+    scope = await build_scope(session, current)
+    return or_(
+        Application.project_id.in_(visible_projects(scope).with_only_columns(Project.id)),
+        Application.id.in_(await assigned_application_ids(session, current)),
+    )
+
+
 async def visible_application(
     session: AsyncSession,
     current: CurrentUser,
@@ -143,17 +200,14 @@ async def visible_application(
     project_id: uuid.UUID | None = None,
 ) -> ApplicationAccess:
     """依 id 或所屬 Project 取得看得到的 Application；權限碼不足 403、看不到 404。"""
-    sees_all = current.has("applications.read")
-    if not sees_all and not current.has("projects.read"):
-        raise AppError(403, ErrorCode.FORBIDDEN, "沒有執行此操作的權限")
+    visibility = await application_visibility(session, current)
     stmt = select(Application, Project).join(Project, Project.id == Application.project_id)
     if application_id is not None:
         stmt = stmt.where(Application.id == application_id)
     if project_id is not None:
         stmt = stmt.where(Application.project_id == project_id)
-    if not sees_all:
-        scope = await build_scope(session, current)
-        stmt = stmt.where(Project.id.in_(visible_projects(scope).with_only_columns(Project.id)))
+    if visibility is not None:
+        stmt = stmt.where(visibility)
     row = (await session.execute(stmt)).first()
     if row is None:
         raise _not_found()
@@ -177,27 +231,9 @@ def _user_ref(user: User | None) -> UserRef | None:
     return UserRef(id=user.id, employee_no=user.employee_no, username=user.username)
 
 
-async def serialize_application(
-    session: AsyncSession, access: ApplicationAccess
-) -> ApplicationData:
-    application = access.application
-    owner = await session.get(User, application.owner_id)
-    department = await session.get(Department, application.department_id)
-    repo = await session.scalar(
-        select(AppRepository).where(AppRepository.application_id == application.id)
-    )
-    assert owner is not None and department is not None  # noqa: S101 - FK RESTRICT 保證存在
-    repo_data = (
-        RepoProvisionData(
-            status=repo.status,
-            attempts=repo.attempts,
-            last_error_code=repo.last_error_code,
-            last_error=repo.last_error,
-            last_attempt_at=repo.last_attempt_at,
-            provisioned_at=repo.provisioned_at,
-        )
-        if repo is not None
-        else RepoProvisionData(
+def _repo_data(repo: AppRepository | None) -> RepoProvisionData:
+    if repo is None:
+        return RepoProvisionData(
             status="pending",
             attempts=0,
             last_error_code=None,
@@ -205,23 +241,104 @@ async def serialize_application(
             last_attempt_at=None,
             provisioned_at=None,
         )
+    return RepoProvisionData(
+        status=repo.status,
+        attempts=repo.attempts,
+        last_error_code=repo.last_error_code,
+        last_error=repo.last_error,
+        last_attempt_at=repo.last_attempt_at,
+        provisioned_at=repo.provisioned_at,
     )
-    return ApplicationData(
-        id=application.id,
-        project_id=application.project_id,
-        code=application.code,
-        name=application.name,
-        status=application.status,
-        owner=UserRef(id=owner.id, employee_no=owner.employee_no, username=owner.username),
-        department=DepartmentRef(id=department.id, code=department.code, name=department.name),
-        test_version_id=application.test_version_id,
-        current_version_id=application.current_version_id,
-        gitea_repo=application.gitea_repo,
-        repo=repo_data,
-        can_manage=access.can_manage,
-        created_at=application.created_at,
-        updated_at=application.updated_at,
-    )
+
+
+async def serialize_applications(
+    session: AsyncSession, accesses: Sequence[ApplicationAccess]
+) -> list[ApplicationData]:
+    """批次序列化（負責人、部門、repo、版本號、最新測試部署各查一次）。"""
+    if not accesses:
+        return []
+    applications = [access.application for access in accesses]
+    ids = [application.id for application in applications]
+    owners = await _users(session, {application.owner_id for application in applications})
+    department_ids = {application.department_id for application in applications}
+    departments = {
+        row.id: row
+        for row in await session.scalars(
+            select(Department).where(Department.id.in_(department_ids))
+        )
+    }
+    repos = {
+        row.application_id: row
+        for row in await session.scalars(
+            select(AppRepository).where(AppRepository.application_id.in_(ids))
+        )
+    }
+    latest_versions = {
+        application_id: version
+        for application_id, version in await session.execute(
+            select(AppVersion.application_id, func.max(AppVersion.version))
+            .where(AppVersion.application_id.in_(ids))
+            .group_by(AppVersion.application_id)
+        )
+    }
+    test_version_ids = {a.test_version_id for a in applications if a.test_version_id is not None}
+    test_versions: dict[uuid.UUID, int] = {}
+    if test_version_ids:
+        test_versions = {
+            version_id: version
+            for version_id, version in await session.execute(
+                select(AppVersion.id, AppVersion.version).where(AppVersion.id.in_(test_version_ids))
+            )
+        }
+    # 每個應用 environment=test 最新一筆部署（created_at 新到舊，同時間用 id 決定）
+    test_status = {
+        application_id: status
+        for application_id, status in await session.execute(
+            select(Deployment.application_id, Deployment.status)
+            .where(Deployment.application_id.in_(ids), Deployment.environment == "test")
+            .order_by(Deployment.application_id, Deployment.created_at.desc(), Deployment.id)
+            .ext(distinct_on(Deployment.application_id))
+        )
+    }
+    items: list[ApplicationData] = []
+    for access in accesses:
+        application = access.application
+        owner = owners[application.owner_id]  # FK RESTRICT 保證存在
+        department = departments[application.department_id]
+        items.append(
+            ApplicationData(
+                id=application.id,
+                project_id=application.project_id,
+                code=application.code,
+                name=application.name,
+                status=application.status,
+                owner=UserRef(id=owner.id, employee_no=owner.employee_no, username=owner.username),
+                department=DepartmentRef(
+                    id=department.id, code=department.code, name=department.name
+                ),
+                test_version_id=application.test_version_id,
+                test_version=(
+                    test_versions.get(application.test_version_id)
+                    if application.test_version_id
+                    else None
+                ),
+                latest_version=latest_versions.get(application.id),
+                test_environment_status=test_status.get(application.id),
+                current_version_id=application.current_version_id,
+                gitea_repo=application.gitea_repo,
+                repo=_repo_data(repos.get(application.id)),
+                can_manage=access.can_manage,
+                created_at=application.created_at,
+                updated_at=application.updated_at,
+            )
+        )
+    return items
+
+
+async def serialize_application(
+    session: AsyncSession, access: ApplicationAccess
+) -> ApplicationData:
+    return (await serialize_applications(session, [access]))[0]
 
 
 async def serialize_versions(
