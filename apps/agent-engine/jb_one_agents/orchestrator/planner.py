@@ -37,13 +37,14 @@ TASK_STATUSES: tuple[TaskStatus, ...] = (
 )
 TERMINAL_STATUSES: frozenset[str] = frozenset({"succeeded", "failed", "cancelled", "handed_over"})
 
-# 允許的狀態轉換；worker／api 轉換前都要檢查（後續票啟用 waiting_user、cancelled、handed_over）
+# 允許的狀態轉換；worker／api 轉換前都要檢查
 TRANSITIONS: dict[str, frozenset[str]] = {
     "queued": frozenset({"running", "failed", "cancelled", "handed_over"}),
     "running": frozenset({"waiting_user", "succeeded", "failed", "cancelled", "handed_over"}),
     "waiting_user": frozenset({"running", "failed", "cancelled", "handed_over"}),
     "succeeded": frozenset(),
-    "failed": frozenset(),
+    # 重新執行（#29 `POST /ai/tasks/{id}/retry`）：失敗的任務與子任務回到 queued
+    "failed": frozenset({"queued"}),
     "cancelled": frozenset(),
     "handed_over": frozenset(),
     "not_implemented": frozenset(),

@@ -8,7 +8,7 @@
 
 import type { Message } from "./conversations";
 
-/** 任務狀態機；這張票只會出現 queued／running／succeeded／failed／not_implemented。 */
+/** 任務狀態機（#24）；cancelled／handed_over 由 `/ai/tasks/{id}/cancel`、`/handover` 產生（#29）。 */
 export type TaskStatus =
   | "queued"
   | "running"
@@ -21,12 +21,66 @@ export type TaskStatus =
 
 export type DocumentType = "prd" | "srs" | "user_stories" | "acceptance_criteria" | "business_rules" | "structured";
 
+/** 任務失敗的原因代碼（#29）；`TASK_FAILURE_REASONS` 有對應的標題與建議。 */
+export type TaskFailureCode =
+  | "budget_exceeded"
+  | "timeout"
+  | "provider_unavailable"
+  | "provider_error"
+  | "attachment_parse_failed"
+  | "monthly_budget_exceeded"
+  | "agent_error"
+  | "queue_unavailable";
+
 export interface TaskError {
-  code: string;
+  /** 原因代碼（TaskFailureCode；舊資料可能是其他字串） */
+  code: TaskFailureCode | (string & {});
   /** 給使用者看的原因 */
   message: string;
   stage: string | null;
+  /** 下一步建議 */
+  suggestion?: string | null;
+  /** 原始錯誤代碼（AI_PROVIDER_UNAVAILABLE、AI_TASK_TIMEOUT…），追查用 */
+  detail_code?: string | null;
 }
+
+/**
+ * 失敗原因的人話對照表。後端同一份在 apps/api/app/services/task_failures.py（兩邊要一起改）。
+ */
+export const TASK_FAILURE_REASONS: Record<TaskFailureCode, { title: string; suggestion: string }> = {
+  budget_exceeded: {
+    title: "Token 預算用完",
+    suggestion: "需求內容太多或來回修正太多次。請把需求拆小後重新送出；需要更多預算請聯絡資訊中心。",
+  },
+  timeout: {
+    title: "模型逾時",
+    suggestion: "模型在時限內沒有完成。通常是暫時性的，請按「重新執行」；持續發生請聯絡資訊中心。",
+  },
+  provider_unavailable: {
+    title: "供應商暫時不可用",
+    suggestion: "模型供應商暫時無法使用，請稍等幾分鐘後按「重新執行」。",
+  },
+  provider_error: {
+    title: "模型呼叫失敗",
+    suggestion: "模型拒絕了這次請求，重新執行通常無效；請聯絡資訊中心檢查模型設定。",
+  },
+  attachment_parse_failed: {
+    title: "文件解析失敗",
+    suggestion: "附件無法讀取。請確認檔案沒有損壞或加密，改用 PDF、Word 或純文字重新上傳後再送出。",
+  },
+  monthly_budget_exceeded: {
+    title: "本月成本已達上限",
+    suggestion: "本月 AI 成本已達平台上限，新的任務暫停。請聯絡資訊中心調整上限，或下個月再送出。",
+  },
+  agent_error: {
+    title: "Agent 無法完成",
+    suggestion: "請依訊息調整需求後按「重新執行」；持續發生請聯絡資訊中心。",
+  },
+  queue_unavailable: {
+    title: "背景工作佇列無法使用",
+    suggestion: "任務沒有開始執行，請稍後按「重新執行」；持續發生請聯絡資訊中心。",
+  },
+};
 
 export interface TaskUsage {
   input_tokens: number;
@@ -49,6 +103,7 @@ export interface AgentTask {
   implemented: boolean;
   status: TaskStatus;
   error: TaskError | null;
+  /** 排隊中時有 `queue_position`（第幾位，#29） */
   result: Record<string, unknown> | null;
   budget_tokens: number;
   timeout_seconds: number;
@@ -142,6 +197,8 @@ export interface TaskStatusPayload {
   stage: string | null;
   status: TaskStatus;
   error: TaskError | null;
+  /** 因同時執行上限排隊時是第幾位（#29）；沒有排隊為 null（舊事件沒有這個欄位） */
+  queue_position?: number | null;
 }
 
 export interface StagePayload extends TaskStatusPayload {

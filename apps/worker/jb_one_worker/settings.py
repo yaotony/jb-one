@@ -11,6 +11,12 @@ class WorkerSettings(DatabaseSettings):
     redis_url: str = Field(description="Redis：Celery broker、result backend 與 SSE pub/sub")
     attachment_root: str = "/data/attachments"
     log_level: str = "INFO"
+    ai_max_concurrent_tasks: int = Field(
+        default=10, ge=1, description="同時執行的 AI 任務上限，超過的排隊（#29）"
+    )
+    task_redis_key_prefix: str = Field(
+        default="jb-one:tasks", description="併發名額集合等任務狀態的 Redis key 前綴"
+    )
 
     @field_validator("redis_url")
     @classmethod

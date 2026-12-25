@@ -5,7 +5,8 @@
 （不帶 id，不影響 Last-Event-ID）。
 
 - 任務串流（`task_ids` 有值）：沒有 Last-Event-ID 時從頭補發這個任務的全部事件；父任務進入
-  終止狀態（succeeded／failed／cancelled／handed_over）後送出該事件就結束串流。
+  終止狀態（succeeded／failed／cancelled／handed_over）後送出該事件就結束串流；補發時以父任務
+  目前的狀態判斷（失敗後重新執行過的任務會補發到最新，#29）。
 - Project 串流：沒有 Last-Event-ID 時只送連線之後的新事件（畫面先用 REST 取現況，再帶任務的
   `last_event_id` 接續）。
 """
@@ -92,10 +93,9 @@ async def event_stream(
                 events = [serialize_event(row) for row in rows]
         yield f"retry: {RETRY_MILLISECONDS}\n\n".encode()
         for event in events:
+            # 補發時不在中途的終止事件停下：失敗後可能已重新執行（#29），以目前狀態為準
             yield format_event(event)
             sent = event["id"]
-            if _ends_stream(event, root_task_id):
-                return
         if root_task_id is not None and await _root_finished(factory, root_task_id):
             return
 

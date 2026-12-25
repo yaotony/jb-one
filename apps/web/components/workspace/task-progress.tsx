@@ -7,6 +7,7 @@ import { Order } from "@/components/ui/order";
 import { Pill } from "@/components/ui/pill";
 import type { ApiClientOptions } from "@/lib/api-client";
 import { DocumentPreview } from "./document-preview";
+import { FailureNotice, TaskControls, queuePosition, type TaskActions } from "./task-controls";
 import {
   REQUIREMENT_STEPS,
   TASK_STATUS_LABEL,
@@ -35,10 +36,13 @@ export function TaskProgress({
   view,
   documents,
   clientOptions,
+  actions,
 }: {
   view: TaskView | null;
   documents: SpecificationItem[];
   clientOptions?: ApiClientOptions;
+  /** 取消／重新執行／人工接管（#29）；不給就不顯示按鈕 */
+  actions?: TaskActions;
 }) {
   const [preview, setPreview] = useState<SpecificationItem | null>(null);
   const markdown = documents.filter((d) => d.document_type !== "structured");
@@ -65,20 +69,23 @@ export function TaskProgress({
   const steps = view.steps ?? REQUIREMENT_STEPS;
   const states = stepStates(steps, current?.status, view.lastStep, markdown.length);
   const failure = task.error ?? current?.error ?? null;
+  const position = queuePosition(task);
 
   return (
     <div className="task-progress" data-testid="task-progress" data-status={task.status}>
       <div className="flex items-center gap-2">
         <span className="text-xs text-ink-2">工單</span>
-        <Pill tone={status.tone}>{status.label}</Pill>
+        <Pill tone={status.tone}>{position ? `排隊中（第 ${position} 位）` : status.label}</Pill>
       </div>
-      <Order steps={orderSteps(task)} data-layout="grid" aria-label="任務階段" />
-
-      {failure && task.status === "failed" ? (
-        <p role="alert" className="task-error">
-          {failure.message}
+      {position ? (
+        <p className="text-xs text-ink-2" data-testid="queue-position">
+          同時執行的 AI 任務已達上限，前面的任務完成後會自動開始
         </p>
       ) : null}
+      <Order steps={orderSteps(task)} data-layout="grid" aria-label="任務階段" />
+
+      {failure && task.status === "failed" ? <FailureNotice error={failure} /> : null}
+      {actions ? <TaskControls task={task} actions={actions} /> : null}
 
       {current ? (
         <section aria-labelledby="progress-list-title">
