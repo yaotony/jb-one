@@ -1,0 +1,149 @@
+"""migration 0004（agents、llm_calls）可升可降；Agent seed 冪等且不覆寫 IT Admin 調過的設定。"""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import AsyncIterator
+
+import asyncpg
+import pytest
+from sqlalchemy.engine import make_url
+
+from tests.conftest import SEED_SCRIPT, alembic_args, run_tool
+
+pytestmark = pytest.mark.integration
+
+
+def _plain(url: str) -> str:
+    return url.replace("postgresql+asyncpg://", "postgresql://")
+
+
+@pytest.fixture
+async def scratch_database(database_url: str) -> AsyncIterator[str]:
+    name = f"jb_one_scratch_{uuid.uuid4().hex[:12]}"
+    admin = await asyncpg.connect(_plain(database_url))
+    try:
+        await admin.execute(f'CREATE DATABASE "{name}"')
+    finally:
+        await admin.close()
+    url = make_url(database_url).set(database=name).render_as_string(hide_password=False)
+    try:
+        yield url
+    finally:
+        admin = await asyncpg.connect(_plain(database_url))
+        try:
+            await admin.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+        finally:
+            await admin.close()
+
+
+async def _fetch(url: str, query: str) -> list[asyncpg.Record]:
+    conn = await asyncpg.connect(_plain(url))
+    try:
+        return list(await conn.fetch(query))
+    finally:
+        await conn.close()
+
+
+async def _execute(url: str, query: str) -> None:
+    conn = await asyncpg.connect(_plain(url))
+    try:
+        await conn.execute(query)
+    finally:
+        await conn.close()
+
+
+async def _tables(url: str) -> set[str]:
+    rows = await _fetch(url, "SELECT tablename FROM pg_tables WHERE schemaname = 'public'")
+    return {row["tablename"] for row in rows}
+
+
+def _ok(args: list[str], url: str) -> str:
+    result = run_tool(args, url)
+    assert result.returncode == 0, result.stderr
+    return result.stdout
+
+
+async def test_migration_0004_upgrades_and_downgrades(scratch_database: str) -> None:
+    _ok(alembic_args("upgrade", "head"), scratch_database)
+    assert {"agents", "llm_calls"} <= await _tables(scratch_database)
+    columns = {
+        row["column_name"]
+        for row in await _fetch(
+            scratch_database,
+            "SELECT column_name FROM information_schema.columns WHERE table_name = 'llm_calls'",
+        )
+    }
+    assert {
+        "provider",
+        "model",
+        "input_tokens",
+        "output_tokens",
+        "latency_ms",
+        "cost_twd",
+        "masked_hits",
+        "masked_prompt_hash",
+        "task_id",
+        "agent_code",
+        "project_id",
+        "status",
+        "error_code",
+    } <= columns
+    agent_columns = {
+        row["column_name"]
+        for row in await _fetch(
+            scratch_database,
+            "SELECT column_name FROM information_schema.columns WHERE table_name = 'agents'",
+        )
+    }
+    assert "system_prompt" not in agent_columns
+    assert "tool_permissions" not in agent_columns
+    assert "implemented" in agent_columns
+
+    _ok(alembic_args("downgrade", "0003"), scratch_database)
+    tables = await _tables(scratch_database)
+    assert "agents" not in tables
+    assert "llm_calls" not in tables
+    assert "project_members" in tables
+
+    _ok(alembic_args("upgrade", "head"), scratch_database)
+    assert {"agents", "llm_calls"} <= await _tables(scratch_database)
+
+
+async def test_unimplemented_agent_cannot_be_enabled(scratch_database: str) -> None:
+    _ok(alembic_args("upgrade", "head"), scratch_database)
+    _ok([str(SEED_SCRIPT)], scratch_database)
+    with pytest.raises(asyncpg.CheckViolationError):
+        await _execute(scratch_database, "UPDATE agents SET status = 'enabled' WHERE code = 'A05'")
+
+
+async def test_agent_seed_is_idempotent_and_keeps_admin_settings(scratch_database: str) -> None:
+    _ok(alembic_args("upgrade", "head"), scratch_database)
+    output = _ok([str(SEED_SCRIPT)], scratch_database)
+    assert "Agent 12" in output
+
+    rows = await _fetch(scratch_database, "SELECT * FROM agents ORDER BY code")
+    assert [row["code"] for row in rows] == [f"A{n:02d}" for n in range(1, 13)]
+    assert [row["code"] for row in rows if row["implemented"]] == ["A01", "A02"]
+    assert {row["status"] for row in rows if row["implemented"]} == {"enabled"}
+    assert {row["status"] for row in rows if not row["implemented"]} == {"disabled"}
+
+    # IT Admin 調整 A02 的模型、預算、逾時、重試並停用；有人改壞了名稱
+    await _execute(
+        scratch_database,
+        "UPDATE agents SET model_name = 'claude-opus-5-5', token_budget = 12345, "
+        "timeout_seconds = 77, max_retries = 5, status = 'disabled', name = '亂改的名稱' "
+        "WHERE code = 'A02'",
+    )
+    before = await _fetch(scratch_database, "SELECT id, code FROM agents ORDER BY code")
+
+    _ok([str(SEED_SCRIPT)], scratch_database)
+    (a02,) = await _fetch(scratch_database, "SELECT * FROM agents WHERE code = 'A02'")
+    assert a02["model_name"] == "claude-opus-5-5"
+    assert a02["token_budget"] == 12345
+    assert a02["timeout_seconds"] == 77
+    assert a02["max_retries"] == 5
+    assert a02["status"] == "disabled"
+    assert a02["name"] == "Requirement Agent"  # 程式碼決定的欄位會被同步回來
+    after = await _fetch(scratch_database, "SELECT id, code FROM agents ORDER BY code")
+    assert [tuple(r) for r in after] == [tuple(r) for r in before]

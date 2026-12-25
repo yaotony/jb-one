@@ -64,6 +64,7 @@ tests/               pytest（httpx AsyncClient 對 ASGI app 發請求）
 | `SSO_REDIS_KEY_PREFIX` | 否 | SSO 在 Redis 的 key 前綴，預設 `jb-one:sso` |
 | `SSO_RATE_LIMIT_IP_MAX` | 否 | SSO 端點每個 IP 在視窗內最多次數，預設 30 |
 | `SSO_RATE_LIMIT_WINDOW_SECONDS` | 否 | SSO 計數視窗秒數，預設 900 |
+| `ANTHROPIC_API_KEY`、`AI_*` 等 | 否 | AI Gateway 設定，由 `integrations/llm` 的 `GatewaySettings` 讀取（不在 `app/core/config.py`）；完整清單與說明見根目錄 `.env.example` 的「AI Gateway」段落 |
 
 初始 System Admin 的 `SEED_ADMIN_*` 只有 seed 使用，見 `database/README.md`。
 
@@ -118,6 +119,21 @@ tests/               pytest（httpx AsyncClient 對 ASGI app 發請求）
 - ID Token 驗證：只接受 RS256，檢查簽章（JWKS）、`iss`（discovery 的 issuer）、`aud`（`ENTRA_CLIENT_ID`）、`exp`／`iat`（容許 60 秒時差）、`nonce`，並要求 `tid` 等於 `ENTRA_TENANT_ID`。找不到 `kid` 時重抓一次 JWKS（金鑰輪替）。
 - Entra 應用程式註冊：平台類型選 Web、redirect URI 設為 `SSO_REDIRECT_URI`；ID Token 要有 `email` claim（在「Token 設定」加 `email` 選用宣告），否則會被當成找不到帳號。
 - OIDC provider 以 `app/services/oidc.py` 的 `OidcProvider` 介面抽象；正式是 `EntraProvider`，測試把 `app.state.oidc_provider` 換成本機簽發 ID Token 的 `FakeProvider`（`tests/sso_helpers.py`），不連外網。
+
+## AI Gateway（ADR-0004、0014）
+
+模型呼叫一律經 `app.state.ai_gateway`（`integrations/llm` 的 `jb_one_llm.AIGateway`，path dependency）：
+遮罩 → 預算 → 熔斷 → Provider → 寫 `llm_calls`。`llm_calls` 的 SQL 實作在 `app/services/llm_calls.py`，
+Gateway 錯誤由 `core/errors.py` 轉成統一錯誤格式（`AI_BUDGET_EXCEEDED` 402、`AI_CIRCUIT_OPEN` 503 等）。
+
+| 端點 | 權限碼 |
+|---|---|
+| `GET /api/v1/ai/usage` | `ai.usage.read` |
+| `GET /api/v1/ai/providers` | `agents.read` |
+| `POST /api/v1/ai/providers/{provider}/test` | `agents.manage` |
+| `GET /api/v1/agents` | `agents.read` |
+
+測試注入假 Provider：`app.state.ai_gateway.set_provider(FakeProvider(...))`（`jb_one_llm.testing`，見 `tests/test_ai_api.py`）。
 
 ## 健康檢查
 
