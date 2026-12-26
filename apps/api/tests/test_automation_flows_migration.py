@@ -1,4 +1,4 @@
-"""migration 0020 可升可降：自動化流程三張表、event_outbox.target_flow_id（#62）。"""
+"""migration 0021 可升可降：自動化流程三張表、event_outbox.target_flow_id（#62）。"""
 
 from __future__ import annotations
 
@@ -47,9 +47,9 @@ async def _indexes(url: str, table: str) -> dict[str, str]:
     return {row["indexname"]: row["indexdef"] for row in rows}
 
 
-async def test_migration_0020_upgrades_and_downgrades(scratch_database: str) -> None:
+async def test_migration_0021_upgrades_and_downgrades(scratch_database: str) -> None:
     url = scratch_database
-    _ok(alembic_args("upgrade", "0019"), url)
+    _ok(alembic_args("upgrade", "0020"), url)
     assert not FLOW_TABLES & await _tables(url)
     assert "target_flow_id" not in await _columns(url, "event_outbox")
 
@@ -99,7 +99,7 @@ async def test_migration_0020_upgrades_and_downgrades(scratch_database: str) -> 
         "INSERT INTO event_outbox (event_type, occurred_at) VALUES ('agent_task.failed', now())",
     )
 
-    _ok(alembic_args("downgrade", "0019"), url)
+    _ok(alembic_args("downgrade", "0020"), url)
     assert not FLOW_TABLES & await _tables(url)
     assert "target_flow_id" not in await _columns(url, "event_outbox")
     assert [
