@@ -1,7 +1,7 @@
-"""migration 0008 可升可降：event_outbox、automation_delivery_state（#69）。
+"""migration 0017 可升可降：event_outbox、automation_delivery_state（#69）。
 
 n8n 的 schema 與受限 Role 不在 migration 裡（compose 的 n8n-db-init 建立），
-這裡也確認 0008 沒有碰它。
+這裡也確認 0017 沒有碰它。
 """
 
 from __future__ import annotations
@@ -23,9 +23,9 @@ pytestmark = pytest.mark.integration
 __all__ = ["scratch_database"]
 
 
-async def test_migration_0008_upgrades_and_downgrades(scratch_database: str) -> None:
+async def test_migration_0017_upgrades_and_downgrades(scratch_database: str) -> None:
     url = scratch_database
-    _ok(alembic_args("upgrade", "0007"), url)
+    _ok(alembic_args("upgrade", "0016"), url)
     assert "event_outbox" not in await _tables(url)
     _ok(alembic_args("upgrade", "head"), url)
     assert {"event_outbox", "automation_delivery_state"} <= await _tables(url)
@@ -56,7 +56,7 @@ async def test_migration_0008_upgrades_and_downgrades(scratch_database: str) -> 
             "VALUES ('x', now(), 'sent')",
         )
 
-    _ok(alembic_args("downgrade", "0007"), url)
+    _ok(alembic_args("downgrade", "0016"), url)
     assert "event_outbox" not in await _tables(url)
     assert "automation_delivery_state" not in await _tables(url)
     _ok(alembic_args("upgrade", "head"), url)

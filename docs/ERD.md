@@ -20,6 +20,7 @@
 | `0016` | `ops_reports`（維運報告：週報、月報，Phase 7 #59） |
 | `0010` | 資料庫角色 `runtime`、`runtime_admin`（cluster 層級，不是資料表；P3-b #81，見下方「資料庫角色」） |
 | `0017` | `llm_calls.metadata`（stage、service 追溯標籤，P4-e #53） |
+| `0017` | `event_outbox`、`automation_delivery_state`（事件 → n8n，P6-a #69） |
 
 ```mermaid
 erDiagram
@@ -587,7 +588,7 @@ CHECK：`user_id`、`department_id`、`platform_role_code` 恰好一個有值。
 
 `ops_settings` 另有 key `report_ai_summary_enabled`（bool）：報告是否加 AI 摘要，沒有那一列時用 `OPS_REPORT_AI_SUMMARY_ENABLED`。
 
-## event_outbox（0008，#69）
+## event_outbox（0017，#69）
 
 平台業務事件的 outbox：與觸發它的業務寫入在同一個交易新增（`app/services/events.py`），
 投遞程序（`event-dispatcher`）以 at-least-once 送到 n8n（`app/services/event_delivery.py`）。
@@ -610,7 +611,7 @@ CHECK：`user_id`、`department_id`、`platform_role_code` 恰好一個有值。
 
 索引 `(status, next_attempt_at)`（投遞程序撈到期的 pending）、`(project_id, occurred_at)`。
 
-## automation_delivery_state（0008，#69）
+## automation_delivery_state（0017，#69）
 
 每個投遞通道一筆（第一版只有 `n8n`）：`channel` varchar(50) PK、`consecutive_failures` int（>= 0）、
 `failing_since`、`alerting` bool（已寫 `automation.delivery_failed`、尚未恢復）、`last_error`、
