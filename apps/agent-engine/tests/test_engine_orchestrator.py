@@ -17,6 +17,8 @@ from jb_one_agents.orchestrator import (
     check_transition,
     next_runnable,
     plan_generation,
+    skips_remaining_stages,
+    stages_after,
 )
 
 
@@ -105,6 +107,22 @@ def test_next_runnable_stops_after_failure() -> None:
 )
 def test_aggregate_status(statuses: list[str], expected: str) -> None:
     assert aggregate_status(statuses) == expected
+
+
+def test_qa_result_skips_every_later_queued_stage() -> None:
+    """#64：需求階段是純問答時，之後還在 queued 的階段（架構設計、程式碼階段）全部要略過。"""
+    assert skips_remaining_stages({"mode": "qa", "remaining_stages": "skipped"})
+    assert not skips_remaining_stages({"mode": "new_app", "version": 1})
+    assert not skips_remaining_stages(None)
+    children = [
+        Child("succeeded", 0, True),  # 需求分析
+        Child("queued", 1, True),  # 架構設計
+        Child("queued", 3, True),
+        Child("skipped", 2, True),  # 已略過的不再處理
+        Child("not_implemented", 4, False),
+    ]
+    assert [c.order_index for c in stages_after(children, 0)] == [1, 3]
+    assert stages_after(children, 3) == []
 
 
 def test_transitions() -> None:

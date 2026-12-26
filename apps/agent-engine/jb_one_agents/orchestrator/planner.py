@@ -6,7 +6,8 @@
 handed_over`。不參與彙總的狀態（`INACTIVE_STATUSES`）：
 
 - `not_implemented`：舊任務樹上尚未實作的佔位階段（固定狀態）。
-- `skipped`（#52）：服務合約沒有任何服務，程式碼階段由 worker 從 queued 改成 skipped。
+- `skipped`（#52）：服務合約沒有任何服務，程式碼階段由 worker 從 queued 改成 skipped；
+  需求階段是純問答（#64，結果帶 `remaining_stages="skipped"`）時，之後的階段全部改成 skipped。
 
 服務合約有服務時（#52）：架構設計子任務 `waiting_user` 等 Project Owner 確認合約；確認後子任務
 `succeeded`、父任務 `waiting_user → queued` 並交給 worker，依序執行程式碼階段（#53）。
@@ -20,9 +21,9 @@ handed_over`。不參與彙總的狀態（`INACTIVE_STATUSES`）：
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Literal, Protocol
+from typing import Any, Literal, Protocol
 
 from jb_one_agents.orchestrator.stages import ORCHESTRATOR_CODE, STAGES, StageDefinition
 
@@ -76,6 +77,11 @@ TRANSITIONS: dict[str, frozenset[str]] = {
 }
 
 GENERATE_TASK_TYPE = "generate"
+
+# 階段結果（`AgentResult.data`）的旗標（#64）：`remaining_stages="skipped"`＝這個階段之後的階段都
+# 不需要執行。例如需求階段是純問答（依知識庫回答、不產需求文件），架構設計與程式碼階段沒有東西可做。
+REMAINING_STAGES_KEY = "remaining_stages"
+REMAINING_STAGES_SKIPPED = "skipped"
 
 
 class InvalidTransitionError(ValueError):
@@ -150,6 +156,19 @@ def next_runnable[T: ChildState](children: Sequence[T]) -> T | None:
             continue
         return child if child.status == "queued" else None
     return None
+
+
+def skips_remaining_stages(result: Mapping[str, Any] | None) -> bool:
+    """階段結果要求略過之後的全部階段（#64，見 `REMAINING_STAGES_KEY`）。"""
+    return (result or {}).get(REMAINING_STAGES_KEY) == REMAINING_STAGES_SKIPPED
+
+
+def stages_after[T: ChildState](children: Sequence[T], order_index: int) -> list[T]:
+    """排在 `order_index` 之後、還在 queued 的階段（要改成 skipped 的對象，依順序）。"""
+    return sorted(
+        (c for c in children if c.order_index > order_index and c.status == "queued"),
+        key=lambda c: c.order_index,
+    )
 
 
 def aggregate_status(statuses: Sequence[str]) -> TaskStatus:

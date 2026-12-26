@@ -82,6 +82,7 @@ from jb_one_agents.agents.requirement.schema import (
     ClarificationRequest,
     RequirementOutput,
 )
+from jb_one_agents.orchestrator import REMAINING_STAGES_KEY, REMAINING_STAGES_SKIPPED
 from jb_one_agents.tools.attachments import AttachmentText, read_attachment_text
 from jb_one_agents.tools.documents import write_document
 from jb_one_agents.tools.knowledge import knowledge_search
@@ -783,6 +784,8 @@ async def run_requirement_agent(runtime: AgentRuntime) -> AgentResult:
                 "mode": "qa",
                 "answered": qa.answered,
                 "citations": [c.model_dump() for c in citations_of(qa.sources)],
+                # 純問答沒有需求文件：架構設計與程式碼階段由 worker 改成 skipped，任務直接成功
+                REMAINING_STAGES_KEY: REMAINING_STAGES_SKIPPED,
             },
         )
     if final.get("output") is None:

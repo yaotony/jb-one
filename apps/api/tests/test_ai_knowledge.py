@@ -4,7 +4,7 @@
 知識文件由資訊中心經上傳 API 建立（eager 處理切段與 embedding），再由一般使用者發起任務：
 - 有命中：產出五份文件末尾有「## 引用來源」，`structured.citations`、執行日誌帶文件 ID；
 - 無命中：沒有引用區塊、`citations` 為空；
-- 純問答：有命中附來源，查不到回「知識庫沒有相關文件」；
+- 純問答：有命中附來源，查不到回「知識庫沒有相關文件」；之後的架構設計與程式碼階段全部 skipped；
 - 檢索失敗（Gateway 沒設定 embedding）：任務照常成功；
 - 範圍：發起者看不到的部門文件不會出現；命中累加 `hit_count`。
 
@@ -25,7 +25,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.core.permissions import GENERAL_USER, IT_ADMIN
-from app.models import LlmCall, Specification
+from app.models import AgentExecution, AgentTask, LlmCall, Specification
+from jb_one_agents.orchestrator import STAGES
 from jb_one_llm.testing import FakeEmbeddingProvider, FakeProvider, FakeStep
 from tests.conftest import ClientFactory
 from tests.knowledge_helpers import DOCUMENTS
@@ -369,6 +370,33 @@ async def test_pure_question_answers_from_knowledge_with_sources(world: World) -
     assert reply["role"] == "agent"
     assert "2500" in reply["content"] and SECTION in reply["content"]
     assert f"{title}（段落 1，文件 ID `{document_id}`）" in reply["content"]
+
+
+async def test_pure_question_skips_architecture_and_code_stages(world: World) -> None:
+    """純問答後不再跑架構設計（A03）與程式碼階段：全部 skipped、沒有執行紀錄，任務成功。"""
+    tag = _tag()
+    # 腳本只有 A02 的一步：只要 A03 被執行就會因沒有需求文件失敗（或要求下一個腳本步驟）
+    fake = FakeProvider([answer_step(answer="出差住宿每晚上限 2500 元 [K1]。", cited=["K1"])])
+    with world.worker(fake):
+        await world.upload(f"差旅規定 {tag}", _travel_text(tag))
+        data = await world.generate(
+            world.user_a, world.project_a, f"{_loud(tag)} 公司差旅規定住宿上限是多少"
+        )
+
+    task = data["task"]
+    assert task["status"] == "succeeded" and task["error"] is None
+    later = {s.key for s in STAGES} - {"requirement"}
+    assert "architecture" in later
+    statuses = {c["stage"]: c["status"] for c in task["children"]}
+    assert statuses == {"requirement": "succeeded", **dict.fromkeys(later, "skipped")}
+    assert task["result"]["stages"]["architecture"] == "skipped"
+    executions = await world.rows(
+        select(AgentExecution.agent_code)
+        .join(AgentTask, AgentTask.id == AgentExecution.task_id)
+        .where(AgentTask.parent_task_id == uuid.UUID(str(task["id"])))
+    )
+    assert [row.agent_code for row in executions] == ["A02"]  # 沒有 A03 的執行紀錄
+    assert len(fake.requests) == 1
 
 
 async def test_pure_question_without_knowledge_replies_fixed_message(world: World) -> None:
