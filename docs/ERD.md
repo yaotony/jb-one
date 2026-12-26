@@ -1,6 +1,6 @@
 # 資料庫 ERD
 
-反映 Alembic migration `0001`～`0007`、`0009`、`0011`～`0016`、`0010`、`0017`～`0018`（`database/migrations/versions/`；套用順序 0009 → 0011～0016 → 0010 → 0017 → 0018，`0008` 未使用；Phase 7 的四個 migration 整合時從 `0008`～`0011` 重編為 `0013`～`0016`，Phase 6 的 migration 接在 main 的 `0017` 之後從 `0018` 起編）與 ORM（`apps/api/app/models/`）。目前共 **38 張資料表**（不含 Alembic 自己的 `alembic_version`），以 PostgreSQL 實際 `alembic upgrade head` 後的結構核對過。改 schema 一律新增 migration，並同步本文件。
+反映 Alembic migration `0001`～`0007`、`0009`、`0011`～`0016`、`0010`、`0017`～`0019`（`database/migrations/versions/`；套用順序 0009 → 0011～0016 → 0010 → 0017 → 0018 → 0019，`0008` 未使用；Phase 7 的四個 migration 整合時從 `0008`～`0011` 重編為 `0013`～`0016`，Phase 6 的 migration 接在 main 的 `0017` 之後從 `0018` 起編）與 ORM（`apps/api/app/models/`）。目前共 **40 張資料表**（不含 Alembic 自己的 `alembic_version`），以 PostgreSQL 實際 `alembic upgrade head` 後的結構核對過。改 schema 一律新增 migration，並同步本文件。
 
 | migration | 新增 |
 |---|---|
@@ -21,7 +21,7 @@
 | `0010` | 資料庫角色 `runtime`、`runtime_admin`（cluster 層級，不是資料表；P3-b #81，見下方「資料庫角色」） |
 | `0017` | `llm_calls.metadata`（stage、service 追溯標籤，P4-e #53） |
 | `0018` | `event_outbox`、`automation_delivery_state`（事件 → n8n，P6-a #69） |
-| `0009` | `external_connections`、`external_connection_projects`（#61） |
+| `0019` | `external_connections`、`external_connection_projects`（外部連線，P6-d #61） |
 
 ```mermaid
 erDiagram
@@ -623,7 +623,7 @@ CHECK：`user_id`、`department_id`、`platform_role_code` 恰好一個有值。
 `failing_since`、`alerting` bool（已寫 `automation.delivery_failed`、尚未恢復）、`last_error`、
 `last_failure_at`、`last_success_at`、`updated_at`。投遞程序在更新 outbox 的同一個交易裡以列鎖更新。
 
-## external_connections（0018，#61）
+## external_connections（0019，#61）
 
 外部系統連線（HTTP、SMTP、Teams Webhook、資料庫）。`id` 在 Python 端先產生，因為加密時要綁進 AAD。
 
@@ -642,7 +642,7 @@ CHECK：`user_id`、`department_id`、`platform_role_code` 恰好一個有值。
 
 降級（`alembic downgrade 0008`）會刪除兩張表，**已加密儲存的憑證會遺失**。刪除連線是硬刪除。
 
-## external_connection_projects（0018，#61）
+## external_connection_projects（0019，#61）
 
 允許使用某條連線的 Project。**沒有任何一列＝沒有任何 Project 可以使用這條連線。**
 
