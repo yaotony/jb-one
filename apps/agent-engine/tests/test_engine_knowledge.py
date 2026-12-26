@@ -205,7 +205,7 @@ async def test_qa_with_hits_replies_with_answer_and_sources() -> None:
     assert runtime.documents == [] and len(fake.requests) == 1  # 沒有文件、沒有更新摘要
     assert result.data["mode"] == "qa" and result.data["answered"] is True
     assert result.data["citations"][0]["document_id"] == str(passage.document_id)
-    # 純問答沒有需求文件：要求 worker 略過之後的架構設計與程式碼階段
+    # 純問答沒有需求文件：要求 worker 略過之後的全部階段
     assert skips_remaining_stages(result.data)
 
 

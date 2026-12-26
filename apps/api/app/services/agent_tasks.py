@@ -28,6 +28,7 @@ from app.schemas.tasks import (
 from app.services.task_events import record_event
 from jb_one_agents.agents import DOCUMENT_FILENAMES, agent_for_stage
 from jb_one_agents.orchestrator import (
+    DOCUMENTS_WAITING_REASON,
     TERMINAL_STATUSES,
     TaskPlan,
     check_transition,
@@ -165,6 +166,14 @@ def queue_position(task: AgentTask) -> int | None:
     return value if isinstance(value, int) else None
 
 
+def waiting_reason(task: AgentTask) -> str | None:
+    """`waiting_user` 時 worker 寫在 `result.waiting_reason` 的等待原因（#86）；其他狀態為 None。"""
+    if task.status != "waiting_user" or not task.result:
+        return None
+    value = task.result.get("waiting_reason")
+    return value if isinstance(value, str) else None
+
+
 def task_status_payload(task: AgentTask) -> dict[str, Any]:
     return {
         "task_id": task.id,
@@ -174,6 +183,7 @@ def task_status_payload(task: AgentTask) -> dict[str, Any]:
         "status": task.status,
         "error": task.error,
         "queue_position": queue_position(task),
+        "waiting_reason": waiting_reason(task),
     }
 
 
@@ -439,8 +449,38 @@ async def requeue_after_reply(session: AsyncSession, parent: AgentTask) -> list[
     """使用者回覆釐清：等待中的子任務改回 queued。
 
     父任務維持 waiting_user，worker 接手時才轉 running。
+
+    父任務在確認文件閘門（`waiting_reason=confirm_documents`，#86）時，回覆＝修改需求：
+    需求分析子任務 `succeeded → queued`（預算重算、結果清空），worker 重跑後產新版文件再停回閘門。
     """
     events: list[TaskEvent] = []
+    if waiting_reason(parent) == DOCUMENTS_WAITING_REASON:
+        from app.services.task_controls import BUDGET_FROM_ATTEMPT_KEY  # 避免循環匯入
+
+        for child in await load_children(session, parent.id):
+            if child.stage != "requirement" or child.status != "succeeded":
+                continue
+            last_attempt = await session.scalar(
+                select(func.max(AgentExecution.attempt)).where(AgentExecution.task_id == child.id)
+            )
+            transition(child, "queued")
+            child.result = None
+            child.error = None
+            child.completed_at = None
+            child.input = {
+                **(child.input or {}),
+                BUDGET_FROM_ATTEMPT_KEY: int(last_attempt or 0) + 1,
+            }
+            events.append(
+                await record_event(
+                    session,
+                    task_id=child.id,
+                    project_id=child.project_id,
+                    event_type="task.status",
+                    payload=task_status_payload(child),
+                )
+            )
+        return events
     for child in await load_children(session, parent.id):
         if child.status != "waiting_user":
             continue

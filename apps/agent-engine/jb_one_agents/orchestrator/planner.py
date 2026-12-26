@@ -79,7 +79,8 @@ TRANSITIONS: dict[str, frozenset[str]] = {
 GENERATE_TASK_TYPE = "generate"
 
 # 階段結果（`AgentResult.data`）的旗標（#64）：`remaining_stages="skipped"`＝這個階段之後的階段都
-# 不需要執行。例如需求階段是純問答（依知識庫回答、不產需求文件），架構設計與程式碼階段沒有東西可做。
+# 不需要執行。例如需求階段是純問答（依知識庫回答、不產需求文件），
+# 之後的 Metadata 生成、發布、架構設計與程式碼階段都沒有東西可做。
 REMAINING_STAGES_KEY = "remaining_stages"
 REMAINING_STAGES_SKIPPED = "skipped"
 

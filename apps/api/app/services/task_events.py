@@ -12,6 +12,11 @@
 | `build.*`（started／check／completed／failed） | 程式碼服務建置（#51）；手動建置 task_id 是 null；
   Agent 觸發的是程式碼階段子任務（#53） |
 | `pr.opened` | Agent 在應用 repo 開了 PR（#53）：service、pr_number、pr_url、branch、stage |
+| `pr.merged` | 平台的合併閘門把 PR 合併到 main（P4-f #54）：service、pr_number、merge_commit |
+| `deploy.completed` | 部署到測試環境成功（P4-f #54）：deployment_id、app_version_id、version、
+  services |
+| `deploy.rolled_back` | 新版本健康檢查失敗、自動退回上一版（P4-f #54）：failed_deployment_id、
+  deployment_id（回復那一筆）、from_version、to_version、reason |
 | `heartbeat` | 只在 SSE 串流裡送，不寫資料庫 |
 
 Redis channel：`project:{project_id}`；訊息內容是 `serialize_event()` 的 JSON。
@@ -47,6 +52,10 @@ EventType = Literal[
     "build.completed",
     "build.failed",
     "pr.opened",
+    "pr.merged",
+    "deploy.completed",
+    "deploy.rolled_back",
+    "artifact.created",
     "heartbeat",
 ]
 EVENT_TYPES: tuple[str, ...] = (
@@ -62,6 +71,10 @@ EVENT_TYPES: tuple[str, ...] = (
     "build.completed",
     "build.failed",
     "pr.opened",
+    "pr.merged",
+    "deploy.completed",
+    "deploy.rolled_back",
+    "artifact.created",
     "heartbeat",
 )
 

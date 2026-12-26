@@ -36,7 +36,9 @@ from tests.task_helpers import (
     GENERATE,
     agent_worker,
     capture_app,
+    confirm_and_continue,
     contract_step,
+    generation_steps,
     submit_step,
     summary_step,
 )
@@ -76,6 +78,16 @@ class World:
         assert response.status_code == 202, response.text
         data: dict[str, Any] = response.json()["data"]
         return data
+
+    async def continue_generation(self, fake: FakeProvider, task_id: str) -> None:
+        """確認六份文件並 continue（#86），跑完 Metadata 階段與部署，父任務才會 succeeded。"""
+        with agent_worker(
+            fake,
+            database_url=self.database_url,
+            redis_url=self.redis_url,
+            attachment_root=self.root,
+        ):
+            await confirm_and_continue(self.owner, task_id)
 
     async def prd_id(self) -> str:
         response = await self.member.get(f"{PROJECTS}/{self.project_id}/specifications", type="prd")
@@ -119,18 +131,12 @@ def _assert_summary_only(payload: dict[str, Any]) -> None:
 
 
 async def test_task_completed_and_spec_confirmed_events(world: World) -> None:
-    data = await world.generate(FakeProvider([submit_step(), summary_step(), contract_step()]))
+    fake = FakeProvider([submit_step(), summary_step(), *generation_steps(), contract_step()])
+    data = await world.generate(fake)
     task_id = data["task_id"]
-    [completed] = await world.outbox(event_type="agent_task.completed")
-    assert completed.status == "pending" and completed.attempts == 0
-    assert completed.actor_user_id == world.member.id
-    task = completed.payload["task"]
-    assert task["id"] == task_id and task["status"] == "succeeded"
-    assert task["name"] == "AI 生成" and task["completed_at"]
-    assert {"stage": "requirement", "status": "succeeded"} in task["stages"]
-    assert completed.payload["error"] is None
-    assert completed.payload["project"] == {"id": world.project_id, "name": "事件專案"}
-    _assert_summary_only(completed.payload)
+    # 需求分析完成後停在確認文件閘門（#86）：任務還沒結束，不發 agent_task.completed
+    assert data["task"]["status"] == "waiting_user"
+    assert await world.outbox(event_type="agent_task.completed") == []
 
     # 確認文件：n8n 沒有在跑（沒有任何投遞程序）也照常成功，事件留在 outbox
     prd = await world.prd_id()
@@ -172,6 +178,19 @@ async def test_task_completed_and_spec_confirmed_events(world: World) -> None:
         assert body["data"]["specification"]["id"] == srs
         assert body["project_id"] == world.project_id
         assert body["actor_user_id"] == str(world.owner.id)
+
+    # 確認其餘文件並 continue：整次生成跑完（Metadata 階段、部署）才發 agent_task.completed
+    await world.continue_generation(fake, task_id)
+    [completed] = await world.outbox(event_type="agent_task.completed")
+    assert completed.status == "pending" and completed.attempts == 0
+    assert completed.actor_user_id == world.member.id
+    task = completed.payload["task"]
+    assert task["id"] == task_id and task["status"] == "succeeded"
+    assert task["name"] == "AI 生成" and task["completed_at"]
+    assert {"stage": "requirement", "status": "succeeded"} in task["stages"]
+    assert completed.payload["error"] is None
+    assert completed.payload["project"] == {"id": world.project_id, "name": "事件專案"}
+    _assert_summary_only(completed.payload)
 
 
 async def test_task_failed_event_carries_only_error_codes(world: World) -> None:
@@ -250,5 +269,31 @@ async def test_queue_unavailable_failure_emits_task_failed(world: World) -> None
     assert response.status_code == 503
     [failed] = await world.outbox(event_type="agent_task.failed")
     assert failed.payload["error"]["code"] == "queue_unavailable"
+    assert failed.payload["error"]["detail_code"] == "AI_QUEUE_UNAVAILABLE"
+    assert failed.actor_user_id == world.member.id
+
+
+async def test_continue_queue_unavailable_emits_task_failed(world: World) -> None:
+    """continue（#86）交付佇列失敗時父任務轉 failed，也要有 agent_task.failed。"""
+    fake = FakeProvider([submit_step(), summary_step()])
+    data = await world.generate(fake)
+    task_id = data["task_id"]
+    assert data["task"]["status"] == "waiting_user"
+    task = await world.owner.get(f"/api/v1/ai/tasks/{task_id}")
+    for document in task.json()["data"]["result"]["documents"]:
+        response = await world.owner.post(f"{SPECS}/{document['id']}/confirm", {})
+        assert response.status_code == 200, response.text
+
+    def broken(task_id: uuid.UUID) -> None:
+        raise ConnectionError("broker down")
+
+    world.app.state.enqueue_agent_task = broken
+    try:
+        response = await world.owner.post(f"/api/v1/ai/tasks/{task_id}/continue", {})
+    finally:
+        del world.app.state.enqueue_agent_task
+    assert response.status_code == 503, response.text
+    [failed] = await world.outbox(event_type="agent_task.failed")
+    assert failed.payload["task"]["id"] == task_id
     assert failed.payload["error"]["detail_code"] == "AI_QUEUE_UNAVAILABLE"
     assert failed.actor_user_id == world.member.id

@@ -1,0 +1,49 @@
+[project]
+name = "jb-one-runtime"
+version = "0.1.0"
+description = "Metadata Runtime：依 Application DSL 提供應用 manifest、部署（建立應用 schema 與資料表）與測試資料重設"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "asyncpg>=0.32.0",
+    "fastapi>=0.168.4,<0.169",
+    "jb-one-dsl",
+    "pydantic>=2.14.4,<3",
+    "pydantic-settings>=2.16.4,<3",
+    "pyjwt[crypto]>=2.15.1,<3",
+    "redis>=8.2.1,<9",
+    "sqlalchemy[asyncio]>=2.1.10,<2.2",
+    "structlog>=26.1.0",
+    "uvicorn[standard]>=0.58.0",
+]
+
+[tool.uv.sources]
+jb-one-dsl = { path = "../../packages/application-dsl", editable = true }
+
+[build-system]
+requires = ["hatchling>=1.33.0"]
+build-backend = "hatchling.build"
+
+# sandbox/ 是另一個套件（jb_one_sandbox），不包進來
+[tool.hatch.build.targets.wheel]
+packages = ["jb_one_runtime"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "N", "S", "ASYNC", "RUF", "SIM"]
+# 中文全形標點
+ignore = ["RUF001", "RUF002", "RUF003"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["jb_one_runtime", "jb_one_dsl"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S105", "S106"]
+
+[tool.pytest.ini_options]
+# 測試由 apps/api 的環境執行（make test 用 apps/api 的設定）
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "session"
+asyncio_default_test_loop_scope = "session"

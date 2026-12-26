@@ -45,7 +45,7 @@ class LocalProvider(_NotImplementedProvider):
 
 
 class OpenAIEmbeddingProvider:
-    """OpenAI embedding 的骨架（ADR-0015：第一版用 Voyage，OpenAI 留介面）。"""
+    """OpenAI embedding 的骨架（ADR-0018：第一版用 Voyage，OpenAI 留介面）。"""
 
     name = "openai"
     implemented = False
@@ -57,4 +57,4 @@ class OpenAIEmbeddingProvider:
     async def embed(
         self, request: EmbeddingRequest, *, timeout: float
     ) -> ProviderEmbeddingResponse:
-        raise NotImplementedError("openai embedding provider 尚未實作（ADR-0015）")
+        raise NotImplementedError("openai embedding provider 尚未實作（ADR-0018）")

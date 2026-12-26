@@ -62,17 +62,37 @@ Orchestrator 分派給某個 Agent 的一件工作（`agent_tasks`），一次�
 
 平台為某個應用 repo 產生、只能存取那一個 repo 的 Gitea 憑證（repo 專屬的受限帳號＋`write:repository`、`write:issue` scope），加密存在平台，只給 worker 使用。和平台用來建 repo 的「Gitea 管理 token」不同。
 
-## 程式碼服務與服務 manifest
+## 服務 manifest
 
-Metadata 做不到的功能，由 Agent 在應用 repo 寫成的 FastAPI（api）或 Next.js（page）服務；一個服務＝repo 根目錄的一個子目錄＝一個 container。repo 根目錄的 `jb-one.manifest.json`（服務 manifest）列出所有服務（名稱、種類、port、需要的 secret）。DSL 的 `services` 段落是引用目錄，manifest 是實際存在的服務清單，兩者用 `check_service_references` 對照。平台代理（之後是 runtime）用應用專屬金鑰簽章身分 header，服務只信任簽過章的請求。見 ADR-0002、`docs/CODE_SERVICES.md`。
+應用 repo 根目錄的 `jb-one.manifest.json`，列出這個 Application 實際存在的所有程式碼服務：名稱、種類（api／page）、port、健康檢查路徑、需要的應用憑證名稱（`required_secrets`），page 服務另有 `api_service`。一個服務＝repo 根目錄的一個子目錄＝一個 container。DSL 的 `services` 段落只是「這份 DSL 引用哪些服務」的目錄，manifest 才是實際存在的服務清單，兩者用 `check_service_references` 對照。平台（`POST /applications/{id}/services/sync`）讀它建立 `code_services`，部署時讀它決定每個服務的 port、健康檢查與要注入哪些憑證。見 `docs/CODE_SERVICES.md`「manifest」。
+
+_避免使用_：服務設定檔、service.yaml。
 
 ## 服務合約
 
-Architect Agent 讀完需求文件後產出的文件，說明哪些需求由 Application DSL（Metadata）涵蓋、哪些要拆成程式碼服務（api／page），每個服務的名稱、種類、端點或路由與需要的資料表。存成 `specifications` 的 `service_contract`（Markdown 說明加結構化 JSON）。Project Owner 確認服務合約之後，任務才會進入程式碼階段；合約沒有任何服務時，程式碼階段直接略過（`skipped`）。見 `docs/CODE_SERVICES.md`「服務合約」。
+Architect Agent（A03）讀完需求文件後產出、交給 Project Owner 確認的文件：哪些需求由 Application DSL（Metadata）涵蓋、哪些要拆成程式碼服務（api／page），以及每個服務的名稱、種類、端點或路由、需要的資料表與應用憑證名稱，並說明「為什麼 DSL 做不到」。存成 `specifications` 的 `service_contract`（Markdown 說明加結構化 JSON），狀態 `draft` → `confirmed`。**Project Owner 確認之後**（專案 owner 成員，或具 `contracts.confirm` 且可寫入該專案的管理者，`POST /specifications/{id}/confirm`），任務才會進入程式碼階段，程式碼只依確認過的合約產生；Owner 在對話給修改意見則產生新版（舊版保留）。合約沒有任何服務時，程式碼階段直接略過（`skipped`）。見 `docs/CODE_SERVICES.md`「服務合約」。
+
+_避免使用_：API 規格、設計文件（指這個概念時）。
+
+## 確認文件閘門
+
+需求分析完成後、開始生成應用之前的暫停點（#86）：父任務 `waiting_user`、`waiting_reason=confirm_documents`。專案 Owner 或任務發起人確認這一版六份需求文件，再按「開始生成應用」（`POST /ai/tasks/{id}/continue`），才會依序執行 Metadata 階段（應用架構、資料模型、UI 生成、流程、產生版本與測試部署）。閘門期間在對話說明＝修改需求，AI 會產生新版文件並再停回閘門。與「服務合約」的確認是先後兩道獨立的閘門。見 `docs/ARCHITECTURE.md`「任務狀態機」。
+
+## 產出卡
+
+Metadata 階段完成後，工單區顯示的該階段產出摘要（模組與選單、資料模型、頁面、簽核流程、應用版本）：標題、摘要、數量與逐項清單，由程式從 DSL 片段產生（不靠模型），存在子任務 `result.artifact` 並以 SSE `artifact.created` 推送；「應用版本」卡有開啟測試環境的連結。
 
 ## Docker Sandbox 與建置
 
-程式碼服務的**建置**（`code_service_builds` 的一筆）＝在 Docker Sandbox 用平台預製的 base image 建 image，再跑品質檢查（秘密掃描、Dockerfile 非 root，加上 Ruff／mypy／pytest 或 ESLint／tsc／vitest）。**Docker Sandbox** 是用過即丟、沒有對外網路、有 CPU／記憶體／PID／時間上限的容器，由獨立的 **sandbox-worker**（唯一掛 Docker socket 的平台容器）建立與清除。建置狀態 queued → building → checking → passed／failed，結果回報成 Gitea 狀態檢查。見 `docs/CODE_SERVICES.md`「建置與品質檢查」。
+## 建置
+
+程式碼服務在 Docker Sandbox 裡的一次建置（`code_service_builds` 的一筆）：用平台預製的 base image 建 image，再跑品質檢查（秘密掃描、Dockerfile 非 root，加上 Ruff／mypy／pytest 或 ESLint／tsc／vitest）。狀態 queued → building → checking → passed／failed，結果回報成 Gitea 的狀態檢查（`jb-one/checks`）。`trigger` 是 `agent`（Agent 寫完程式碼後）、`manual`（Project owner 在畫面按「開始建置」）或 `merge`（合併後建正式 image，只有 build 與 push，不跑品質檢查）。檢查失敗時 Agent 會自動修正再建置（`attempt` 加一，有輪數上限）。見 `docs/CODE_SERVICES.md`「建置與品質檢查」。
+
+_避免使用_：編譯、pipeline、CI（指這個概念時；平台不用 Gitea Actions）。
+
+## Docker Sandbox
+
+用過即丟的容器環境：沒有對外網路、沒有正式資料庫連線、有 CPU／記憶體／PID／時間上限，建置與檢查完成後容器、臨時資料庫、網路與暫存來源碼全部移除。由獨立的 **sandbox-worker**（唯一掛 Docker socket 的平台容器，只聽 `sandbox` 佇列）建立與清除，同時也負責啟動測試環境的服務 container。見 ADR-0006、`docs/SECURITY.md`「Docker Sandbox 與 sandbox-worker」。
 
 ## 發布
 
@@ -82,7 +102,7 @@ _避免使用_：上線（容易和「平台正式上線」混淆）。
 
 ## 回復
 
-把正式環境退回上一個已發布的版本。健康檢查失敗時可以自動執行。
+把環境退回先前的版本。正式環境（Phase 5）退回上一個已發布的版本；Phase 4 已經有的是測試環境：手動切回任一舊的 `app_versions`（`POST /applications/{id}/environments/test/rollback`），以及部署健康檢查失敗時的「自動退回」。
 
 _避免使用_：Rollback（中文文件裡統一用「回復」，API 路徑維持 `/rollback`）。
 
@@ -98,19 +118,83 @@ _避免使用_：Rollback（中文文件裡統一用「回復」，API 路徑維
 
 Application DSL 的 `roles` 宣告的角色，例如申請人、資訊部人員、主管。Project Owner 把應用角色指派給平台使用者、部門或平台角色（`app_role_assignments`），DSL 的 `permissions` 與簽核再依應用角色決定能做什麼、看得到哪些資料。標了 `default` 的應用角色所有人自動擁有。和平台角色（System Admin、IT Admin 等）是兩回事。
 
+## 資料列範圍
+
+DSL `permissions` 的 `scope`，決定使用者對某個實體「哪幾筆記錄」能做某個動作：`own`（自己建立的）、`department`（建立當下在自己目前的部門）、`department_tree`（自己部門與所有下層部門）、`all`。runtime 對每個動作分開計算，把使用者所有「有這個動作」的應用角色的範圍取**聯集**（不是只取最寬的）；讀取範圍外的記錄對使用者等於不存在（404），看得到但不在 update／delete 範圍內是 403。manifest 的 `scope` 只用來顯示。見 `docs/APPLICATION_DSL.md`〈資料列範圍的精確語意〉。
+
 ## 應用 schema
 
 Metadata Runtime 為每個應用、每個環境建立的 PostgreSQL schema（測試環境叫 `app_<code>_test`），裡面放實體資料表、簽核紀錄、異動紀錄與 outbox。只有該應用專屬的 DB Role 能存取。由 runtime 依 DSL 管理，不屬於 Alembic migration。見 ADR-0001、ADR-0016。
 
+## 實體登錄表（physical）
+
+應用 schema 的 `schema_meta.physical` 欄位，記錄該 schema 裡**實際存在**的資料表、欄位（型別、SQL 型別、關聯實體）與從 DSL 產生的索引。部署時 planner 拿它和目標 DSL 比對，決定要做哪些 DDL；DSL 拿掉的欄位仍留在裡面（資料表欄位不會被 DROP，ADR-0015）。不是 Alembic 的東西，也不是 DSL 的一部分。
+
+## 內部介面
+
+Metadata Runtime 的 `/runtime/internal/*` 端點（部署、重設測試資料），只給平台後端（worker、api）在內部網路用共享密鑰 `RUNTIME_INTERNAL_SECRET` 呼叫，使用者的登入 token 不能用。正式環境的反向代理必須擋下它。和給瀏覽器用的 `/runtime/apps/*` 是兩回事。見 ADR-0016、`docs/SECURITY.md`。
+
 ## 測試環境
 
-讓專案成員試用某個應用版本的執行環境。對 Metadata 應用來說，測試環境就是一個應用 schema 加上 `applications.test_version_id` 指標，沒有 build，也沒有 image。部署到測試環境只做加法的資料結構變更（ADR-0015），畫面上要有明顯的「測試環境」標示。部署到測試環境不叫發布。
+讓專案成員試用某個應用版本的執行環境。對 Metadata 應用來說，測試環境就是一個應用 schema 加上 `applications.test_version_id` 指標，沒有 build，也沒有 image；有程式碼服務的 Hybrid 應用，測試環境另外有每個服務的 container（依 `app_versions.services` 的 image digest 啟動，只接 internal 網路 `code-services`，平台代理轉送請求）。部署到測試環境只做加法的資料結構變更（ADR-0015），畫面上要有明顯的「測試環境」標示。部署到測試環境不叫發布。
 
 _避免使用_：預覽環境、staging。
 
+## 合併閘門
+
+AI 任務的「測試環境部署」階段合併 PR 之前的條件。Phase 4 只有一條：每個服務最近一次建置 passed，而且建置的 commit 就是 feature branch 目前的 head；通過後平台用 Gitea 管理 token 合併。Phase 5 在同一個位置加 QA 與資安閘門（ADR-0006）。見 `docs/CODE_SERVICES.md`「合併與部署」。
+
+## 應用憑證
+
+程式碼服務需要、但不能寫進程式碼的外部憑證（例如 ERP 的 API key），名稱在 manifest 的 `required_secrets` 宣告，值由 IT Admin（`app_secrets.manage`）在平台填寫（`PUT /applications/{id}/secrets`）、加密存在 `app_secrets`，部署時才注入「宣告了它的那個服務」的 container；Agent 與任何 API 回應、稽核、日誌都看不到值，只有名稱。缺少時部署停在「等待憑證」（`deployments.status=waiting_secrets`），補齊後自動重新部署。
+
+_避免使用_：密碼、環境變數（指這個概念時）。
+
+## 自動退回
+
+部署到測試環境時，新版本的程式碼服務起不來或沒通過健康檢查，平台自動建立一筆 `rollback_from` 的部署，把測試環境切回上一版（`applications.test_version_id` 本來就沒有切換）。手動切回舊版叫「回復」（`POST /applications/{id}/environments/test/rollback`）。
+
 ## 簽核
 
-應用裡要等人處理的審核流程，寫在 DSL、由 Metadata Runtime 的簽核引擎執行。見 ADR-0011。
+應用裡要等人處理的審核流程（簽核流程：每個實體最多一個狀態機，transition 可帶多關簽核步驟），寫在 DSL `approvals`、由 Metadata Runtime 的簽核引擎執行。見 ADR-0011。
+
+一次送簽是一張「簽核單」（`approval_instances`），每一關的每位核准人一列（`approval_steps`）。**核准群**是 DSL `approvers[]` 的一項（例如「資訊部人員角色」），群內任一人簽就代表整群；`all`／`any` 決定要每一群都同意還是任一群同意。核准人在送出當下解析，之後組織異動不影響進行中的單。「我的待簽」是輪到我、還沒簽的關卡（跨應用彙總在平台的 `GET /api/v1/me/inbox`）。
+
+## 簽核引擎
+
+Metadata Runtime 裡執行 DSL `approvals` 的部分（`apps/runtime/jb_one_runtime/approvals/`，ADR-0011）：執行 transition、核准、退回。每個請求在**一個應用交易**內，同時寫入記錄欄位與 `state`、簽核單與核准人（`approval_instances`、`approval_steps`）、異動紀錄（`record_history`）與 outbox，任何一步失敗整筆 rollback。核准人在送出當下解析；解析不到人是 `APPROVER_UNRESOLVED`，目前狀態不能執行是 `INVALID_TRANSITION`。規則見 `docs/APPLICATION_DSL.md`〈簽核引擎的執行規則〉。
+
+_避免使用_：簽核服務、workflow engine（指這個概念時）。
+
+## 待簽（我的待簽）
+
+輪到某位核准人處理、還沒簽的一關（`approval_steps.status = pending`，而且單還在簽核中、就是目前這一關）。同一張單我在這一關有多個群時只算一次。單一應用看 `GET /runtime/apps/{code}/inbox`；跨所有已部署應用的彙總是平台的 `GET /api/v1/me/inbox`（api 不連應用 schema，經 runtime 內部介面取得），平台 Dashboard 的「等我簽核」（`approvals_waiting_me`）用同一個來源。
+
+## 部門主管
+
+`departments.manager_user_id` 指向的使用者，每個部門最多一位，由有 `departments.manage` 權限的管理者設定（`PATCH /departments/{id}`）。簽核核准人 `department_manager` 用它解析「申請人的部門主管」，沒有主管、主管已停用或主管就是送出的人時，沿上層部門往上找。見 ADR-0017。
+
+## 應用 Dashboard
+
+應用自己的統計頁：DSL `dashboards` 宣告 widget（`count`、`sum`、`group_by`），由 `dashboard` 類型的頁面引用，runtime 以 `GET /runtime/apps/{code}/dashboards/{dashboard}` 計算，數字套用使用者的資料列範圍。和平台首頁的 Dashboard（`GET /api/v1/dashboard/summary`，專案數、AI 任務、備份、異常等）是兩回事。見 `docs/APPLICATION_DSL.md`〈dashboards〉。
+
+_避免使用_：報表（指這個概念時；進階報表是程式碼服務的事）。
+
+## outbox
+
+應用 schema 裡的 `outbox` 固定表：簽核引擎在寫入記錄的**同一個交易**裡寫下事件（`record.transitioned`、`record.submitted`、`approval.approved`、`approval.rejected`、`approval.completed`、`record.closed`），`published_at` 為 null 表示還沒送出。目的是 n8n 失效時不影響簽核本身，事件之後由發送程序轉給 n8n（ADR-0011）。發送程序尚未實作：Phase 6 的「投遞程序」只送平台的 `event_outbox`，應用 schema 的 `outbox` 怎麼接進去由 P6-a2（#68）決定。payload 只放識別資訊與狀態，不放姓名、email 等個資。事件格式見 `docs/API_SPEC.md`〈簽核引擎、我的待簽、應用 Dashboard〉。
+
+## runtime schema 版本
+
+應用 schema 裡固定表（`schema_meta`、`approval_instances`、`approval_steps`、`record_history`、`outbox`）的版本號（`RUNTIME_SCHEMA_VERSION`，目前 2，記在每筆 `schema_meta.runtime_schema_version`）。改固定表時提高版本號且只做加法；首次部署建最新版，已部署的 schema 在下一次部署時補欄位升級。和 `dsl_version`（DSL 格式版本）、`app_versions.version`（應用版本號）是三件不同的事。見 `docs/ERD.md`〈應用 schema〉。
+
+## DSL 片段
+
+生成流程中，四個 DSL Agent（A03 應用架構、A05 資料模型、A04 UI、A08 流程）各自交出的一段 Application DSL（例如 `entities` 加 `permissions`），存在子任務的 `result.dsl_fragment`。每段單獨驗證，整份 DSL 要到「組裝」才存在。A03 的片段另帶只給後面階段參考、不進最終 DSL 的 `skeleton` 規劃。見 `docs/APPLICATION_DSL.md`〈生成流程如何產出 DSL〉。
+
+## 組裝（app_release）
+
+任務樹的最後一個 Metadata 階段（`stage=app_release`，A11，平台邏輯、不呼叫模型）：把四段 DSL 片段組成整份 DSL 並完整驗證，建立新的應用版本（`app_versions`，狀態 `validated`），請 runtime dry-run 檢查資料結構變更（有破壞性變更就標 `rejected`、階段失敗），再部署到測試環境。完成後對話回「已部署 vN」與測試環境連結，並出現「應用版本」產出卡。
 
 ## 自動化流程
 
@@ -127,7 +211,7 @@ _避免使用_：預覽環境、staging。
 
 畫面上在側欄「自動化中心」（分頁：工作流程、排程管理、API 整合；API 整合只對 `integrations.manage` 顯示）。
 
-平台是流程定義的唯一真實來源：啟用時覆寫 n8n 裡的 workflow，在 n8n 裡人工改的不會同步回來；n8n 只是執行器，不保存業務狀態、不碰憑證。見 ADR-0016。
+平台是流程定義的唯一真實來源：啟用時覆寫 n8n 裡的 workflow，在 n8n 裡人工改的不會同步回來；n8n 只是執行器，不保存業務狀態、不碰憑證。見 ADR-0019。
 
 _避免使用_：Workflow（規格書同時用它指簽核和自動化，容易混淆）。
 
@@ -136,7 +220,7 @@ _避免使用_：Workflow（規格書同時用它指簽核和自動化，容易�
 平台在某件業務發生後寫進 outbox（`event_outbox`）的一筆紀錄，例如「文件已確認」「Agent 任務已完成」。
 事件與觸發它的業務寫入在同一個資料庫交易；投遞程序以 at-least-once 送到 n8n，觸發自動化流程。
 每個事件有唯一的事件 ID（冪等鍵），payload 只放摘要，不含正式資料。型別名稱用 `<資源>.<過去式動作>`，
-例如 `specification.confirmed`。目前有 `specification.confirmed`、`agent_task.completed`、`agent_task.failed` 與平台排程的 `schedule.tick`；Phase 3 的簽核與資料異動事件之後沿用。見 ADR-0011、ADR-0016、`integrations/n8n/README.md`。
+例如 `specification.confirmed`。目前有 `specification.confirmed`、`agent_task.completed`、`agent_task.failed` 與平台排程的 `schedule.tick`；Metadata Runtime 的簽核與資料異動事件由 P6-a2（#68）接進同一條管線。見 ADR-0011、ADR-0019、`integrations/n8n/README.md`。
 
 一個事件寫進 outbox 時是一筆**廣播事件**（送到 n8n 的 `jb-one-events`），另外為每條訂閱它的啟用中自動化流程
 各寫一筆**副本**（`target_flow_id`＝該流程，送到 `jb-one-flows/{flow_id}`）。`schedule.tick`（平台排程到期）
@@ -186,7 +270,7 @@ _避免使用_：自訂節點、外掛節點。
 
 ## 收件人規則
 
-自動化流程描述「通知誰」的方式：申請人、部門主管（申請人部門的 Department Admin，沒有就往上層找）、指定角色（`project:owner`、`project:member` 或平台角色代碼）、指定使用者，而不是寫死 Email；由「收件人解析」節點在執行時交給平台解析。「目前簽核人」要等 Phase 3 的簽核引擎才提供。每位收件人最後能收到哪些管道，還要依通知偏好與對 Project 的可見性過濾。
+自動化流程描述「通知誰」的方式：申請人、部門主管（目前解析成申請人部門的 Department Admin，沒有就往上層找；#136 會改成與簽核一致，用 `departments.manager_user_id`）、指定角色（`project:owner`、`project:member` 或平台角色代碼）、指定使用者，而不是寫死 Email；由「收件人解析」節點在執行時交給平台解析。「目前簽核人」由 P6-a2（#68）提供。每位收件人最後能收到哪些管道，還要依通知偏好與對 Project 的可見性過濾。
 
 ## 測試環境改寄
 
@@ -203,7 +287,7 @@ _避免使用_：訂閱設定、通知設定（容易和 IT Admin 的通知連�
 
 ## 知識文件
 
-公司內部、供 AI 與員工查詢的文件（`knowledge_documents`，由 `knowledge.manage` 的人上傳）。屬於某個部門或全公司，有資料分級與版本，處理成段落與向量後才能被檢索。和 Project 的「規格文件」（`specifications`）、對話「附件」不同。見 ADR-0015。
+公司內部、供 AI 與員工查詢的文件（`knowledge_documents`，由 `knowledge.manage` 的人上傳）。屬於某個部門或全公司，有資料分級與版本，處理成段落與向量後才能被檢索。和 Project 的「規格文件」（`specifications`）、對話「附件」不同。見 ADR-0018。
 
 _避免使用_：知識條目、wiki 文章。
 
@@ -233,7 +317,7 @@ _避免使用_：參考資料、出處（和附件、規格文件混淆）。
 
 ## Embedding
 
-文字轉成向量的呼叫，由 AI Gateway 的 `embed()` 執行：先遮罩、只送遮罩後文字，並寫 `llm_calls`（`call_type = embedding`）。Provider 與對話的 Provider 分開（第一版 Voyage AI）。見 ADR-0015。
+文字轉成向量的呼叫，由 AI Gateway 的 `embed()` 執行：先遮罩、只送遮罩後文字，並寫 `llm_calls`（`call_type = embedding`）。Provider 與對話的 Provider 分開（第一版 Voyage AI）。見 ADR-0018。
 
 ## 異常紀錄
 

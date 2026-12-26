@@ -7,6 +7,10 @@
 - 版本號＝該應用目前最大版本號 + 1；新版本狀態預設 `validated`。
 - 只 `flush`，不 commit（呼叫端決定交易邊界）；也不改 `test_version_id`
   （部署到測試環境是 #82 的事）。
+- 程式碼服務（P4-f #54）：沒有指定 `services` 的版本（只改 DSL）**不重新 build**，`services` 與
+  `git_commit_hash` 沿用**目前的測試版本**（還沒有測試版本時用最大版本號的那一版）：測試版本是
+  正在跑、確定健康的組合，不會沿用到部署失敗被退回的 image。合併 PR 後產生的版本由呼叫端明確
+  帶入新的 image digest 與 main commit（DSL 同樣取自測試版本）。
 """
 
 from __future__ import annotations
@@ -42,6 +46,8 @@ async def create_app_version(
     change_summary: str | None = None,
     source_task_id: uuid.UUID | None = None,
     source_specification_id: uuid.UUID | None = None,
+    services: dict[str, Any] | None = None,
+    git_commit_hash: str | None = None,
 ) -> AppVersion:
     """驗證 DSL 並建立該應用的下一個版本（不 commit）。"""
     application = await session.scalar(
@@ -70,9 +76,21 @@ async def create_app_version(
             ]
         )
 
-    latest = await session.scalar(
-        select(func.max(AppVersion.version)).where(AppVersion.application_id == application.id)
+    previous = await session.scalar(
+        select(AppVersion)
+        .where(AppVersion.application_id == application.id)
+        .order_by(AppVersion.version.desc())
+        .limit(1)
     )
+    latest = previous.version if previous is not None else None
+    if services is None:
+        # 只改 DSL：程式碼服務沿用測試版本（不重新 build，image digest 與 commit 不變）
+        base = previous
+        if application.test_version_id is not None:
+            base = await session.get(AppVersion, application.test_version_id) or previous
+        services = copy.deepcopy(base.services) if base is not None else {}
+        if git_commit_hash is None and base is not None:
+            git_commit_hash = base.git_commit_hash
     stored: dict[str, Any] = copy.deepcopy(dsl)
     assert result.dsl_version is not None  # noqa: S101 - 驗證通過一定有版本
     version = AppVersion(
@@ -84,6 +102,8 @@ async def create_app_version(
         source_task_id=source_task_id,
         source_specification_id=source_specification_id,
         created_by=created_by,
+        services=services,
+        git_commit_hash=git_commit_hash,
     )
     session.add(version)
     application.updated_at = func.now()

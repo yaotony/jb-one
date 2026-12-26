@@ -220,7 +220,7 @@ ProviderStreamEvent = TextDelta | ProviderStreamDone
 StreamEvent = TextDelta | StreamDone
 
 
-# ---- Embedding（P6-f，#70；ADR-0015）----
+# ---- Embedding（P6-f，#70；ADR-0018）----
 
 EmbeddingInputType = Literal["document", "query"]
 

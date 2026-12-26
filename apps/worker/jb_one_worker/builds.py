@@ -15,6 +15,11 @@
    照建立時間（FIFO）派送等待中的建置。
 
 日誌寫到 `BUILD_LOG_ROOT/<service_id>/<build_id>.log`（逐行加時間、遮掉秘密、超過上限不再寫）。
+
+合併後的正式 image（`trigger=merge`，P4-f #54）：PR 合併後以 main commit 建置，**不再跑品質檢查**
+（同一份服務目錄已在 feature branch 的 head 通過檢查，合併閘門也確認過），改成把 image 推到內部
+registry：checks 是 `build`、`push` 兩項，`push` 的 `details[0]` 是以 digest 鎖定的完整參照
+（`repository@sha256:...`），`image_digest` 是 registry 的 digest。推送失敗＝平台問題（error）。
 """
 
 from __future__ import annotations
@@ -56,6 +61,7 @@ from jb_one_worker.concurrency import release, running_count, try_acquire
 logger = get_logger(__name__)
 
 INTERNAL_ERROR = "INTERNAL_ERROR"
+PUSH = "push"  # 合併後的正式 image 推到 registry（P4-f #54）
 REPO_NOT_READY = "REPO_NOT_READY"
 
 
@@ -304,6 +310,10 @@ class BuildRunner:
             built = CheckResult(BUILD, "passed", f"image 建置完成（{image.digest[:19]}）")
             events = [await self._record_check(session, build, service, application, built)]
             await self._commit(session, events)
+            if build.trigger == "merge":
+                return await self._push_release(
+                    session, build, service, application, log, git, runner, image, started
+                )
             try:
                 results = await runner.run_checks(image, spec)
             except SandboxError as exc:
@@ -328,6 +338,47 @@ class BuildRunner:
                     await runner.release(image)
                 except Exception:
                     logger.warning("build_release_failed", build_id=str(build.id), exc_info=True)
+
+    async def _push_release(
+        self,
+        session: AsyncSession,
+        build: CodeServiceBuild,
+        service: CodeService,
+        application: Application,
+        log: BuildLog,
+        git: GitClient,
+        runner: SandboxRunner,
+        image: BuiltImage,
+        started: float,
+    ) -> str:
+        """合併後的正式 image：推到內部 registry（不跑品質檢查）。"""
+        s = self._res.settings
+        repository = (
+            f"{s.code_service_registry}/{s.code_service_repository_prefix}/"
+            f"{application.code}/{service.name}"
+        )
+        try:
+            reference = await runner.push(image, repository)
+        except SandboxError as exc:
+            return await self._finish(
+                session,
+                build,
+                service,
+                application,
+                log,
+                git,
+                started,
+                error=(exc.code, exc.message),
+                checks=[CheckResult(PUSH, "failed", exc.message, exc.details)],
+                state="error",
+            )
+        build.image_digest = reference.rpartition("@")[2]
+        pushed = CheckResult(
+            PUSH, "passed", f"已推送到內部 registry（{build.image_digest[:19]}）", (reference,)
+        )
+        return await self._finish(
+            session, build, service, application, log, git, started, checks=[pushed]
+        )
 
     async def _record_check(
         self,

@@ -1,10 +1,10 @@
 import { expect, test } from "@playwright/test";
 import { createProject, login, uniqueProjectName } from "./fixtures";
 
-test.describe("工作區產生需求文件", () => {
+test.describe("工作區產生需求文件並停在確認閘門", () => {
   test.describe.configure({ mode: "serial" });
 
-  test("送出一句話需求後任務完成並產出文件", async ({ page }) => {
+  test("送出一句話需求後任務停在「需求文件待確認」並產出文件", async ({ page }) => {
     // 含 AI 任務等待時間（demo Provider 應很快，但保留餘裕）
     test.setTimeout(180_000);
 
@@ -31,7 +31,8 @@ test.describe("工作區產生需求文件", () => {
     const task = progress.getByTestId("task-progress");
     await expect(task).toBeVisible({ timeout: 30_000 });
 
-    // 狀態最後變成「已完成」；若變「失敗」立即讓測試失敗並印出面板文字
+    // CI 沒有 runtime 服務，不會真的生成應用：需求分析完成後任務停在確認文件閘門（waiting_user）。
+    // 若變「失敗」立即讓測試失敗並印出面板文字
     await expect
       .poll(
         async () => {
@@ -41,10 +42,15 @@ test.describe("工作區產生需求文件", () => {
           }
           return status;
         },
-        { timeout: 90_000, intervals: [1_000, 2_000, 3_000], message: "等待任務狀態變成已完成" },
+        { timeout: 90_000, intervals: [1_000, 2_000, 3_000], message: "等待任務停在需求文件待確認" },
       )
-      .toBe("succeeded");
-    await expect(task.getByText("已完成", { exact: true }).first()).toBeVisible();
+      .toBe("waiting_user");
+
+    // 看得到「需求文件待確認」區塊；文件還沒確認，「開始生成應用」停用並用文字說明原因
+    const gate = progress.getByTestId("generation-gate");
+    await expect(gate.getByRole("heading", { name: "需求文件待確認" })).toBeVisible();
+    await expect(gate.getByRole("button", { name: "開始生成應用" })).toBeDisabled();
+    await expect(gate.getByTestId("gate-reasons")).toContainText("請先確認");
 
     // 文件列表至少一份
     const docs = progress.getByRole("list", { name: "產出文件清單" }).getByRole("listitem");

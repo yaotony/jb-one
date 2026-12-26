@@ -1,4 +1,4 @@
-"""migration 0019 可升可降：external_connections、external_connection_projects。"""
+"""migration 0020 可升可降：external_connections、external_connection_projects。"""
 
 from __future__ import annotations
 
@@ -51,9 +51,9 @@ async def _connection(url: str, name: str, type_: str = "http", status: str = "a
     )
 
 
-async def test_migration_0019_upgrades_and_downgrades(scratch_database: str) -> None:
+async def test_migration_0020_upgrades_and_downgrades(scratch_database: str) -> None:
     url = scratch_database
-    _ok(alembic_args("upgrade", "0018"), url)
+    _ok(alembic_args("upgrade", "0019"), url)
     assert not _TABLES & await _tables(url)
 
     _ok(alembic_args("upgrade", "head"), url)
@@ -114,7 +114,7 @@ async def test_migration_0019_upgrades_and_downgrades(scratch_database: str) -> 
     assert await _fetch(url, "SELECT 1 FROM external_connection_projects") == []
     assert len(await _fetch(url, "SELECT 1 FROM external_connections")) == 1
 
-    _ok(alembic_args("downgrade", "0018"), url)
+    _ok(alembic_args("downgrade", "0019"), url)
     assert not _TABLES & await _tables(url)
     _ok(alembic_args("upgrade", "head"), url)
     assert await _tables(url) >= _TABLES

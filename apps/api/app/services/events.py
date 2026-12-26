@@ -9,7 +9,7 @@
 |---|---|---|
 | `specification.confirmed` | `POST /specifications/{id}/confirm` 把文件標成已確認 | 確認的人 |
 | `agent_task.completed` | 父任務（整次生成）轉 succeeded | 發起任務的人 |
-| `agent_task.failed` | 父任務轉 failed（Agent 失敗、佇列無法使用） | 發起任務的人 |
+| `agent_task.failed` | 父任務轉 failed（Agent 失敗、佇列無法使用、部署被取代） | 發起任務的人 |
 | `schedule.tick` | 平台排程到期（`run_due_schedules`，#62）；只有副本 | 無（NULL） |
 
 **廣播與副本**（P6-b，#62）：`emit_event` 先寫一筆廣播事件（`target_flow_id` NULL，送

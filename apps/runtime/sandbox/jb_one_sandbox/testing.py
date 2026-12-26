@@ -23,6 +23,13 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
 from jb_one_git import GitClient
+from jb_one_sandbox.containers import (
+    LABEL_SERVICE,
+    ContainerSpec,
+    ContainerStartError,
+    HealthResult,
+    ServiceContainer,
+)
 from jb_one_sandbox.errors import SandboxBuildError, SandboxUnavailableError
 from jb_one_sandbox.source import fetch_service_source
 from jb_one_sandbox.static_checks import static_checks
@@ -52,6 +59,7 @@ class Script:
     failed_checks: Mapping[str, str] = field(default_factory=dict)
     digest: str | None = None
     log_lines: tuple[str, ...] = ()
+    push_error: str | None = None  # 推到 registry 失敗（P4-f #54）
 
 
 ScriptKey = str | tuple[str, int]
@@ -64,6 +72,7 @@ class FakeSandbox:
     calls: list[str] = field(default_factory=list)
     built: list[BuiltImage] = field(default_factory=list)
     released: list[str] = field(default_factory=list)
+    pushed: list[str] = field(default_factory=list)  # push 回傳的 `repository@sha256:...`
     previews: dict[str, Preview] = field(default_factory=dict)
 
     def script_for(self, service: ServiceSpec) -> Script:
@@ -146,6 +155,76 @@ class FakeSandboxRunner:
         self._sandbox.calls.append(f"stop_preview:{preview.handle}")
         self._sandbox.previews.pop(preview.handle, None)
 
+    async def push(self, image: BuiltImage, repository: str) -> str:
+        self._sandbox.calls.append(f"push:{image.service.name}")
+        script = self._sandbox.script_for(image.service)
+        if script.push_error:
+            raise SandboxUnavailableError(script.push_error)
+        digest = "sha256:" + hashlib.sha256(f"{repository}@{image.digest}".encode()).hexdigest()
+        reference = f"{repository}@{digest}"
+        self._sandbox.pushed.append(reference)
+        return reference
+
     async def release(self, image: BuiltImage) -> None:
         self._sandbox.calls.append(f"release:{image.service.name}")
         self._sandbox.released.append(image.reference)
+
+
+# ---- 程式碼服務 container（P4-f #54）----
+
+
+@dataclass
+class FakeContainerRuntime:
+    """假的 container runtime：記錄每個 `ContainerSpec`，健康檢查依服務名稱腳本化。
+
+        runtime = FakeContainerRuntime(unhealthy={"report_api": "HTTP 500"})
+        runtime.started            # 依序啟動過的 ContainerSpec（測試對啟動參數斷言）
+        runtime.containers         # 目前「存在」的 container：名稱 → ServiceContainer
+
+    - `unhealthy`：{服務名稱: 失敗說明}，該服務的健康檢查一律失敗
+      （服務名稱取自 `jb-one.service` 標籤）。
+    - `start_errors`：{服務名稱: 訊息}，啟動時丟 `ContainerStartError`。
+    - `calls`：`start:<服務>`、`remove:<名稱>`、`health:<url>`。
+    """
+
+    unhealthy: dict[str, str] = field(default_factory=dict)
+    start_errors: dict[str, str] = field(default_factory=dict)
+    started: list[ContainerSpec] = field(default_factory=list)
+    removed: list[str] = field(default_factory=list)
+    containers: dict[str, ServiceContainer] = field(default_factory=dict)
+    calls: list[str] = field(default_factory=list)
+    _services: dict[str, str] = field(default_factory=dict)  # 容器名稱 → 服務名稱
+
+    def factory(self) -> FakeContainerRuntime:
+        return self
+
+    async def list_containers(self, labels: Mapping[str, str]) -> list[ServiceContainer]:
+        return [
+            c
+            for c in self.containers.values()
+            if all(c.labels.get(key) == value for key, value in labels.items())
+        ]
+
+    async def start(self, spec: ContainerSpec) -> None:
+        service = spec.labels.get(LABEL_SERVICE, spec.name)
+        self.calls.append(f"start:{service}")
+        if service in self.start_errors:
+            raise ContainerStartError(self.start_errors[service])
+        self.started.append(spec)
+        self._services[spec.name] = service
+        self.containers[spec.name] = ServiceContainer(spec.name, dict(spec.labels), True)
+
+    async def remove(self, name: str) -> None:
+        self.calls.append(f"remove:{name}")
+        if self.containers.pop(name, None) is not None:
+            self.removed.append(name)
+
+    async def check_health(self, url: str, timeout_seconds: float) -> HealthResult:
+        self.calls.append(f"health:{url}")
+        host = url.split("://", 1)[-1].split(":", 1)[0].split("/", 1)[0]
+        service = self._services.get(host)
+        if host not in self.containers:
+            return HealthResult(False, "container 不存在")
+        if service is not None and service in self.unhealthy:
+            return HealthResult(False, self.unhealthy[service])
+        return HealthResult(True, "HTTP 200")

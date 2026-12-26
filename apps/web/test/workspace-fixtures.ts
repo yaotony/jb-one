@@ -60,6 +60,22 @@ const STAGES: [string, string, string][] = [
   ["deployment", "A11", "測試環境部署"],
 ];
 
+/** Metadata 生成（#86）之後的階段表：需求→應用架構→資料模型→UI→流程→產生版本→合約→程式碼階段。 */
+const GENERATION_STAGES: [string, string, string][] = [
+  ["requirement", "A02", "需求分析"],
+  ["app_skeleton", "A03", "應用架構"],
+  ["data_model", "A05", "資料模型"],
+  ["ui", "A04", "UI 生成"],
+  ["workflow", "A08", "流程"],
+  ["app_release", "A11", "產生版本與測試部署"],
+  ["architecture", "A03", "架構設計"],
+  ["database", "A05", "資料庫設計"],
+  ["backend", "A06", "後端"],
+  ["frontend", "A07", "前端"],
+  ["build", "A11", "建置與檢查"],
+  ["deployment", "A11", "測試環境部署"],
+];
+
 /** P4-d 之前的舊任務樹：ui／workflow／testing／security 仍保留（not_implemented）。 */
 const LEGACY_STAGES: [string, string, string][] = [
   ["requirement", "A02", "需求分析"],
@@ -140,6 +156,18 @@ export function makeTask(
     implemented: true,
     status: "queued",
     ...(index === 0 ? requirement : {}),
+    ...(stages[stage] ?? {}),
+  }));
+}
+
+/** Metadata 生成任務樹（12 個階段）；`stages` 依階段代碼覆寫子任務，預設都是 queued。 */
+export function makeGenerationTask(
+  overrides: Partial<AgentTask> = {},
+  stages: Record<string, Partial<AgentTask>> = {},
+): AgentTask {
+  return buildTask(GENERATION_STAGES, overrides, (stage) => ({
+    implemented: true,
+    status: "queued",
     ...(stages[stage] ?? {}),
   }));
 }

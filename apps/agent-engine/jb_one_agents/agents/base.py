@@ -143,6 +143,28 @@ class ContractInputs:
 
 
 @dataclass(frozen=True)
+class GenerationInputs:
+    """Metadata 階段（#86：四個 DSL Agent）的輸入；全部由 worker 唯讀提供，沒有任何應用資料列。
+
+    - `app_code`、`app_name`：這個專案的 Application（組裝 DSL 時 `app.code` 一律用 `app_code`）
+    - `project_summary`：AI 的專案摘要（沒有就 None）
+    - `documents`：這次生成依據的五份 Markdown 需求文件（已確認版）
+    - `structured`：已確認的 REQUIREMENTS.json 的 `structured`
+    - `fragments`：本任務前面階段的 `dsl_fragment`（stage → 片段）
+    - `previous_dsl`、`previous_version`：應用測試環境目前版本的 DSL 與版本號（修改時才有）
+    """
+
+    app_code: str
+    app_name: str
+    project_summary: str | None
+    documents: tuple[ContextDocument, ...]
+    structured: dict[str, Any] | None
+    fragments: dict[str, dict[str, Any]]
+    previous_dsl: dict[str, Any] | None
+    previous_version: int | None
+
+
+@dataclass(frozen=True)
 class KnowledgePassage:
     """知識庫檢索命中的一個段落（P6-g1，#64）。
 
@@ -262,6 +284,12 @@ class AgentRuntime(Protocol):
 
     async def load_contract_inputs(self) -> ContractInputs:
         """本對話上一版服務合約與 Application 既有的程式碼服務（唯讀，沒有正式資料）。"""
+        ...
+
+    # ---- #86：Metadata 階段 ----
+
+    async def load_generation_inputs(self) -> GenerationInputs:
+        """已確認的需求文件、前面階段的 DSL 片段與應用目前的測試版 DSL（唯讀，沒有應用資料列）。"""
         ...
 
     # ---- #64：知識庫檢索 ----
