@@ -1,6 +1,6 @@
 # 資料庫 ERD
 
-反映 Alembic migration `0001`～`0007`、`0009`、`0011`～`0016`、`0010`、`0017`～`0021`（`database/migrations/versions/`；套用順序 0009 → 0011～0016 → 0010 → 0017 → 0018 → 0019 → 0020 → 0021，`0008` 未使用；Phase 7 的四個 migration 整合時從 `0008`～`0011` 重編為 `0013`～`0016`，Phase 6 的 migration 接在 main 的 `0017` 之後從 `0018` 起編）與 ORM（`apps/api/app/models/`）。目前共 **45 張資料表**（不含 Alembic 自己的 `alembic_version`），以 PostgreSQL 實際 `alembic upgrade head` 後的結構核對過。改 schema 一律新增 migration，並同步本文件。
+反映 Alembic migration `0001`～`0007`、`0009`、`0011`～`0016`、`0010`、`0017`～`0022`（`database/migrations/versions/`；套用順序 0009 → 0011～0016 → 0010 → 0017 → 0018 → 0019 → 0020 → 0021 → 0022，`0008` 未使用；Phase 7 的四個 migration 整合時從 `0008`～`0011` 重編為 `0013`～`0016`，Phase 6 的 migration 接在 main 的 `0017` 之後從 `0018` 起編）與 ORM（`apps/api/app/models/`）。目前共 **47 張資料表**（不含 Alembic 自己的 `alembic_version`），以 PostgreSQL 實際 `alembic upgrade head` 後的結構核對過。改 schema 一律新增 migration，並同步本文件。
 
 | migration | 新增 |
 |---|---|
@@ -24,7 +24,7 @@
 | `0019` | `external_connections`、`external_connection_projects`（外部連線，P6-d #61） |
 | `0020` | `CREATE EXTENSION vector`；`knowledge_documents`、`knowledge_chunks`；`llm_calls.call_type`（P6-f，#70） |
 | `0021` | `automation_flows`、`automation_flow_versions`、`automation_flow_runs`；`event_outbox.target_flow_id`（自動化流程，P6-b #62） |
-| `0012` | `notification_preferences`、`notification_deliveries`（P6-c，#63；down_revision 是 0010） |
+| `0022` | `notification_preferences`、`notification_deliveries`（通知偏好與寄送紀錄，P6-c #63） |
 
 ```mermaid
 erDiagram
@@ -707,7 +707,7 @@ CHECK：`user_id`、`department_id`、`platform_role_code` 恰好一個有值。
 `id` PK、`flow_id`（FK CASCADE）、`flow_version` int（建立時的 `active_version`）、`event_id`（FK → event_outbox，SET NULL）、`n8n_execution_id` varchar(64)、`status`（CHECK queued／running／succeeded／failed）、`started_at`、`finished_at`、`error` text（存前 2000 字）、`rerun_of`（FK → 自己，SET NULL）、`created_by`（FK → users，SET NULL；重跑的人）、`created_at`、`updated_at`。
 索引 `(flow_id, created_at)`、`(event_id)`；部分 UNIQUE `uq_automation_flow_runs_flow_execution`（`(flow_id, n8n_execution_id) WHERE n8n_execution_id IS NOT NULL`，同一次 n8n 執行只有一筆）。
 
-## notification_preferences（0021，#63）
+## notification_preferences（0022，#63）
 
 使用者的通知偏好（使用者 × Project × 事件型別 × 管道）。**沒有任何一列＝全部開啟**；判斷時越具體越優先：
 (Project, 事件) > (Project, 全部事件) > (全部專案, 事件) > (全部專案, 全部事件) > 預設開
@@ -725,7 +725,7 @@ CHECK：`user_id`、`department_id`、`platform_role_code` 恰好一個有值。
 
 UNIQUE `uq_notification_preferences_scope`：`(user_id, project_id, event_type, channel)` **NULLS NOT DISTINCT**（PostgreSQL 15+），NULL 也算同一個值。`PUT /me/notification-preferences` 整份取代該使用者的列。
 
-## notification_deliveries（0021，#63）
+## notification_deliveries（0022，#63）
 
 平台每寄一封信（或送一則 Teams）一列（`app/services/notification_delivery.py`）。只記摘要，不存內文。
 
