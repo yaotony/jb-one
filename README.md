@@ -2,9 +2,11 @@
 
 企業內用自然語言提出需求、由 AI Agent 團隊完成開發與部署的平台。產品定位見 `PRODUCT.md`，術語見 `GLOSSARY.md`，架構決策見 `docs/adr/`（與規格書衝突時以 ADR 為準）。
 
-目前進度：**Phase 4 程式碼服務**（建立在 Phase 0 工程底座、Phase 1 身分／權限／專案、Phase 2 AI 工作區與需求分析、Phase 3 已完成的部分（Application DSL 套件、應用與版本資料表、Metadata Runtime 的部署與 manifest）之上；Phase 3 的 DSL 生成流程（#86）、Runtime 資料 CRUD 與簽核引擎尚未完成，所以目前應用的第一個 DSL 版本要用 `make import-example-dsl` 匯入；Phase 7 的監控與維運底座也已併入）。員工在 Project 的 AI 工作區用一句話描述需求，Orchestrator 與各 Agent 依序產出需求文件、**服務合約**（DSL 做不到的部分拆成程式碼服務，Project Owner 確認後才進入程式碼階段）、在內部 Gitea 的應用 repo 開 feature branch 與 PR 寫程式、在 Docker Sandbox 建置與品質檢查（失敗自動修正）、合併後建正式 image 並部署到**測試環境**（鎖定 image digest 的新版本、健康檢查失敗自動退回、可手動回復），進度經 SSE 即時顯示；IT Admin 有 AI Agent 中心、應用程式中心的程式碼服務、版本與憑證設定。**正式環境發布、QA 與資安閘門在 Phase 5**，發布端點固定回 501。完成狀況、測試數與尚未驗證的項目見 [PHASE_4_REPORT.md](PHASE_4_REPORT.md)（前期見 [PHASE_2_REPORT.md](PHASE_2_REPORT.md)、[PHASE_0_REPORT.md](PHASE_0_REPORT.md)）。
+目前進度：**Phase 3 Metadata 生成引擎與 MVP**（程式與文件已完成，MVP 的真環境驗收劇本待 owner 實跑；完成項目、測試結果與尚未驗證的部分見 [PHASE_3_REPORT.md](PHASE_3_REPORT.md)）。員工在 Project 的 AI 工作區用一句話描述需求，Requirement Agent 產出需求文件，**Project Owner 確認文件後**，Architect、Database、UI、Workflow 四個 Agent 各產一段 Application DSL，平台組裝、驗證並**自動部署到測試環境**；Metadata Runtime 直接讀 DSL 執行，提供動態表單、列表、CRUD、依部門的資料列範圍、簽核流程（含「我的待簽」）與應用 Dashboard，不產生程式碼（ADR-0001、0011、0012）。MVP「IT 工作需求管理系統」的完整驗收步驟在 [docs/MVP_ACCEPTANCE.md](docs/MVP_ACCEPTANCE.md)。
 
-文件：[架構](docs/ARCHITECTURE.md)｜[Application DSL](docs/APPLICATION_DSL.md)｜[ERD](docs/ERD.md)｜[API](docs/API_SPEC.md)｜[程式碼服務](docs/CODE_SERVICES.md)｜[資安](docs/SECURITY.md)｜[開發指南](docs/DEVELOPMENT.md)｜[維運手冊](docs/OPERATIONS.md)｜[Agent 規則](docs/AGENT_RULES.md)｜[Agent 目錄](docs/AGENTS_CATALOG.md)｜[PRD](docs/PRD.md)｜[SRS](docs/SRS.md)
+建立在 Phase 0 工程底座、Phase 1 身分／權限／專案、Phase 2 AI 工作區與需求分析之上；**Phase 4 程式碼服務**與 Phase 7 的監控與維運底座也已併入（見下）：DSL 做不到的需求由 Architect 拆成**服務合約**（Project Owner 確認後才進入程式碼階段），Agent 在內部 Gitea 的應用 repo 開 feature branch 與 PR 寫程式、在 Docker Sandbox 建置與品質檢查（失敗自動修正）、合併後建正式 image 並部署到測試環境（鎖定 image digest 的新版本、健康檢查失敗自動退回、可手動回復），進度經 SSE 即時顯示；IT Admin 有 AI Agent 中心、應用程式中心的程式碼服務、版本與憑證設定。**正式環境發布、QA 與資安閘門在 Phase 5**，發布端點固定回 501。Phase 4 的完成狀況與尚未驗證項目見 [PHASE_4_REPORT.md](PHASE_4_REPORT.md)（前期見 [PHASE_2_REPORT.md](PHASE_2_REPORT.md)、[PHASE_0_REPORT.md](PHASE_0_REPORT.md)）。
+
+文件：[架構](docs/ARCHITECTURE.md)｜[Application DSL](docs/APPLICATION_DSL.md)｜[ERD](docs/ERD.md)｜[API](docs/API_SPEC.md)｜[程式碼服務](docs/CODE_SERVICES.md)｜[資安](docs/SECURITY.md)｜[開發指南](docs/DEVELOPMENT.md)｜[維運手冊](docs/OPERATIONS.md)｜[Agent 規則](docs/AGENT_RULES.md)｜[Agent 目錄](docs/AGENTS_CATALOG.md)｜[MVP 驗收劇本](docs/MVP_ACCEPTANCE.md)｜[PRD](docs/PRD.md)｜[SRS](docs/SRS.md)
 
 ## 目錄
 
@@ -12,16 +14,16 @@
 apps/
   api/            FastAPI 後端
   web/            Next.js 前端
-  agent-engine/   Agent 引擎：Orchestrator（A01）、Requirement（A02）、Architect（A03）、Database／Backend／Frontend（A05～A07）、Maintenance（A12）
+  agent-engine/   Agent 引擎：Orchestrator（A01）、Requirement（A02）、Architect（A03）、UI（A04）、Database（A05）、Backend／Frontend（A06、A07，只用於程式碼服務）、Workflow（A08）、Maintenance（A12）；A03／A05／A04／A08 在 Metadata 階段各產一段 DSL，`agents/generation/` 組裝與驗證
   worker/         Celery worker：AI 任務、程式碼階段、建置（sandbox-worker）、合併與部署、備份與維運（ops-worker）
   generator/      code/：程式碼服務模板（api＝FastAPI、page＝Next.js）、manifest、簽章協定
-  runtime/        jb_one_runtime（Metadata Runtime）、sandbox/（Docker Sandbox runner）
+  runtime/        jb_one_runtime（Metadata Runtime：manifest、部署、表單／列表／CRUD、簽核引擎、Dashboard）、sandbox/（Docker Sandbox runner）
 packages/         shared-types（前後端共用型別）、application-dsl（Application DSL 的 Schema、驗證與範例，見 docs/APPLICATION_DSL.md）；
                   ui-components、api-client、config 目前只有 README
 database/         Alembic migration、seed、PostgreSQL 初始化 SQL
 integrations/     llm（AI Gateway）、git（Gitea client 與記憶體假實作）；Entra ID、n8n、Storage（之後的 Phase）
 infrastructure/   docker（Sandbox base image）、monitoring、nginx、ci-cd、deployment 說明
-scripts/          CI 與維運腳本、ai-smoke.py（手動驗證 AI 流程）、code-service-smoke.py（手動驗證程式碼服務完整流程：Gitea、Docker、registry、container），兩者 CI 都不跑
+scripts/          CI 與維運腳本、ai-smoke.py（手動驗證 AI 流程：需求文件、生成並部署）、check-docs-alignment.py（文件與程式碼對照抽查）、code-service-smoke.py（手動驗證程式碼服務完整流程：Gitea、Docker、registry、container），兩者 CI 都不跑
 tests/            跨服務測試（e2e）
 docs/             ADR、agent 設定與開發文件
 ```
@@ -37,7 +39,7 @@ docs/             ADR、agent 設定與開發文件
 
 ```bash
 cp .env.example .env      # 修改 change-me 密碼（DATABASE_URL、REDIS_URL 裡的也要一起改）
-make up                   # docker compose up -d --build：postgres、redis、api、worker、sandbox-worker、web、gitea、registry
+make up                   # docker compose up -d --build：postgres、redis、api、runtime、worker、sandbox-worker、ops-worker、web、gitea、registry
 make migrate              # 建立資料表（應用啟動不會自動 migrate）
 make seed                 # 建立 organization、預設部門、7 個角色、權限碼、12 個 Agent（可重複執行）
 curl -s http://127.0.0.1:8000/health/ready
@@ -72,7 +74,7 @@ AI 功能需要 **Anthropic API key** 與 **worker**：
 1. 在 `.env` 設定 `ANTHROPIC_API_KEY=<你的 key>`（只有 api 與 worker 的 AI Gateway 會讀；不要提交 `.env`）。可選：`AI_MONTHLY_BUDGET_TWD`（每月成本上限，預設 3000）、`AI_MAX_CONCURRENT_TASKS`（同時執行任務數，預設 10）。
 2. `make up`（會一併啟動 `worker`；改了 `.env` 要重新執行讓 api、worker 讀到），再 `make migrate`、`make seed`。`make ps` 確認 `worker` 是 healthy；worker 沒起來時任務會一直停在「排隊中」。
 3. 用初始 System Admin 登入 <http://127.0.0.1:3000/login>，到「AI Agent 中心 › 模型管理」按「測試連線」，應該看到回應摘要、Token 與成本（這一步會呼叫一次 Anthropic，金額很小）。
-4. 建立 Project，進「開啟 AI 開發工作區」，輸入「幫我建一套設備管理系統」。右欄應該依序出現階段、Token 用量，完成後列出 `PRD.md`、`SRS.md`、`USER_STORIES.md`、`ACCEPTANCE_CRITERIA.md`、`BUSINESS_RULES.md`，點開可預覽；AI 若回問會以編號列出問題，回覆後接續。
+4. 建立 Project，進「開啟 AI 開發工作區」，輸入「幫我建一套設備管理系統」。右欄應該依序出現階段、Token 用量，完成後列出 `PRD.md`、`SRS.md`、`USER_STORIES.md`、`ACCEPTANCE_CRITERIA.md`、`BUSINESS_RULES.md`，點開可預覽；AI 若回問會以編號列出問題，回覆後接續。#86 起需求分析完成後任務會停在「確認文件閘門」，要確認文件並按「開始生成應用」才會繼續（見下一節）。
 5. 不用開瀏覽器也能走一次同樣的流程並印出文件路徑與成本：
 
 ```bash
@@ -83,6 +85,27 @@ uv run --frozen python ../../scripts/ai-smoke.py
 ```
 
 `ai-smoke.py` 不會被 CI 執行；選項與結束碼見 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md#ai-smoke用真模型手動驗證)。Phase 2 還有哪些沒在真環境驗證過（真模型品質、docker 實跑、瀏覽器畫面、真 Entra）見 [PHASE_2_REPORT.md](PHASE_2_REPORT.md)。
+
+## Metadata 應用生成與測試環境（Phase 3）
+
+流程：需求文件（Requirement Agent）→ **確認文件閘門**（Project Owner 或任務發起人逐份確認，再按「開始生成應用」，即 `POST /api/v1/ai/tasks/{id}/continue`）→ 四個 Agent 各產一段 DSL（A03 應用架構、A05 資料模型、A04 UI、A08 簽核流程，每段完成就在右欄出現一張產出卡）→ 組裝、驗證 DSL 並建立應用版本 → runtime 乾跑確認沒有破壞性變更 → 自動部署到測試環境（為應用建立獨立的資料庫 schema 與角色）→ 對話出現測試環境連結 `/apps/<應用代碼>`。DSL 全涵蓋需求時程式碼服務階段直接略過。語法見 [docs/APPLICATION_DSL.md](docs/APPLICATION_DSL.md)，端點見 [docs/API_SPEC.md](docs/API_SPEC.md)「Metadata Runtime API」。
+
+在測試環境（`/apps/<應用代碼>`，頂端有「資料可能被重設」條）可以：依應用角色看到的選單與頁面、新增與編輯表單、列表（篩選、排序、搜尋、分頁）、軟刪除與異動紀錄、依資料列範圍（本人、本部門、部門含下層、全部）隔離資料、簽核流程（送出、核准、退回、補件重送）、「我的待簽」（`/applications/inbox`）與應用 Dashboard。應用角色由管理者或 Project Owner 在應用程式中心的「應用角色指派」設定；部門主管在 `/settings/departments` 設定（簽核的「申請人部門主管」從這裡解析）。
+
+第一次啟動 runtime 要先設好 `RUNTIME_DB_PASSWORD`、`RUNTIME_ADMIN_DB_PASSWORD`、跑 `make migrate`（見 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md#啟動-metadata-runtime82)）。**不想花模型費用**時，用 `make import-example-dsl PROJECT_ID=<project uuid>` 把範例 DSL 匯入成應用版本，再到應用程式中心「版本」分頁部署。
+
+驗收與驗證：
+
+```bash
+# MVP 驗收劇本（owner 手動、用真模型）：docs/MVP_ACCEPTANCE.md
+cd apps/api
+uv run --frozen python ../../scripts/ai-smoke.py --dry-run --scenario generate-deploy --mvp   # 假 Provider，驗證四個 DSL Agent 與組裝，不連網路、不花錢
+set -a; source ../../.env; set +a                                                              # 真實模式：api、worker、runtime 已啟動，會呼叫 Anthropic、花錢
+uv run --frozen python ../../scripts/ai-smoke.py --scenario generate-deploy --mvp
+python3 ../../scripts/check-docs-alignment.py                                                  # 文件與程式碼對照抽查：端點、資料表、權限碼、錯誤碼、環境變數、Agent 清單
+```
+
+`ai-smoke.py` 兩個情境（`requirement`、`generate-deploy`）、`--mvp` 與結束碼見 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md#ai-smoke用真模型手動驗證)；Phase 3 還沒在真環境驗證的部分（真模型生成品質、docker 全開的流程、瀏覽器畫面、owner 照 MVP 劇本實跑）見 [PHASE_3_REPORT.md](PHASE_3_REPORT.md)。
 
 ## 程式碼服務（Phase 4）
 

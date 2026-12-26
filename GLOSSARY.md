@@ -73,6 +73,7 @@ _避免使用_：服務設定檔、service.yaml。
 Architect Agent（A03）讀完需求文件後產出、交給 Project Owner 確認的文件：哪些需求由 Application DSL（Metadata）涵蓋、哪些要拆成程式碼服務（api／page），以及每個服務的名稱、種類、端點或路由、需要的資料表與應用憑證名稱，並說明「為什麼 DSL 做不到」。存成 `specifications` 的 `service_contract`（Markdown 說明加結構化 JSON），狀態 `draft` → `confirmed`。**Project Owner 確認之後**（專案 owner 成員，或具 `contracts.confirm` 且可寫入該專案的管理者，`POST /specifications/{id}/confirm`），任務才會進入程式碼階段，程式碼只依確認過的合約產生；Owner 在對話給修改意見則產生新版（舊版保留）。合約沒有任何服務時，程式碼階段直接略過（`skipped`）。見 `docs/CODE_SERVICES.md`「服務合約」。
 
 _避免使用_：API 規格、設計文件（指這個概念時）。
+
 ## 確認文件閘門
 
 需求分析完成後、開始生成應用之前的暫停點（#86）：父任務 `waiting_user`、`waiting_reason=confirm_documents`。專案 Owner 或任務發起人確認這一版六份需求文件，再按「開始生成應用」（`POST /ai/tasks/{id}/continue`），才會依序執行 Metadata 階段（應用架構、資料模型、UI 生成、流程、產生版本與測試部署）。閘門期間在對話說明＝修改需求，AI 會產生新版文件並再停回閘門。與「服務合約」的確認是先後兩道獨立的閘門。見 `docs/ARCHITECTURE.md`「任務狀態機」。
@@ -155,9 +156,45 @@ _避免使用_：密碼、環境變數（指這個概念時）。
 
 ## 簽核
 
-應用裡要等人處理的審核流程，寫在 DSL、由 Metadata Runtime 的簽核引擎執行。見 ADR-0011。
+應用裡要等人處理的審核流程（簽核流程：每個實體最多一個狀態機，transition 可帶多關簽核步驟），寫在 DSL `approvals`、由 Metadata Runtime 的簽核引擎執行。見 ADR-0011。
 
 一次送簽是一張「簽核單」（`approval_instances`），每一關的每位核准人一列（`approval_steps`）。**核准群**是 DSL `approvers[]` 的一項（例如「資訊部人員角色」），群內任一人簽就代表整群；`all`／`any` 決定要每一群都同意還是任一群同意。核准人在送出當下解析，之後組織異動不影響進行中的單。「我的待簽」是輪到我、還沒簽的關卡（跨應用彙總在平台的 `GET /api/v1/me/inbox`）。
+
+## 簽核引擎
+
+Metadata Runtime 裡執行 DSL `approvals` 的部分（`apps/runtime/jb_one_runtime/approvals/`，ADR-0011）：執行 transition、核准、退回。每個請求在**一個應用交易**內，同時寫入記錄欄位與 `state`、簽核單與核准人（`approval_instances`、`approval_steps`）、異動紀錄（`record_history`）與 outbox，任何一步失敗整筆 rollback。核准人在送出當下解析；解析不到人是 `APPROVER_UNRESOLVED`，目前狀態不能執行是 `INVALID_TRANSITION`。規則見 `docs/APPLICATION_DSL.md`〈簽核引擎的執行規則〉。
+
+_避免使用_：簽核服務、workflow engine（指這個概念時）。
+
+## 待簽（我的待簽）
+
+輪到某位核准人處理、還沒簽的一關（`approval_steps.status = pending`，而且單還在簽核中、就是目前這一關）。同一張單我在這一關有多個群時只算一次。單一應用看 `GET /runtime/apps/{code}/inbox`；跨所有已部署應用的彙總是平台的 `GET /api/v1/me/inbox`（api 不連應用 schema，經 runtime 內部介面取得），平台 Dashboard 的「等我簽核」（`approvals_waiting_me`）用同一個來源。
+
+## 部門主管
+
+`departments.manager_user_id` 指向的使用者，每個部門最多一位，由有 `departments.manage` 權限的管理者設定（`PATCH /departments/{id}`）。簽核核准人 `department_manager` 用它解析「申請人的部門主管」，沒有主管、主管已停用或主管就是送出的人時，沿上層部門往上找。見 ADR-0017。
+
+## 應用 Dashboard
+
+應用自己的統計頁：DSL `dashboards` 宣告 widget（`count`、`sum`、`group_by`），由 `dashboard` 類型的頁面引用，runtime 以 `GET /runtime/apps/{code}/dashboards/{dashboard}` 計算，數字套用使用者的資料列範圍。和平台首頁的 Dashboard（`GET /api/v1/dashboard/summary`，專案數、AI 任務、備份、異常等）是兩回事。見 `docs/APPLICATION_DSL.md`〈dashboards〉。
+
+_避免使用_：報表（指這個概念時；進階報表是程式碼服務的事）。
+
+## outbox
+
+應用 schema 裡的 `outbox` 固定表：簽核引擎在寫入記錄的**同一個交易**裡寫下事件（`record.transitioned`、`record.submitted`、`approval.approved`、`approval.rejected`、`approval.completed`、`record.closed`），`published_at` 為 null 表示還沒送出。目的是 n8n 失效時不影響簽核本身，事件之後由發送程序轉給 n8n（ADR-0011）。發送程序尚未實作。payload 只放識別資訊與狀態，不放姓名、email 等個資。事件格式見 `docs/API_SPEC.md`〈簽核引擎、我的待簽、應用 Dashboard〉。
+
+## runtime schema 版本
+
+應用 schema 裡固定表（`schema_meta`、`approval_instances`、`approval_steps`、`record_history`、`outbox`）的版本號（`RUNTIME_SCHEMA_VERSION`，目前 2，記在每筆 `schema_meta.runtime_schema_version`）。改固定表時提高版本號且只做加法；首次部署建最新版，已部署的 schema 在下一次部署時補欄位升級。和 `dsl_version`（DSL 格式版本）、`app_versions.version`（應用版本號）是三件不同的事。見 `docs/ERD.md`〈應用 schema〉。
+
+## DSL 片段
+
+生成流程中，四個 DSL Agent（A03 應用架構、A05 資料模型、A04 UI、A08 流程）各自交出的一段 Application DSL（例如 `entities` 加 `permissions`），存在子任務的 `result.dsl_fragment`。每段單獨驗證，整份 DSL 要到「組裝」才存在。A03 的片段另帶只給後面階段參考、不進最終 DSL 的 `skeleton` 規劃。見 `docs/APPLICATION_DSL.md`〈生成流程如何產出 DSL〉。
+
+## 組裝（app_release）
+
+任務樹的最後一個 Metadata 階段（`stage=app_release`，A11，平台邏輯、不呼叫模型）：把四段 DSL 片段組成整份 DSL 並完整驗證，建立新的應用版本（`app_versions`，狀態 `validated`），請 runtime dry-run 檢查資料結構變更（有破壞性變更就標 `rejected`、階段失敗），再部署到測試環境。完成後對話回「已部署 vN」與測試環境連結，並出現「應用版本」產出卡。
 
 ## 自動化流程
 

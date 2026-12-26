@@ -1,6 +1,6 @@
 # API 規格
 
-反映 `apps/api` 目前（Phase 0～4 與 Phase 7 的監控底座 #45、資料庫備份 #46、異常紀錄 #48、Maintenance Agent #57、維運報告 #59）的實作；端點清單與 FastAPI 實際註冊的路由逐一核對過（Phase 4 的端點、SSE 事件與錯誤碼由 P4-h #58 再核對一次，`apps/api/tests/test_phase4_permission_matrix.py` 對 Phase 4 的 17 個寫入與程式碼服務端點驗證權限（代理見 `test_service_proxy.py`））。開發環境可看互動文件 <http://127.0.0.1:8000/docs>（`/openapi.json`）；`APP_ENV=production` 時兩者都關閉。
+反映 `apps/api` 與 Metadata Runtime（`apps/runtime`，獨立服務）目前（Phase 0～4，其中 Phase 3 為應用／版本／部署／應用角色指派與部門主管 #81、Metadata Runtime 與部署 #82、記錄與名錄 #83、簽核引擎與我的待簽 #84、生成流程與 continue #86；以及 Phase 7 的監控底座 #45、資料庫備份 #46、異常紀錄 #48、Maintenance Agent #57、維運報告 #59）的實作；端點清單與 FastAPI 實際註冊的路由逐一核對過（Phase 4 的端點、SSE 事件與錯誤碼由 P4-h #58 再核對一次，`apps/api/tests/test_phase4_permission_matrix.py` 對 Phase 4 的 17 個寫入與程式碼服務端點驗證權限（代理見 `test_service_proxy.py`））。開發環境可看互動文件 <http://127.0.0.1:8000/docs>（`/openapi.json`）；`APP_ENV=production` 時兩者都關閉。
 
 ## 總覽
 
@@ -16,20 +16,20 @@
 | 認證與 SSO | `/auth*` | 認證 |
 | Dashboard | `/dashboard` | Dashboard |
 | 我的待簽 | `/me/inbox` | 我的待簽 |
-| 使用者、部門、角色 | `/users`、`/departments`、`/permissions`、`/roles` | 使用者、部門、角色 |
+| 使用者、部門（含部門主管 `manager_user_id`，#81）、角色 | `/users`、`/departments`、`/permissions`、`/roles` | 使用者、部門、角色 |
 | 稽核 | `/audit-logs` | 稽核 |
 | Project 與成員 | `/projects` | Project 與成員 |
 | 對話、訊息、附件 | `/projects/{id}/conversations`、`/conversations`、`/attachments` | 對話、訊息、附件 |
 | AI 用量與 Provider | `/ai/usage`、`/ai/providers` | AI 用量與模型供應商 |
-| AI 任務與 SSE | `/ai/generate`、`/ai/tasks`、`/ai/events/ticket`、`/projects/{id}/events` | AI 任務與 SSE |
+| AI 任務與 SSE | `/ai/generate`、`/ai/tasks`（含 `/ai/tasks/{id}/continue`、`/cancel`、`/retry`、`/handover`、`/overview`、`/logs`）、`/ai/events/ticket`、`/projects/{id}/events`、`/ai/tasks/{id}/events` | AI 任務與 SSE |
 | 規格文件與專案上下文 | `/projects/{id}/specifications`、`/specifications`、`/projects/{id}/context` | 規格文件與專案上下文 |
 | Agent 管理 | `/agents` | Agent 管理 |
-| Application 與應用 repo | `/projects/{id}/application`、`/applications` | Application 與應用 repo |
-| 部署與重設測試資料 | `/applications/{id}/deployments`、`/deployments/{id}`、`/applications/{id}/test-data/reset` | 部署到測試環境與重設測試資料 |
+| Application、版本、應用角色指派與應用 repo | `/projects/{id}/application`、`/applications`、`/applications/{id}`、`/applications/{id}/versions`、`/app-versions/{id}`、`/applications/{id}/role-assignments`、`/applications/{id}/repo/provision` | Application 與應用 repo |
+| 部署與重設測試資料 | `/applications/{id}/deployments`（GET、POST）、`/deployments/{id}`、`/applications/{id}/test-data/reset` | 部署到測試環境與重設測試資料 |
 | 程式碼服務與建置 | `/applications/{id}/services`、`/applications/{id}/services/sync`、`/services/{id}`、`/services/{id}/builds`、`/builds/{id}`（`/log`、`/diff`、`/retry`）、`/services/{id}/pull-requests/{n}/comments` | 程式碼服務與建置 |
 | 合併、回復、版本比較、發布與應用憑證 | `/applications/{id}/environments/test/rollback`、`/applications/{id}/versions/compare`、`/applications/{id}/publish`、`/applications/{id}/secrets` | 合併、回復、版本比較與應用憑證 |
 | 程式碼服務代理 | `/apps/{app_code}/svc/{service}/{path}`（暫放在 api，不在 OpenAPI） | 程式碼服務代理 |
-| Metadata Runtime | `/runtime/health*`、`/runtime/apps/{code}/manifest`、`/runtime/apps/{code}/entities/*`（含 `transitions`、`approval`、`approvals`）、`/runtime/apps/{code}/inbox`、`/runtime/apps/{code}/dashboards/*`、`/runtime/apps/{code}/directory/*`、`/runtime/internal/*`（獨立服務，port 8001） | Metadata Runtime API |
+| Metadata Runtime | `/runtime/health*`、`/runtime/apps/{code}/manifest`、`/runtime/apps/{code}/entities/{entity}/records*`（含 `history`、`transitions/{transition}`、`approval/{approve｜reject}`、`approvals`）、`/runtime/apps/{code}/inbox`、`/runtime/apps/{code}/dashboards/{dashboard}`、`/runtime/apps/{code}/directory/{users｜departments}`、`/runtime/internal/*`（`deployments`、`apps/{code}/test-data/reset`、`users/{id}/inbox`；獨立服務，port 8001，不在 `/api/v1` 底下） | Metadata Runtime API |
 | 資料庫備份 | `/ops/backups` | 資料庫備份 |
 | 異常紀錄與告警 | `/ops/alerts/webhook`、`/ops/incidents`、`/ops/events/ticket`、`/ops/alert-rules`、`/ops/silences`、`/ops/overview` | 異常紀錄與告警 |
 | Maintenance Agent 與白名單修復 | `/ops/incidents/{id}/diagnose`、`/ops/incidents/{id}/actions`、`/ops/settings` | 異常紀錄與告警 › Maintenance Agent |
@@ -269,6 +269,7 @@ OIDC Authorization Code Flow + PKCE。兩個端點都是瀏覽器整頁導向，
 訊息欄位：`role`（user／agent／system）、`agent_code`（Agent 訊息才有）、`author`、`is_mine`、`content`、`attachments`（展開成附件物件）、`task_id`、`created_at`。附件欄位：`filename`、`mime`、`size_bytes`、`has_text`、`excerpt`（抽出文字前 300 字）、`has_thumbnail`。
 
 附件規則：
+
 - 白名單：PDF、docx、xlsx、PNG、JPEG、WebP、txt、md、csv。以副檔名決定類型，宣告的 MIME 要相符（空白或 `application/octet-stream` 也可），再檢查檔頭；不符 422。
 - 單檔上限 `ATTACHMENT_MAX_BYTES`（預設 20 MB），超過 422。
 - PDF（pypdf）、Word（python-docx）、Excel（openpyxl，每個工作表前 200 列）、純文字抽出文字存 `attachments.extracted_text`；加密或損壞的檔案 422。圖片只產縮圖，辨識由之後的 AI Gateway 處理。
@@ -288,13 +289,13 @@ AI Agent 中心 › 模型管理頁使用。所有回應都不含 API key。
 ## AI 任務與 SSE（`/api/v1`）
 
 ```
-POST /ai/generate ──► 父任務（A01 generate）＋ 7 個階段子任務（需求分析、架構設計由 worker 執行；程式碼階段待服務合約確認）
+POST /ai/generate ──► 父任務（A01 generate）＋ 12 個階段子任務（需求分析、四個 Metadata DSL 階段、`app_release`、架構設計由 worker 執行；五個程式碼階段待服務合約確認）
                       └─ worker 逐階段執行；進度經 SSE 推給前端
 ```
 
 | Method | Path | 說明 | 權限 |
 |---|---|---|---|
-| POST | `/ai/generate` | `{project_id, conversation_id?, request, attachment_ids?}`：寫入使用者訊息（沒給對話就新建）、建立父任務＋全部階段子任務（需求分析、架構設計由 worker 執行；資料庫設計、後端、前端、建置與檢查、測試環境部署為程式碼階段，建立時 `queued`，由服務合約決定略過或待後續票執行），交給 Celery worker；回 202 `{task_id, conversation_id, message, estimated_steps, task}`。對話已有進行中任務 409；需求分析或架構設計 Agent 停用 409；佇列無法使用 503（任務記為 failed）；本月成本達上限 429 `AI_MONTHLY_BUDGET_EXCEEDED` | `conversations.write`＋可寫入 |
+| POST | `/ai/generate` | `{project_id, conversation_id?, request, attachment_ids?}`：寫入使用者訊息（沒給對話就新建）、建立父任務＋全部階段子任務（`requirement`、`app_skeleton`、`data_model`、`ui`、`workflow`、`app_release`、`architecture` 由 worker 執行，需求分析之後停在確認文件閘門，見「AI 任務規則」；`database`、`backend`、`frontend`、`build`、`deployment` 為程式碼階段，建立時 `queued`，由服務合約決定略過或執行），交給 Celery worker；回 202 `{task_id, conversation_id, message, estimated_steps, task}`。對話已有進行中任務 409；需求分析、四個 Metadata DSL 階段或架構設計的 Agent 停用 409（`app_release` 是平台邏輯，不看 Agent 啟停）；佇列無法使用 503（任務記為 failed）；本月成本達上限 429 `AI_MONTHLY_BUDGET_EXCEEDED` | `conversations.write`＋可寫入 |
 | GET | `/ai/tasks/{id}` | 任務樹（children 為各階段）、status、error、累計 usage（Token／成本）、`last_event_id` | `conversations.read`＋看得到 |
 | GET | `/ai/tasks/{id}/logs` | 每次執行：模型、Token、成本、`engine_version`、`log`（不含 prompt 原文）。輸出前再清一次金鑰（`api_key`、`Authorization`、`sk-ant-…`、Bearer／JWT）、遮罩前原文欄位（`prompt`、`raw`、`messages`…）與個資（#31） | 同上，且須是發起人或有 `ai.tasks.manage`／`agents.read`；同專案其他成員 403、看不到專案 404 |
 | GET | `/ai/tasks` | 任務管理列表（#31，只列父任務、全平台；#57 起含 A12 的異常診斷任務：`task_type` diagnose、`project_id`／`project_name` 為 null、`incident_id` 連回異常）：`id`、`project_id`／`project_name`、`incident_id`、`task_type`、`created_by`／`creator_username`／`creator_employee_no`、`agent_code`（A01）、`current_agent_code`／`current_stage`／`current_stage_name`（目前或最後的階段）、`status`、`error`、`cancel_requested`、`retry_count`／`max_retries`、`queue_position`、`created_at`／`started_at`／`completed_at`、`input_tokens`／`output_tokens`／`cost_twd`（所有階段 `agent_executions` 彙總）。篩選 `status`、`project_id`、`agent_code`（父任務或任一階段）、`from`／`to`（建立時間，含）；`page`（1 起）、`page_size`（1～200，預設 20）、`sort`（`created_at`、`started_at`、`completed_at`、`status`、`project`、`input_tokens`、`output_tokens`、`cost_twd`，前面加 `-` 由大到小，預設 `-created_at`）；`meta` 有 `page`、`page_size`、`total`。不支援的排序、未知狀態、`from` 晚於 `to` 422 | `ai.tasks.manage`（管理）或 `agents.read`（唯讀，例如 Auditor），否則 403 |
@@ -324,7 +325,7 @@ SSE 事件的 wire 格式：`id: <task_events.id>`、`event: <event_type>`、`da
 | `task.status` | 任務（父或子）狀態改變 | `task_id`、`parent_task_id`（父任務為 null）、`conversation_id`、`stage`、`status`、`error`、`queue_position`、`waiting_reason`（任務 `waiting_user` 時取 `result.waiting_reason`，否則 null；#86）；子任務進入 `waiting_user` 時另帶 `questions`（釐清問題清單）；架構設計子任務等服務合約確認時改帶 `waiting_reason`（`confirm_contract`）、`contract_id`、`contract_version`；需求分析完成後父任務停在確認文件閘門：`waiting_user`、`waiting_reason=confirm_documents`，`result` 另有 `waiting_stage`（`requirement`）、`documents_version`、`documents`（六份 `{id, document_type, version}`）；父任務的 `result` 另有 `waiting_stage`、`waiting_reason`、`contract_id`、`contract_version`、`services`（合約裡的服務）、`questions`（固定 `[]`）。程式碼階段被略過時，每個被略過的子任務各推一個 `task.status`（`status=skipped`） |
 | `stage.started` | 階段開始 | 子任務的 `task_id`、`stage`、`agent_code`、`name`、`order_index`、`status`、`error`，另帶 `steps`（進度清單 `{key, label}`）、`execution_id`、`engine_version` |
 | `stage.completed` | 階段完成 | 同上，帶 `result` |
-| `artifact.created` | Metadata 階段（`app_skeleton`／`data_model`／`ui`／`workflow`／`app_release`）完成後的產出卡（#86；在 `stage.completed` 之後、同一個 commit 推） | `task_id`（子任務）、`parent_task_id`、`conversation_id`、`stage`、`agent_code`、`artifact`：`{kind（app_skeleton／data_model／pages／approvals／app_version）, title, summary（≤500 字）, counts, items[{label, detail}], link（`/apps/{code}` 或 null）}`；同一份也在子任務 `result.artifact`，重新載入任務樹就看得到 |
+| `artifact.created` | Metadata 階段（`app_skeleton`／`data_model`／`ui`／`workflow`／`app_release`）完成後的產出卡（#86；在 `stage.completed` 之後、同一個 commit 推） | `task_id`（子任務）、`parent_task_id`、`conversation_id`、`stage`、`agent_code`、`artifact`：`{kind（app_skeleton／data_model／pages／approvals／app_version）, title, summary（≤500 字）, counts, items[{label, detail}], link（/apps/{code} 或 null）}`；同一份也在子任務 `result.artifact`，重新載入任務樹就看得到 |
 | `stage.failed` | 階段失敗 | 同上，`error` 為 `{code, message, stage, suggestion, detail_code}` |
 | `message.created` | 對話新增訊息（使用者、Agent、系統） | `message`（同訊息 API 格式） |
 | `document.created` | 產生一份規格文件 | `task_id`、`parent_task_id`、`specification`（同文件列表格式；需求的五份 Markdown 與 `service_contract` 會推，`REQUIREMENTS.json` 不推） |
@@ -419,7 +420,7 @@ ADR-0005：Agent 的 prompt、工具與流程在程式碼裡，**沒有 `POST /a
 
 - 每項回傳：`id`、`code`、`name`、`agent_type`、`model_provider`、`model_name`、`token_budget`、`timeout_seconds`、`max_retries`、`status`（`enabled`／`disabled`）、`implemented`、`description`（負責的工作）、`calls_7d`、`cost_7d_twd`、`updated_at`。
 - **7 日成本**：`llm_calls` 依 `agent_code` 彙總最近 7 日（缺價格的呼叫計入次數、不計入成本；沒有 `agent_code` 的呼叫不算在任何 Agent）。
-- **未實作**（`implemented=false`，目前 A04～A12）：啟用與 `PATCH` 回 409（`CONFLICT`）。
+- **未實作**（`implemented=false`，目前 A09～A11）：啟用與 `PATCH` 回 409（`CONFLICT`）。
 - **模型**不在允許清單回 422（`VALIDATION_ERROR`）。
 - **稽核**：`agent.updated`、`agent.enabled`、`agent.disabled`；`resource_type` 為 `agent`、`resource_id` 為 Agent id，`details` 為 `{code, changes: [{field, from, to}]}`。沒有實際變更（值相同、已是目標狀態）不寫稽核。`changes` 用清單，因為稽核會遮蔽名稱含 `token` 的 key（`token_budget`）。
 
@@ -814,7 +815,7 @@ runtime（`apps/runtime/jb_one_runtime`）是另一個 FastAPI 程序，**不在
 
 ## 程式碼服務代理（`/api/v1/apps/{app_code}/svc/...`）
 
-登入的專案成員透過平台呼叫自己應用的程式碼服務（P4-b #49）。**不在 OpenAPI**（同一條路由有五個 method）；後端 `api/v1/service_proxy.py`、`services/service_proxy.py`。**Phase 3 runtime（#82）出現後這條代理搬到 runtime 的 `/apps/{app_code}/svc/...`。** 簽章協定、header 過濾與 `deployments.plan.services` 的格式見 [CODE_SERVICES.md](CODE_SERVICES.md)。
+登入的專案成員透過平台呼叫自己應用的程式碼服務（P4-b #49）。**不在 OpenAPI**（同一條路由有五個 method）；後端 `api/v1/service_proxy.py`、`services/service_proxy.py`。**代理目前仍在 api，runtime 沒有承接這條路由；之後規劃搬到 runtime 的 `/apps/{app_code}/svc/...`（見 CODE_SERVICES.md）。** 簽章協定、header 過濾與 `deployments.plan.services` 的格式見 [CODE_SERVICES.md](CODE_SERVICES.md)。
 
 | Method | Path | 說明 |
 |---|---|---|
@@ -914,6 +915,7 @@ waiting_human → diagnosing（重新診斷）／auto_fixing（執行建議的�
 ```
 
   `diagnosing` 由自動診斷（open → diagnosing）與 `POST /ops/incidents/{id}/diagnose` 進入，`auto_fixing` 由白名單動作（Agent 或 `POST /ops/incidents/{id}/actions`）進入（#57）。`acknowledged → waiting_human` 讓 Agent 停用時人也能把異常處理到關閉。
+
 - **時間軸事件**：`{id, incident_id, event_type, type, actor, actor_user_id, task_id, payload, created_at}`。`type`：alert／diagnosis／action／verification／note／status_change；`actor`：system／agent／user。`payload.kind`：`created`（建立，含 `source`、`rule_code`、`target`、`severity`、`occurrence_key`、`details`：告警的 labels／annotations 或內部事件的細節）、`merged`（`occurrence_count`，嚴重度升高時另帶 `severity_from`／`severity_to`）、`recovered`、`status_change`（`from`、`to`、`note`）、`assigned`（`from`、`to`、`note`）、`note`、`notified`（`channels`、`recipients`）、`silenced`（`silence_id`、`silence_ends_at`、`reason`）；#57 加上 `diagnosis_requested`（`trigger`：auto／user、`note`）、`diagnosis_completed`（`category`、`summary`、`root_cause`、`confidence`、`decision`、`needs_data_reason`、`auto_remediation`）、`diagnosis_incomplete`（`reason`）、`precheck_passed`／`precheck_failed`（type verification、`phase: before`）、`action_started`／`action_executed`／`action_failed`／`action_refused`（type action）、`verification_passed`／`verification_failed`（type verification、`phase: after`）；動作類事件都帶 `remediation_id`、`action_code`、`action_name`、`target`、`triggered_by`、`summary`。
 - **通知**：critical／high 的異常**建立**時，寄平台內通知給所有有 `ops.incidents.manage` 的啟用中使用者（時間軸記 `notified`）；在該規則的靜音時段內只記錄不通知（時間軸記 `silenced`）。合併、medium／low 不通知。Teams／Email 在 Phase 6。
 - **稽核**：`ops.incident.acknowledged`、`.escalated`、`.resolved`、`.false_positive`（`details`：`from`、`to`、`note`、`rule_code`）、`ops.incident.assigned`（`from`、`to`、`note`）；`resource_type` 為 `incident`。webhook 與內部事件不寫稽核（時間軸就是紀錄）。
@@ -977,7 +979,7 @@ waiting_human → diagnosing（重新診斷）／auto_fixing（執行建議的�
 
 ## 平台內通知（`/api/v1/notifications`）
 
-#48 的最小版本（Teams／Email 在 Phase 6）。登入即可使用，只看得到、改得到自己的通知（別人的回 404）。
+\#48 的最小版本（Teams／Email 在 Phase 6）。登入即可使用，只看得到、改得到自己的通知（別人的回 404）。
 
 | Method | Path | 說明 | 失敗 |
 |---|---|---|---|
@@ -1005,14 +1007,14 @@ waiting_human → diagnosing（重新診斷）／auto_fixing（執行建議的�
 | 422 | `VALIDATION_ERROR` | 請求驗證失敗；`details` 是 `{loc, msg, type}`，不回傳輸入值；附件類型、大小、檔頭、解析失敗也是 422 |
 | 429 | `RATE_LIMITED` | 登入、refresh、SSO 超過限流 |
 | 503 | `SERVICE_UNAVAILABLE` | 依賴服務不可用（健康檢查）；任務佇列不可用（`POST /ai/generate`，任務記為 failed；`POST /ops/backups/run`，備份紀錄記為 failed；`POST /applications/{id}/deployments`，部署記為 failed）；專案摘要重新整理時模型失敗 |
-| 422 | `DSL_INVALID` | Application DSL 驗證失敗（`create_app_version`，之後由 Agent 與匯入腳本使用）；`details` 是 `[{path, code, message}]`，`path` 為 JSON 路徑如 `$.entities[0].type`；`app.code` 與應用代碼不同時是 `$.app.code`、`app.code_mismatch` |
+| 422 | `DSL_INVALID` | Application DSL 驗證失敗（`create_app_version`，生成流程的 `app_release`（#86）與匯入腳本使用；runtime 的 `POST /runtime/internal/deployments` 也回這個碼）；`details` 是 `[{path, code, message}]`，`path` 為 JSON 路徑如 `$.entities[0].type`；`app.code` 與應用代碼不同時是 `$.app.code`、`app.code_mismatch` |
 | 403 | `APP_ACCESS_DENIED` | runtime（manifest、記錄、名錄）：使用者在這個應用沒有任何應用角色（#82、#83）；明細、異動紀錄、簽核鏈、核准／退回則是「沒有角色而且不是這筆的核准人」（#84） |
-| 404 | `APP_NOT_FOUND` | runtime：找不到這個應用（manifest、重設測試資料，#82） |
+| 404 | `APP_NOT_FOUND` | runtime：找不到這個應用（manifest、記錄、名錄、簽核、Dashboard、待簽、內部的重設測試資料，#82～#84） |
 | 409 | `RECORD_NOT_EDITABLE` | runtime：實體有簽核流程，記錄目前的狀態不是 `editable: true`，不能修改或刪除（PATCH、DELETE，#83） |
 | 409 | `INVALID_TRANSITION` | runtime：目前狀態不能執行這個 transition、`condition` 不成立、已有進行中的簽核、沒有進行中的簽核、這一關已經簽過（#84） |
 | 409 | `APPROVER_INACTIVE` | runtime：`all` 會簽時其他群的核准人都已停用，這一關無法全部同意（#84） |
 | 422 | `APPROVER_UNRESOLVED` | runtime：送出時解析不到核准人（找不到部門主管、user 欄位沒有值或停用、角色沒有成員、員工編號不存在），`details: [{step, group, type, message}]`（#84） |
-| 404／409 | `APP_NOT_DEPLOYED` | 還沒有部署到測試環境：runtime manifest 是 404；`POST /applications/{id}/test-data/reset` 沒有測試版本是 409 |
+| 404／409 | `APP_NOT_DEPLOYED` | 還沒有部署到測試環境：runtime 的 manifest、記錄、名錄、簽核、Dashboard 是 404；`POST /applications/{id}/test-data/reset` 沒有測試版本是 409 |
 | 409 | `DEPLOYMENT_IN_PROGRESS` | 這個應用有 `queued`／`running` 的部署：不能再部署、也不能重設測試資料 |
 | 503 | `RUNTIME_NOT_CONFIGURED` | 重設測試資料、`GET /me/inbox` 時 api 尚未設定 `RUNTIME_INTERNAL_SECRET` |
 | 503 | `RUNTIME_UNAVAILABLE` | 重設測試資料、`GET /me/inbox` 時 runtime 連不上、逾時或回錯誤（重設測試資料的細節寫進稽核 `application.test_data_reset` 的 `error_code`） |
@@ -1098,6 +1100,7 @@ waiting_human → diagnosing（重新診斷）／auto_fixing（執行建議的�
 | `DEPLOYMENT_REJECTED` | runtime 判定有破壞性變更（ADR-0015），版本與應用都不動 |
 | `SECRETS_MISSING` | 缺應用憑證（部署停在 `waiting_secrets`，日誌帶 `missing_secrets`） |
 | `SUPERSEDED` | 等待憑證的舊部署被新的部署取代 |
+| `DEPLOY_ABORTED` | 生成流程的 `app_release` 階段逾時或被取消，還在 `queued`／`running` 的部署被標成 failed（測試版本不切換，#86；按「重新執行」） |
 | `QUEUE_UNAVAILABLE` | 無法排入 `agents` 佇列（`POST …/deployments`、回復回 503） |
 | `SERVICE_START_FAILED`、`SERVICE_HEALTH_CHECK_FAILED`、`STEP_TIMEOUT` | 服務 container 起不來、健康檢查沒過、部署步驟逾時：觸發自動退回 |
 | `SERVICE_DEPLOY_NOT_CONFIGURED`、`SERVICE_VERSION_INVALID` | worker 沒設服務部署所需的金鑰；版本的 `services` 內容不合格 |
@@ -1107,7 +1110,7 @@ waiting_human → diagnosing（重新診斷）／auto_fixing（執行建議的�
 
 ### 任務失敗原因（`agent_tasks.error.code`，不是 HTTP 錯誤碼）
 
-`budget_exceeded`、`timeout`、`provider_unavailable`、`provider_error`、`attachment_parse_failed`、`monthly_budget_exceeded`、`agent_error`、`queue_unavailable`、`dsl_invalid`、`deploy_rejected`、`deploy_failed`；對照表見「AI 任務規則」的失敗原因。`detail_code` 可能是 Gateway 錯誤碼，或 `AI_TASK_TIMEOUT`、`AI_QUEUE_UNAVAILABLE`、`AI_ATTACHMENT_UNREADABLE`、`AI_AGENT_ERROR`、`AI_INVALID_OUTPUT`、`AI_NO_REQUIREMENTS`（架構設計找不到需求文件）、`AI_DSL_INVALID`、`AI_OUTPUT_TRUNCATED`、`APP_DEPLOY_REJECTED`、`APP_DEPLOY_FAILED`、`APP_RUNTIME_UNAVAILABLE`、`APP_DEPLOYMENT_IN_PROGRESS`（#86 的 Metadata 階段）。
+`budget_exceeded`、`timeout`、`provider_unavailable`、`provider_error`、`attachment_parse_failed`、`monthly_budget_exceeded`、`agent_error`、`queue_unavailable`、`dsl_invalid`、`deploy_rejected`、`deploy_failed`；對照表見「AI 任務規則」的失敗原因。`detail_code` 可能是 Gateway 錯誤碼，或 `AI_TASK_TIMEOUT`、`AI_QUEUE_UNAVAILABLE`、`AI_ATTACHMENT_UNREADABLE`、`AI_AGENT_ERROR`、`AI_INVALID_OUTPUT`、`AI_NO_REQUIREMENTS`（架構設計找不到需求文件）、`AI_DSL_INVALID`、`AI_NO_PREVIOUS_STAGE`（Metadata 階段找不到前面階段的產出，請重新執行任務）、`AI_OUTPUT_TRUNCATED`、`APP_DEPLOY_REJECTED`、`APP_DEPLOY_FAILED`、`APP_RUNTIME_UNAVAILABLE`、`APP_DEPLOYMENT_IN_PROGRESS`（#86 的 Metadata 階段）。另外 Agent 流程自己丟的代碼：`AI_EMPTY_REQUEST`（對話裡沒有可以分析的需求內容）、`AI_AGENT_NOT_IMPLEMENTED`（階段對應的 Agent 尚未提供）、`AI_CODE_TURNS_EXCEEDED`（程式碼階段的工具迴圈超過輪數上限）、`CODE_BUILD_NOT_PASSED`（建置與檢查階段發現服務的最新建置沒有通過或不是分支 head，例如有人在 Gitea 直接 push）、`AI_TASK_STUCK`（Maintenance Agent 的白名單動作停止「卡住超過逾時」的任務、準備重跑時，舊任務記下的原因）；`AI_GATEWAY_ERROR` 是 Gateway 錯誤的基底代碼。
 
 ### SSO（302 `?error=`，不是 JSON）
 
@@ -1115,7 +1118,7 @@ waiting_human → diagnosing（重新診斷）／auto_fixing（執行建議的�
 
 ## 之後的端點
 
-規格書第六章的 Application、Metadata、Testing、Deployment API：Application、版本、部署、程式碼服務與建置、回復、版本比較、應用憑證與發布（501）已在 Phase 3～4 實作（見各章）。**Phase 4 票上規劃但還沒有的端點**：`POST /services/{id}/preview`（啟動預覽並回網址與到期時間；`DockerSandboxRunner.start_preview`／`stop_preview` 已有，API 與前端按鈕沒做）、查看 Gitea 設定與備份狀態的端點（權限碼 `gitea.admin` 已定義，沒有端點使用它）。Testing 與正式環境發布由 Phase 5 實作。實作前要注意 ADR 的修改：
+規格書第六章的 Application、Metadata、Testing、Deployment API：Application、版本、應用角色指派、部署、程式碼服務與建置、回復、版本比較、應用憑證與發布（501）已在 Phase 3～4 實作，Metadata Runtime 的記錄、簽核、待簽與 Dashboard 端點（`/runtime/*`）也已實作（見各章）。**Phase 4 票上規劃但還沒有的端點**：`POST /services/{id}/preview`（啟動預覽並回網址與到期時間；`DockerSandboxRunner.start_preview`／`stop_preview` 已有，API 與前端按鈕沒做）、查看 Gitea 設定與備份狀態的端點（權限碼 `gitea.admin` 已定義，沒有端點使用它）。Testing 與正式環境發布由 Phase 5 實作。實作前要注意 ADR 的修改：
 
 - 沒有 `POST /agents`；`PATCH /agents/{id}` 只能改執行設定（ADR-0005；已實作，見〈Agent 管理〉）。
 - 規格書 6.5 的 `POST /ai/analyze`、`POST /ai/specifications` 不做，由 `POST /ai/generate` 的流程涵蓋。

@@ -95,7 +95,7 @@ make import-example-dsl PROJECT_ID=<project uuid>   # 建立應用版本 v1（�
 
 ### 匯入範例 DSL（P3-b #81）
 
-在還沒有 Agent 產生版本之前，可以把套件內附的範例 DSL（預設 `it_request`）匯入成某個 Project 的應用版本，用來看應用程式中心：
+AI 生成流程（#86）會自己建立應用版本；不想花模型費用、或只想驗證 runtime（表單、列表、簽核、Dashboard）時，可以把套件內附的範例 DSL（預設 `it_request`，也是 MVP 驗收時比對 AI 產出的參考）匯入成某個 Project 的應用版本，再到應用程式中心「版本」分頁部署：
 
 ```bash
 make import-example-dsl PROJECT_ID=<project uuid>          # 在 api container 執行
@@ -104,6 +104,33 @@ make import-example-dsl-local PROJECT_ID=<project uuid>     # 在主機執行（
 ```
 
 腳本會把範例的 `app.code` 改成該應用的代碼、經 `jb_one_dsl.validate` 驗證後建立下一個版本；DSL 不合格時印出每個錯誤的路徑與說明並以 1 結束。進階參數：`--example <名稱>`、`--created-by <員工編號>`、`--change-summary <文字>`（直接執行 `database/seeds/import_example_dsl.py`）。匯入後用 `GET /api/v1/app-versions/{id}`（輸出的 `app_versions.id`）或應用程式中心的「版本」分頁查看 DSL 原文。
+
+### 重設測試資料與測試帳號（#82、#83、#84）
+
+測試環境的資料（實體表、簽核、異動紀錄、outbox）可以隨時清空重來，結構與 `schema_meta` 保留：
+
+```bash
+# 瀏覽器：應用程式中心 → 這個應用 → 概覽 → 「重設測試資料」→ 輸入應用代碼確認
+# 或 API（Project Owner 或有 applications.manage；有部署進行中時 409）：
+curl -s -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"confirm_code": "<應用代碼>"}' http://127.0.0.1:8000/api/v1/applications/<application id>/test-data/reset
+```
+
+重設不會動使用者、部門與應用角色指派（它們在平台表）。要整個重來（連 schema 都砍掉）只能直接刪資料庫的 `app_<code>_test` schema 與同名角色，部署會重新建立；這不是受支援的操作，只用在開發環境。
+
+要在測試環境走簽核流程，需要有部門、部門主管與不同應用角色的使用者：
+
+1. System Admin 在 `/settings/departments` 建部門、在編輯畫面「搜尋主管」設部門主管（`departments.manager_user_id`，ADR-0017；簽核的「申請人部門主管」從這裡解析，沒設而且上層部門也沒有時送出簽核回 422 `APPROVER_UNRESOLVED`）。
+2. 在 `/settings/users` 建使用者（員工編號、部門、平台角色 General User、密碼至少 12 字元並勾「允許帳號密碼登入」），或用 CSV 匯入。
+3. 應用明細「應用角色指派」把應用角色（例如 `it_staff`、`manager`）指派給個人、部門（可含下層）或平台角色；DSL 宣告 `default: true` 的角色（如 `applicant`）不用指派。
+4. 各使用者用自己的帳號登入，開 `http://127.0.0.1:3000/apps/<應用代碼>`。完整的兩部門劇本見 [MVP_ACCEPTANCE.md](MVP_ACCEPTANCE.md)。
+
+直接查看測試環境資料（開發環境，平台擁有者帳號）：
+
+```bash
+docker compose exec postgres psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c '\dt app_<code>_test.*'
+docker compose exec postgres psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c 'select entity, status, current_step from app_<code>_test.approval_instances'
+```
 
 ### Gitea 首次設定（應用 repo，P4-a #47）
 
@@ -370,6 +397,7 @@ JB_ONE_CODE_SERVICE_SMOKE=1 JB_ONE_SMOKE_GITEA=1 JB_ONE_SMOKE_DOCKER=1 \
 **限制**：只驗證 Git、Docker、container 與簽章這些「真的外部系統」；平台的資料庫狀態機（`app_versions`、`deployments`、`test_version_id` 切換、`waiting_secrets`）、api 代理、Celery 路徑的 sandbox-worker 與 `ServiceDeployer` 的 Redis 世代鎖，仍只有 pytest 以假實作驗證。結果與已知問題見 `PHASE_4_REPORT.md`。
 
 **Docker Desktop 的注意事項**（跑 smoke 時踩到）：
+
 - 臨時 registry 必須綁**固定的主機 port**（腳本自己挑一個空的）。用 `-p 127.0.0.1::5000`（動態指派）時，Docker Desktop 的 daemon 推送多層 image 會失敗：`failed to do request: Head "https://127.0.0.1:…": connection refused`。compose 的 registry 用固定的 `REGISTRY_HOST_PORT`，沒有這個問題。
 - 啟用 containerd image store 的 Docker（Docker Desktop 預設），push 的串流沒有 `aux.Digest`，只有最後一行 `<tag>: digest: sha256:… size: …`；`DockerSandboxRunner.push` 兩種都會讀（P4-h 補上，有單元測試）。
 
@@ -382,6 +410,8 @@ JB_ONE_CODE_SERVICE_SMOKE=1 JB_ONE_SMOKE_GITEA=1 JB_ONE_SMOKE_DOCKER=1 \
 cd apps/api && uv run --frozen python ../../scripts/ai-smoke.py --dry-run
 # #86：用假 Provider 跑四個 DSL Agent、組裝並驗證 DSL（不部署）
 uv run --frozen python ../../scripts/ai-smoke.py --dry-run --scenario generate-deploy
+# 同上，用 MVP 的需求文字
+uv run --frozen python ../../scripts/ai-smoke.py --dry-run --scenario generate-deploy --mvp
 
 # 真實模式：api 與 worker 已啟動、.env 已設 ANTHROPIC_API_KEY（由伺服器端讀，腳本不碰它）
 cd apps/api
@@ -394,6 +424,7 @@ uv run --frozen python ../../scripts/ai-smoke.py
 | `--dry-run` | 假 Provider、記憶體 runtime，不連 API、資料庫、Redis |
 | `--scenario` | `requirement`（預設）或 `generate-deploy`（#86）。後者真實模式需要 api、worker、runtime（`AI_SMOKE_RUNTIME_URL`，預設 `http://127.0.0.1:8001`）、部署相依（runtime 與測試環境資料庫）都已啟動；dry-run 不需要任何服務 |
 | `--request "…"` | 換需求（預設「幫我建一套設備管理系統」） |
+| `--mvp` | 改用 MVP 驗收的需求（「IT 工作需求管理系統」，與 [MVP_ACCEPTANCE.md](MVP_ACCEPTANCE.md) 第 3 步同一段文字，內容來自規格書 11.1）；不能和 `--request` 一起用 |
 | `--base-url` | api 位址；預設 `AI_SMOKE_BASE_URL`，再不然 `http://127.0.0.1:${API_HOST_PORT:-8000}` |
 | `--env-file PATH` | 指向 `.env`；只讀 `SEED_ADMIN_EMAIL`、`SEED_ADMIN_PASSWORD`、`AI_SMOKE_BASE_URL`、`AI_SMOKE_RUNTIME_URL`、`API_HOST_PORT`，已存在的環境變數優先，不印出也不寫出內容 |
 | `--output-dir DIR` | 文件輸出目錄（預設在系統暫存目錄建新資料夾） |
@@ -403,6 +434,34 @@ uv run --frozen python ../../scripts/ai-smoke.py
 | `--json` | 最後多印一行 JSON 摘要 |
 
 真實模式的步驟：以 `SEED_ADMIN_*` 登入 → `GET /ai/providers` 確認伺服器已設定 key → 建 Project → `POST /ai/generate` → `POST /ai/events/ticket` 換 ticket 訂閱任務 SSE 直到結束（自動回覆釐清問題）→ 把五份 Markdown 與 `REQUIREMENTS.json` 存到輸出目錄 → 印 Token 與成本。`generate-deploy` 在需求完成停在閘門後，對 `result.documents` 逐一 `POST /specifications/{id}/confirm`、再 `POST /ai/tasks/{id}/continue`，訂閱 SSE 直到父任務 succeeded 或停在 `confirm_contract`，印出版本號、deployment 狀態與 `/apps/{code}`，再用登入 token 讀 runtime `GET /runtime/apps/{code}/manifest?env=test` 印出選單與頁面數；有部署成功的版本才算成功。結束碼：0 成功（且有 5 份以上文件）、1 失敗、2 參數或設定錯誤、3 逾時或等待回覆未回覆。
+
+### 文件對照抽查（P3-g #85）
+
+`scripts/check-docs-alignment.py` 從文件抽出可以在程式碼找到對應的名稱，逐一對程式碼確認，列出找不到的（找得到的不印，`--verbose` 才印）。需要 uv（用 `apps/api` 的環境載入 api 與 runtime 兩個 FastAPI app 取得實際註冊的路由，不連資料庫、不需要 `.env`）：
+
+```bash
+python3 scripts/check-docs-alignment.py            # 有找不到的項目時結束碼為 1
+python3 scripts/check-docs-alignment.py --verbose  # 列出每一項的對照結果
+```
+
+| 文件 | 抽出 | 對照 |
+|---|---|---|
+| `API_SPEC.md` | inline code 的端點路徑（有寫方法就連方法一起比對）、錯誤碼與 SSE 事件名稱 | 兩個 app 的 OpenAPI 路由（加上 `include_in_schema=False` 的代理與 `/metrics`）、原始碼 |
+| `ERD.md` | 章節標題的資料表、應用 schema 的固定表 | ORM `__tablename__`、migration 的 `create_table`、`ddl/fixed_tables.py` |
+| `SECURITY.md` | 權限碼、錯誤碼與常數、資料庫角色 | `core/permissions.py`、原始碼、建立角色的 migration |
+| `AGENTS_CATALOG.md` | 清單表（代碼、名稱、implemented、模型、預算、逾時、重試） | `integrations/llm/jb_one_llm/agents_catalog.py` |
+| `DEVELOPMENT.md` | 環境變數 | `.env.example`、compose、Settings 類別、腳本 |
+
+另外反向列出「程式碼有、文件沒有」的路由與資料表（只提示，不算失敗）。**它只確認「名稱存在」**，不比對欄位、狀態碼與行為，內容對不對仍要靠 review。改了端點、資料表、權限碼或環境變數的 PR，請在送出前跑一次。
+
+文件的相對連結（檔案與標題錨點）另有 `scripts/check-doc-links.py`：
+
+```bash
+python3 scripts/check-doc-links.py          # 根目錄與 docs/ 的 *.md；有壞連結時結束碼為 1
+npx markdownlint-cli2                       # 規則與範圍在根目錄的 .markdownlint-cli2.jsonc（關掉中文長行等不適用的規則）
+```
+
+兩者 CI 都不跑。
 
 ## Migration
 

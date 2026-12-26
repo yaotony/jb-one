@@ -1,6 +1,6 @@
 # 系統架構
 
-本文件分兩部分：**現在已經做出來的**（Phase 0～4，加上 Phase 7 的監控與維運底座），以及**已決定但還沒做的**（依 `docs/adr/`）。Phase 4 程式碼服務的端到端流程（合約→程式碼→建置→合併→部署→回復）見 [CODE_SERVICES.md](CODE_SERVICES.md) 開頭的流程圖。術語見 `GLOSSARY.md`。與規格書衝突時以 ADR 為準。
+本文件分兩部分：**現在已經做出來的**（Phase 0～4，加上 Phase 7 的監控與維運底座；Phase 3 的 MVP 範圍——生成、Runtime、簽核、Dashboard、測試環境部署——已全部實作，見 [../PHASE_3_REPORT.md](../PHASE_3_REPORT.md)），以及**已決定但還沒做的**（依 `docs/adr/`）。Phase 4 程式碼服務的端到端流程（合約→程式碼→建置→合併→部署→回復）見 [CODE_SERVICES.md](CODE_SERVICES.md) 開頭的流程圖。術語見 `GLOSSARY.md`。與規格書衝突時以 ADR 為準。
 
 ## 一、目前的架構（Phase 0～4）
 
@@ -43,7 +43,7 @@ flowchart LR
 
 P4-a（#47）先把 Phase 4 的基礎放進來：`gitea`、`registry` 兩個 compose 服務，`integrations/git` 的 Gitea client，以及 `applications` 等資料表與唯讀 API。`registry` 放 Sandbox 的 base image（`make sandbox-images-push`，選用）與 P4-f（#54）起合併後建出來的正式服務 image（依 digest 拉取）。
 
-#82 加入 **Metadata Runtime**（`apps/runtime/jb_one_runtime`）：獨立的 FastAPI 服務（compose 服務 `runtime`、port 8001，與 api 同一個 image），只用 `runtime`／`runtime_admin` 兩個受限的資料庫角色。它提供應用的 manifest（使用者看得到的選單、頁面、實體與權限）、並經內部介面為 worker 執行部署（建立 `app_<code>_test` schema 與資料表）、為 api 重設測試資料。見下方「Metadata Runtime 與部署」。
+\#82 加入 **Metadata Runtime**（`apps/runtime/jb_one_runtime`）：獨立的 FastAPI 服務（compose 服務 `runtime`、port 8001，與 api 同一個 image），只用 `runtime`／`runtime_admin` 兩個受限的資料庫角色。它提供應用的 manifest（使用者看得到的選單、頁面、實體與權限）、並經內部介面為 worker 執行部署（建立 `app_<code>_test` schema 與資料表）、為 api 重設測試資料。見下方「Metadata Runtime 與部署」。
 
 P4-c（#51）加入程式碼服務的建置與品質檢查：`code_services`／`code_service_builds` 資料表與 API、`apps/runtime/sandbox`（`jb_one_sandbox`）的 Sandbox runner，以及獨立的 `sandbox-worker`（只聽 `sandbox` 佇列、唯一掛 Docker socket 的容器）。流程：api 建 `queued` 的建置並排入佇列 → sandbox-worker 取併發名額 → 用該應用 repo 的 Agent token 取出服務目錄 → Docker 建 image → 檢查容器跑 Ruff／mypy／pytest 或 ESLint／tsc／vitest，worker 程序內跑秘密掃描與 Dockerfile 檢查 → 結果寫 `checks`、推 `build.*` 事件、回報 Gitea 狀態檢查。見 [CODE_SERVICES.md](CODE_SERVICES.md)「建置與品質檢查」、[SECURITY.md](SECURITY.md)「Docker Sandbox 與 sandbox-worker」。
 
@@ -224,7 +224,7 @@ middleware/   Request ID 與存取日誌
 
 ### 尚未建立的目錄
 
-`apps/generator` 只有 `code/`（程式碼服務模板，P4-b）；Metadata 生成還沒有。`apps/runtime` 有 `jb_one_runtime`（Metadata Runtime 的 manifest、部署與重設 #82、資料 CRUD #83、簽核引擎、我的待簽、Dashboard 與 outbox #84）與 `sandbox/`（P4-c）；outbox 的發送程序（轉給 n8n）與程式碼服務代理搬遷由之後的 runtime 票接手。`integrations/{entra-id,n8n,storage}`（Entra ID 的 SSO 實作在 `apps/api/app/services/sso.py`，不在這個目錄）、`packages/{ui-components,api-client,config}`、`infrastructure/*`（`docker/` 的 Sandbox base image 除外）目前只有 README。前端的 API client 在 `apps/web/lib/api-client.ts`，不在 `packages/api-client`。
+`apps/generator` 只有 `code/`（程式碼服務模板，P4-b）；Metadata 應用不產生程式碼（ADR-0001），生成流程是 agent-engine 的 DSL 子圖與 `app_release`（#86），不在 `apps/generator`。`apps/runtime` 有 `jb_one_runtime`（Metadata Runtime 的 manifest、部署與重設 #82、資料 CRUD #83、簽核引擎、我的待簽、Dashboard 與 outbox #84）與 `sandbox/`（P4-c）；outbox 的發送程序（轉給 n8n）與程式碼服務代理搬遷由之後的 runtime 票接手。`integrations/{entra-id,n8n,storage}`（Entra ID 的 SSO 實作在 `apps/api/app/services/sso.py`，不在這個目錄）、`packages/{ui-components,api-client,config}`、`infrastructure/*`（`docker/` 的 Sandbox base image 除外）目前只有 README。前端的 API client 在 `apps/web/lib/api-client.ts`，不在 `packages/api-client`。
 
 ## 監控層（#45，Phase 7 P7-a）
 
@@ -388,6 +388,35 @@ sequenceDiagram
 - **registry**：推送與拉取都是主機的 Docker daemon，所以開發與正式都把 registry 綁在主機的 `127.0.0.1:REGISTRY_HOST_PORT`（`CODE_SERVICE_REGISTRY`）。
 - **停用**：`CODE_AUTO_MERGE_ENABLED=false` 時部署階段不執行，任務停在「建置通過、待合併」（緊急停用自動合併用）。
 
+### 資料庫角色與應用 schema（#81、#82，ADR-0016）
+
+```mermaid
+flowchart LR
+    subgraph clients["連線的服務"]
+        API["api、worker、migrate<br/>平台擁有者帳號（POSTGRES_USER，superuser，已知風險）"]
+        RTS["runtime"]
+    end
+    subgraph db["PostgreSQL（同一個資料庫）"]
+        subgraph pub["public schema：平台表"]
+            P1["applications、app_versions、<br/>app_role_assignments、departments、<br/>user_roles、roles、users（部分欄位）"]
+            P2["其他平台表（audit_logs、llm_calls、<br/>app_repositories…）"]
+        end
+        subgraph appschema["app_#lt;code#gt;_test schema（每個應用一個）"]
+            T1["實體表（每個 DSL 實體一張）"]
+            T2["固定表：schema_meta、approval_instances、<br/>approval_steps、record_history、outbox"]
+        end
+    end
+    API -->|"全部權限"| P1
+    API -->|"全部權限"| P2
+    RTS -->|"runtime 角色：只讀 P1（欄位層級限制）"| P1
+    RTS -->|"runtime_admin 角色：部署時 CREATE ROLE／SCHEMA，<br/>SET LOCAL ROLE 成應用角色執行 DDL"| appschema
+    RTS -->|"請求時 SET LOCAL ROLE app_#lt;code#gt;_test<br/>（NOLOGIN，schema 與表的擁有者）"| appschema
+```
+
+- 只有 `runtime` 服務拿到 `runtime`、`runtime_admin` 兩個角色的密碼（`RUNTIME_DB_PASSWORD`、`RUNTIME_ADMIN_DB_PASSWORD`；migrate 服務為了建立角色也有）；api 與 worker 都沒有，部署與重設測試資料要經 runtime 的內部介面（`RUNTIME_INTERNAL_SECRET`）。
+- 應用 schema 與應用角色**不在 Alembic**：部署時由 runtime 依 DSL 建立與升級（固定表的版本號是 `runtime_schema_version`，目前為 2），`alembic check` 看不到它們。表結構見 [ERD.md](ERD.md)「應用 schema」，角色矩陣與取捨見 [SECURITY.md](SECURITY.md)「資料庫角色矩陣」「Metadata Runtime 的資料隔離與內部介面」。
+- **Redis 的快取失效**：部署完成後 worker `PUBLISH jb-one:runtime:app-invalidated`，runtime 的背景訂閱讓 `AppCache` 失效（訂閱重新連線時一律清空）；`DslCache` 以版本 id 為 key，內容不可變，不需要失效。runtime 對 Redis 只做這個訂閱與健康檢查的 ping。
+
 ## 二、目標架構（已決定，尚未全部實作）
 
 ```mermaid
@@ -404,11 +433,11 @@ flowchart TB
     RT -.引用.-> CS["程式碼服務 container"]
 ```
 
-上圖中 API、Redis／Celery、agent-engine、AI Gateway、雲端模型已在 Phase 2 實作；Phase 4 補齊內部 Gitea（#47）、程式碼服務模板（#49）、Docker Sandbox 建置與品質檢查（#51）、Architect Agent 與服務合約（#52）、Database／Backend／Frontend Agent 與自動修正（#53）、合併、正式 image、`app_versions` 鎖 digest、測試環境部署與回復（#54）、應用程式中心的前端（#55），端到端流程見 [CODE_SERVICES.md](CODE_SERVICES.md)；**只有「Metadata Runtime 代理到程式碼服務 container」這一段仍暫放在 api**（Phase 3 的 runtime #82 沒有承接，搬遷留給 #83 之後的 runtime 票）。Metadata Runtime 的 manifest、部署與重設測試資料、各應用 schema 的建立在 #82 實作；資料 CRUD 在 #83；簽核引擎、我的待簽（含平台 `GET /api/v1/me/inbox`，經 runtime 內部介面取得）、應用 Dashboard 與 outbox 寫入在 #84；outbox 發送給 n8n 尚未。
+上圖中 API、Redis／Celery、agent-engine、AI Gateway、雲端模型已在 Phase 2 實作；Phase 4 補齊內部 Gitea（#47）、程式碼服務模板（#49）、Docker Sandbox 建置與品質檢查（#51）、Architect Agent 與服務合約（#52）、Database／Backend／Frontend Agent 與自動修正（#53）、合併、正式 image、`app_versions` 鎖 digest、測試環境部署與回復（#54）、應用程式中心的前端（#55），端到端流程見 [CODE_SERVICES.md](CODE_SERVICES.md)；**只有「Metadata Runtime 代理到程式碼服務 container」這一段仍暫放在 api**（Phase 3 的 runtime #82 沒有承接，搬遷留給 #83 之後的 runtime 票）。Metadata Runtime 的 manifest、部署與重設測試資料、各應用 schema 的建立在 #82 實作；資料 CRUD 在 #83；簽核引擎、我的待簽（含平台 `GET /api/v1/me/inbox`，經 runtime 內部介面取得）、應用 Dashboard 與 outbox 寫入在 #84；outbox 發送給 n8n 尚未。Metadata 應用的生成（A03／A05／A04／A08 產 DSL 片段、確認文件閘門、`continue`、組裝與自動部署）在 #86（見〈生成到部署〉）；MVP 的端到端驗收劇本見 [MVP_ACCEPTANCE.md](MVP_ACCEPTANCE.md)。
 
 | 決策 | 內容 | 影響 |
 |---|---|---|
-| [ADR-0001](adr/0001-metadata-apps-run-on-shared-runtime.md) | Metadata 應用由共用的 Metadata Runtime 讀 Application DSL 執行 | 不產生程式碼、不各自部署；發布＝切換版本指標；每個應用獨立 schema 與 DB Role |
+| [ADR-0001](adr/0001-metadata-apps-run-on-shared-runtime.md) | Metadata 應用由共用的 Metadata Runtime 讀 Application DSL 執行 | 不產生程式碼、不各自部署；發布＝切換版本指標；每個應用獨立 schema 與 DB Role；**已實作到測試環境**（Phase 3：#82 runtime 服務與部署、#83 表單／列表／CRUD、#84 簽核與 Dashboard、#86 生成；正式環境的版本切換在 Phase 5） |
 | [ADR-0002](adr/0002-code-services-attach-to-metadata-apps.md) | DSL 做不到的部分寫成附掛的程式碼服務 | 沒有 `generation_mode`；版本同時鎖 DSL 與 image digest；**已實作**（Phase 4：`app_versions.services` 鎖 digest、只改 DSL 的版本沿用服務；runtime 代理暫放 api） |
 | [ADR-0003](adr/0003-one-project-one-application.md) | 一個 Project 一個 Application | `applications.project_id` unique；**已實作**（#47，建立 Project 時自動建立） |
 | [ADR-0004](adr/0004-cloud-models-agents-never-see-production-data.md) | 雲端模型為主，Agent 不接觸正式資料 | 模型呼叫只能經 AI Gateway（遮罩、稽核、成本）；**已實作**，見 `SECURITY.md`、`AGENT_RULES.md` |
@@ -418,13 +447,13 @@ flowchart TB
 | [ADR-0008](adr/0008-production-publish-requires-human-approval.md) | 正式發布一律人工核准，回復可自動 | 需要發布申請與稽核；Phase 4 只做到測試環境（自動部署與自動退回），`POST /applications/{id}/publish` 固定回 501，Phase 5 實作核准流程 |
 | [ADR-0009](adr/0009-single-organization.md) | 單一公司 | 權限邊界是部門；查詢不帶 organization 條件 |
 | [ADR-0010](adr/0010-project-visibility.md) | Project 只有成員與管理者可見 | `project_members` 與一致的可見性檢查；**已實作**（Phase 1） |
-| [ADR-0011](adr/0011-approvals-run-in-metadata-runtime.md) | 簽核在 Metadata Runtime，n8n 只做周邊自動化 | runtime 需要事件 outbox |
-| [ADR-0012](adr/0012-mvp-at-end-of-phase-3.md) | MVP 在 Phase 3 結束時驗證 | Phase 3 含簽核與 Dashboard，約 6 週 |
+| [ADR-0011](adr/0011-approvals-run-in-metadata-runtime.md) | 簽核在 Metadata Runtime，n8n 只做周邊自動化 | runtime 需要事件 outbox；**已實作**（#84：簽核引擎、我的待簽、`outbox` 表在同一個應用交易內寫入）；outbox 的發送程序（轉給 n8n）尚未實作，Phase 6 |
+| [ADR-0012](adr/0012-mvp-at-end-of-phase-3.md) | MVP 在 Phase 3 結束時驗證 | Phase 3 含簽核與 Dashboard，約 6 週；**程式與驗收劇本已完成**（[MVP_ACCEPTANCE.md](MVP_ACCEPTANCE.md)），真環境與真模型的驗收由 owner 照劇本跑（見 [../PHASE_3_REPORT.md](../PHASE_3_REPORT.md)） |
 | [ADR-0013](adr/0013-sso-binds-to-pre-provisioned-users.md) | SSO 只認預先建立的帳號 | 首次用 email 綁定，之後比對 `tid`＋`oid`；**已實作**（Phase 1） |
 | [ADR-0014](adr/0014-anthropic-primary-model-provider.md) | AI Gateway 以 Anthropic Claude 為主要供應商，預留 OpenAI | `agents.model_provider` 第一版只有 `anthropic`；價格表放設定；**已實作** |
-| [ADR-0015](adr/0015-test-deployments-apply-additive-schema-changes-only.md) | 應用版本部署到測試環境只做加法變更 | 刪欄位、改型別等破壞性變更部署失敗；欄位代碼不可改作他用 |
-| [ADR-0016](adr/0016-runtime-uses-platform-token-and-per-app-db-roles.md) | runtime 以平台 access token 認證，切換應用專屬 DB Role 隔離 | `runtime`／`runtime_admin` 角色；每個應用一個 schema 與 NOLOGIN 角色，請求時 `SET ROLE` |
-| [ADR-0017](adr/0017-department-manager-on-departments.md) | 部門主管記在 `departments.manager_user_id` | 簽核的「申請人部門主管」從這裡解析；空缺時送出失敗 |
+| [ADR-0015](adr/0015-test-deployments-apply-additive-schema-changes-only.md) | 應用版本部署到測試環境只做加法變更 | 刪欄位、改型別等破壞性變更部署失敗；欄位代碼不可改作他用；**已實作**（#82 planner） |
+| [ADR-0016](adr/0016-runtime-uses-platform-token-and-per-app-db-roles.md) | runtime 以平台 access token 認證，切換應用專屬 DB Role 隔離 | `runtime`／`runtime_admin` 角色；每個應用一個 schema 與 NOLOGIN 角色，請求時 `SET ROLE`；**已實作**（#81 角色、#82 runtime） |
+| [ADR-0017](adr/0017-department-manager-on-departments.md) | 部門主管記在 `departments.manager_user_id` | 簽核的「申請人部門主管」從這裡解析；空缺時沿上層部門往上找（找不到才送出失敗）；**已實作**（#81 欄位與 API、#84 解析） |
 
 ## 部署原則
 

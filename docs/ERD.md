@@ -75,6 +75,10 @@ erDiagram
     roles |o--o{ app_role_assignments : "platform_role_code"
     applications ||--|| app_repositories : "application_id"
     applications ||--o{ app_secrets : "application_id"
+    users |o--o{ app_secrets : "updated_by"
+    users |o--o{ app_versions : "created_by"
+    users |o--o{ deployments : "deployed_by"
+    app_versions |o--o{ deployments : "rollback_from"
     applications ||--o{ code_services : "application_id"
     code_services ||--o{ code_service_builds : "service_id"
     code_service_builds |o--o| code_services : "current_build_id"
@@ -427,7 +431,7 @@ CHECK：`user_id`、`department_id`、`platform_role_code` 恰好一個有值。
 
 ## app_repositories（0009）
 
-應用 repo 的建立狀態與加密的 Agent token（ADR-0006）。和 `applications` 分開，讓之後只給 worker 讀（Phase 3 的 `runtime` 資料庫角色只 GRANT `applications`）。
+應用 repo 的建立狀態與加密的 Agent token（ADR-0006）。和 `applications` 分開，讓只有平台擁有者帳號（api、worker）讀得到；`runtime` 資料庫角色沒有這張表的權限（見〈資料庫角色〉）。
 
 | 欄位 | 型別 | 限制 |
 |---|---|---|
@@ -521,7 +525,7 @@ CHECK：`user_id`、`department_id`、`platform_role_code` 恰好一個有值。
 | `status` | varchar(30)，預設 `open` | CHECK `open`／`acknowledged`／`diagnosing`／`auto_fixing`／`waiting_human`／`resolved`／`false_positive` |
 | `source` | varchar(20) | CHECK `alertmanager`／`internal` |
 | `service` | varchar(100)，索引 | 受影響的服務 |
-| `application_id` | uuid，索引 | 受影響的 Application；**暫無 FK**（`applications` 在 Phase 3 建立後補上） |
+| `application_id` | uuid，索引 | 受影響的 Application；**沒有 FK**（0014 建立時 `applications` 表還不存在，之後的 migration 沒有補上） |
 | `title`、`summary` | varchar(200)、text | 標題與說明 |
 | `first_seen`、`last_seen` | timestamptz | CHECK `last_seen >= first_seen`；`last_seen` 有索引，另有 `(status, last_seen)` 索引 |
 | `resolved_at` | timestamptz | 關閉時間（resolved 與 false_positive 都寫） |
@@ -617,7 +621,7 @@ CHECK：`user_id`、`department_id`、`platform_role_code` 恰好一個有值。
 
 ## 尚未建立
 
-需求（requirements）、測試與正式部署、知識庫（`knowledge_*`，Phase 6）等表。
+需求（requirements）、正式環境的部署（`deployments.environment` 目前只有 `test`，Phase 5）、知識庫（`knowledge_*`，Phase 6）等表。
 
 平台資料表建在 PostgreSQL 預設的 `public` schema；各應用的獨立 schema 與 DB Role（規格書 5.4、ADR-0001）由 Metadata Runtime 在部署時建立（#82，見下方〈應用 schema〉），平台自己仍用 PostgreSQL 超級使用者連線（見 `SECURITY.md`）。
 
@@ -674,3 +678,37 @@ DSL 型別 → SQL：`string` → `varchar(max_length 或 255)`、`text` → `te
 系統索引不記在 `indexes`；`indexes` 只記從 DSL 產生的 `ix_`／`ux_`。
 
 **重設測試資料**：清空 schema 內除 `schema_meta` 以外所有表（含被移除但保留的實體表）的資料並重設序列，保留結構與 `schema_meta`。
+
+## 平台 schema、應用 schema 與資料庫角色的關係
+
+平台表在 `public` schema，各應用資料在自己的 schema；兩邊由 DB 角色隔開，runtime 只用受限的 `runtime`／`runtime_admin`，不用平台擁有者帳號。
+
+```mermaid
+flowchart LR
+    subgraph platform["平台 public schema（migration 管理）"]
+        P1["applications／app_versions／app_role_assignments<br/>departments／user_roles／roles"]
+        P2["users（只開 8 個非敏感欄位）"]
+        P3["deployments／app_repositories／app_secrets<br/>audit_logs…（runtime 沒有權限）"]
+    end
+    subgraph app["應用 schema app_#lt;code#gt;_test（runtime 部署時建立，不在 Alembic）"]
+        A1["實體表（DSL 的 entities）"]
+        A2["固定表：schema_meta／approval_instances／approval_steps／record_history／outbox"]
+    end
+    owner["平台擁有者帳號<br/>（api、worker、migrate）"]
+    rt["runtime（LOGIN、NOINHERIT）<br/>唯讀 public 的身分資料"]
+    adm["runtime_admin（LOGIN、CREATEROLE、NOINHERIT）<br/>只有 CREATE ON DATABASE"]
+    role["應用角色 app_#lt;code#gt;_test（NOLOGIN、NOINHERIT）<br/>＝同名 schema 與其中所有表的擁有者"]
+    owner -->|"讀寫"| P1
+    owner --> P3
+    rt -->|"SELECT"| P1
+    rt -->|"欄位層級 SELECT"| P2
+    adm -->|"首次部署：CREATE ROLE、CREATE SCHEMA"| role
+    rt -->|"SET ROLE（每個請求的交易內 SET LOCAL）"| role
+    adm -->|"SET ROLE（部署的 DDL）"| role
+    role -->|"擁有"| A1
+    role -->|"擁有"| A2
+```
+
+- 應用角色用 `GRANT "app_<code>_test" TO runtime／runtime_admin WITH SET TRUE, INHERIT FALSE` 交給兩個 runtime 角色，所以只能 `SET ROLE`，不會自動繼承；讀寫應用資料一律先切成應用角色，連線還回連線池前 `RESET ROLE`（`apps/runtime/jb_one_runtime/db.py`）。
+- 平台庫的資料（哪個應用、哪個版本、誰有哪個應用角色、部門與使用者）由 `runtime` 在切換角色**之前**唯讀查詢；沒有任何 migration 把 `public` 的平台表權限授予應用角色。
+- 部署（`runtime_admin`）：第一次部署建角色與 schema，再切成應用角色建表與寫 `schema_meta`；之後的部署都在應用角色底下執行 DDL。
