@@ -20,10 +20,17 @@ flowchart LR
     K -->|"PUBLISH project:id"| R
     A -->|"測試連線、專案摘要重新整理"| GW
     A -->|"建立應用 repo（integrations/git）"| G["gitea（內部 Gitea）"]
+    A -->|"Celery（queue sandbox）"| R
+    R -->|"取建置"| SW["sandbox-worker（Celery）"]
+    SW -->|"Agent token：讀程式碼、狀態檢查"| G
+    SW -->|"code_service_builds、task_events"| P
+    SW -->|"Docker socket"| D["主機 Docker：用過即丟的 Sandbox 容器<br/>（--network none／internal 網路＋臨時 PostgreSQL）"]
     RG["registry（內部 image registry）"]
 ```
 
-P4-a（#47）先把 Phase 4 的基礎放進來：`gitea`、`registry` 兩個 compose 服務，`integrations/git` 的 Gitea client，以及 `applications` 等資料表與唯讀 API。`registry` 目前還沒有程序使用（Phase 4 的 build／部署才推拉 image）。
+P4-a（#47）先把 Phase 4 的基礎放進來：`gitea`、`registry` 兩個 compose 服務，`integrations/git` 的 Gitea client，以及 `applications` 等資料表與唯讀 API。`registry` 目前只用來放 Sandbox 的 base image（`make sandbox-images-push`），服務 image 的推拉在 P4-g 的合併與部署。
+
+P4-c（#51）加入程式碼服務的建置與品質檢查：`code_services`／`code_service_builds` 資料表與 API、`apps/runtime/sandbox`（`jb_one_sandbox`）的 Sandbox runner，以及獨立的 `sandbox-worker`（只聽 `sandbox` 佇列、唯一掛 Docker socket 的容器）。流程：api 建 `queued` 的建置並排入佇列 → sandbox-worker 取併發名額 → 用該應用 repo 的 Agent token 取出服務目錄 → Docker 建 image → 檢查容器跑 Ruff／mypy／pytest 或 ESLint／tsc／vitest，worker 程序內跑秘密掃描與 Dockerfile 檢查 → 結果寫 `checks`、推 `build.*` 事件、回報 Gitea 狀態檢查。見 [CODE_SERVICES.md](CODE_SERVICES.md)「建置與品質檢查」、[SECURITY.md](SECURITY.md)「Docker Sandbox 與 sandbox-worker」。
 
 - **agent-engine 與 AI Gateway 不是獨立服務**，而是以 path dependency 安裝的 Python 套件。`worker` 程序載入它們執行 Agent；`api` 程序也載入 Gateway（模型管理頁的「測試連線」、`POST /projects/{id}/context/refresh`）。
 - 長任務的狀態一律寫 PostgreSQL；Redis 只做 Celery 佇列、SSE 的 pub/sub、同時執行名額、熔斷與月用量快取、一次性 ticket、rate limit。
@@ -34,17 +41,20 @@ P4-a（#47）先把 Phase 4 的基礎放進來：`gitea`、`registry` 兩個 com
 | web | `apps/web` | Next.js App Router。AI 工作區 `/projects/[id]/workspace`（三欄：對話列表、對話、進度與產出）、AI Agent 中心 `/agents`（Agent 管理）、`/agents/tasks`（任務管理與明細）、`/agents/models`（模型管理）、Dashboard、專案、設定（使用者、部門、角色、稽核） |
 | api | `apps/api` | FastAPI 應用工廠 `app.main:create_app`；`/api/v1` 的全部端點見 `API_SPEC.md`；建立任務並交給 Celery，負責權限、SSE 推播、稽核 |
 | worker | `apps/worker`（`jb_one_worker`） | Celery worker，queue `agents`。`TaskRunner` 逐階段執行任務、寫 `task_events` 並推播；`DbAgentRuntime` 是 agent-engine 要求的 `AgentRuntime` 的資料庫實作；`concurrency` 管全平台同時執行名額 |
+| sandbox-worker | 同上（`jb_one_worker.builds`、`build_tasks`、`build_runtime`），compose 服務 `sandbox-worker` | 同一個 image、只聽 queue `sandbox`：`BuildRunner` 執行建置狀態機、寫 `code_service_builds` 與 `build.*` 事件、回報 Gitea 狀態檢查；`SANDBOX_MAX_CONCURRENT_BUILDS` 全平台併發上限（Redis，同 #29 的做法）。設定 `BuildWorkerSettings` 刻意不含 Gitea 管理 token 等平台秘密 |
+| sandbox | `apps/runtime/sandbox`（`jb_one_sandbox`） | Sandbox runner 介面（`build`、`run_checks`、`start_preview`、`stop_preview`、`release`）、Docker 實作 `DockerSandboxRunner`（docker SDK）、假實作 `testing.FakeSandbox`、秘密掃描與 Dockerfile 檢查（`static_checks`）。base image 在 `infrastructure/docker` |
 | agent-engine | `apps/agent-engine`（`jb_one_agents`） | A01 Orchestrator 的階段與狀態機（純邏輯）、A02 Requirement Agent（prompt、工具、LangGraph 圖）；不碰資料庫，只依賴 `AgentRuntime` 介面 |
 | AI Gateway | `integrations/llm`（`jb_one_llm`） | 唯一能呼叫模型的出口：遮罩、預算、熔斷、重試、`llm_calls`、成本；Provider：Anthropic 已實作，OpenAI 與本地模型只有骨架（ADR-0014） |
-| Gitea client | `integrations/git`（`jb_one_git`） | `GitClient` 介面（`create_repo`、`get_tree`、`read_file`、`commit_files`、`open_pr`、`get_diff`、`comment_pr`、`merge_pr`、`set_status`、`protect_branch`、`create_repo_token`）、HTTP 實作 `GiteaClient`（Gitea API v1）、記憶體假實作 `testing.FakeGitClient`（測試注入 `app.state.git_client`） |
+| Gitea client | `integrations/git`（`jb_one_git`） | `GitClient` 介面（`create_repo`、`get_tree`、`resolve_ref`、`read_file`、`commit_files`、`open_pr`、`get_diff`、`comment_pr`、`merge_pr`、`set_status`、`protect_branch`、`create_repo_token`）、HTTP 實作 `GiteaClient`（Gitea API v1）、記憶體假實作 `testing.FakeGitClient`（測試注入 `app.state.git_client`） |
 | shared-types | `packages/shared-types` | 前後端共用型別（含 SSE 事件型別），對齊 `apps/api/app/schemas/` |
 | codegen | `apps/generator/code`（`jb_one_codegen`） | 程式碼服務模板（api＝FastAPI、page＝Next.js）、`jb-one.manifest.json` 的建置與驗證、代理簽章協定 v1（`signing.py` 只用標準函式庫，渲染 api 模板時原封不動複製進服務）、應用專屬衍生金鑰。api 以 path dependency 安裝。見 [CODE_SERVICES.md](CODE_SERVICES.md) |
 | application-dsl | `packages/application-dsl` | Python 套件 `jb_one_dsl`：Application DSL 的 JSON Schema（`dsl_version` 1.0）、Pydantic 模型、`validate()`／`load_dsl()`、MVP 範例 DSL；api 與 agent-engine 以 path dependency 安裝。TypeScript 型別在 `packages/shared-types`。見 [APPLICATION_DSL.md](APPLICATION_DSL.md) |
-| database | `database/` | Alembic migration `0001`～`0007`、`0009`、冪等 seed（含 12 個 Agent）、`vector` 擴充初始化 |
+| database | `database/` | Alembic migration `0001`～`0007`、`0009`、`0011`、冪等 seed（含 12 個 Agent）、`vector` 擴充初始化 |
 | postgres、redis | `docker-compose.yml` | 只在 compose 內部網路；開發 override 才綁 `127.0.0.1` |
 | gitea | `docker-compose.yml`（`gitea/gitea:28.5.0-rootless`） | 內部 Gitea（ADR-0006），每個 Application 一個私有 repo（org `jb-one-apps`）。SQLite，資料在 volume `gitea-data`、設定在 `gitea-config`；不開註冊、未登入看不到內容、沒有 SSH、不用 Gitea Actions。開發綁 `127.0.0.1:3001` |
 | registry | `docker-compose.yml`（`registry:3.1.5`） | 內部 image registry（`registry:5000`），資料在 volume `registry-data`；正式環境不對主機開 port，開發綁 `127.0.0.1:5001` |
 | attachments volume | compose volume `attachments` | 對話附件原檔；api 可寫，worker 唯讀（讀圖片附件辨識） |
+| build-logs volume | compose volume `build-logs` | 建置日誌（`<service_id>/<build_id>.log`，已遮掉秘密）；sandbox-worker 可寫，api 唯讀 |
 
 ### 依賴方向
 
@@ -165,7 +175,7 @@ middleware/   Request ID 與存取日誌
 
 ### 尚未建立的目錄
 
-`apps/generator` 只有 `code/`（程式碼服務模板，P4-b）；Metadata 生成還沒有。`apps/runtime`、`integrations/{entra-id,n8n,storage}`（Entra ID 的 SSO 實作在 `apps/api/app/services/sso.py`，不在這個目錄）、`packages/{ui-components,api-client,config}`、`infrastructure/*` 目前只有 README。前端的 API client 在 `apps/web/lib/api-client.ts`，不在 `packages/api-client`。
+`apps/generator` 只有 `code/`（程式碼服務模板，P4-b）；Metadata 生成還沒有。`apps/runtime` 只有 `sandbox/`（P4-c），Metadata Runtime 還沒有。`integrations/{entra-id,n8n,storage}`（Entra ID 的 SSO 實作在 `apps/api/app/services/sso.py`，不在這個目錄）、`packages/{ui-components,api-client,config}`、`infrastructure/*`（`docker/` 的 Sandbox base image 除外）目前只有 README。前端的 API client 在 `apps/web/lib/api-client.ts`，不在 `packages/api-client`。
 
 ## 二、目標架構（已決定，尚未全部實作）
 
@@ -183,7 +193,7 @@ flowchart TB
     RT -.引用.-> CS["程式碼服務 container"]
 ```
 
-上圖中 API、Redis／Celery、agent-engine、AI Gateway、雲端模型已在 Phase 2 實作；Gitea 服務、Gitea client 與「建立 Application 時建應用 repo」在 P4-a（#47）實作，但 agent-engine 還沒有 repo 工具；Metadata Runtime、各應用 schema、n8n、程式碼服務尚未。
+上圖中 API、Redis／Celery、agent-engine、AI Gateway、雲端模型已在 Phase 2 實作；Gitea 服務、Gitea client 與「建立 Application 時建應用 repo」在 P4-a（#47）實作，但 agent-engine 還沒有 repo 工具；程式碼服務的模板（P4-b）與 Sandbox 建置、品質檢查（P4-c）已實作，合併、部署與 runtime 代理尚未；Metadata Runtime、各應用 schema、n8n 尚未。
 
 | 決策 | 內容 | 影響 |
 |---|---|---|
@@ -192,7 +202,7 @@ flowchart TB
 | [ADR-0003](adr/0003-one-project-one-application.md) | 一個 Project 一個 Application | `applications.project_id` unique；**已實作**（#47，建立 Project 時自動建立） |
 | [ADR-0004](adr/0004-cloud-models-agents-never-see-production-data.md) | 雲端模型為主，Agent 不接觸正式資料 | 模型呼叫只能經 AI Gateway（遮罩、稽核、成本）；**已實作**，見 `SECURITY.md`、`AGENT_RULES.md` |
 | [ADR-0005](adr/0005-agents-defined-in-code.md) | Agent 的 prompt、工具、流程定義在程式碼 | DB 只存執行設定；沒有「建立 Agent」；**已實作** |
-| [ADR-0006](adr/0006-app-code-in-internal-gitea.md) | 應用程式碼放內部 Gitea | 一個應用一個 repo；build 在 Docker Sandbox；Gitea 要備份；**部分實作**（#47：Gitea 服務、repo 與分支保護、限定 repo 的 token） |
+| [ADR-0006](adr/0006-app-code-in-internal-gitea.md) | 應用程式碼放內部 Gitea | 一個應用一個 repo；build 在 Docker Sandbox；Gitea 要備份；**部分實作**（#47：Gitea 服務、repo 與分支保護、限定 repo 的 token；#51：Docker Sandbox 建置與品質檢查、Gitea 狀態檢查回報） |
 | [ADR-0007](adr/0007-trunk-based-with-autopilot.md) | 平台 repo 用 trunk-based，由 autopilot 派工 | `main` 隨時可部署 |
 | [ADR-0008](adr/0008-production-publish-requires-human-approval.md) | 正式發布一律人工核准，回復可自動 | 需要發布申請與稽核 |
 | [ADR-0009](adr/0009-single-organization.md) | 單一公司 | 權限邊界是部門；查詢不帶 organization 條件 |
@@ -209,4 +219,4 @@ flowchart TB
 
 On-Premise 放平台、資料庫、Redis、Gitea、Sandbox、應用執行環境、n8n 與日誌；雲端只提供模型 API。雲端服務不得直接連內部資料庫（規格書 4.1）。
 
-正式環境 compose：`docker-compose.yml` ＋ `docker-compose.prod.yml`（api、worker 用同一個固定版本 image；gitea、registry 也是固定版本）。Nginx 反向代理與 HTTPS 尚未建立。
+正式環境 compose：`docker-compose.yml` ＋ `docker-compose.prod.yml`（api、worker、sandbox-worker 用同一個固定版本 image；gitea、registry、Sandbox base image 也是固定版本）。Nginx 反向代理與 HTTPS 尚未建立。

@@ -1,6 +1,6 @@
-# 程式碼服務（P4-b #49）
+# 程式碼服務（P4-b #49、P4-c #51）
 
-Metadata 做不到的功能交給程式碼服務（ADR-0002）：Agent 在應用 repo 裡寫 FastAPI（api）或 Next.js（page）服務，平台把它們部署成 container。本文件說明服務的**形狀**、模板與 manifest、DSL 引用語法、平台代理的簽章協定。術語見 `GLOSSARY.md`；DSL 欄位見 [APPLICATION_DSL.md](APPLICATION_DSL.md)；安全面見 [SECURITY.md](SECURITY.md)「程式碼服務簽章與代理」。
+Metadata 做不到的功能交給程式碼服務（ADR-0002）：Agent 在應用 repo 裡寫 FastAPI（api）或 Next.js（page）服務，平台把它們部署成 container。本文件說明服務的**形狀**、模板與 manifest、DSL 引用語法、平台代理的簽章協定，以及 Docker Sandbox 的**建置與品質檢查**（P4-c）。術語見 `GLOSSARY.md`；DSL 欄位見 [APPLICATION_DSL.md](APPLICATION_DSL.md)；安全面見 [SECURITY.md](SECURITY.md)「程式碼服務簽章與代理」。
 
 實作位置：
 
@@ -9,6 +9,11 @@ Metadata 做不到的功能交給程式碼服務（ADR-0002）：Agent 在應用
 | 模板、manifest、簽章協定 | `apps/generator/code`（Python 套件 `jb_one_codegen`） |
 | DSL 引用語法與 `check_service_references` | `packages/application-dsl`（`jb_one_dsl`） |
 | 代理 | `apps/api/app/api/v1/service_proxy.py`、`apps/api/app/services/service_proxy.py` |
+| 服務與建置的資料表、API | `apps/api/app/models/code_service.py`、`api/v1/code_services.py`、`services/code_services.py`、`services/code_service_builds.py` |
+| Sandbox runner、秘密掃描、Dockerfile 檢查 | `apps/runtime/sandbox`（Python 套件 `jb_one_sandbox`） |
+| 建置流程（sandbox-worker） | `apps/worker/jb_one_worker/builds.py`、`build_tasks.py`、`build_runtime.py` |
+| Sandbox base image | `infrastructure/docker/sandbox-python.Dockerfile`、`sandbox-node.Dockerfile` |
+| 前端「程式碼服務」分頁 | `apps/web/components/applications/`（`/projects/{id}/application`） |
 
 > **代理暫放在平台 api。Phase 3 runtime（#82）出現後，這段要搬到 runtime 的 `/apps/{app_code}/svc/...`**，平台 api 的這條路由到時候移除。簽章協定與 `plan.services` 格式不變。
 
@@ -208,6 +213,68 @@ jb-one-svc-v1\n{timestamp}\n{app_code}\n{service}\n{user_id}\n{department_id}
 
 `base_url` 必須是 `http`／`https`、有主機名稱、沒有帳密、query 與 fragment；不合格的項目代理視為未部署（503）並記 warning。
 
+## 建置與品質檢查（P4-c #51）
+
+```
+POST /services/{id}/builds {branch} ─► api：解析分支 head、建 queued 的建置、排入 sandbox 佇列
+                                       └► sandbox-worker：取併發名額 → building → checking → passed／failed
+                                            │  Agent token 取服務目錄（Gitea API）
+                                            │  Docker：base image 建 image（--network none）
+                                            │  檢查容器：ruff、mypy、pytest／eslint、tsc、vitest
+                                            │  worker 內：秘密掃描、Dockerfile 非 root
+                                            └► checks、build.* 事件、Gitea 狀態檢查（jb-one/checks）
+```
+
+### 服務清單從哪裡來
+
+`code_services` 一列對應 manifest 的一個服務。`POST /applications/{id}/services/sync {branch}` 讀該分支的 `jb-one.manifest.json`（`validate_manifest`）新增或更新服務；manifest 沒列的既有服務不動。P4-f 的 Agent 開 PR 後呼叫同一個 service 函式（`upsert_service`、`create_build(trigger="agent", pr_number=…, task_id=…)`）。
+
+### Sandbox runner 介面（`jb_one_sandbox.SandboxRunner`）
+
+| 方法 | 說明 |
+|---|---|
+| `build(repo, commit, service) -> BuiltImage` | 經 `GitClient` 取出 commit 的服務目錄（只收 UTF-8 文字檔，有檔數與大小上限），建 image；建不起來丟 `SandboxBuildError`，平台這端的問題（Docker 連不上、base image 不存在）丟 `SandboxUnavailableError` |
+| `run_checks(image, service) -> list[CheckResult]` | 共同兩項（`secret_scan`、`dockerfile_user`）＋依種類三項工具；單項失敗不中斷，全部跑完回傳 |
+| `start_preview(image) -> Preview`、`stop_preview(preview)` | 在 internal 預覽網路啟動服務，回平台內部網址與到期時間（API 與前端的預覽入口在之後的票） |
+| `release(image)` | 移除 image 與暫存來源碼（冪等，worker 一定會呼叫） |
+
+runner 由 `RunnerFactory(git, log)` 每次建置建立一個：`git` 是只限該 repo 的 Agent token client，`log` 寫建置日誌。Docker 實作 `DockerSandboxRunner`；假實作 `jb_one_sandbox.testing.FakeSandbox`（依服務名或 `(服務名, attempt)` 回腳本化結果，秘密掃描與 Dockerfile 檢查照樣跑 repo 裡的真檔案）。
+
+### 檢查項目
+
+| 名稱 | 種類 | 怎麼跑 |
+|---|---|---|
+| `build` | 全部 | 建 image（失敗時 checks 只有這一項） |
+| `secret_scan` | 全部 | worker 程序內，規則見 [SECURITY.md](SECURITY.md)「Docker Sandbox 與 sandbox-worker」與 `static_checks.py` |
+| `dockerfile_user` | 全部 | worker 程序內：最後一個 stage 有 `USER` 且不是 root |
+| `ruff` | api | `ruff check .` 且 `ruff format --check .` |
+| `mypy` | api | `mypy .`（模板是 strict） |
+| `pytest` | api | 需要資料庫時先 `alembic upgrade head`、`python tests/synthetic_data.py`，再 `pytest -q` |
+| `eslint` | page | `pnpm exec eslint .` |
+| `tsc` | page | `pnpm exec tsc --noEmit` |
+| `vitest` | page | `pnpm exec vitest run` |
+
+任一項 `failed` 整次建置 `failed`（`error_code=CHECKS_FAILED`）。每項結果寫進 `code_service_builds.checks`（`{name, label, status, summary, details, duration_ms}`，`details` 是最多 40 行的重點錯誤，已遮掉秘密），並各推一個 `build.check` 事件。
+
+**api 服務需要資料庫的測試**：服務有 `migrations/versions/*.py` 或 `tests/synthetic_data.py` 時，Sandbox 臨時啟動 PostgreSQL，測試容器拿到 `DATABASE_URL` 環境變數（`postgresql://sandbox:<隨機>@<容器>:5432/sandbox`）。合成資料一律由服務自己的 `tests/synthetic_data.py` 產生（Agent 不會拿到任何正式資料）。
+
+### base image（`make sandbox-images`）
+
+| image | 內容 |
+|---|---|
+| `jb-one/sandbox-python:3.13.18-1` | `python:3.13.18-slim-trixie`＋uv 0.14.0（`/uv` 與 `/usr/local/bin/uv`）＋預熱的 uv 快取（api 模板的相依與 dev 群組、`httpx`、`openpyxl`、`python-dateutil`），`UV_OFFLINE=1` |
+| `jb-one/sandbox-node:24.24-1` | `node:24.24-alpine3.25`＋pnpm 10.15.0＋預熱的 npm 快取與 pnpm store（page 模板的相依），`npm_config_offline=true` |
+
+模板 Dockerfile 以 build arg 換成這兩個 image（`PYTHON_IMAGE`＝`UV_IMAGE`＝python base、`NODE_IMAGE`＝node base），建置與檢查都離線完成。**服務要用快取裡沒有的套件會建置失敗**：改 `infrastructure/docker/sandbox-*/` 的相依清單、tag 加一（`-2`）、`make sandbox-images`，並同步 `.env` 的 `SANDBOX_*_IMAGE`。`make sandbox-images-push` 推到內部 registry（預設開發用的 `127.0.0.1:5001`），其他主機以同一個 tag 拉取。
+
+### Gitea 狀態檢查
+
+開始 `pending`、全部通過 `success`、檢查失敗 `failure`、Sandbox 本身不可用 `error`，context 是 `GITEA_REQUIRED_STATUS_CONTEXT`（預設 `jb-one/checks`，main 分支保護要求它）。同一個 commit 只有一個 context，所以一個 PR 只放一個服務（#40 的「每個服務一個 PR」）。
+
+### 設定（sandbox-worker 的環境變數）
+
+`SANDBOX_MAX_CONCURRENT_BUILDS`（2）、`SANDBOX_CPUS`（1）、`SANDBOX_MEMORY_MB`（1024）、`SANDBOX_PIDS_LIMIT`（256）、`SANDBOX_BUILD_TIMEOUT_SECONDS`（900）、`SANDBOX_CHECK_TIMEOUT_SECONDS`（600）、`SANDBOX_BUILD_NETWORK`（none）、`SANDBOX_PYTHON_IMAGE`、`SANDBOX_NODE_IMAGE`、`SANDBOX_POSTGRES_IMAGE`、`SANDBOX_MAX_SOURCE_FILES`（2000）、`SANDBOX_MAX_SOURCE_BYTES`（20 MB）、`BUILD_LOG_ROOT`、`BUILD_LOG_MAX_BYTES`；api 另讀 `BUILD_LOG_ROOT`、`BUILD_LOG_TAIL_BYTES`。完整說明在 `.env.example`。
+
 ## 測試
 
 | 指令 | 內容 |
@@ -217,9 +284,12 @@ jb-one-svc-v1\n{timestamp}\n{app_code}\n{service}\n{user_id}\n{department_id}
 
 工具鏈測試用 `RUN_TEMPLATE_TOOLCHAIN=1` 啟用，沒設時 skip；設了但工具不存在會失敗，不會默默通過。CI 另有 `templates` job 必跑。
 
+建置與品質檢查（P4-c）：`make test` 跑 `apps/runtime/sandbox/tests`（秘密掃描命中與不誤殺、Dockerfile、假 runner、輸出解析）與 `apps/api/tests/test_code_services.py`（假 Gitea＋假 runner＋Celery eager：狀態機與 SSE 序列、腳本化失敗、Gitea 狀態、併發排隊、重試、diff、權限矩陣）。**Docker 的真實流程只在 `scripts/code-service-smoke.py`**（`JB_ONE_CODE_SERVICE_SMOKE=1` 才執行，CI 不跑），見 [DEVELOPMENT.md](DEVELOPMENT.md)「code-service-smoke」。
+
 ## 尚未處理
 
 - **page 服務在瀏覽器裡怎麼用**：代理用 Bearer token 認證，瀏覽器直接開頁面或用 iframe 載入都帶不到 token；Next 的 basePath 與對外前綴也還沒定。等 Phase 3 runtime（#82）決定嵌入方式（短效 token、cookie 或 iframe）。目前只保證 API 型呼叫可用。
-- **模板沒有 lockfile**（`uv.lock`、`pnpm-lock.yaml`）：版本範圍和平台對齊，但 build 結果可能不同。Dockerfile 有 lock 就 `--frozen`，沒有就一般安裝；建議 Sandbox 票（P4-d）在第一次建置時產生 lock 並提交到應用 repo。
+- **模板沒有 lockfile**（`uv.lock`、`pnpm-lock.yaml`）：版本範圍和平台對齊，但 build 結果可能不同。Dockerfile 有 lock 就 `--frozen`，沒有就一般安裝（Sandbox 內離線、從 base image 快取解析）。P4-c 沒有自動產生 lock 並提交回應用 repo，留給 P4-f（Agent 寫程式）一併處理。
+- **預覽**：runner 有 `start_preview`／`stop_preview`，但 `POST /services/{id}/preview` 與前端按鈕在之後的票。
 - **重放**：簽章不涵蓋 method、path、body（見上）。要更嚴的話可以改簽 method＋path，代價是編碼要正規化。
 - **部署**：把服務 build 成 image、注入 `JB_ONE_*` 環境變數、寫入 `deployments.plan.services` 屬於部署票。

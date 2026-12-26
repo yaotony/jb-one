@@ -286,9 +286,13 @@ SSE 事件的 wire 格式：`id: <task_events.id>`、`event: <event_type>`、`da
 | `message.created` | 對話新增訊息（使用者、Agent、系統） | `message`（同訊息 API 格式） |
 | `document.created` | 產生一份規格文件 | `task_id`、`parent_task_id`、`specification`（同文件列表格式；只有五份 Markdown 會推，`REQUIREMENTS.json` 不推） |
 | `usage.updated` | 每次模型呼叫後 | `task_id`、`parent_task_id`、`stage`、`step`、`model`、本次 `input_tokens`／`output_tokens`／`cost_twd`、整個任務累計 `total_*`、`budget_tokens`、`used_tokens` |
+| `build.started` | 程式碼服務建置開始（sandbox-worker 取得名額，P4-c #51） | `build`（`build_id`、`service_id`、`service_name`、`application_id`、`status`、`trigger`、`attempt`、`git_branch`、`git_commit`、`pr_number`、`image_digest`、`duration_ms`、`error_code`、`error_message`、`failed_checks`） |
+| `build.check` | 每一項檢查有結果（含 `build` 這一步） | `build`、`check`（`name`、`label`、`status`、`summary`、`details`、`duration_ms`） |
+| `build.completed` | 全部檢查通過 | `build`（`status=passed`、`image_digest`、`duration_ms`） |
+| `build.failed` | 任一項失敗、image 建不起來、Sandbox 不可用或佇列無法使用 | `build`（`status=failed`、`error_code`、`error_message`、`failed_checks`） |
 | `heartbeat` | 沒有事件時每 `SSE_HEARTBEAT_SECONDS`（預設 15）秒 | `{event_type, at}`；不帶 `id`，不影響 Last-Event-ID，不寫入 `task_events` |
 
-`task_events.event_type` 只有前七種；`heartbeat` 只在串流中產生。
+`task_events.event_type` 是 `heartbeat` 以外的全部；`heartbeat` 只在串流中產生。`build.*` 走同一條 Project 事件流；手動建置不屬於任何 AI 任務，事件的 `task_id` 是 `null`（Agent 觸發的建置帶該任務 id）。一次建置的順序：`build.started` → `build.check` ×N（`build`、`secret_scan`、`dockerfile_user`，再依種類 `ruff`／`mypy`／`pytest` 或 `eslint`／`tsc`／`vitest`）→ `build.completed` 或 `build.failed`。
 
 ### AI 任務規則
 
@@ -355,6 +359,26 @@ ADR-0005：Agent 的 prompt、工具與流程在程式碼裡，**沒有 `POST /a
 **稽核**：`application.create`（`project_id`、`code`）、`application.repo.create`（`repo`、`protected_branch`、`required_status_contexts`、`attempt`）、`application.repo.token_create`（`repo`、`agent_username`、`credential_name`、`scopes`）、`application.repo.provision_failed`（`step`、`error_code`、`message`、`attempt`）。
 
 **應用代碼**：Project 名稱轉 slug（小寫英數，其他字元變 `_`；沒有英數字時用 `app`，不是英文字母開頭時前面加 `app_`），截到 33 字，再加 `_` 與 Project id 前 6 碼（已被使用時加長）；例如「IT Request 管理」→ `it_request_a1b2c3`、「設備報修」→ `app_a1b2c3`。符合 Application DSL 的 AppCode（`^[a-z][a-z0-9_]*$`，2～40 字）。
+
+## 程式碼服務與建置（`/api/v1`，P4-c #51）
+
+後端 `api/v1/code_services.py`、`services/code_services.py`、`services/code_service_builds.py`，建置在 sandbox-worker 執行（`apps/worker/jb_one_worker/builds.py`），型別 `packages/shared-types/src/code-services.ts`。說明見 [CODE_SERVICES.md](CODE_SERVICES.md)「建置與品質檢查」。
+
+**權限**：讀取沿用 Application 的可見性（Project 成員或 `applications.read`；兩個權限碼都沒有 403、看不到 404，服務或建置不存在也一律 404）。觸發建置、重試、同步服務清單要 `can_manage`（Project owner 或 `applications.manage`），看得到但不能管理 403；已封存的專案或服務 409。#40 的 `code_services.read`／`.manage` 已併入 `applications.read`／`.manage`。
+
+| Method | Path | 說明 | 失敗 |
+|---|---|---|---|
+| GET | `/applications/{id}/services` | 服務列表（依名稱）：`id`、`name`、`kind`（api／page）、`purpose`、`status`（active／archived）、`current_build`（最近一次建置摘要）、`can_manage` | 401、403、404 |
+| POST | `/applications/{id}/services/sync` | `{branch?: "main"}`：讀該分支的 `jb-one.manifest.json`（`validate_manifest`），新增或更新服務；manifest 沒列的服務不動。回服務列表。稽核 `code_service.sync` | 401、403、404、409（repo 未建立）、422（找不到或不合格的 manifest）、503 |
+| GET | `/services/{id}` | 單一服務（同列表一筆） | 401、403、404 |
+| GET | `/services/{id}/builds` | 建置歷史（新到舊），`page`、`page_size`（≤100）；每筆 `trigger`、`git_branch`、`git_commit`、`pr_number`、`status`、`attempt`、`image_digest`、`duration_ms`、`error_code`、`error_message`、`failed_checks`、`task_id`、`retry_of`、`triggered_by`、時間 | 401、403、404 |
+| POST | `/services/{id}/builds` | `{branch}`：手動建置該分支目前的 head（`trigger=manual`，用 Gitea 管理 client 解析 commit）。回 **202** 建置詳情（`status=queued`，佇列處理後經 SSE 推進度）。稽核 `code_service.build.trigger` | 401、403、404、409、422（分支不存在或名稱不合法）、503（Gitea 未設定 `GIT_NOT_CONFIGURED`、Gitea 不可用、佇列無法使用，後者建置記為 failed `QUEUE_UNAVAILABLE`） |
+| GET | `/builds/{id}` | 建置詳情：摘要欄位＋`service_name`、`application_id`、`checks`（每項 `name`、`label`、`status` passed／failed／skipped、`summary`、`details`、`duration_ms`）、`has_log`、`can_manage` | 401、403、404 |
+| GET | `/builds/{id}/log` | `{build_id, available, content, size, truncated}`：日誌已遮掉秘密；超過 `BUILD_LOG_TAIL_BYTES`（預設 512 KB）只回結尾 | 401、403、404 |
+| GET | `/builds/{id}/diff` | `{source, pr_number, base, head, files_changed, diff, truncated}`：有 PR 時 `source=pull_request`（`GitClient.get_diff`）；沒有 PR 時 `source=branch`，比較這次的 commit 與 main 目前內容（`get_tree`＋`read_file`，unified diff）。最多 300 個檔案、2 MB | 401、403、404、409、503 |
+| POST | `/builds/{id}/retry` | 重建同一個 commit（`attempt+1`、`retry_of`＝原建置）。`failed`，或超過 2 小時還沒結束的建置（sandbox-worker 中途當掉留下的，先標成 failed `STALE_BUILD`）可以重試，其他 409。回 **202** 新建置。稽核 `code_service.build.retry` | 401、403、404、409、503 |
+
+**狀態機**：`queued → building → checking → passed | failed`（`queued`、`building` 也可以直接 `failed`）。超過 `SANDBOX_MAX_CONCURRENT_BUILDS`（預設 2）時維持 `queued`，名額空出來依建立時間派送。任一檢查失敗整次 `failed`（`error_code=CHECKS_FAILED`、`failed_checks` 列出未通過的檢查）；結果同時以 Gitea 狀態檢查（context `GITEA_REQUIRED_STATUS_CONTEXT`）回報到該 commit：開始 `pending`、通過 `success`、檢查失敗 `failure`、Sandbox 本身不可用 `error`。
 
 ## 程式碼服務代理（`/api/v1/apps/{app_code}/svc/...`）
 
