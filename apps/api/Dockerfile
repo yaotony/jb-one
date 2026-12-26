@@ -1,8 +1,10 @@
 # syntax=docker/dockerfile:1
-# 平台後端 image（api 與 worker 共用，worker 只換 command）。
-# build context 是 repo 根目錄（需要 apps/api、apps/agent-engine、apps/worker、integrations/llm 與 database/）：
+# 平台後端 image（api、worker、sandbox-worker 共用，只換 command）。
+# build context 是 repo 根目錄（需要 apps/api、apps/agent-engine、apps/worker、apps/generator/code、
+# apps/runtime/sandbox、integrations/llm、integrations/git、packages/application-dsl 與 database/）：
 #   docker build -f apps/api/Dockerfile .
-# 以非 root 使用者執行；不需要也不應掛載 Docker socket。
+# 以非 root 使用者執行。api 與 worker 不掛 Docker socket；只有 sandbox-worker 掛（compose 用
+# group_add 給 socket 的群組，見 docs/SECURITY.md）。
 
 ARG PYTHON_IMAGE=python:3.13.18-slim-trixie
 ARG UV_IMAGE=ghcr.io/astral-sh/uv:0.14.0
@@ -19,10 +21,20 @@ ENV UV_COMPILE_BYTECODE=1 \
 WORKDIR /srv/apps/api
 
 # 先只複製相依描述檔，讓相依層可以被快取。
-# AI Gateway（integrations/llm）、Agent 引擎（apps/agent-engine）、worker（apps/worker）都是
-# path dependency（editable），要先放進來。
+# AI Gateway（integrations/llm）、Gitea client（integrations/git）、Application DSL
+# （packages/application-dsl）、程式碼服務模板（apps/generator/code）、Docker Sandbox runner
+# （apps/runtime/sandbox）、Agent 引擎（apps/agent-engine）、worker（apps/worker）都是 path dependency
+# （editable），要先放進來。
 COPY integrations/llm/pyproject.toml /srv/integrations/llm/pyproject.toml
 COPY integrations/llm/jb_one_llm /srv/integrations/llm/jb_one_llm
+COPY integrations/git/pyproject.toml /srv/integrations/git/pyproject.toml
+COPY integrations/git/jb_one_git /srv/integrations/git/jb_one_git
+COPY packages/application-dsl/pyproject.toml /srv/packages/application-dsl/pyproject.toml
+COPY packages/application-dsl/jb_one_dsl /srv/packages/application-dsl/jb_one_dsl
+COPY apps/generator/code/pyproject.toml /srv/apps/generator/code/pyproject.toml
+COPY apps/generator/code/jb_one_codegen /srv/apps/generator/code/jb_one_codegen
+COPY apps/runtime/sandbox/pyproject.toml /srv/apps/runtime/sandbox/pyproject.toml
+COPY apps/runtime/sandbox/jb_one_sandbox /srv/apps/runtime/sandbox/jb_one_sandbox
 COPY apps/agent-engine/pyproject.toml /srv/apps/agent-engine/pyproject.toml
 COPY apps/agent-engine/jb_one_agents /srv/apps/agent-engine/jb_one_agents
 COPY apps/worker/pyproject.toml /srv/apps/worker/pyproject.toml
@@ -48,16 +60,22 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 RUN groupadd --system --gid 10001 app \
     && useradd --system --uid 10001 --gid app --home-dir /srv --shell /usr/sbin/nologin app \
-    # 附件目錄（compose volume `attachments` 掛在這裡）；先建好並交給 app，新 volume 會沿用這個擁有者
-    && mkdir -p /data/attachments \
-    && chown app:app /data/attachments
+    # 附件目錄（volume `attachments`）與建置日誌目錄（volume `build-logs`）；先建好並交給 app，
+    # 新 volume 會沿用這個擁有者
+    && mkdir -p /data/attachments /data/build-logs \
+    && chown app:app /data/attachments /data/build-logs
 
 WORKDIR /srv/apps/api
 COPY --from=builder --chown=app:app /opt/venv /opt/venv
 COPY --chown=app:app apps/api/ /srv/apps/api/
 COPY --chown=app:app database/ /srv/database/
-# editable 安裝的 jb-one-llm、jb-one-agents、jb-one-worker 指向這些路徑
+# editable 安裝的 jb-one-llm、jb-one-git、jb-one-dsl、jb-one-codegen、jb-one-sandbox、jb-one-agents、
+# jb-one-worker 指向這些路徑
 COPY --chown=app:app integrations/llm/ /srv/integrations/llm/
+COPY --chown=app:app integrations/git/ /srv/integrations/git/
+COPY --chown=app:app packages/application-dsl/ /srv/packages/application-dsl/
+COPY --chown=app:app apps/generator/code/ /srv/apps/generator/code/
+COPY --chown=app:app apps/runtime/sandbox/ /srv/apps/runtime/sandbox/
 COPY --chown=app:app apps/agent-engine/ /srv/apps/agent-engine/
 COPY --chown=app:app apps/worker/ /srv/apps/worker/
 

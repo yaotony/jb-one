@@ -1,0 +1,54 @@
+[project]
+name = "{{service_name}}"
+version = "0.1.0"
+description = "JB One 程式碼服務（api）：{{service_name}}"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "alembic>=1.20.1,<2",
+    "fastapi>=0.168.4,<0.169",
+    "psycopg[binary]>=3.3.11,<4",
+    "pydantic>=2.14.4,<3",
+    "pydantic-settings>=2.16.4,<3",
+    "sqlalchemy>=2.1.10,<2.2",
+    "uvicorn[standard]>=0.58.0",
+]
+
+[dependency-groups]
+dev = [
+    "httpx>=0.29.0",
+    "mypy>=2.5.0",
+    "pytest>=9.2.0",
+    "ruff>=0.17.8",
+]
+
+[tool.uv]
+# 只安裝相依套件，不把服務本身打包成 wheel（套件名固定叫 service，由 uvicorn 直接載入）
+package = false
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+extend-exclude = [".venv"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "N", "S", "ASYNC", "RUF", "SIM"]
+# 專案文件與訊息使用中文全形標點
+ignore = ["RUF001", "RUF002", "RUF003"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["service"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S105", "S106"]
+# 由合約產生，路徑與摘要可能很長
+"service/routes/contract.py" = ["E501"]
+
+[tool.mypy]
+python_version = "3.13"
+strict = true
+plugins = ["pydantic.mypy"]
+exclude = ["^\\.venv/"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

@@ -9,6 +9,7 @@
 | `message.created` | message（與 `GET /conversations/{id}/messages` 同格式） |
 | `document.created` | specification（id、document_type、filename、version、status） |
 | `usage.updated` | step、本次與累計 Token、成本、預算 |
+| `build.*`（started／check／completed／failed） | 程式碼服務建置（#51）；手動建置 task_id 是 null |
 | `heartbeat` | 只在 SSE 串流裡送，不寫資料庫 |
 
 Redis channel：`project:{project_id}`；訊息內容是 `serialize_event()` 的 JSON。
@@ -39,6 +40,10 @@ EventType = Literal[
     "message.created",
     "document.created",
     "usage.updated",
+    "build.started",
+    "build.check",
+    "build.completed",
+    "build.failed",
     "heartbeat",
 ]
 EVENT_TYPES: tuple[str, ...] = (
@@ -49,6 +54,10 @@ EVENT_TYPES: tuple[str, ...] = (
     "message.created",
     "document.created",
     "usage.updated",
+    "build.started",
+    "build.check",
+    "build.completed",
+    "build.failed",
     "heartbeat",
 )
 
@@ -64,7 +73,7 @@ def _jsonable(value: Any) -> Any:
 async def record_event(
     session: AsyncSession,
     *,
-    task_id: uuid.UUID,
+    task_id: uuid.UUID | None,
     project_id: uuid.UUID,
     event_type: EventType,
     payload: dict[str, Any],
@@ -82,7 +91,7 @@ async def record_event(
 def serialize_event(event: TaskEvent) -> dict[str, Any]:
     return {
         "id": event.id,
-        "task_id": str(event.task_id),
+        "task_id": str(event.task_id) if event.task_id is not None else None,
         "project_id": str(event.project_id),
         "event_type": event.event_type,
         "payload": event.payload,

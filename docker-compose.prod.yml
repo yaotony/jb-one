@@ -8,7 +8,13 @@
 #   要開 SSO 另帶 --build-arg NEXT_PUBLIC_SSO_ENABLED=true；NEXT_PUBLIC_* 在 build 時寫進前端，run 時改無效）
 # - SSO 可以不開：SSO_ENABLED／ENTRA_*／SSO_REDIRECT_URI 由 .env 讀取（基底 compose 已轉進 api），不強制
 # - api 必須設定 JWT_SECRET、CORS_ORIGINS、FRONTEND_URL（寫在 .env）
-# - PostgreSQL、Redis 不對主機開 port；api、web 只綁 127.0.0.1，由反向代理（Nginx，之後的票）對外
+# - api 與 worker 必須設定 SECRETS_ENCRYPTION_KEY（加密應用 repo 的 Agent token；換掉會讓既有 token 失效）
+# - api 與 worker 必須設定 SERVICE_SIGNING_SECRET（程式碼服務簽章的平台主金鑰；換掉之後所有服務都要重新部署才拿得到新的衍生金鑰）
+# - sandbox-worker（P4-c #51）：與 api 同一個固定版本 image；必須設定 SECRETS_ENCRYPTION_KEY 與
+#   DOCKER_SOCKET_GID（主機 Docker socket 的群組 id，`stat -c %g /var/run/docker.sock`）；
+#   base image 的 tag 一律固定（SANDBOX_PYTHON_IMAGE／SANDBOX_NODE_IMAGE／SANDBOX_POSTGRES_IMAGE）
+# - Gitea：GITEA_ROOT_URL 必填（對外網址）；GITEA_ADMIN_TOKEN 首次啟動後產生再填（見 docs/DEVELOPMENT.md）
+# - PostgreSQL、Redis、registry 不對主機開 port；api、web、gitea 只綁 127.0.0.1，由反向代理（Nginx，之後的票）對外
 
 services:
   postgres:
@@ -31,6 +37,8 @@ services:
       AUTH_COOKIE_SECURE: "true"
       # SSO 其餘變數見基底 compose；這裡明確寫出讓 prod 組合一眼看得到（未設定即關閉）
       SSO_ENABLED: ${SSO_ENABLED:-false}
+      SECRETS_ENCRYPTION_KEY: ${SECRETS_ENCRYPTION_KEY:?請設定 SECRETS_ENCRYPTION_KEY（至少 32 字元）}
+      SERVICE_SIGNING_SECRET: ${SERVICE_SIGNING_SECRET:?請設定 SERVICE_SIGNING_SECRET（至少 32 字元）}
     ports:
       - "127.0.0.1:${API_HOST_PORT:-8000}:8000"
 
@@ -41,6 +49,31 @@ services:
     environment:
       APP_ENV: production
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      SECRETS_ENCRYPTION_KEY: ${SECRETS_ENCRYPTION_KEY:?請設定 SECRETS_ENCRYPTION_KEY（至少 32 字元）}
+      SERVICE_SIGNING_SECRET: ${SERVICE_SIGNING_SECRET:?請設定 SERVICE_SIGNING_SECRET（至少 32 字元）}
+
+  sandbox-worker:
+    image: ${API_IMAGE:?請設定 API_IMAGE}:${API_IMAGE_TAG:?請設定 API_IMAGE_TAG（固定版本，不可用 latest）}
+    pull_policy: missing
+    environment:
+      APP_ENV: production
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      SECRETS_ENCRYPTION_KEY: ${SECRETS_ENCRYPTION_KEY:?請設定 SECRETS_ENCRYPTION_KEY（至少 32 字元）}
+      SANDBOX_PYTHON_IMAGE: ${SANDBOX_PYTHON_IMAGE:-jb-one/sandbox-python:3.13.18-1}
+      SANDBOX_NODE_IMAGE: ${SANDBOX_NODE_IMAGE:-jb-one/sandbox-node:24.24-1}
+      SANDBOX_POSTGRES_IMAGE: ${SANDBOX_POSTGRES_IMAGE:-pgvector/pgvector:0.8.7-pg18-trixie}
+    group_add:
+      - "${DOCKER_SOCKET_GID:?請設定 DOCKER_SOCKET_GID（主機 Docker socket 的群組 id）}"
+
+  gitea:
+    image: gitea/gitea:28.5.0-rootless
+    environment:
+      GITEA__server__ROOT_URL: ${GITEA_ROOT_URL:?請設定 GITEA_ROOT_URL（Gitea 對外網址，結尾加 /）}
+    ports:
+      - "127.0.0.1:${GITEA_HOST_PORT:-3001}:3000"
+
+  registry:
+    image: registry:3.1.5
 
   web:
     image: ${WEB_IMAGE:?請設定 WEB_IMAGE}:${WEB_IMAGE_TAG:?請設定 WEB_IMAGE_TAG（固定版本，不可用 latest）}

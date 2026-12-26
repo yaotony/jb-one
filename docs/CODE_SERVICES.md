@@ -1,0 +1,295 @@
+# 程式碼服務（P4-b #49、P4-c #51）
+
+Metadata 做不到的功能交給程式碼服務（ADR-0002）：Agent 在應用 repo 裡寫 FastAPI（api）或 Next.js（page）服務，平台把它們部署成 container。本文件說明服務的**形狀**、模板與 manifest、DSL 引用語法、平台代理的簽章協定，以及 Docker Sandbox 的**建置與品質檢查**（P4-c）。術語見 `GLOSSARY.md`；DSL 欄位見 [APPLICATION_DSL.md](APPLICATION_DSL.md)；安全面見 [SECURITY.md](SECURITY.md)「程式碼服務簽章與代理」。
+
+實作位置：
+
+| 內容 | 位置 |
+|---|---|
+| 模板、manifest、簽章協定 | `apps/generator/code`（Python 套件 `jb_one_codegen`） |
+| DSL 引用語法與 `check_service_references` | `packages/application-dsl`（`jb_one_dsl`） |
+| 代理 | `apps/api/app/api/v1/service_proxy.py`、`apps/api/app/services/service_proxy.py` |
+| 服務與建置的資料表、API | `apps/api/app/models/code_service.py`、`api/v1/code_services.py`、`services/code_services.py`、`services/code_service_builds.py` |
+| Sandbox runner、秘密掃描、Dockerfile 檢查 | `apps/runtime/sandbox`（Python 套件 `jb_one_sandbox`） |
+| 建置流程（sandbox-worker） | `apps/worker/jb_one_worker/builds.py`、`build_tasks.py`、`build_runtime.py` |
+| Sandbox base image | `infrastructure/docker/sandbox-python.Dockerfile`、`sandbox-node.Dockerfile` |
+| 前端「程式碼服務」分頁 | `apps/web/components/applications/`（`/projects/{id}/application`） |
+
+> **代理暫放在平台 api。Phase 3 runtime（#82）出現後，這段要搬到 runtime 的 `/apps/{app_code}/svc/...`**，平台 api 的這條路由到時候移除。簽章協定與 `plan.services` 格式不變。
+
+## 服務的形狀
+
+- **一個服務＝應用 repo 根目錄的一個子目錄＝一個 container**。子目錄名稱就是服務名稱（`^[a-z][a-z0-9_]{1,31}$`，同時是 DSL `services[].code` 的子集）。
+- 兩種種類：`api`（FastAPI，預設 port 8000）、`page`（Next.js，預設 port 3000）。同一個服務只能是一種。
+- repo 根目錄有 `jb-one.manifest.json`，列出所有服務。
+- 服務只信任平台（或 runtime）簽的身分 header，自己不做登入；除了 `/healthz`，沒有簽章的請求一律 401。
+
+## 模板與渲染
+
+```python
+from jb_one_codegen import render_repo, render_service
+
+files = render_repo(
+    [
+        ("api", "report_api", {
+            "required_secrets": ["ERP_API_KEY"],
+            "endpoints": [{"method": "GET", "path": "/items/{item_id}", "summary": "取得項目"}],
+        }),
+        ("page", "report_page", {
+            "routes": [{"path": "/reports/monthly", "title": "月報"}],
+            "api_service": "report_api",
+        }),
+    ]
+)
+# files: {repo 根目錄相對的 POSIX 路徑: 內容}；含 jb-one.manifest.json。同樣輸入一定得到同樣輸出。
+```
+
+`render_service(kind, name, contract)` 只渲染單一服務（路徑都以 `{name}/` 開頭）。渲染只做固定的 `{{佔位字串}}` 取代（沒有模板引擎），模板檔一律以 `.tmpl` 結尾，所以平台的 ruff／mypy 不會掃到；渲染後殘留 `{{` 會丟 `CodegenError`。和合約有關的程式（路由 stub、Settings 的 secret 欄位、頁面路由檔）由 Python 產生。
+
+### 合約（`ServiceContract`）
+
+所有欄位選填，未知欄位會被拒絕。任何違規都丟 `CodegenError`（中文訊息）。
+
+| 欄位 | 說明 |
+|---|---|
+| `title` | 頁面標題；空值時用服務名稱 |
+| `purpose` | 一句話用途，寫進服務的 README |
+| `port` | 1024～65535；預設 api 8000、page 3000 |
+| `required_secrets` | 需要的 secret 名稱（`^[A-Z][A-Z0-9_]{1,63}$`、不可重複）。api 會在 `Settings` 加對應的 `SecretStr` 欄位（預設 None）。保留名稱不可用：所有 `JB_ONE_` 開頭的名稱，以及 `DATABASE_URL`、`APP_DB_SCHEMA`、`API_SERVICE_URL`、`PORT`（部署時由平台注入）；也不可和 Python 保留字、`model_` 開頭的欄位衝突 |
+| `endpoints`（只有 api） | `[{method: GET／POST／PUT／PATCH／DELETE, path, summary（1～60 字）}]`。不可用 `/healthz`、`/openapi.json`、`/whoami`；同一個 (method, path) 不可重複（`/a/{x}` 與 `/a/{y}` 視為同一條）；路徑參數不可重複，也不可是 Python 保留字或 `identity` |
+| `routes`（只有 page） | `[{path, title（1～100 字）}]`。路徑不可帶參數、不可用 `/healthz`、段落不可以底線開頭（Next.js 視為私有目錄）；`/` 是首頁，只改首頁標題 |
+| `api_service`（只有 page） | 這個頁面服務要呼叫的 api 服務名稱；`render_repo` 會檢查它存在而且是 api |
+
+路徑格式（和 DSL 的 `ServicePath` 相同）：`^/$|^(/([A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*|\{[a-z][a-z0-9_]*\}))+$`，最長 200 字；沒有 `..`、`//`、query。
+
+### api 模板（FastAPI，Python 3.13，uv）
+
+```
+{name}/
+  pyproject.toml          # uv，[tool.uv] package = false；ruff／mypy strict／pytest 設定；不帶 uv.lock
+  Dockerfile              # 多階段；最後一個 stage 以 uid 10001 的 app 使用者執行（USER app）
+  README.md  .dockerignore  .gitignore  alembic.ini
+  service/                # 套件名稱固定是 service（不可叫 app，會和平台的 app 套件撞名）
+    main.py               # create_app(settings=None)；掛驗章 middleware、/healthz、/whoami、合約路由
+    settings.py           # JB_ONE_* 與 required_secrets；沒有 JB_ONE_SIGNING_KEY（≥32 字）啟動失敗
+    signature.py          # jb_one_codegen/signing.py 的原封不動複製，不要改
+    auth.py               # SignatureMiddleware、IdentityDep
+    db.py                 # get_engine()（cache）；DATABASE_URL 沒設定時丟錯；目前沒有程式呼叫它
+    routes/{health,identity,contract}.py   # contract.py 每個端點一個 stub，回 501 NOT_IMPLEMENTED
+  migrations/             # alembic；SET search_path 到 APP_DB_SCHEMA；版本表 alembic_version_{name}；不執行 CREATE SCHEMA
+  tests/                  # test_health、test_signature、test_openapi
+```
+
+- 驗章失敗回 401：`{"success": false, "error": {"code": "MISSING_SIGNATURE|INVALID_SIGNATURE|SIGNATURE_EXPIRED", "message": "…"}}`。`/healthz` 與 `/openapi.json` 免簽章。
+- 同一個應用的多個 api 服務共用同一個資料庫 schema（`APP_DB_SCHEMA`，格式 `app_<…>`），所以 alembic 版本表依服務分開。schema 由平台的 runtime_admin 建立，服務自己不建。
+- 測試用 `create_app(Settings(...))` 注入設定，不讀環境變數。
+
+### page 模板（Next.js 16，pnpm 10.15，Node 24）
+
+```
+{name}/
+  package.json  tsconfig.json  eslint.config.mjs  next.config.ts  next-env.d.ts  vitest.config.ts
+  Dockerfile  README.md  .dockerignore  .gitignore      # 不帶 pnpm-lock.yaml；最後 stage USER app（uid 10001）
+  proxy.ts                # Next 16 的 proxy 慣例（Node runtime）：除 /healthz、/_next/static 外都要驗章
+  lib/signature.ts        # 簽章協定 v1 的 TypeScript 版（Web Crypto），不要改
+  lib/config.ts           # 執行期讀環境變數；設定不完整時 proxy 回 500，不放行
+  lib/identity.ts         # identityFromHeaders(await headers())
+  lib/api-client.ts       # callApi(path, {identity})：用本服務的金鑰重新簽章後呼叫 api 服務（只能在 server 端）
+  app/layout.tsx  app/page.tsx  app/healthz/route.ts  app/<每個 route>/page.tsx
+  test/                   # signature、proxy、api-client、health（vitest）
+```
+
+`API_SERVICE_NAME` 由合約的 `api_service` 寫死；沒有設定時 `callApi` 直接丟錯。
+
+## manifest（`jb-one.manifest.json`）
+
+```json
+{
+  "manifest_version": "1.0",
+  "services": [
+    {"name": "report_api", "kind": "api", "port": 8000, "health_path": "/healthz", "required_secrets": ["ERP_API_KEY"]},
+    {"name": "report_page", "kind": "page", "port": 3000, "health_path": "/healthz", "required_secrets": [], "api_service": "report_api"}
+  ]
+}
+```
+
+Schema 是 `jb_one_codegen/schemas/manifest-1.0.schema.json`（Draft 2020-12，所有物件 `additionalProperties: false`）；`services` 可以是空陣列，依 `name` 排序。服務目錄＝`name`，所以沒有 path 欄位。`validate_manifest(data)` 回傳 `ManifestIssue(path, code, message)` 清單：
+
+| code | 情境 |
+|---|---|
+| `manifest.schema` | 不符合 Schema（path 指到出錯的值） |
+| `manifest.duplicate_name` | 服務名稱重複 |
+| `manifest.unknown_api_service` | `api_service` 指到不存在或不是 api 的服務 |
+| `manifest.api_service_not_allowed` | api 服務帶了 `api_service` |
+| `manifest.reserved_secret` | `required_secrets` 用了保留名稱 |
+
+## DSL 引用語法
+
+DSL 的 `services` 是「這份應用用到哪些服務」的目錄，三個地方可以引用：選單 `service_page`、`type: "service"` 的嵌入頁、list／detail 頁的 `actions`。規則、錯誤代碼與 `check_service_references(dsl, manifest)` 見 [APPLICATION_DSL.md](APPLICATION_DSL.md)「services」。原則：引用必須在 DSL 的 `services` 目錄裡，目錄裡的服務必須在 manifest 裡。
+
+## 簽章協定 v1
+
+HMAC-SHA256。平台代理（之後是 runtime）簽章；服務驗章。實作只有一份 Python 原始碼 `jb_one_codegen/signing.py`（只用標準函式庫），渲染 api 模板時原封不動複製進服務；TypeScript 版（page 模板的 `lib/signature.ts`）另寫，兩邊靠下面的固定測試向量保證一致。
+
+**Header**（名稱不分大小寫）：
+
+| Header | 內容 |
+|---|---|
+| `X-JB-One-User-Id` | 使用者 id |
+| `X-JB-One-Department-Id` | 使用者所屬部門 id |
+| `X-JB-One-App-Code` | 應用代碼 |
+| `X-JB-One-Service` | 目標服務名稱 |
+| `X-JB-One-Timestamp` | 簽章時間（epoch 秒，純數字） |
+| `X-JB-One-Signature` | `v1=<hex>` |
+
+**被簽的字串**（欄位以換行分隔，欄位值不可含換行）：
+
+```
+jb-one-svc-v1\n{timestamp}\n{app_code}\n{service}\n{user_id}\n{department_id}
+```
+
+簽章＝`"v1=" + HMAC-SHA256(key, 上面的字串).hexdigest()`。**不簽 method、path 與 body**（原因與重放風險見 SECURITY.md）。
+
+**金鑰是應用專屬的衍生金鑰**：`key = HMAC-SHA256(SERVICE_SIGNING_SECRET, "jb-one/service-signing/v1/" + app_code).hexdigest()`（`derive_app_signing_key`）。部署時注入服務環境變數 `JB_ONE_SIGNING_KEY` 的是這個衍生值，**不是平台主金鑰**；一個應用的服務被攻破，偽造不了別的應用的身分。同一個應用的所有服務共用同一把金鑰（簽章裡的 `service` 欄位區分目標）。
+
+**時效**：預設 60 秒（`JB_ONE_SIGNATURE_MAX_AGE_SECONDS`，api 服務限制 1～300 秒，超出範圍啟動失敗；page 服務超出範圍時退回 60；平台代理與服務在同一台主機，時鐘一致）。
+
+**驗章的判斷順序**（`verify_headers`）：
+
+1. 六個 header 缺任何一個或是空值：`MISSING_SIGNATURE`
+2. 任一個值含 `\r`／`\n`，或時間戳不是純數字：`INVALID_SIGNATURE`
+3. app_code 或 service 和服務自己的設定不符：`INVALID_SIGNATURE`
+4. 簽章不符（`hmac.compare_digest`／常數時間比較）：`INVALID_SIGNATURE`
+5. 簽章正確，但 `|now − timestamp| > max_age`：`SIGNATURE_EXPIRED`（先驗簽章，只有真的簽過的舊請求才會回「過期」）
+
+**固定測試向量**（寫死在 codegen 測試、api 模板測試、page 模板測試與本文件）：
+
+| 項目 | 值 |
+|---|---|
+| key | `test-signing-key-0123456789abcdef0123456789abcdef` |
+| timestamp | `1767225600` |
+| app_code | `it_request_ab12cd` |
+| service | `report_api` |
+| user_id | `11111111-1111-1111-1111-111111111111` |
+| department_id | `22222222-2222-2222-2222-222222222222` |
+| **signature** | `v1=f6339f2cef30a2673d349f6cbec6f1298885c6b86bdc15002da9aa65f88d5126` |
+
+衍生金鑰向量：`derive_app_signing_key("platform-secret-0123456789abcdef0123456789", "it_request_ab12cd")` ＝ `147626bd7ade64531647bec4eafc5469bf84a4322455cd77f5b3c54054247f60`。
+
+**網路隔離要求**：簽章不涵蓋 method、path、body，60 秒內可以重放，所以服務 container 必須**只能從平台或 runtime 的網路連到**，不可對外發布 port（部署票要保證）。
+
+## 代理
+
+`GET／POST／PUT／PATCH／DELETE /api/v1/apps/{app_code}/svc/{service}/{path}`（不在 OpenAPI；文件在 [API_SPEC.md](API_SPEC.md)）。
+
+- **權限**：登入（Bearer）→ 應用要看得到（`visible_application`，沿用 403／404 慣例）→ 必須是專案成員（有 `applications.read` 但不是成員的 IT Admin 回 403）→ 專案已封存回 404。
+- **位址**：只讀 `applications.test_version_id` 對應的最新一筆 `succeeded` 的 `test` 部署的 `plan.services[<service>].base_url`；使用者無法指定轉送位址。
+- **轉送**：路徑去掉前綴後轉給服務（路徑會 percent-encode；含 `.`、`..` 段落回 404）；query string 原樣；body 讀進記憶體（上限 `SERVICE_PROXY_MAX_BODY_BYTES`，預設 10 MB，超過 413）；平台用 httpx 每個請求建一個 client（逾時 `SERVICE_PROXY_TIMEOUT_SECONDS`，預設 30 秒），不跟隨 redirect，回應以串流轉回。
+- **移除的請求 header**：hop-by-hop（`Connection` 與它列出的、`Keep-Alive`、`Proxy-Authenticate`、`Proxy-Authorization`、`TE`、`Trailer`、`Transfer-Encoding`、`Upgrade`）、`Host`、`Content-Length`、`Authorization`、`Cookie`、`X-Request-ID`（換成平台的），以及**所有 `X-JB-One-*`**（防偽造）與 Next.js 內部用的 `x-middleware-*`、`x-nextjs-*`，再加上平台簽的六個 header。
+- **移除的回應 header**：hop-by-hop、`Set-Cookie`、`Access-Control-*`（CORS 由平台負責）。服務的狀態碼、body 與其他 header 原樣轉回。
+- **日誌**只記 `app_code`、`service`、`method`、`status`、`duration_ms`，不記任何 header 或簽章；httpx 的 INFO 日誌（含完整 URL）已關閉。
+
+| HTTP | `code` | 情境 |
+|---|---|---|
+| 401 | `UNAUTHORIZED` | 沒帶或無效的 token |
+| 403 | `FORBIDDEN` | 沒有應用相關權限碼，或看得到但不是專案成員 |
+| 404 | `NOT_FOUND` | 應用代碼不存在、看不到、專案已封存、服務名稱格式不合格、路徑含 `.`／`..` |
+| 413 | `PAYLOAD_TOO_LARGE` | 請求內容超過上限 |
+| 502 | `SERVICE_UNREACHABLE` | 連不到服務 |
+| 502 | `SERVICE_SIGNATURE_REJECTED` | 服務回 401（拒絕了平台的簽章）。不原樣轉回：前端收到 401 會當成 token 過期去 refresh，造成循環 |
+| 503 | `SERVICE_NOT_DEPLOYED` | 沒有測試版本、沒有成功的測試部署、`plan` 裡沒有這個服務或內容不合格 |
+| 504 | `SERVICE_TIMEOUT` | 服務逾時 |
+
+### `deployments.plan.services` 的格式（部署票要遵守的介面）
+
+```json
+{
+  "services": {
+    "report_api":  {"kind": "api",  "base_url": "http://report-api.internal:8000"},
+    "report_page": {"kind": "page", "base_url": "http://report-page.internal:3000"}
+  }
+}
+```
+
+`base_url` 必須是 `http`／`https`、有主機名稱、沒有帳密、query 與 fragment；不合格的項目代理視為未部署（503）並記 warning。
+
+## 建置與品質檢查（P4-c #51）
+
+```
+POST /services/{id}/builds {branch} ─► api：解析分支 head、建 queued 的建置、排入 sandbox 佇列
+                                       └► sandbox-worker：取併發名額 → building → checking → passed／failed
+                                            │  Agent token 取服務目錄（Gitea API）
+                                            │  Docker：base image 建 image（--network none）
+                                            │  檢查容器：ruff、mypy、pytest／eslint、tsc、vitest
+                                            │  worker 內：秘密掃描、Dockerfile 非 root
+                                            └► checks、build.* 事件、Gitea 狀態檢查（jb-one/checks）
+```
+
+### 服務清單從哪裡來
+
+`code_services` 一列對應 manifest 的一個服務。`POST /applications/{id}/services/sync {branch}` 讀該分支的 `jb-one.manifest.json`（`validate_manifest`）新增或更新服務；manifest 沒列的既有服務不動。P4-f 的 Agent 開 PR 後呼叫同一個 service 函式（`upsert_service`、`create_build(trigger="agent", pr_number=…, task_id=…)`）。
+
+### Sandbox runner 介面（`jb_one_sandbox.SandboxRunner`）
+
+| 方法 | 說明 |
+|---|---|
+| `build(repo, commit, service) -> BuiltImage` | 經 `GitClient` 取出 commit 的服務目錄（只收 UTF-8 文字檔，有檔數與大小上限），建 image；建不起來丟 `SandboxBuildError`，平台這端的問題（Docker 連不上、base image 不存在）丟 `SandboxUnavailableError` |
+| `run_checks(image, service) -> list[CheckResult]` | 共同兩項（`secret_scan`、`dockerfile_user`）＋依種類三項工具；單項失敗不中斷，全部跑完回傳 |
+| `start_preview(image) -> Preview`、`stop_preview(preview)` | 在 internal 預覽網路啟動服務，回平台內部網址與到期時間（API 與前端的預覽入口在之後的票） |
+| `release(image)` | 移除 image 與暫存來源碼（冪等，worker 一定會呼叫） |
+
+runner 由 `RunnerFactory(git, log)` 每次建置建立一個：`git` 是只限該 repo 的 Agent token client，`log` 寫建置日誌。Docker 實作 `DockerSandboxRunner`；假實作 `jb_one_sandbox.testing.FakeSandbox`（依服務名或 `(服務名, attempt)` 回腳本化結果，秘密掃描與 Dockerfile 檢查照樣跑 repo 裡的真檔案）。
+
+### 檢查項目
+
+| 名稱 | 種類 | 怎麼跑 |
+|---|---|---|
+| `build` | 全部 | 建 image（失敗時 checks 只有這一項） |
+| `secret_scan` | 全部 | worker 程序內，規則見 [SECURITY.md](SECURITY.md)「Docker Sandbox 與 sandbox-worker」與 `static_checks.py` |
+| `dockerfile_user` | 全部 | worker 程序內：最後一個 stage 有 `USER` 且不是 root |
+| `ruff` | api | `ruff check .` 且 `ruff format --check .` |
+| `mypy` | api | `mypy .`（模板是 strict） |
+| `pytest` | api | 需要資料庫時先 `alembic upgrade head`、`python tests/synthetic_data.py`，再 `pytest -q` |
+| `eslint` | page | `pnpm exec eslint .` |
+| `tsc` | page | `pnpm exec tsc --noEmit` |
+| `vitest` | page | `pnpm exec vitest run` |
+
+任一項 `failed` 整次建置 `failed`（`error_code=CHECKS_FAILED`）。每項結果寫進 `code_service_builds.checks`（`{name, label, status, summary, details, duration_ms}`，`details` 是最多 40 行的重點錯誤，已遮掉秘密），並各推一個 `build.check` 事件。
+
+**api 服務需要資料庫的測試**：服務有 `migrations/versions/*.py` 或 `tests/synthetic_data.py` 時，Sandbox 臨時啟動 PostgreSQL，測試容器拿到 `DATABASE_URL` 環境變數（`postgresql://sandbox:<隨機>@<容器>:5432/sandbox`）。合成資料一律由服務自己的 `tests/synthetic_data.py` 產生（Agent 不會拿到任何正式資料）。
+
+### base image（`make sandbox-images`）
+
+| image | 內容 |
+|---|---|
+| `jb-one/sandbox-python:3.13.18-1` | `python:3.13.18-slim-trixie`＋uv 0.14.0（`/uv` 與 `/usr/local/bin/uv`）＋預熱的 uv 快取（api 模板的相依與 dev 群組、`httpx`、`openpyxl`、`python-dateutil`），`UV_OFFLINE=1` |
+| `jb-one/sandbox-node:24.24-1` | `node:24.24-alpine3.25`＋pnpm 10.15.0＋預熱的 npm 快取與 pnpm store（page 模板的相依），`npm_config_offline=true` |
+
+模板 Dockerfile 以 build arg 換成這兩個 image（`PYTHON_IMAGE`＝`UV_IMAGE`＝python base、`NODE_IMAGE`＝node base），建置與檢查都離線完成。**服務要用快取裡沒有的套件會建置失敗**：改 `infrastructure/docker/sandbox-*/` 的相依清單、tag 加一（`-2`）、`make sandbox-images`，並同步 `.env` 的 `SANDBOX_*_IMAGE`。`make sandbox-images-push` 推到內部 registry（預設開發用的 `127.0.0.1:5001`），其他主機以同一個 tag 拉取。
+
+### Gitea 狀態檢查
+
+開始 `pending`、全部通過 `success`、檢查失敗 `failure`、Sandbox 本身不可用 `error`，context 是 `GITEA_REQUIRED_STATUS_CONTEXT`（預設 `jb-one/checks`，main 分支保護要求它）。同一個 commit 只有一個 context，所以一個 PR 只放一個服務（#40 的「每個服務一個 PR」）。
+
+### 設定（sandbox-worker 的環境變數）
+
+`SANDBOX_MAX_CONCURRENT_BUILDS`（2）、`SANDBOX_CPUS`（1）、`SANDBOX_MEMORY_MB`（1024）、`SANDBOX_PIDS_LIMIT`（256）、`SANDBOX_BUILD_TIMEOUT_SECONDS`（900）、`SANDBOX_CHECK_TIMEOUT_SECONDS`（600）、`SANDBOX_BUILD_NETWORK`（none）、`SANDBOX_PYTHON_IMAGE`、`SANDBOX_NODE_IMAGE`、`SANDBOX_POSTGRES_IMAGE`、`SANDBOX_MAX_SOURCE_FILES`（2000）、`SANDBOX_MAX_SOURCE_BYTES`（20 MB）、`BUILD_LOG_ROOT`、`BUILD_LOG_MAX_BYTES`；api 另讀 `BUILD_LOG_ROOT`、`BUILD_LOG_TAIL_BYTES`。完整說明在 `.env.example`。
+
+## 測試
+
+| 指令 | 內容 |
+|---|---|
+| `make test` | 快速測試，不需要網路：渲染檔案集合與決定性、Dockerfile 非 root、不合格合約、manifest、簽章、**api 模板在程序內執行**（`/healthz` 免簽章；`/whoami` 無簽章、簽章錯、過期各回 401）、代理單元與整合測試（整合測試需要 PostgreSQL／Redis） |
+| `make test-templates` | 對渲染出的 api 與 page 服務真的跑工具鏈：api 跑 `uv sync`、`ruff check`、`ruff format --check`、`mypy`、`pytest`；page 跑 `pnpm install`、`lint`、`typecheck`、`test`。需要 uv、Node 24、pnpm 10.15，第一次要連網；不涵蓋 `next build` 與 docker build（Sandbox 票 P4-d） |
+
+工具鏈測試用 `RUN_TEMPLATE_TOOLCHAIN=1` 啟用，沒設時 skip；設了但工具不存在會失敗，不會默默通過。CI 另有 `templates` job 必跑。
+
+建置與品質檢查（P4-c）：`make test` 跑 `apps/runtime/sandbox/tests`（秘密掃描命中與不誤殺、Dockerfile、假 runner、輸出解析）與 `apps/api/tests/test_code_services.py`（假 Gitea＋假 runner＋Celery eager：狀態機與 SSE 序列、腳本化失敗、Gitea 狀態、併發排隊、重試、diff、權限矩陣）。**Docker 的真實流程只在 `scripts/code-service-smoke.py`**（`JB_ONE_CODE_SERVICE_SMOKE=1` 才執行，CI 不跑），見 [DEVELOPMENT.md](DEVELOPMENT.md)「code-service-smoke」。
+
+## 尚未處理
+
+- **page 服務在瀏覽器裡怎麼用**：代理用 Bearer token 認證，瀏覽器直接開頁面或用 iframe 載入都帶不到 token；Next 的 basePath 與對外前綴也還沒定。等 Phase 3 runtime（#82）決定嵌入方式（短效 token、cookie 或 iframe）。目前只保證 API 型呼叫可用。
+- **模板沒有 lockfile**（`uv.lock`、`pnpm-lock.yaml`）：版本範圍和平台對齊，但 build 結果可能不同。Dockerfile 有 lock 就 `--frozen`，沒有就一般安裝（Sandbox 內離線、從 base image 快取解析）。P4-c 沒有自動產生 lock 並提交回應用 repo，留給 P4-f（Agent 寫程式）一併處理。
+- **預覽**：runner 有 `start_preview`／`stop_preview`，但 `POST /services/{id}/preview` 與前端按鈕在之後的票。
+- **重放**：簽章不涵蓋 method、path、body（見上）。要更嚴的話可以改簽 method＋path，代價是編碼要正規化。
+- **部署**：把服務 build 成 image、注入 `JB_ONE_*` 環境變數、寫入 `deployments.plan.services` 屬於部署票。

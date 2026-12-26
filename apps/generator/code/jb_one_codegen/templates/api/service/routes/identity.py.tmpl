@@ -1,0 +1,18 @@
+from __future__ import annotations
+
+from fastapi import APIRouter
+
+from service.auth import IdentityDep
+
+router = APIRouter()
+
+
+@router.get("/whoami")
+async def whoami(identity: IdentityDep) -> dict[str, str]:
+    """回傳驗章後的呼叫者身分（除錯用）。"""
+    return {
+        "user_id": identity.user_id,
+        "department_id": identity.department_id,
+        "app_code": identity.app_code,
+        "service": identity.service,
+    }

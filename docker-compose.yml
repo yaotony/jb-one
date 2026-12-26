@@ -125,9 +125,25 @@ services:
       AI_CONTEXT_MAX_MESSAGES: ${AI_CONTEXT_MAX_MESSAGES:-30}
       AI_CONTEXT_MAX_TOKENS: ${AI_CONTEXT_MAX_TOKENS:-60000}
       AI_CONTEXT_SUMMARY_MAX_TOKENS: ${AI_CONTEXT_SUMMARY_MAX_TOKENS:-800}
+      # ---- 內部 Gitea（ADR-0006；只有 integrations/git 的 GiteaSettings 讀這些值）----
+      # 管理 token 留空時不建立應用 repo（應用記為待重試），首次設定方式見 docs/DEVELOPMENT.md
+      GITEA_URL: ${GITEA_URL:-http://gitea:3000}
+      GITEA_ADMIN_TOKEN: ${GITEA_ADMIN_TOKEN:-}
+      GITEA_ORG: ${GITEA_ORG:-jb-one-apps}
+      GITEA_TIMEOUT_SECONDS: ${GITEA_TIMEOUT_SECONDS:-10}
+      GITEA_PROVISION_TIMEOUT_SECONDS: ${GITEA_PROVISION_TIMEOUT_SECONDS:-30}
+      GITEA_REQUIRED_STATUS_CONTEXT: ${GITEA_REQUIRED_STATUS_CONTEXT:-jb-one/checks}
+      GITEA_AGENT_EMAIL_DOMAIN: ${GITEA_AGENT_EMAIL_DOMAIN:-agents.jb-one.local}
+      # ---- 程式碼服務代理（P4-b #49；SERVICE_SIGNING_SECRET 由 override／prod 各自給）----
+      SERVICE_PROXY_TIMEOUT_SECONDS: ${SERVICE_PROXY_TIMEOUT_SECONDS:-30}
+      SERVICE_PROXY_MAX_BODY_BYTES: ${SERVICE_PROXY_MAX_BODY_BYTES:-10485760}
+      # ---- 程式碼服務建置日誌（P4-c #51；sandbox-worker 寫、api 唯讀）----
+      BUILD_LOG_ROOT: /data/build-logs
+      BUILD_LOG_TAIL_BYTES: ${BUILD_LOG_TAIL_BYTES:-524288}
     volumes:
       # 容器是 read_only，附件只能寫在這個 volume
       - attachments:/data/attachments
+      - build-logs:/data/build-logs:ro
     depends_on:
       postgres:
         condition: service_healthy
@@ -195,6 +211,131 @@ services:
       - no-new-privileges:true
     restart: unless-stopped
 
+  sandbox-worker:
+    # 程式碼服務建置與品質檢查（P4-c #51）：Celery 只聽 `sandbox` 佇列，在用過即丟的容器建 image、
+    # 跑 Ruff／mypy／pytest 或 ESLint／tsc／vitest（`--network none`），結果寫回 PostgreSQL。
+    # 平台內唯一掛 Docker socket 的容器，所以與 api、一般 worker 分開，憑證只給必要的
+    # （不用 *api-environment：不帶 GITEA_ADMIN_TOKEN、JWT_SECRET、SERVICE_SIGNING_SECRET、ANTHROPIC_API_KEY）。
+    # Gitea 一律用各應用 repo 的 Agent token（由 SECRETS_ENCRYPTION_KEY 解密）。見 docs/SECURITY.md。
+    image: ${API_IMAGE:-jb-one-api}:${API_IMAGE_TAG:-dev}
+    command:
+      - celery
+      - -A
+      - jb_one_worker.celery_app
+      - worker
+      - --loglevel=INFO
+      - --queues=sandbox
+      - --hostname=sandbox@%h
+      - --concurrency=${SANDBOX_WORKER_CONCURRENCY:-2}
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
+      # SECRETS_ENCRYPTION_KEY 由 override／prod 各自給（與 api 同一把）
+      GITEA_URL: ${GITEA_URL:-http://gitea:3000}
+      GITEA_TIMEOUT_SECONDS: ${GITEA_TIMEOUT_SECONDS:-10}
+      GITEA_REQUIRED_STATUS_CONTEXT: ${GITEA_REQUIRED_STATUS_CONTEXT:-jb-one/checks}
+      BUILD_LOG_ROOT: /data/build-logs
+      BUILD_LOG_MAX_BYTES: ${BUILD_LOG_MAX_BYTES:-5242880}
+      # 全平台同時執行的建置上限（Redis 計數，超過的排隊）與每個 Sandbox 容器的資源上限
+      SANDBOX_MAX_CONCURRENT_BUILDS: ${SANDBOX_MAX_CONCURRENT_BUILDS:-2}
+      SANDBOX_CPUS: ${SANDBOX_CPUS:-1}
+      SANDBOX_MEMORY_MB: ${SANDBOX_MEMORY_MB:-1024}
+      SANDBOX_PIDS_LIMIT: ${SANDBOX_PIDS_LIMIT:-256}
+      SANDBOX_BUILD_TIMEOUT_SECONDS: ${SANDBOX_BUILD_TIMEOUT_SECONDS:-900}
+      SANDBOX_CHECK_TIMEOUT_SECONDS: ${SANDBOX_CHECK_TIMEOUT_SECONDS:-600}
+      SANDBOX_BUILD_NETWORK: ${SANDBOX_BUILD_NETWORK:-none}
+      # 平台預製的 base image（固定 tag；`make sandbox-images` 在主機 Docker 建好）
+      SANDBOX_PYTHON_IMAGE: ${SANDBOX_PYTHON_IMAGE:-jb-one/sandbox-python:3.13.18-1}
+      SANDBOX_NODE_IMAGE: ${SANDBOX_NODE_IMAGE:-jb-one/sandbox-node:24.24-1}
+      SANDBOX_POSTGRES_IMAGE: ${SANDBOX_POSTGRES_IMAGE:-pgvector/pgvector:0.8.7-pg18-trixie}
+      SANDBOX_WORKDIR: /tmp/jb-one-sandbox
+    # Docker socket 的群組（Linux：`stat -c %g /var/run/docker.sock`）；不用 privileged、不是 root
+    group_add:
+      - "${DOCKER_SOCKET_GID:-0}"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - build-logs:/data/build-logs
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - celery -A jb_one_worker.celery_app inspect ping --timeout 5 -d "sandbox@$${HOSTNAME}" | grep -q pong
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    read_only: true
+    tmpfs:
+      # 建置時暫存的服務原始碼（打包後經 socket 送給 Docker，不掛進其他容器）
+      - /tmp:size=1g
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+
+  gitea:
+    # 內部 Gitea（ADR-0006）：每個 Application 一個 repo，放 AI 寫的程式碼服務。
+    # rootless image（uid 1000，沒有 SSH）；資料（repo 與 SQLite）在 gitea-data，設定檔在 gitea-config，
+    # 兩個 volume 都要納入備份。api 不依賴它啟動：Gitea 不可用時應用 repo 記為待重試。
+    image: gitea/gitea:28.5.0-rootless
+    environment:
+      GITEA__database__DB_TYPE: sqlite3
+      # 跳過網頁安裝精靈；SECRET_KEY 等內部金鑰首次啟動時自動產生並寫進 gitea-config
+      GITEA__security__INSTALL_LOCK: "true"
+      GITEA__server__ROOT_URL: ${GITEA_ROOT_URL:-http://127.0.0.1:3001/}
+      GITEA__server__HTTP_PORT: "3000"
+      GITEA__server__DISABLE_SSH: "true"
+      # 不開放註冊、未登入看不到任何內容；帳號只由平台（管理 token）建立
+      GITEA__service__DISABLE_REGISTRATION: "true"
+      GITEA__service__REQUIRE_SIGNIN_VIEW: "true"
+      GITEA__repository__DEFAULT_PRIVATE: private
+      # 建置與檢查由平台 worker 在 Docker Sandbox 執行（ADR-0006），不用 Gitea Actions
+      GITEA__actions__ENABLED: "false"
+    volumes:
+      - gitea-data:/var/lib/gitea
+      - gitea-config:/etc/gitea
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:3000/api/healthz > /dev/null"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+
+  registry:
+    # 內部 image registry：程式碼服務 build 出來的 image（Phase 4 的 worker 推送與部署時拉取）。
+    # 只在 compose 內部網路可連（registry:5000），正式環境不對主機開 port；目前沒有帳密（見 docs/SECURITY.md）。
+    image: registry:3.1.5
+    environment:
+      REGISTRY_STORAGE_DELETE_ENABLED: "true"
+      REGISTRY_LOG_LEVEL: info
+      # registry 3 預設會嘗試送 OpenTelemetry trace，關掉
+      OTEL_TRACES_EXPORTER: none
+    volumes:
+      - registry-data:/var/lib/registry
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:5000/v2/"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+
   web:
     # image 由 override（開發：本機 build）或 prod（固定版本 tag）決定
     image: ${WEB_IMAGE:-jb-one-web}:${WEB_IMAGE_TAG:-dev}
@@ -222,3 +363,7 @@ volumes:
   postgres-data:
   redis-data:
   attachments:
+  gitea-data:
+  gitea-config:
+  registry-data:
+  build-logs:

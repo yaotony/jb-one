@@ -32,6 +32,14 @@ services:
       - --reload-dir
       - /srv/integrations/llm/jb_one_llm
       - --reload-dir
+      - /srv/packages/application-dsl/jb_one_dsl
+      - --reload-dir
+      - /srv/integrations/git/jb_one_git
+      - --reload-dir
+      - /srv/apps/generator/code/jb_one_codegen
+      - --reload-dir
+      - /srv/apps/runtime/sandbox/jb_one_sandbox
+      - --reload-dir
       - /srv/apps/agent-engine/jb_one_agents
       - --reload-dir
       - /srv/apps/worker/jb_one_worker
@@ -39,6 +47,10 @@ services:
       APP_ENV: development
       # 開發用金鑰：.env 沒設 JWT_SECRET 時用這個固定值（至少 32 字元），只限本機開發，正式環境見 prod
       JWT_SECRET: ${JWT_SECRET:-dev-only-jwt-secret-do-not-use-in-production}
+      # 加密應用 repo Agent token 的金鑰（同上，只限本機開發；worker 也要同一把）
+      SECRETS_ENCRYPTION_KEY: ${SECRETS_ENCRYPTION_KEY:-dev-only-secrets-encryption-key-do-not-use-in-production}
+      # 程式碼服務簽章的平台主金鑰（同上，只限本機開發；worker 之後部署服務時要衍生同一把金鑰）
+      SERVICE_SIGNING_SECRET: ${SERVICE_SIGNING_SECRET:-dev-only-service-signing-secret-do-not-use-in-production}
       # 本機是 http://，瀏覽器不會接受 Secure cookie（Safari 連 127.0.0.1 也不行）；正式環境固定 true
       AUTH_COOKIE_SECURE: ${AUTH_COOKIE_SECURE:-false}
       # 開發預設不開 SSO；要開請在 .env 設 SSO_ENABLED=true 與 ENTRA_*／SSO_REDIRECT_URI
@@ -49,6 +61,10 @@ services:
       - ./apps/api/app:/srv/apps/api/app:ro
       - ./database:/srv/database:ro
       - ./integrations/llm/jb_one_llm:/srv/integrations/llm/jb_one_llm:ro
+      - ./packages/application-dsl/jb_one_dsl:/srv/packages/application-dsl/jb_one_dsl:ro
+      - ./integrations/git/jb_one_git:/srv/integrations/git/jb_one_git:ro
+      - ./apps/generator/code/jb_one_codegen:/srv/apps/generator/code/jb_one_codegen:ro
+      - ./apps/runtime/sandbox/jb_one_sandbox:/srv/apps/runtime/sandbox/jb_one_sandbox:ro
       - ./apps/agent-engine/jb_one_agents:/srv/apps/agent-engine/jb_one_agents:ro
       - ./apps/worker/jb_one_worker:/srv/apps/worker/jb_one_worker:ro
     ports:
@@ -71,14 +87,58 @@ services:
       - /srv/apps/agent-engine/jb_one_agents
       - /srv/apps/worker/jb_one_worker
       - /srv/integrations/llm/jb_one_llm
+      - /srv/packages/application-dsl/jb_one_dsl
+      - /srv/integrations/git/jb_one_git
     environment:
       APP_ENV: development
       WATCHFILES_FORCE_POLLING: "true"
+      SECRETS_ENCRYPTION_KEY: ${SECRETS_ENCRYPTION_KEY:-dev-only-secrets-encryption-key-do-not-use-in-production}
+      SERVICE_SIGNING_SECRET: ${SERVICE_SIGNING_SECRET:-dev-only-service-signing-secret-do-not-use-in-production}
     volumes:
       - ./apps/api/app:/srv/apps/api/app:ro
       - ./integrations/llm/jb_one_llm:/srv/integrations/llm/jb_one_llm:ro
+      - ./packages/application-dsl/jb_one_dsl:/srv/packages/application-dsl/jb_one_dsl:ro
+      - ./integrations/git/jb_one_git:/srv/integrations/git/jb_one_git:ro
+      - ./apps/generator/code/jb_one_codegen:/srv/apps/generator/code/jb_one_codegen:ro
       - ./apps/agent-engine/jb_one_agents:/srv/apps/agent-engine/jb_one_agents:ro
       - ./apps/worker/jb_one_worker:/srv/apps/worker/jb_one_worker:ro
+
+  sandbox-worker:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+      args:
+        ENGINE_VERSION: ${ENGINE_VERSION:-dev}
+    # 開發：原始碼有變動就重啟（Celery 沒有 hot reload）
+    command:
+      - watchfiles
+      - --filter
+      - python
+      - celery -A jb_one_worker.celery_app worker --loglevel=INFO --queues=sandbox --hostname=sandbox@%h --concurrency=2
+      - /srv/apps/api/app
+      - /srv/apps/worker/jb_one_worker
+      - /srv/apps/runtime/sandbox/jb_one_sandbox
+      - /srv/integrations/git/jb_one_git
+    environment:
+      APP_ENV: development
+      WATCHFILES_FORCE_POLLING: "true"
+      # 與 api 同一把（解密應用 repo 的 Agent token）；只限本機開發
+      SECRETS_ENCRYPTION_KEY: ${SECRETS_ENCRYPTION_KEY:-dev-only-secrets-encryption-key-do-not-use-in-production}
+    volumes:
+      - ./apps/api/app:/srv/apps/api/app:ro
+      - ./apps/worker/jb_one_worker:/srv/apps/worker/jb_one_worker:ro
+      - ./apps/runtime/sandbox/jb_one_sandbox:/srv/apps/runtime/sandbox/jb_one_sandbox:ro
+      - ./integrations/git/jb_one_git:/srv/integrations/git/jb_one_git:ro
+
+  gitea:
+    # 管理介面：http://127.0.0.1:3001（首次設定管理 token 見 docs/DEVELOPMENT.md）
+    ports:
+      - "127.0.0.1:${GITEA_HOST_PORT:-3001}:3000"
+
+  registry:
+    # 開發時可從主機 docker push 127.0.0.1:5001/...（5000 常被 macOS AirPlay 佔用）
+    ports:
+      - "127.0.0.1:${REGISTRY_HOST_PORT:-5001}:5000"
 
   web:
     build:

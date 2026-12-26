@@ -2,7 +2,7 @@
 
 分成「已經做到的」和「還沒做到的」。不要把後者當成已有保護。
 
-## 已實作（Phase 0）
+## 已實作
 
 ### Secret
 
@@ -13,18 +13,27 @@
 
 ### Container 與網路
 
-- api、web 以非 root（uid 10001）執行，`cap_drop: ALL`；api 另外是唯讀檔案系統。
-- 所有服務 `no-new-privileges`；沒有 `privileged`、沒有掛 Docker socket。
-- PostgreSQL、Redis 在基底與正式組合不發布 port；開發 override 的 port 只綁 `127.0.0.1`。
+- api、worker、sandbox-worker、web 以非 root（uid 10001）執行，`cap_drop: ALL`；api、worker、sandbox-worker 另外是唯讀檔案系統（附件寫在 volume `attachments`，worker 以唯讀掛載；建置日誌寫在 volume `build-logs`，api 以唯讀掛載）。
+- 所有服務 `no-new-privileges`；沒有 `privileged`。**只有 sandbox-worker 掛 Docker socket**（見下方「Docker Sandbox 與 sandbox-worker」），api、worker、web 都不掛。
+- worker 沒有對外 port。PostgreSQL、Redis 在基底與正式組合不發布 port；開發 override 的 port 只綁 `127.0.0.1`。
 - Redis 需要密碼。
 - image 用固定版本 tag，不用 `latest`。
-- `scripts/check-compose.sh` 檢查上述的 port、tag、privileged 與 Docker socket 規則。
+- `scripts/check-compose.sh` 檢查上述的 port、tag、privileged 與 Docker socket 規則（只允許 sandbox-worker 掛 socket，並檢查它沒有平台秘密、沒有 port、read_only、`cap_drop: ALL`、`no-new-privileges`、只聽 `sandbox` 佇列）。
 
 ### API
 
 - 錯誤回應不含 stack trace；驗證錯誤不回傳輸入值；健康檢查只回報例外類別。
 - `X-Request-ID` 只接受安全字元，避免日誌注入。
 - `APP_ENV=production` 關閉 `/docs` 與 `/openapi.json`。
+- 應用日誌只記路徑，不記 query string；uvicorn 自己的 access log 已關閉（`core/logging.py`），所以 SSE 網址裡的 ticket 不會出現在應用日誌。
+
+### 認證與授權（Phase 1）
+
+- 密碼用 Argon2id；access token 是 JWT（預設 15 分鐘），refresh token 預設 14 天、只放 httpOnly cookie（路徑限 `/api/v1/auth`、預設 SameSite=Strict），資料庫只存雜湊。
+- refresh 每次輪替；重用已輪替的 token 會撤銷整串並寫稽核 `auth.refresh.reuse_detected`。停用使用者或管理者重設密碼會撤銷該使用者所有 refresh token；自己改密碼會撤銷其他裝置的登入。
+- 登入與 refresh 依 IP 與帳號 rate limit（Redis），超過回 429；登入失敗訊息不區分「帳號不存在」或「密碼錯」。
+- 權限碼（`core/permissions.py`）管能不能呼叫；Project 相關資源另套用可見性（ADR-0010）：看不到的專案、對話、任務、文件一律 404，不洩漏是否存在。部門範圍由 `services/scope.py` 限制，Department Admin 不能提權。
+- 稽核紀錄 `audit_logs` 是 append-only（資料庫 trigger 拒絕 UPDATE、DELETE、TRUNCATE）；寫入前遞迴移除名稱含 `password`、`token`、`secret`、`authorization`、`cookie` 的欄位，查詢回應再遮蔽一次。
 
 ### SSO（Entra ID，ADR-0013）
 
@@ -35,11 +44,108 @@
 - 前端與 API 要同站（same-site），`/auth/refresh` 的 Strict refresh cookie 才帶得到。
 - 不自動建立帳號：先以 `<tid>:<oid>` 比對，再以 email（只看 `email` claim，不用 `preferred_username`）找啟用中且尚未綁定的帳號。
 
+### AI Gateway 與 Agent 的資料保護（Phase 2，ADR-0004、0005、0014）
+
+**模型呼叫只有一個出口。** 所有對模型的呼叫都經 `integrations/llm` 的 `AIGateway`；Agent 程式碼（`apps/agent-engine`）只能透過 `AgentRuntime.complete()`／`stream_complete()` 發請求，沒有任何 HTTP 或 SDK 直連。`openai`、`local` Provider 只有骨架（呼叫丟 `NotImplementedError`／回 501）。
+
+**Gateway 遮罩（送出前）。** 規則式（正則＋檢查碼）遮罩 `system`、所有訊息文字與工具結果，再送給 Provider：
+
+| 類型 | 標記 | 判斷 |
+|---|---|---|
+| 信用卡 | `[信用卡]` | 13～19 位數且通過 Luhn |
+| 身分證字號 | `[身分證]` | 格式＋檢查碼 |
+| 居留證 | `[居留證]` | 新舊式，格式＋檢查碼 |
+| Email | `[Email]` | 格式 |
+| 銀行帳號 | `[銀行帳號]` | 需要「帳號、戶頭、匯款帳號…」等關鍵字在前，10～16 位數 |
+| 統一編號 | `[統編]` | 需要「統編、統一編號…」關鍵字在前，8 位數且通過檢查碼 |
+| 手機 | `[手機]` | `09xx-xxx-xxx`、`+886 9…` |
+| 市話 | `[市話]` | 含區碼，9～10 位數 |
+
+- 統編與銀行帳號要求前面有關鍵字，避免誤殺訂單編號與一般 8 位數字；可用 `AI_MASK_EXTRA_RULES_JSON` 追加規則。
+- **限制**：遮罩是規則式，**不涵蓋姓名、地址、護照、生日、自由文字描述的個資**；**圖片附件的像素不會被遮罩**——圖片以 base64 經 Gateway 送給 Anthropic 辨識，只有辨識回傳的文字會再套同一套遮罩（`AIGateway.mask_text`）後才寫回資料庫或進入後續上下文。所以不要上傳含個資的截圖。
+- 工具定義與模型自己產生的 `tool_use` 不遮罩。
+
+**Gateway 紀錄不含原文。** 每次 Provider 呼叫寫一筆 `llm_calls`：provider、模型、Token、延遲、成本、任務與 Agent、遮罩命中的**類型與數量**、遮罩後內容的 SHA-256。不存 prompt、回應原文，也不存遮罩前的文字——稽核資料本身不成為新的外洩點。
+
+**API key 隔離。**
+
+- `ANTHROPIC_API_KEY` 只由 `GatewaySettings`（`SecretStr`）讀取；`repr`、序列化、日誌、錯誤訊息、稽核、任何 API 回應都只會看到遮蔽值。`GET /ai/providers` 只回 `configured`（有沒有設定）。
+- agent-engine 的程式碼不讀這個變數、拿不到 key 的原文（程式碼層面的隔離：Gateway 與 Agent 在同一個 worker 程序內執行，程序環境變數裡有 key，沒有自動測試強制這點，靠 review 把關）。
+- **key 在哪些程序**：Gateway 在 `api` 程序與 `worker` 程序內執行（api：測試連線、專案摘要重新整理；worker：Agent 任務），所以這兩個 container 的環境變數都有它（compose 以 YAML anchor 共用同一組環境）。web、postgres、redis 沒有。已知限制：能進 api／worker container 或 `docker inspect` 的人看得到 key（見下方風險表）。
+- 測試用 `FakeProvider`，CI 不連真模型、不需要 key。
+
+**預算與熔斷。**
+
+- 每次呼叫帶任務剩餘 Token 預算；單次 `max_tokens` 超過剩餘預算或 `AI_MAX_TOKENS_PER_CALL` 就拒絕。呼叫後用量超過預算，任務判定 `budget_exceeded`。
+- **每月成本上限**：`AI_MONTHLY_BUDGET_TWD`（預設 3000，UTC 月）。達上限後 Gateway 回 `AI_BUDGET_EXCEEDED`、`POST /ai/generate` 回 429 `AI_MONTHLY_BUDGET_EXCEEDED` 並寫稽核 `ai.generate.rejected`；Dashboard 對 `ai.usage.read` 顯示警示。
+- 同一 Provider 連續 5 次 5xx／連線失敗／逾時開路 60 秒（狀態存 Redis，多程序共用）；429 退避重試但不計熔斷。
+- 全平台同時執行的任務上限 `AI_MAX_CONCURRENT_TASKS`（預設 10），防止單點塞爆與成本暴衝。
+
+**SSE ticket 機制。** `EventSource` 不能帶 `Authorization`，所以前端先用 Bearer 呼叫 `POST /ai/events/ticket`，換到一次性 ticket 再放在網址 `?ticket=`：
+
+- ticket 是 32 bytes 隨機值，存 Redis，綁定「使用者＋專案」，預設 60 秒過期，`GETDEL` 取用後即失效（不能重放）。
+- 訂閱當下重新檢查可見性：使用者已看不到專案回 404；ticket 無效、過期、已用過回 401；ticket 屬於別的專案 404。
+- 長效 access token 不會出現在網址；應用日誌不記 query string。**反向代理（Nginx）的 access log 預設會記 query string，要關掉或遮蔽 `ticket`**（Nginx 尚未建立，部署時要處理）。
+
+**任務日誌輸出再遮罩。** `GET /ai/tasks/{id}/logs` 只給發起人與有 `ai.tasks.manage`／`agents.read` 的人；輸出前 `services/log_sanitizer.py` 再清一次：金鑰類欄位（`api_key`、`authorization`、`token`…）整個換掉、遮罩前原文欄位（`prompt`、`raw`、`messages`…）整個隱藏、字串內的 `sk-ant-…`、Bearer、JWT 換成 `[已遮蔽]`，其餘再套 Gateway 的個資遮罩。執行日誌設計上本來就不含 prompt 原文，這是第二層。
+
+**Agent 的權限邊界。**
+
+- Agent 的 prompt、工具清單、流程在程式碼裡（ADR-0005）；沒有 API 能新增 Agent、改 prompt 或放大工具權限。`PATCH /agents/{id}` 只能改模型（限允許清單）、Token 預算、逾時、重試與啟停，且需 `agents.manage`；每次變更寫稽核。
+- 目前沒有任何工具能讀應用的正式資料（也還沒有應用）。Agent 只讀得到本任務對話的訊息、附件與文件、專案摘要（`DbAgentRuntime` 以任務限縮查詢範圍）。
+- 取消、重新執行、人工接管都檢查發起人或 `ai.tasks.manage`，並寫稽核。
+
+**附件。** 白名單（PDF、docx、xlsx、PNG、JPEG、WebP、txt、md、csv）以副檔名＋宣告 MIME＋檔頭三者核對，單檔上限 `ATTACHMENT_MAX_BYTES`（預設 20 MB）；檔名不用在儲存路徑（`<aa>/<bb>/<uuid>`）；下載一律 `Content-Disposition: attachment`。**沒有病毒掃描**（第一版刻意不做）。
+
+### 內部 Gitea 與應用 repo 的憑證（P4-a #47，ADR-0006）
+
+- **管理 token**（`GITEA_ADMIN_TOKEN`，scope all）只由 `integrations/git` 的 `GiteaSettings`（`SecretStr`）讀取，放在 HTTP header，不出現在網址、錯誤訊息、日誌、稽核或 API 回應。和 Anthropic key 一樣在 api 與 worker 的 container 環境變數裡（見風險表）。
+- **Agent token 限定單一 repo**：每個應用 repo 建一個 Gitea 受限（restricted）帳號，只被加為該 repo 的 write 協作者，token scope 只有 `write:repository`、`write:issue`（PR 留言）。受限帳號看不到它沒有被加入的 repo（2026-12-25 以 Gitea 28.5.0 實測：讀其他 repo 回 404）。帳號密碼每次隨機產生、只在產 token 的那次呼叫裡用到，不存。產生新 token 前會撤銷同帳號先前的 Agent token（重試或逾時留下、平台沒存到的那把也會被撤銷；實測舊 token 之後回 401）；帳號已存在時先比對 full_name 標記，不是平台建立的同名帳號不會被重設密碼。
+- **main 分支保護**：禁止直接 push（含 Agent 帳號；實測直接寫入回 403）、合併前必須通過狀態檢查 `GITEA_REQUIRED_STATUS_CONTEXT`（實測未通過時合併回 405）。
+- **Agent token 加密存放**：`app_repositories.token_ciphertext`，Fernet（AES-128-CBC＋HMAC-SHA256，`cryptography`），金鑰由 `SECRETS_ENCRYPTION_KEY` 經 HKDF-SHA256 推導（`app/core/crypto.py`）；staging／production 沒設定就啟動失敗。只有 `services/applications.load_repo_token`（給 worker）會解密；API 回應只有 repo 建立狀態，不含帳號、token 名稱或密文。獨立成一張表，是為了之後 Phase 3 的 `runtime` 資料庫角色只 GRANT `applications`、碰不到它。
+- Gitea 回應不是預期格式（例如 `GITEA_URL` 指到回 HTML 的反向代理）或其他意外例外，一律記成應用 repo 建立失敗；Project 建立不會因此變成 500，錯誤說明只有例外類別，不帶 URL 等內部資訊。
+- 稽核：`application.repo.create`、`application.repo.token_create`（只記 repo、Agent 帳號、憑證名稱、scope）、`application.repo.provision_failed`。
+- Gitea 本身：不開放註冊、未登入看不到任何內容、沒有 SSH、不用 Gitea Actions（build 由平台 worker 做）；rootless image、`cap_drop: ALL`、`no-new-privileges`。
+
+### 程式碼服務簽章與代理（P4-b #49）
+
+- **平台主金鑰 `SERVICE_SIGNING_SECRET`**（≥32 字元，`SecretStr`）：staging／production 沒設定就啟動失敗，其他環境隨機產生；只在 api 與 worker 的環境變數，**不會離開平台程序**，也不注入任何服務。換掉之後所有服務都要重新部署才拿得到新的衍生金鑰。
+- **應用專屬衍生金鑰**：`HMAC-SHA256(SERVICE_SIGNING_SECRET, "jb-one/service-signing/v1/" + app_code)`。部署時注入服務的是這個值，一個應用的服務（可能是 AI 寫的程式碼）被攻破，偽造不了別的應用的身分，也拿不到主金鑰。同一個應用的服務共用同一把金鑰，簽章裡的 `service` 欄位區分目標。
+- **簽章協定 v1**（細節與測試向量見 [CODE_SERVICES.md](CODE_SERVICES.md)）：簽 `版本、時間戳、應用代碼、服務名、使用者 id、部門 id`；驗章先檢查 header 齊全、值不含換行、時間戳是純數字、應用與服務相符，再用常數時間比對簽章，最後才檢查時效，所以「過期」只會出現在真的簽過的請求上。沒有簽章或簽章不符一律 401。
+- **header 過濾**：代理轉送時移除 `Authorization`、`Cookie`、`Proxy-Authorization`、hop-by-hop header、所有 `X-JB-One-*`（使用者無法偽造身分 header）與 Next.js 內部用的 `x-middleware-*`、`x-nextjs-*`，回應移除 `Set-Cookie` 與 `Access-Control-*`。平台的登入 token 與 refresh cookie 不會送到服務。
+- **代理權限**：必須登入、看得到應用、而且是專案成員（IT Admin 等有 `applications.read` 但不是成員的人回 403）；專案封存後回 404。轉送位址只來自測試部署的 `plan.services`，使用者不能指定目標（沒有 SSRF 面）；路徑 percent-encode，含 `.`／`..` 段落拒絕。沒有任何應用相關權限碼的人，連應用代碼存不存在都探不出來。
+- **上游 401 不原樣轉回**：服務拒絕平台簽章時回 502 `SERVICE_SIGNATURE_REJECTED` 並記 warning；原樣轉 401 會讓前端誤判登入過期而一直 refresh。
+- **日誌**只記 `app_code`、`service`、`method`、`status`、`duration_ms`，不記 header 與簽章；httpx 的 INFO 日誌（含完整 URL 與 query string）已關閉。
+- **TTL 與重放**：預設 60 秒。**簽章不涵蓋 method、path 與 body**（平台轉送的是解碼後的路徑，httpx 會重新編碼，Starlette 與 Next 讀到的編碼也不一致，簽進去會讓非 ASCII 或含空白的路徑驗不過），所以 60 秒內可以對同一個服務、同一個身分重放任意請求。刻意的取捨，前提是**服務 container 只能從平台或 runtime 的網路連到**（不對外發布 port，部署票要保證）。要更嚴可以改簽 method＋path，代價是編碼要正規化。
+- **模板 Dockerfile 以非 root 執行**：api 與 page 模板的最後一個 stage 都建立 uid 10001 的 `app` 使用者並 `USER app`（codegen 的快速測試檢查最後一個 stage 的 `USER` 不是 root）；api 模板的程式碼與 venv 維持 root 擁有、app 只讀。模板不帶 lockfile，建置結果可能隨相依套件版本變動（見 CODE_SERVICES.md）。
+- 服務自己的設定：`JB_ONE_SIGNING_KEY` 沒設定（或短於 32 字元）服務啟動失敗；page 服務設定不完整時 `proxy.ts` 回 500、不放行；api 服務不提供 websocket（未驗章的連線一律拒絕）。
+
+### Docker Sandbox 與 sandbox-worker（P4-c #51）
+
+AI 寫的程式碼只在用過即丟的 Sandbox 容器裡建置與執行（#40「Docker Sandbox」、ADR-0006）。
+
+- **sandbox-worker 獨立成容器**：能用 Docker socket 等於能控制主機 Docker（實質上接近主機 root），所以和 api、一般 worker 分開，只有它掛 socket；以非 root（uid 10001）＋`group_add` socket 的群組（`DOCKER_SOCKET_GID`）存取，不用 `privileged`；`read_only`、`cap_drop: ALL`、`no-new-privileges`、沒有對外 port；Celery 只聽 `sandbox` 佇列（一般 worker 只聽 `agents`，拿不到建置任務）。
+- **憑證範圍**：只有 `DATABASE_URL`（寫建置狀態）、`REDIS_URL`、`SECRETS_ENCRYPTION_KEY`（解密 Agent token）、`GITEA_URL`。**沒有** `GITEA_ADMIN_TOKEN`、`JWT_SECRET`、`SERVICE_SIGNING_SECRET`、`ANTHROPIC_API_KEY`：compose 不傳（不用 api 的環境變數 anchor），設定類別 `BuildWorkerSettings` 也沒有對應欄位（`apps/worker/tests/test_build_worker_unit.py` 驗證），`check-compose.sh` 再擋一次。讀程式碼與回報狀態檢查一律用**該應用 repo 的 Agent token**（只限那個 repo，見上一節），所以就算 sandbox-worker 被攻破，也碰不到其他應用的 repo 或 Gitea 管理權限。DB 帳號目前仍是平台共用帳號（見風險表）。
+- **建置**：服務目錄經 Gitea API 取出（只收 UTF-8 文字檔、最多 `SANDBOX_MAX_SOURCE_FILES` 個、`SANDBOX_MAX_SOURCE_BYTES`，路徑不能跳出服務目錄），以 build arg 換成平台預製的 base image（`infrastructure/docker`，固定 tag，`pull=False`），`network_mode=SANDBOX_BUILD_NETWORK`（預設 `none`：套件只能來自 base image 的離線快取，AI 寫的 Dockerfile 抓不到外部網路），記憶體上限同檢查容器，總時限 `SANDBOX_BUILD_TIMEOUT_SECONDS`。
+- **檢查容器**：base image＋來源碼複本（`put_archive`，不掛主機目錄），以 `--user 10001:10001` 執行，`network_mode=none`，`mem_limit`＝`memswap_limit`（不給 swap）、`nano_cpus`、`pids_limit`、`cap_drop: ALL`、`no-new-privileges`、`/tmp` 是 tmpfs，逾時 `SANDBOX_CHECK_TIMEOUT_SECONDS` 就 kill。
+- **測試用資料庫**：只有需要時（api 服務有 migration 或 `tests/synthetic_data.py`）建 `internal: true` 的專用 bridge 網路（沒有對外路由），臨時啟動 PostgreSQL（資料在 tmpfs、密碼每次隨機、只在這次建置有效），測試容器只接這個網路；資料由服務自己的合成資料腳本產生，**沒有任何正式資料或平台資料庫連線**（ADR-0004）。
+- **清理**：檢查容器、資料庫容器（連同匿名 volume）、專用網路在 `finally` 移除；image 與暫存來源碼在建置結束時移除（`release`）；每次建置前清掉超過時限仍殘留、帶 `jb-one.sandbox` 標籤的容器與網路（worker 中途當掉的遺留）。
+- **秘密掃描**（`jb_one_sandbox.static_checks`，worker 程序內執行）：私鑰、AWS／GitHub／Anthropic／OpenAI／Slack／Google 金鑰樣式、含密碼的連線字串（佔位字串不算）、`password`／`api_key`／`token` 等名稱被指定為像隨機字串的字面值（測試目錄不套用這一條；逐行比對、略過超過 4 KB 的行，避免 ReDoS）。命中就整次建置 `failed`；回報只有「檔案:行號 規則（前 4 碼***）」。建置日誌寫檔前也用同一套規則遮掉秘密；平台自己的模板經測試確認不會誤判。
+- **Dockerfile 非 root**：最後一個 stage 必須有 `USER`，而且不是 `root`／`0`（變數會依 `ARG`／`ENV` 預設值解析，解析不出來視為失敗）。
+- **併發上限**：`SANDBOX_MAX_CONCURRENT_BUILDS`（全平台，Redis sorted set，名額有過期時間防 worker 當掉），超過的建置維持 `queued` 依建立時間排隊，主機不會被塞爆。
+- **Gitea 狀態檢查**：結果以 `GITEA_REQUIRED_STATUS_CONTEXT` 回報到 commit；main 分支保護要求它是 success 才能合併（#47），所以檢查沒過的 PR 合併不了。
+
 ### CI 與供應鏈
 
 - 第三方 GitHub Actions 鎖完整 commit SHA；workflow 權限只有 `contents: read`；不用任何 secret。
 - 相依套件鎖在 `uv.lock`、`pnpm-lock.yaml`；pnpm 只允許 `sharp`、`unrs-resolver` 執行 install script。
-- pip-audit 掃 Python 相依套件；`pnpm audit --prod` 掃前端 production 相依套件（High 以上失敗）。
+- pip-audit 掃 Python 相依套件（`uv export` 後掃，排除本地套件 `jb-one-llm`、`jb-one-git`、`jb-one-codegen`、`jb-one-sandbox`、`jb-one-dsl`、`jb-one-agents`、`jb-one-worker`）。
+- **pip-audit 例外：pillow 的 CVE-2026-137940**（`.github/workflows/ci.yml` 以 `--ignore-vuln CVE-2026-137940` 排除，workflow 註解有同樣的說明）：
+  - 原因：`pillow 13.0.0`（附件縮圖用）有這個 CVE，截至 2026-12-25 **沒有已發布的修正版本**，不排除的話 infrastructure job 會永遠紅燈，其他真正的新漏洞反而被忽略。
+  - 暴露面：只有「已登入且有 `conversations.write` 的專案成員」上傳的圖片（PNG／JPEG／WebP，通過副檔名、MIME、檔頭核對，≤20 MB）會進 Pillow 產縮圖；api 容器非 root、唯讀檔案系統、`cap_drop: ALL`。
+  - 追蹤：列在 `PHASE_2_REPORT.md` 的已知問題（還沒有對應的 GitHub issue，建議 owner 開單追蹤）；每個 Phase 結束或 pillow 發布新版時重新檢查。2026-12-25 實測：不加排除時 pip-audit 只回報這一項，加了 `--ignore-vuln` 後通過（`No known vulnerabilities found, 1 ignored`）。
+  - **解除條件**：pillow 發布含修正的版本 → `uv lock --upgrade-package pillow`、確認測試通過、移除 `--ignore-vuln` 與這段說明。若評估後暴露面不可接受，改為暫時停用圖片縮圖。
+- `pnpm audit --prod` 掃前端 production 相依套件（High 以上失敗）。
 - Semgrep 掃平台原始碼（規則放在 `.semgrep/rules.yml`，不用 registry 規則包，版本鎖在 ci.yml；誤判用 `nosemgrep` 並寫理由）。
 - Trivy：`trivy fs` 掃 `uv.lock`、`pnpm-lock.yaml` 的弱點與 Dockerfile 設定錯誤（High 以上失敗）；`scripts/scan-images.sh` 掃 Dockerfile 基底 image 與 compose 的 postgres／redis image（CRITICAL 且上游已修正者失敗，High 只列出）。忽略清單 `.trivyignore.yaml` 每筆有理由與到期日。
 - Playwright E2E（`tests/e2e`，CI 的 `e2e` job）跑登入、建 Project、工作區送需求、列表頁；不連真模型（worker `AI_PROVIDER=demo`）、不用 secret。
@@ -50,21 +156,35 @@
 | 風險 | 說明 | 預定處理 |
 |---|---|---|
 | **CI 沒有實際執行** | GitHub 帳號付款失敗或超過花費上限，job 沒有啟動；上述掃描與檢查目前都沒有在跑 | owner 立即處理 |
-| 沒有認證與授權 | 所有端點公開（目前只有健康檢查） | Phase 1 |
-| `/health` 公開版本與環境名稱 | 未認證即可讀 | Phase 1／Nginx |
+| pillow CVE-2026-137940 | 無修正版本，已在 CI 排除並記錄（見上） | 等上游修正版 |
+| `/health` 公開版本與環境名稱 | 未認證即可讀 | Nginx 層限制或移除欄位 |
 | 沒有 HTTPS 與反向代理 | Nginx 尚未建立 | 部署前 |
-| 沒有稽核紀錄、Rate Limiting | 規格書 6.11、Phase 1 | Phase 1 |
-| 平台用 PostgreSQL 超級使用者連線 | api 使用 `POSTGRES_USER`（image 建立的是超級使用者），違反規格書 5.4「不得使用最高權限帳號」 | Phase 1 前建立受限 DB Role |
+| 反向代理後的來源 IP | api 的 Dockerfile 以 `--proxy-headers` 啟動，但 uvicorn 預設只信任 `127.0.0.1` 的 `X-Forwarded-For`；Nginx 在另一個 container 時，rate limit 與稽核的 IP 會是 Nginx 的位址 | 建立 Nginx 時設定 `--forwarded-allow-ips`（限 Nginx 位址，不用 `*`）並驗證稽核 IP |
+| 平台用 PostgreSQL 超級使用者連線 | api 與 worker 使用 `POSTGRES_USER`（image 建立的是超級使用者），違反規格書 5.4「不得使用最高權限帳號」 | Phase 3 建立應用 schema 時一併建立受限 DB Role |
+| API key 在 api 與 worker 的環境變數 | 能進 container 或 `docker inspect` 的人看得到（`ANTHROPIC_API_KEY`、`GITEA_ADMIN_TOKEN`、`SECRETS_ENCRYPTION_KEY` 都是） | 改用 Secret Manager 或唯讀掛載的 secret 檔；至少限制誰能登入主機 |
+| `SECRETS_ENCRYPTION_KEY` 沒有輪替機制 | 換金鑰後既有 Agent token 解不開；金鑰外洩時要換金鑰並重建所有 token | 之後改用 `MultiFernet` 支援新舊金鑰並存；目前換金鑰後逐一呼叫 `POST /applications/{id}/repo/provision` 重新產生（現行程式對已 ready 的應用不會重建，需要先把 `app_repositories.status` 改回 `failed`） |
+| sandbox-worker 掛 Docker socket | 能控制主機 Docker 等於接近主機 root；sandbox-worker 被攻破（例如 Celery 反序列化、相依套件漏洞）就能在主機開任意容器。目前靠：獨立容器、最小憑證、非 root＋socket 群組、只吃 JSON 序列化的 Celery 任務、Redis 需要密碼 | 之後評估 Docker socket proxy（只開放 containers／images／networks／build 需要的 API）、rootless Docker 或 gVisor 等 runtime；正式環境建議 Sandbox 用獨立主機 |
+| Sandbox 容器用預設 runtime（runc） | 與主機共用 kernel；有 kernel 漏洞時容器逃逸的可能性比 VM 高 | 同上，評估 gVisor／Kata；至少保持主機 kernel 更新 |
+| Sandbox 的建置用 Docker 傳統 builder | docker SDK 的 build API 走傳統 builder（不是 BuildKit），`# syntax=` 指令被忽略；Docker 之後若移除傳統 builder 要改用 BuildKit（buildx CLI 或 API） | 跟 Docker 版本升級一起檢查；`scripts/code-service-smoke.py` 能驗證 |
+| base image 只鎖 tag、沒鎖 digest | `jb-one/sandbox-*` 在主機本地建立，tag 可被覆寫 | 推到 registry 後改用 digest，或在 sandbox-worker 啟動時核對 digest |
+| registry 沒有帳密 | compose 內部網路的任何服務都能推拉 image；正式環境不對主機開 port | Phase 4 的 build／部署上線前加 htpasswd 或 token 認證 |
+| Gitea 用 SQLite、資料在 volume | 備份要包含 `gitea-data`、`gitea-config` 兩個 volume | 建立備份流程時一併處理（ADR-0006 後果） |
+| 遮罩涵蓋有限 | 不含姓名、地址、護照、生日；圖片像素不遮罩 | 之後評估更多規則或本地模型（ADR-0004 後果）；使用說明要提醒不要上傳含個資的截圖 |
+| 附件沒有病毒掃描 | 只限制類型、檔頭、大小 | 之後評估 |
+| worker 掛掉時 running 任務會卡住 | 取消旗標不會被處理，任務停在 running／queued | 由 IT Admin「人工接管」（`ai.tasks.manage`）收尾；之後可加逾時回收 |
+| Nginx access log 會記 SSE ticket | ticket 一次性、60 秒，風險低，但仍不該進日誌 | 建立 Nginx 時設定（見上） |
 | image 沒有鎖 digest | tag 可被覆寫 | 部署前 |
 | 上游 image 的 HIGH 弱點只列出不擋 | debian／alpine 基底 image 長期有未修補的 HIGH 套件；只擋 CRITICAL | 部署前改用鎖 digest 並定期升版 |
 | 範例密碼可用於正式環境 | 後端不會拒絕 `change-me` 開頭的密碼 | 部署前 |
 | Redis 密碼出現在行程參數與 container 環境變數 | 能進 container 或 `docker inspect` 的人看得到 | 可改用設定檔或 Secret Manager |
+| 沒有 Idempotency Key | 規格書 6.11 | 之後 |
 
 ## 之後要守的規則（ADR）
 
-- Agent 讀不到任何應用的正式資料；模型呼叫只能經 AI Gateway，送出前遮罩並稽核（ADR-0004）。
-- Agent 的工具權限定義在程式碼，不能用 API 放大（ADR-0005）。
-- Agent 對 Gitea 的權限限縮到單一應用 repo，不能直接 push `main`（ADR-0006）。
+- Agent 讀不到任何應用的正式資料；模型呼叫只能經 AI Gateway，送出前遮罩並稽核（ADR-0004；Phase 2 已落實，新增 Agent 與工具時要維持）。
+- Agent 的工具權限定義在程式碼，不能用 API 放大（ADR-0005）。新增任何能讀取資料的工具都要先更新 `AGENT_RULES.md` 並經 review。
+- 第一版只有 Anthropic Provider；新增 Provider 要走同一個 Gateway、同一套遮罩與 `llm_calls`（ADR-0014）。
+- Agent 對 Gitea 的權限限縮到單一應用 repo，不能直接 push `main`（ADR-0006；#47 已落實在 token 與分支保護，之後新增 Agent 的 repo 工具時只能用該應用的 Agent token，不能用管理 token）。
 - 正式環境發布一律人工核准（ADR-0008）。
 - Project 相關 API（含 Agent 任務、日誌、SSE）套用同一套可見性檢查，且要有權限測試（ADR-0010）。
 - SSO 不自動建立帳號（ADR-0013）。

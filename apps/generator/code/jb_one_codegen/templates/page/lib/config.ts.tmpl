@@ -1,0 +1,29 @@
+/** 服務設定：執行期才從環境變數讀取（部署時由平台注入），所以測試可以隨時改 process.env。 */
+
+export interface ServiceConfig {
+  appCode: string;
+  serviceName: string;
+  signingKey: string;
+  maxAgeSeconds: number;
+  /** 要呼叫的 api 服務位址；沒有設定 api_service 時為 null。 */
+  apiServiceUrl: string | null;
+}
+
+export const SIGNING_KEY_MIN_LENGTH = 32;
+
+export function getConfig(env: NodeJS.ProcessEnv = process.env): ServiceConfig {
+  const signingKey = env.JB_ONE_SIGNING_KEY ?? "";
+  if (signingKey.length < SIGNING_KEY_MIN_LENGTH) {
+    throw new Error(`JB_ONE_SIGNING_KEY 未設定或長度不足 ${SIGNING_KEY_MIN_LENGTH} 字元`);
+  }
+  const appCode = env.JB_ONE_APP_CODE ?? "";
+  if (appCode === "") throw new Error("JB_ONE_APP_CODE 未設定");
+  const maxAge = Number(env.JB_ONE_SIGNATURE_MAX_AGE_SECONDS ?? "60");
+  return {
+    appCode,
+    serviceName: env.JB_ONE_SERVICE_NAME ?? "{{service_name}}",
+    signingKey,
+    maxAgeSeconds: Number.isFinite(maxAge) && maxAge > 0 && maxAge <= 300 ? maxAge : 60,
+    apiServiceUrl: env.API_SERVICE_URL ? env.API_SERVICE_URL : null,
+  };
+}

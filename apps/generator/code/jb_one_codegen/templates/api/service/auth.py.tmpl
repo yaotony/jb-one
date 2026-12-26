@@ -1,0 +1,72 @@
+"""簽章驗證：除了 /healthz 與 /openapi.json，每個請求都必須帶平台簽的身分 header。
+
+平台（或 runtime）的代理會簽章；服務只信任驗過的 identity，不要自己從 header 讀使用者。
+"""
+
+from __future__ import annotations
+
+from typing import Annotated, cast
+
+from fastapi import Depends, Request
+from starlette.datastructures import Headers
+from starlette.responses import JSONResponse
+from starlette.types import ASGIApp, Receive, Scope, Send
+
+from service.settings import Settings
+from service.signature import Identity, SignatureError, verify_headers
+
+EXEMPT_PATHS = frozenset({"/healthz", "/openapi.json"})
+
+_MESSAGES = {
+    "MISSING_SIGNATURE": "缺少服務簽章",
+    "INVALID_SIGNATURE": "服務簽章不正確",
+    "SIGNATURE_EXPIRED": "服務簽章已過期",
+}
+
+
+class SignatureMiddleware:
+    """純 ASGI middleware；驗章成功時把 identity 放進 `scope["state"]["identity"]`。"""
+
+    def __init__(self, app: ASGIApp, *, settings: Settings) -> None:
+        self.app = app
+        self.settings = settings
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "lifespan":
+            await self.app(scope, receive, send)
+            return
+        if scope["type"] != "http":
+            # 這個模板不提供 websocket；沒經過驗章的連線一律拒絕
+            await send({"type": "websocket.close", "code": 1008})
+            return
+        if scope["path"] in EXEMPT_PATHS:
+            await self.app(scope, receive, send)
+            return
+        settings = self.settings
+        try:
+            identity = verify_headers(
+                Headers(scope=scope),
+                settings.jb_one_signing_key.get_secret_value(),
+                app_code=settings.jb_one_app_code,
+                service=settings.jb_one_service_name,
+                max_age_seconds=settings.jb_one_signature_max_age_seconds,
+            )
+        except SignatureError as exc:
+            response = JSONResponse(
+                status_code=401,
+                content={
+                    "success": False,
+                    "error": {"code": exc.code, "message": _MESSAGES.get(exc.code, exc.message)},
+                },
+            )
+            await response(scope, receive, send)
+            return
+        scope.setdefault("state", {})["identity"] = identity
+        await self.app(scope, receive, send)
+
+
+def get_identity(request: Request) -> Identity:
+    return cast(Identity, request.state.identity)
+
+
+IdentityDep = Annotated[Identity, Depends(get_identity)]

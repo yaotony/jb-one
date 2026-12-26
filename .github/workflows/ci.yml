@@ -120,14 +120,14 @@ jobs:
 
       - name: Ruff check
         run: |
-          uv run --frozen ruff check . ../../database ../../integrations/llm ../agent-engine ../worker
-          uv run --frozen ruff format --check . ../../database ../../integrations/llm ../agent-engine ../worker
+          uv run --frozen ruff check . ../../database ../../integrations/llm ../../integrations/git ../../packages/application-dsl ../generator/code ../runtime/sandbox ../agent-engine ../worker
+          uv run --frozen ruff format --check . ../../database ../../integrations/llm ../../integrations/git ../../packages/application-dsl ../generator/code ../runtime/sandbox ../agent-engine ../worker
 
       - name: Mypy
         run: |
           uv run --frozen mypy .
           uv run --frozen mypy ../../database/seeds ../../database/migrations/env.py ../../database/migrations/versions
-          uv run --frozen mypy ../../integrations/llm ../agent-engine ../worker
+          uv run --frozen mypy ../../integrations/llm ../../integrations/git ../../packages/application-dsl ../generator/code ../runtime/sandbox ../agent-engine ../worker
 
       - name: Alembic upgrade head（乾淨資料庫）
         run: uv run --frozen alembic -c ../../database/alembic.ini upgrade head
@@ -139,8 +139,43 @@ jobs:
         working-directory: .
         run: ./scripts/verify-seed-idempotent.sh
 
-      - name: Pytest（含 PostgreSQL／Redis 整合測試；testpaths 含 agent-engine、worker）
+      - name: Pytest（含 PostgreSQL／Redis 整合測試；testpaths 含 agent-engine、worker、application-dsl、generator/code、runtime/sandbox）
         run: uv run --frozen pytest -q -rs
+
+  # 程式碼服務模板（P4-b #49）：把渲染出的 api／page 服務真的裝起來跑 ruff／mypy／pytest 與 eslint／tsc／vitest
+  templates:
+    name: templates
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: ${{ env.PYTHON_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: apps/api/uv.lock
+
+      - name: Install dependencies (uv sync --frozen)
+        run: uv sync --frozen
+        working-directory: apps/api
+
+      - name: Set up pnpm（版本取自根 package.json 的 packageManager）
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+
+      - name: 模板工具鏈測試（make test-templates）
+        run: make test-templates
 
   infrastructure:
     name: infrastructure
@@ -182,11 +217,17 @@ jobs:
           enable-cache: true
           cache-dependency-glob: apps/api/uv.lock
 
+      # 已知例外（只有這一個，其餘漏洞照常讓 job 失敗）：
+      #   CVE-2026-137940：pillow 13.0.0（附件縮圖用）。截至 2026-12-25 沒有已發布的修正版本，
+      #   不排除的話這個 job 會永遠紅燈、其他新漏洞反而被忽略。
+      #   暴露面與追蹤：docs/SECURITY.md「CI 與供應鏈」。
+      #   解除條件：pillow 發布含修正的版本，升版（uv lock --upgrade-package pillow）後刪掉下面的
+      #   --ignore-vuln。每個 Phase 結束或 pillow 發新版時重新檢查。
       - name: Dependency scanning（pip-audit，依 uv.lock）
         working-directory: apps/api
         run: |
-          uv export --frozen --all-groups --no-emit-project --no-emit-package jb-one-llm --no-emit-package jb-one-agents --no-emit-package jb-one-worker --format requirements-txt -o /tmp/requirements.txt
-          uvx "pip-audit==${PIP_AUDIT_VERSION}" --strict --require-hashes --disable-pip -r /tmp/requirements.txt
+          uv export --frozen --all-groups --no-emit-project --no-emit-package jb-one-llm --no-emit-package jb-one-codegen --no-emit-package jb-one-sandbox --no-emit-package jb-one-dsl --no-emit-package jb-one-git --no-emit-package jb-one-agents --no-emit-package jb-one-worker --format requirements-txt -o /tmp/requirements.txt
+          uvx "pip-audit==${PIP_AUDIT_VERSION}" --strict --require-hashes --disable-pip --ignore-vuln CVE-2026-137940 -r /tmp/requirements.txt
 
       - name: Set up pnpm（版本取自根 package.json 的 packageManager）
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1

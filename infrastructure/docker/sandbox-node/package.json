@@ -1,0 +1,27 @@
+{
+  "name": "jb-one-sandbox-warmup",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Sandbox Node base image 預熱的套件（離線快取）；與 apps/generator/code 的 page 模板一致，改這裡要換 image tag",
+  "packageManager": "pnpm@10.15.0",
+  "dependencies": {
+    "next": "16.5.3",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "eslint": "^9.39.5",
+    "eslint-config-next": "16.5.3",
+    "typescript": "~6.0.3",
+    "vitest": "^5.1.2"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "sharp",
+      "unrs-resolver"
+    ]
+  }
+}

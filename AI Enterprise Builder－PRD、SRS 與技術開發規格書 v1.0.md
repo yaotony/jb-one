@@ -31,8 +31,9 @@
 | 2.2 M07、Phase 6「簽核流程」（n8n 執行核准的流程） | [ADR-0011](docs/adr/0011-approvals-run-in-metadata-runtime.md) | 簽核由 Metadata Runtime 的簽核引擎以狀態機執行，Phase 3 就要設計；n8n 只訂閱事件做通知、排程與外部串接 |
 | 第九章 Phase 3 範圍與預計週數（第 9～12 週）、第十一章 MVP 驗證時點 | [ADR-0012](docs/adr/0012-mvp-at-end-of-phase-3.md) | Phase 3 擴大（含簽核、Dashboard、權限綁定）、約 6 週，MVP 在 Phase 3 結束時驗證；Phase 4 之後順延 |
 | 5.2 A 段 `users.auth_provider`、6.2 的「帳密與 SSO 統一使用者識別」 | [ADR-0013](docs/adr/0013-sso-binds-to-pre-provisioned-users.md) | 一人一個帳號、兩種登入方式；SSO 只認預先建立的帳號，首次用 email 綁定 `external_subject`（`tid`＋`oid`）；`auth_provider` 的語意不再適用 |
+| 4.2（AI Model：GPT API）、4.2 外部整合的「GPT API」、Phase 2 的 LLM Gateway | [ADR-0014](docs/adr/0014-anthropic-primary-model-provider.md) | 第一版 AI Gateway 以 Anthropic Claude 為主要供應商（預設 `claude-sonnet-5-5`，深度推理的 Agent 可設 `claude-opus-5-5`）；OpenAI 與本地模型只保留 provider 介面與未實作的佔位；`agents.model_provider` 第一版只有 `anthropic`；成本以 Anthropic 價格表計算，價格放設定 |
 
-Phase 0 的實作與這張表的對應見 `docs/ARCHITECTURE.md`、`docs/ERD.md`、`docs/API_SPEC.md`。
+Phase 0～2 的實作與這張表的對應見 `docs/ARCHITECTURE.md`、`docs/ERD.md`、`docs/API_SPEC.md`、`docs/AGENTS_CATALOG.md`。
 
 ---
 

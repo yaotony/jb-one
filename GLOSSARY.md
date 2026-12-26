@@ -32,7 +32,7 @@ _避免使用_：extension、plugin、自訂程式。
 
 ## Application（應用程式）
 
-Project 的產出物：一份 Application DSL 加上零到多個程式碼服務，有自己的版本與部署。
+Project 的產出物：一份 Application DSL 加上零到多個程式碼服務，有自己的版本與部署。建立 Project 時自動建立（`applications`），有一個應用代碼（`code`，例如 `it_request_a1b2c3`），同時是應用 repo 的名稱。
 
 _避免使用_：系統、App（「App ID」這類固定欄位名稱除外）。
 
@@ -58,6 +58,18 @@ Orchestrator 分派給某個 Agent 的一件工作（`agent_tasks`），一次�
 
 內部 Gitea 上存放某個 Application 程式碼服務的 Git repo，一個應用一個。和平台本身在 GitHub 上的 repo 是不同的東西。見 ADR-0006。
 
+## Agent token
+
+平台為某個應用 repo 產生、只能存取那一個 repo 的 Gitea 憑證（repo 專屬的受限帳號＋`write:repository`、`write:issue` scope），加密存在平台，只給 worker 使用。和平台用來建 repo 的「Gitea 管理 token」不同。
+
+## 程式碼服務與服務 manifest
+
+Metadata 做不到的功能，由 Agent 在應用 repo 寫成的 FastAPI（api）或 Next.js（page）服務；一個服務＝repo 根目錄的一個子目錄＝一個 container。repo 根目錄的 `jb-one.manifest.json`（服務 manifest）列出所有服務（名稱、種類、port、需要的 secret）。DSL 的 `services` 段落是引用目錄，manifest 是實際存在的服務清單，兩者用 `check_service_references` 對照。平台代理（之後是 runtime）用應用專屬金鑰簽章身分 header，服務只信任簽過章的請求。見 ADR-0002、`docs/CODE_SERVICES.md`。
+
+## Docker Sandbox 與建置
+
+程式碼服務的**建置**（`code_service_builds` 的一筆）＝在 Docker Sandbox 用平台預製的 base image 建 image，再跑品質檢查（秘密掃描、Dockerfile 非 root，加上 Ruff／mypy／pytest 或 ESLint／tsc／vitest）。**Docker Sandbox** 是用過即丟、沒有對外網路、有 CPU／記憶體／PID／時間上限的容器，由獨立的 **sandbox-worker**（唯一掛 Docker socket 的平台容器）建立與清除。建置狀態 queued → building → checking → passed／failed，結果回報成 Gitea 狀態檢查。見 `docs/CODE_SERVICES.md`「建置與品質檢查」。
+
 ## 發布
 
 把 Application 的某個版本部署到正式環境。一律要人工核准，核准者依變更類型而定。見 ADR-0008。部署到測試環境不叫發布。
@@ -77,6 +89,20 @@ _避免使用_：Rollback（中文文件裡統一用「回復」，API 路徑維
 ## 應用使用者
 
 有權使用某個已發布 Application 的員工，由應用的 DSL 權限決定，和專案成員無關。
+
+## 應用角色
+
+Application DSL 的 `roles` 宣告的角色，例如申請人、資訊部人員、主管。Project Owner 把應用角色指派給平台使用者、部門或平台角色（`app_role_assignments`），DSL 的 `permissions` 與簽核再依應用角色決定能做什麼、看得到哪些資料。標了 `default` 的應用角色所有人自動擁有。和平台角色（System Admin、IT Admin 等）是兩回事。
+
+## 應用 schema
+
+Metadata Runtime 為每個應用、每個環境建立的 PostgreSQL schema（測試環境叫 `app_<code>_test`），裡面放實體資料表、簽核紀錄、異動紀錄與 outbox。只有該應用專屬的 DB Role 能存取。由 runtime 依 DSL 管理，不屬於 Alembic migration。見 ADR-0001、ADR-0016。
+
+## 測試環境
+
+讓專案成員試用某個應用版本的執行環境。對 Metadata 應用來說，測試環境就是一個應用 schema 加上 `applications.test_version_id` 指標，沒有 build，也沒有 image。部署到測試環境只做加法的資料結構變更（ADR-0015），畫面上要有明顯的「測試環境」標示。部署到測試環境不叫發布。
+
+_避免使用_：預覽環境、staging。
 
 ## 簽核
 

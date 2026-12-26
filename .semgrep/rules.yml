@@ -67,9 +67,12 @@ rules:
     severity: ERROR
     message: md5／sha1 不可用來處理密碼或 token；密碼用 app.core.security 的 hash_password，其他用 sha256 以上。
     metadata: { category: security, cwe: "CWE-328" }
-    pattern-either:
-      - pattern: hashlib.md5(...)
-      - pattern: hashlib.sha1(...)
+    patterns:
+      - pattern-either:
+          - pattern: hashlib.md5(...)
+          - pattern: hashlib.sha1(...)
+      # 明確標示非安全用途（例如 fixture 的內容指紋）不算
+      - pattern-not: hashlib.$H(..., usedforsecurity=False, ...)
   - id: py-tempfile-mktemp
     languages: [python]
     severity: WARNING

@@ -8,13 +8,14 @@ UV_RUN := cd $(API_DIR) && uv run --frozen
 
 .DEFAULT_GOAL := help
 .PHONY: help up down logs ps migrate seed migrate-local seed-local seed-verify \
-        install test test-unit lint format config
+        install test test-templates test-unit lint format config gitea-admin-token \
+        sandbox-images sandbox-images-push
 
 help: ## 列出所有指令
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-16s %s\n", $$1, $$2}'
 
 # ---- Docker Compose（開發） ----
-up: ## 啟動 PostgreSQL、Redis、API、worker、Web（開發模式，背景執行；Web 在 http://127.0.0.1:3000）
+up: ## 啟動 PostgreSQL、Redis、API、worker、sandbox-worker、Web、Gitea、registry（開發模式，背景執行；Web 在 http://127.0.0.1:3000）
 	ENGINE_VERSION=$$(git rev-parse HEAD 2>/dev/null || echo dev) $(COMPOSE) up -d --build
 
 down: ## 停止並移除 container（保留資料 volume）
@@ -36,6 +37,32 @@ migrate: ## 在 api container 執行 alembic upgrade head（應用啟動不會�
 seed: ## 在 api container 執行冪等 seed（可重複執行）
 	$(COMPOSE) run --rm api python /srv/database/seeds/seed.py
 
+GITEA_ADMIN_USER ?= jb-one-admin
+GITEA_ADMIN_EMAIL ?= jb-one-admin@jb-one.local
+
+gitea-admin-token: ## 首次啟動 Gitea 後建立管理員（已存在則略過）並印出管理 token，填進 .env 的 GITEA_ADMIN_TOKEN
+	@$(COMPOSE) exec -T gitea gitea admin user list --admin | awk 'NR>1 {print $$2}' | grep -qx '$(GITEA_ADMIN_USER)' \
+		|| $(COMPOSE) exec -T gitea gitea admin user create --admin --username '$(GITEA_ADMIN_USER)' \
+			--email '$(GITEA_ADMIN_EMAIL)' --random-password --must-change-password=false
+	@echo "GITEA_ADMIN_TOKEN（只顯示這一次，請貼進 .env 後重啟 api 與 worker）："
+	@$(COMPOSE) exec -T gitea gitea admin user generate-access-token --username '$(GITEA_ADMIN_USER)' \
+		--token-name "jb-one-platform-$$(date +%Y%m%d%H%M%S)" --scopes all --raw
+
+# ---- Docker Sandbox 的 base image（P4-c #51；在「sandbox-worker 連的那個 Docker」上執行，需要連網） ----
+SANDBOX_PYTHON_IMAGE ?= jb-one/sandbox-python:3.13.18-1
+SANDBOX_NODE_IMAGE ?= jb-one/sandbox-node:24.24-1
+SANDBOX_REGISTRY ?= 127.0.0.1:$${REGISTRY_HOST_PORT:-5001}
+
+sandbox-images: ## 建 Sandbox 的 python、node base image（鎖版本、預熱常用套件的離線快取；tag 與 .env 的 SANDBOX_*_IMAGE 一致）
+	docker build -f infrastructure/docker/sandbox-python.Dockerfile -t $(SANDBOX_PYTHON_IMAGE) infrastructure/docker
+	docker build -f infrastructure/docker/sandbox-node.Dockerfile -t $(SANDBOX_NODE_IMAGE) infrastructure/docker
+
+sandbox-images-push: sandbox-images ## 把兩個 base image 推到內部 registry（預設開發用的 127.0.0.1:5001），其他主機用同一個 tag 拉取
+	docker tag $(SANDBOX_PYTHON_IMAGE) $(SANDBOX_REGISTRY)/$(SANDBOX_PYTHON_IMAGE)
+	docker tag $(SANDBOX_NODE_IMAGE) $(SANDBOX_REGISTRY)/$(SANDBOX_NODE_IMAGE)
+	docker push $(SANDBOX_REGISTRY)/$(SANDBOX_PYTHON_IMAGE)
+	docker push $(SANDBOX_REGISTRY)/$(SANDBOX_NODE_IMAGE)
+
 # ---- 不用 docker，直接在主機執行（需要 DATABASE_URL 等環境變數） ----
 install: ## 安裝後端相依套件（依 uv.lock）
 	cd $(API_DIR) && uv sync --frozen
@@ -50,17 +77,20 @@ seed-verify: ## 執行 seed 兩次並比對結果（驗證冪等，需要 psql�
 	./scripts/verify-seed-idempotent.sh
 
 # ---- 品質檢查 ----
-test: ## 執行後端 pytest（含 agent-engine、worker；沒有 PostgreSQL／Redis 時整合測試會 skip）
+test: ## 執行後端 pytest（含 agent-engine、worker、application-dsl、generator/code、runtime/sandbox；沒有 PostgreSQL／Redis 時整合測試會 skip，模板工具鏈測試預設 skip）
 	$(UV_RUN) pytest -q -rs
 
-PY_PATHS := . ../../database ../../integrations/llm ../agent-engine ../worker
+test-templates: ## 對渲染出的程式碼服務模板真的跑工具鏈（api：uv、ruff、mypy、pytest；page：pnpm、eslint、tsc、vitest）；需要 uv、Node 24、pnpm 10.15，第一次要連網
+	cd $(API_DIR) && RUN_TEMPLATE_TOOLCHAIN=1 uv run --frozen pytest -q -rs -m toolchain ../generator/code/tests
 
-lint: ## ruff check、ruff format --check、mypy（api、database、integrations/llm、agent-engine、worker）
+PY_PATHS := . ../../database ../../integrations/llm ../../integrations/git ../../packages/application-dsl ../generator/code ../runtime/sandbox ../agent-engine ../worker
+
+lint: ## ruff check、ruff format --check、mypy（api、database、integrations/llm、integrations/git、application-dsl、generator/code、runtime/sandbox、agent-engine、worker）
 	$(UV_RUN) ruff check $(PY_PATHS)
 	$(UV_RUN) ruff format --check $(PY_PATHS)
 	$(UV_RUN) mypy .
 	$(UV_RUN) mypy ../../database/seeds ../../database/migrations/env.py ../../database/migrations/versions
-	$(UV_RUN) mypy ../../integrations/llm ../agent-engine ../worker
+	$(UV_RUN) mypy ../../integrations/llm ../../integrations/git ../../packages/application-dsl ../generator/code ../runtime/sandbox ../agent-engine ../worker
 
 format: ## 自動排版
 	$(UV_RUN) ruff format $(PY_PATHS)

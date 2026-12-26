@@ -1,0 +1,42 @@
+# syntax=docker/dockerfile:1
+# 程式碼服務 {{service_name}}（page，Next.js）。build context 是這個服務的目錄：
+#   docker build -t {{service_name}} .
+# 以非 root 使用者執行（uid 10001）；不需要也不應掛載 Docker socket。
+
+ARG NODE_IMAGE=node:24.24-alpine3.25
+ARG PNPM_VERSION=10.15.0
+
+# ---- 安裝相依套件（有 pnpm-lock.yaml 就嚴格依 lock，沒有就依 package.json 解析） ----
+FROM ${NODE_IMAGE} AS deps
+ARG PNPM_VERSION
+RUN npm install -g pnpm@${PNPM_VERSION}
+WORKDIR /app
+COPY package.json pnpm-lock.yam[l] ./
+RUN if [ -f pnpm-lock.yaml ]; then pnpm install --frozen-lockfile; else pnpm install; fi
+
+# ---- 建置（standalone output） ----
+FROM deps AS builder
+ENV NEXT_TELEMETRY_DISABLED=1
+COPY . .
+RUN pnpm run build
+
+# ---- 執行環境 ----
+FROM ${NODE_IMAGE} AS runtime
+ENV NODE_ENV=production \
+    NEXT_TELEMETRY_DISABLED=1 \
+    HOSTNAME=0.0.0.0 \
+    PORT={{port}}
+
+RUN addgroup -S -g 10001 app && adduser -S -u 10001 -G app -h /app -s /sbin/nologin app
+
+WORKDIR /app
+COPY --from=builder --chown=app:app /app/.next/standalone ./
+COPY --from=builder --chown=app:app /app/.next/static ./.next/static
+
+USER app
+EXPOSE {{port}}
+
+HEALTHCHECK --interval=15s --timeout=3s --start-period=15s --retries=3 \
+    CMD ["node", "-e", "fetch('http://127.0.0.1:{{port}}/healthz').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+
+CMD ["node", "server.js"]

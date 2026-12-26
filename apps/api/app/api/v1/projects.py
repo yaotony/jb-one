@@ -9,7 +9,7 @@ from __future__ import annotations
 import uuid
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import CurrentUser, require_permissions
 from app.core.database import get_session
 from app.core.errors import AppError
+from app.core.logging import get_logger
 from app.models import Department, Project, ProjectMember, User
 from app.schemas.auth import MessageData
 from app.schemas.common import ErrorCode, ErrorResponse, SuccessResponse
@@ -28,6 +29,7 @@ from app.schemas.project import (
     ProjectStatus,
     ProjectUpdate,
 )
+from app.services.applications import create_application_for_project, provision_with_audit
 from app.services.audit import AuditRecorder, get_audit_recorder
 from app.services.project_scope import (
     ARCHIVED,
@@ -40,6 +42,7 @@ from app.services.project_scope import (
 from app.services.projects import list_members, serialize_projects
 
 router = APIRouter(prefix="/projects", tags=["projects"])
+logger = get_logger(__name__)
 
 ReadUser = Annotated[CurrentUser, Depends(require_permissions("projects.read"))]
 CreateUser = Annotated[CurrentUser, Depends(require_permissions("projects.create"))]
@@ -117,11 +120,17 @@ async def list_projects(
 )
 async def create_project(
     payload: ProjectCreate,
+    request: Request,
     current: CreateUser,
     session: SessionDep,
     audit: AuditDep,
 ) -> SuccessResponse[ProjectData]:
-    """建立專案；建立者自動成為 owner 成員。部門預設是建立者所屬部門。"""
+    """建立專案；建立者自動成為 owner 成員。部門預設是建立者所屬部門。
+
+    同一個交易建立專案的 Application（ADR-0003）；commit 後才建立 Gitea 上的應用 repo，
+    Gitea 失敗不影響專案建立（repo 狀態記為 failed，
+    可用 `POST /applications/{id}/repo/provision` 重試）。
+    """
     scope = await build_scope(session, current)
     department_id = payload.department_id or current.user.department_id
     if department_id != current.user.department_id:
@@ -139,8 +148,9 @@ async def create_project(
     session.add(project)
     await session.flush()
     session.add(ProjectMember(project_id=project.id, user_id=current.user.id, role=OWNER))
+    application = await create_application_for_project(session, project)
+    application_id, application_code = application.id, application.code
     await session.commit()
-    await session.refresh(project)
 
     await audit.record(
         "project.create",
@@ -148,6 +158,27 @@ async def create_project(
         project.id,
         {"name": project.name, "department_id": project.department_id},
     )
+    await audit.record(
+        "application.create",
+        "application",
+        application_id,
+        {"project_id": project.id, "code": application_code},
+    )
+    state = request.app.state
+    try:
+        await provision_with_audit(
+            session,
+            audit,
+            application_id,
+            git=state.git_client,
+            cipher=state.secret_cipher,
+            settings=state.gitea_settings,
+        )
+    except Exception:
+        # 專案已經建立：應用 repo 的任何失敗（含資料庫錯誤）都只記日誌，之後可重試
+        await session.rollback()
+        logger.exception("project_application_repo_failed", application_id=str(application_id))
+    await session.refresh(project)
     return SuccessResponse(data=await _one(session, scope, project))
 
 

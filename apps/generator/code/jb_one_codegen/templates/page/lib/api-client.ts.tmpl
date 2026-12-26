@@ -1,0 +1,69 @@
+import { getConfig } from "@/lib/config";
+import { signHeaders, type Identity } from "@/lib/signature";
+
+/** 合約的 api_service：這個頁面服務要呼叫的 api 服務名稱；沒有設定時為 null。 */
+export const API_SERVICE_NAME: string | null = {{api_service_json}};
+
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    message?: string,
+  ) {
+    super(message ?? `API 呼叫失敗：${status} ${code}`);
+    this.name = "ApiError";
+  }
+}
+
+export interface CallApiOptions {
+  method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+  body?: unknown;
+  /** 呼叫者身分（用 identityFromHeaders 取得），會用這個服務自己的金鑰重新簽章。 */
+  identity: Identity;
+  /** 測試用：換掉 fetch。 */
+  fetchImpl?: typeof fetch;
+  /** 測試用：簽章時間（epoch 秒）。 */
+  now?: number;
+}
+
+/** 只能在 server 端使用（server component 或 route handler）；金鑰不可送到瀏覽器。 */
+export async function callApi<T>(path: string, options: CallApiOptions): Promise<T> {
+  if (API_SERVICE_NAME === null) {
+    throw new Error("這個 page 服務沒有設定 api_service，不能呼叫 api");
+  }
+  if (!path.startsWith("/")) throw new Error("path 必須以 / 開頭");
+  const config = getConfig();
+  if (config.apiServiceUrl === null) throw new Error("API_SERVICE_URL 未設定");
+  const signed = await signHeaders(config.signingKey, {
+    userId: options.identity.userId,
+    departmentId: options.identity.departmentId,
+    appCode: config.appCode,
+    service: API_SERVICE_NAME,
+    timestamp: options.now === undefined ? undefined : Math.floor(options.now),
+  });
+  const headers: Record<string, string> = { ...signed };
+  let body: string | undefined;
+  if (options.body !== undefined) {
+    headers["Content-Type"] = "application/json";
+    body = JSON.stringify(options.body);
+  }
+  const doFetch = options.fetchImpl ?? fetch;
+  const response = await doFetch(`${config.apiServiceUrl.replace(/\/+$/, "")}${path}`, {
+    method: options.method ?? "GET",
+    headers,
+    body,
+    cache: "no-store",
+  });
+  if (!response.ok) {
+    let code = "UPSTREAM_ERROR";
+    try {
+      const payload = (await response.json()) as { error?: { code?: string } };
+      code = payload.error?.code ?? code;
+    } catch {
+      // 回應不是 JSON，沿用預設代碼
+    }
+    throw new ApiError(response.status, code);
+  }
+  if (response.status === 204) return undefined as T;
+  return (await response.json()) as T;
+}

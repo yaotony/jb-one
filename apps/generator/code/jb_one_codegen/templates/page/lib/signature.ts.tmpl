@@ -1,0 +1,142 @@
+/**
+ * 代理簽章協定 v1（TypeScript 版）。和 jb_one_codegen/signing.py 是同一個協定，
+ * 兩邊靠同一組固定測試向量保證一致（見 test/signature.test.ts）。請不要修改這個檔案。
+ *
+ * HMAC-SHA256，簽的內容是 版本、時間戳、應用代碼、服務名、使用者 id、部門 id；
+ * 不涵蓋 method、path 與 body。
+ */
+
+export const SIGNATURE_VERSION = "v1";
+
+export const HEADER_USER_ID = "X-JB-One-User-Id";
+export const HEADER_DEPARTMENT_ID = "X-JB-One-Department-Id";
+export const HEADER_APP_CODE = "X-JB-One-App-Code";
+export const HEADER_SERVICE = "X-JB-One-Service";
+export const HEADER_TIMESTAMP = "X-JB-One-Timestamp";
+export const HEADER_SIGNATURE = "X-JB-One-Signature";
+
+export const DEFAULT_MAX_AGE_SECONDS = 60;
+
+const REQUIRED_HEADERS = [
+  HEADER_USER_ID,
+  HEADER_DEPARTMENT_ID,
+  HEADER_APP_CODE,
+  HEADER_SERVICE,
+  HEADER_TIMESTAMP,
+  HEADER_SIGNATURE,
+] as const;
+
+export interface Identity {
+  userId: string;
+  departmentId: string;
+  appCode: string;
+  service: string;
+}
+
+export type SignatureErrorCode = "MISSING_SIGNATURE" | "INVALID_SIGNATURE" | "SIGNATURE_EXPIRED";
+
+export type VerifyResult = { ok: true; identity: Identity } | { ok: false; code: SignatureErrorCode };
+
+export interface SignatureFields {
+  timestamp: number;
+  appCode: string;
+  service: string;
+  userId: string;
+  departmentId: string;
+}
+
+export function canonicalString(fields: SignatureFields): string {
+  return [
+    `jb-one-svc-${SIGNATURE_VERSION}`,
+    String(fields.timestamp),
+    fields.appCode,
+    fields.service,
+    fields.userId,
+    fields.departmentId,
+  ].join("\n");
+}
+
+const encoder = new TextEncoder();
+
+async function hmacSha256Hex(key: string, message: string): Promise<string> {
+  const cryptoKey = await crypto.subtle.importKey("raw", encoder.encode(key), { name: "HMAC", hash: "SHA-256" }, false, [
+    "sign",
+  ]);
+  const digest = await crypto.subtle.sign("HMAC", cryptoKey, encoder.encode(message));
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+export async function computeSignature(key: string, fields: SignatureFields): Promise<string> {
+  return `${SIGNATURE_VERSION}=${await hmacSha256Hex(key, canonicalString(fields))}`;
+}
+
+export async function signHeaders(
+  key: string,
+  options: { userId: string; departmentId: string; appCode: string; service: string; timestamp?: number },
+): Promise<Record<string, string>> {
+  const timestamp = options.timestamp ?? Math.floor(Date.now() / 1000);
+  const signature = await computeSignature(key, { ...options, timestamp });
+  return {
+    [HEADER_USER_ID]: options.userId,
+    [HEADER_DEPARTMENT_ID]: options.departmentId,
+    [HEADER_APP_CODE]: options.appCode,
+    [HEADER_SERVICE]: options.service,
+    [HEADER_TIMESTAMP]: String(timestamp),
+    [HEADER_SIGNATURE]: signature,
+  };
+}
+
+/** 常數時間比較（長度不同直接不相等；長度不是秘密）。 */
+function timingSafeEqual(a: string, b: string): boolean {
+  const left = encoder.encode(a);
+  const right = encoder.encode(b);
+  if (left.length !== right.length) return false;
+  let diff = 0;
+  for (let i = 0; i < left.length; i += 1) diff |= (left[i] ?? 0) ^ (right[i] ?? 0);
+  return diff === 0;
+}
+
+/**
+ * 驗證請求 header。判斷順序和 Python 版一致：
+ * 1. 六個 header 缺任何一個或是空值：MISSING_SIGNATURE
+ * 2. 任一個值含換行，或 timestamp 不是純數字：INVALID_SIGNATURE
+ * 3. appCode 或 service 和服務自己的設定不符：INVALID_SIGNATURE
+ * 4. 簽章不符：INVALID_SIGNATURE
+ * 5. 簽章正確但時間差超過 maxAgeSeconds：SIGNATURE_EXPIRED
+ * `now` 是 epoch 秒（可以帶小數），預設為目前時間。
+ */
+export async function verifyHeaders(
+  headers: Headers,
+  key: string,
+  options: { appCode: string; service: string; maxAgeSeconds?: number; now?: number },
+): Promise<VerifyResult> {
+  const values: Record<string, string> = {};
+  for (const name of REQUIRED_HEADERS) values[name] = headers.get(name) ?? "";
+  if (Object.values(values).some((value) => value === "")) return { ok: false, code: "MISSING_SIGNATURE" };
+  if (Object.values(values).some((value) => /[\r\n]/.test(value))) return { ok: false, code: "INVALID_SIGNATURE" };
+  const rawTimestamp = values[HEADER_TIMESTAMP] ?? "";
+  if (!/^[0-9]+$/.test(rawTimestamp) || rawTimestamp.length > 12) return { ok: false, code: "INVALID_SIGNATURE" };
+  if (values[HEADER_APP_CODE] !== options.appCode || values[HEADER_SERVICE] !== options.service) {
+    return { ok: false, code: "INVALID_SIGNATURE" };
+  }
+  const timestamp = Number(rawTimestamp);
+  const identity: Identity = {
+    userId: values[HEADER_USER_ID] ?? "",
+    departmentId: values[HEADER_DEPARTMENT_ID] ?? "",
+    appCode: options.appCode,
+    service: options.service,
+  };
+  const expected = await computeSignature(key, {
+    timestamp,
+    appCode: identity.appCode,
+    service: identity.service,
+    userId: identity.userId,
+    departmentId: identity.departmentId,
+  });
+  if (!timingSafeEqual(expected, values[HEADER_SIGNATURE] ?? "")) return { ok: false, code: "INVALID_SIGNATURE" };
+  const now = options.now ?? Date.now() / 1000;
+  if (Math.abs(now - timestamp) > (options.maxAgeSeconds ?? DEFAULT_MAX_AGE_SECONDS)) {
+    return { ok: false, code: "SIGNATURE_EXPIRED" };
+  }
+  return { ok: true, identity };
+}

@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://jb-one.local/schemas/service-manifest/1.0.json",
+  "title": "程式碼服務 manifest 1.0",
+  "description": "應用 repo 根目錄的 jb-one.manifest.json：列出 repo 內所有程式碼服務（一個服務＝一個以 name 命名的子目錄＝一個 container）。",
+  "type": "object",
+  "properties": {
+    "manifest_version": {
+      "const": "1.0"
+    },
+    "services": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ManifestService"
+      }
+    }
+  },
+  "required": [
+    "manifest_version",
+    "services"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "ServiceName": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{1,31}(?!\\n)$",
+      "description": "服務名稱，也是 repo 根目錄下的子目錄名稱。"
+    },
+    "ManifestService": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/ServiceName"
+        },
+        "kind": {
+          "enum": [
+            "api",
+            "page"
+          ]
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 1024,
+          "maximum": 65535
+        },
+        "health_path": {
+          "type": "string",
+          "pattern": "^/[A-Za-z0-9_\\-/.]*(?!\\n)$",
+          "maxLength": 200
+        },
+        "required_secrets": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Z][A-Z0-9_]{1,63}(?!\\n)$"
+          },
+          "uniqueItems": true
+        },
+        "api_service": {
+          "$ref": "#/$defs/ServiceName",
+          "description": "只有 page 服務可以有：它要呼叫的 api 服務。"
+        }
+      },
+      "required": [
+        "name",
+        "kind",
+        "port",
+        "health_path",
+        "required_secrets"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

@@ -14,7 +14,9 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api import health
 from app.api.v1 import router as v1_router
+from app.core.build_settings import BuildLogSettings, load_build_log_settings
 from app.core.config import ConfigurationError, Settings, load_settings
+from app.core.crypto import SecretCipher
 from app.core.database import create_engine, create_session_factory
 from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging, get_logger
@@ -22,6 +24,12 @@ from app.core.redis import RedisManager
 from app.middleware.request_context import REQUEST_ID_HEADER, RequestContextMiddleware
 from app.services.llm_calls import SqlCallLogStore
 from app.services.oidc import EntraProvider, OidcProvider
+from jb_one_git import (
+    GitConfigurationError,
+    GiteaSettings,
+    build_git_client,
+    load_gitea_settings,
+)
 from jb_one_llm import (
     AIGateway,
     GatewayConfigurationError,
@@ -46,19 +54,29 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         aclose = getattr(anthropic_provider, "aclose", None)
         if aclose is not None:
             await aclose()
+        if app.state.git_client is not None:
+            await app.state.git_client.aclose()
         await app.state.redis.close()
         await app.state.db_engine.dispose()
         logger.info("app_shutdown")
 
 
 def create_app(
-    settings: Settings | None = None, gateway_settings: GatewaySettings | None = None
+    settings: Settings | None = None,
+    gateway_settings: GatewaySettings | None = None,
+    gitea_settings: GiteaSettings | None = None,
+    build_settings: BuildLogSettings | None = None,
 ) -> FastAPI:
     settings = settings or load_settings()
     if gateway_settings is None:
         try:
             gateway_settings = load_gateway_settings()
         except GatewayConfigurationError as exc:
+            raise ConfigurationError(str(exc)) from None
+    if gitea_settings is None:
+        try:
+            gitea_settings = load_gitea_settings()
+        except GitConfigurationError as exc:
             raise ConfigurationError(str(exc)) from None
     configure_logging(settings.log_level)
 
@@ -92,6 +110,19 @@ def create_app(
         state=RedisStateStore(app.state.redis.client),
         call_log=SqlCallLogStore(app.state.session_factory),
     )
+
+    # 內部 Gitea（ADR-0006）：GITEA_URL／GITEA_ADMIN_TOKEN 未設定時為 None（應用 repo 記為待重試）；
+    # 測試用 `app.state.git_client = FakeGitClient()` 注入假實作（jb_one_git.testing）。
+    app.state.gitea_settings = gitea_settings
+    app.state.git_client = build_git_client(gitea_settings)
+    # 加密平台內秘密（應用 repo 的 Agent token），金鑰來自 SECRETS_ENCRYPTION_KEY
+    app.state.secret_cipher = SecretCipher(settings.secrets_encryption_key_value)
+
+    # 程式碼服務建置日誌（P4-c #51）：sandbox-worker 寫、api 只讀（compose volume `build-logs`）
+    app.state.build_settings = build_settings or load_build_log_settings()
+
+    # 程式碼服務代理（#49）的 httpx transport；None 表示真的連線，測試注入 httpx.MockTransport
+    app.state.service_proxy_transport = None
 
     register_exception_handlers(app)
     # 後加的 middleware 在外層：RequestContext 包住 CORS，preflight 回應也帶 X-Request-ID。

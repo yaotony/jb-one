@@ -29,3 +29,22 @@ celery -A jb_one_worker.celery_app worker --loglevel=INFO --queues=agents
 
 環境變數：`DATABASE_URL`、`REDIS_URL`、`ATTACHMENT_ROOT`（讀圖片附件）、AI Gateway 的 `ANTHROPIC_*`／`AI_*`、
 `ENGINE_VERSION`（image build 時寫入）、`AI_MAX_CONCURRENT_TASKS`、`TASK_REDIS_KEY_PREFIX`（預設 `jb-one:tasks`）。
+
+## sandbox-worker（P4-c #51）
+
+同一個套件、同一個 image，compose 服務 `sandbox-worker` 只聽 `sandbox` 佇列：
+
+```bash
+celery -A jb_one_worker.celery_app worker --loglevel=INFO --queues=sandbox --hostname=sandbox@%h
+```
+
+- `build_tasks.run_code_service_build(build_id)`：api 建好 `queued` 的建置後 `enqueue_build()`（`celery_app.TASK_ROUTES`
+  固定送到 `sandbox` 佇列，一般 worker 拿不到）。
+- `builds.BuildRunner`：建置狀態機 `queued → building → checking → passed | failed`、`build.*` 事件、建置日誌、
+  Gitea 狀態檢查；`release_and_dispatch` 管全平台併發上限 `SANDBOX_MAX_CONCURRENT_BUILDS`（Redis sorted set
+  `{BUILD_REDIS_KEY_PREFIX}:running`／`:waiting`，滿了維持 queued、名額空出依建立時間派送）。
+- `build_runtime.BuildWorkerSettings`：只有 `DATABASE_URL`、`REDIS_URL`、`SECRETS_ENCRYPTION_KEY`、`GITEA_URL`
+  等必要設定，**沒有** Gitea 管理 token、JWT、簽章主金鑰、Anthropic key 的欄位；Gitea 一律用該應用 repo 的
+  Agent token（`default_git_factory`）。Sandbox 本身的設定在 `jb_one_sandbox.SandboxSettings`（`SANDBOX_*`）。
+- 測試：`build_runtime.override_build_runtime(settings=…, sandbox=…, git_factory=…, runner_factory=…)` 注入
+  `FakeGitClient` 與 `jb_one_sandbox.testing.FakeSandbox`（見 `apps/api/tests/test_code_services.py`）。
