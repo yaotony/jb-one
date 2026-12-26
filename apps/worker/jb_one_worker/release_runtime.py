@@ -122,7 +122,7 @@ class DbReleaseRuntime(DbCodeRuntime):
         try:
             current = await admin.get_pr(repo, pr_number)
             if current.merged:
-                if current.head_sha and current.head_sha != head_commit:
+                if current.head_sha != head_commit:
                     raise AgentError(
                         "DEPLOY_MERGE_FAILED",
                         f"{service} 的 PR #{pr_number} 已經合併，但合併的不是通過建置的 commit"

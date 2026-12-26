@@ -152,7 +152,7 @@ class ServiceDeploySettings(BaseSettings):
     code_service_cpus: float = Field(default=1.0, gt=0, le=16)
     code_service_pids_limit: int = Field(default=256, ge=32, le=8192)
     code_service_lock_wait_seconds: float = Field(
-        default=900.0, gt=0, le=7200, description="等同一個應用的其他服務工作結束的上限"
+        default=600.0, gt=0, le=7200, description="等同一個應用的其他服務工作結束的上限"
     )
     service_deploy_redis_key_prefix: str = Field(default=DEFAULT_REDIS_PREFIX)
 
