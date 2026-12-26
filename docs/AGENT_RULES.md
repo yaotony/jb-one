@@ -3,7 +3,7 @@
 兩種「Agent」要分清楚：
 
 1. **開發 Agent**：開發本 repo 的 AI coding agent（autopilot 派工的 Claude Code）。
-2. **平台 Agent**：產品裡的 A01～A12（`GLOSSARY.md` 的「Agent」）。A01 Orchestrator 與 A02 Requirement Agent 已在 Phase 2 實作，A03 Architect Agent（服務合約）在 Phase 4 的 #52 實作，A05 Database、A06 Backend、A07 Frontend Agent（程式碼階段）在 #53 實作，A12 Maintenance Agent 在 Phase 7（#57）實作，其餘 5 個尚未實作；清單與狀態見 [AGENTS_CATALOG.md](AGENTS_CATALOG.md)。
+2. **平台 Agent**：產品裡的 A01～A12（`GLOSSARY.md` 的「Agent」）。A01 Orchestrator 與 A02 Requirement Agent 已在 Phase 2 實作，A03 Architect Agent（服務合約）在 Phase 4 的 #52 實作，A05 Database、A06 Backend、A07 Frontend Agent（程式碼階段）在 #53 實作，A12 Maintenance Agent 在 Phase 7（#57）實作，其餘 5 個（A04、A08～A11）尚未實作；A11 DevOps 在任務樹上的 `build`、`deployment` 兩個階段是**平台邏輯**（不呼叫模型，見 [AGENTS_CATALOG.md](AGENTS_CATALOG.md)「A11 DevOps」），所以 A11 本身仍標「未實作」。清單與狀態見 [AGENTS_CATALOG.md](AGENTS_CATALOG.md)。
 
 ## 一、開發 Agent
 
@@ -39,7 +39,7 @@ Plan → Implement → Test → Review → Fix → Document → Commit。
 
 ### 規則與落實方式
 
-| 規則 | 依據 | Phase 2 的落實 |
+| 規則 | 依據 | 目前的落實（Phase 2～4） |
 |---|---|---|
 | prompt、工具清單、LangGraph 流程寫在 `apps/agent-engine`，改動走 PR | ADR-0005 | A02 的 system prompt、輸出 schema、LangGraph 圖在 `apps/agent-engine/jb_one_agents/agents/requirement/`，A03 的在 `agents/architect/contract/`；階段與狀態機在 `orchestrator/`；沒有任何 API 能建立 Agent 或改 prompt（沒有 `POST /agents`，`PATCH` 只收 4 個執行設定欄位，多送欄位回 422） |
 | `agents` 表只放啟用、模型、Token 預算、逾時、最大重試；`agent_executions` 記錄 agent-engine 的 commit | ADR-0005 | 表結構沒有 `system_prompt`、`tool_permissions`；每次執行寫 `engine_version`（image build 時帶 `ENGINE_VERSION`，沒有就 `git rev-parse HEAD`），任務明細頁與 `GET /ai/tasks/{id}/logs` 看得到 |
@@ -49,7 +49,7 @@ Plan → Implement → Test → Review → Fix → Document → Commit。
 | 沒有任何能讀應用正式資料的工具；診斷只用日誌、指標、合成資料 | ADR-0004 | 見下方「工具清單」：A02 只有附件文字讀取與文件寫入（範圍限本任務的對話）；Architect 只看 runtime 唯讀提供的既有服務清單 metadata（名稱、種類、用途）；A12 只有唯讀的日誌、指標、任務中繼資料、部署紀錄查詢與白名單動作執行器，**沒有資料庫查詢工具**（註冊表測試斷言）；A05～A07 只碰應用 repo 的程式碼（Agent token、只限該 repo）與 Sandbox 的建置結果，測試只用服務自己產生的合成資料 |
 | 第一版只有 Anthropic Provider | ADR-0014 | `agents.model_provider` 只允許 `anthropic`；模型名稱限 `ANTHROPIC_PRICES_JSON` 的允許清單 |
 | 程式碼放內部 Gitea 的應用 repo，走 feature branch 與 PR | ADR-0006 | #53：每個服務一個 feature branch `ai/<父任務 id>/<服務>`、一個 PR；`repo.write_files` 只能寫這個分支（寫 main 或其他分支在程式碼裡就被拒，Gitea 的分支保護是第二道）；Gitea 一律用該應用 repo 的 Agent token；合併由平台在檢查通過後執行（P4-f #54），Agent 沒有合併工具 |
-| 可自主部署到測試環境；正式發布要人工核准 | ADR-0008 | 尚未實作（Phase 5） |
+| 可自主部署到測試環境；正式發布要人工核准 | ADR-0008 | 測試環境：P4-f #54 的測試環境部署階段（A11 的位置，平台邏輯、不呼叫模型；合併 PR、正式 image、新版本、部署、失敗自動退回）在合併閘門通過後自動執行，Agent 自己沒有合併或部署工具；正式發布：`POST /applications/{id}/publish` 固定回 501，Phase 5 實作核准流程 |
 | 不能自行修改或關閉權限與安全限制 | 規格書 10.4 | Agent 沒有任何寫入權限／設定的工具；Agent 設定只能由 `agents.manage` 的使用者改，且每次變更寫稽核 |
 
 ### 工具清單（A02 Requirement Agent）
@@ -106,6 +106,20 @@ A05～A07 **沒有** shell、資料庫、網路（HTTP）工具，也碰不到 D
 | `execute_remediation` | 內部（LangGraph 節點呼叫） | 執行第一個建議的白名單動作（只此一個）；白名單、啟用、總開關、每小時上限、前置檢查、驗證、稽核都在 `app.services.remediation`，人工與 Agent 同一條路徑 | 只有程式碼固定的三個動作；不在白名單回 refused |
 
 規格書 10.4 的高風險操作（改權限、刪正式資料、批次改資料、造成資料遺失的 schema 變更、存取敏感個資、改身分驗證或網路設定、部署高風險版本）A12 **沒有任何對應的工具**，只能寫成人工步驟的建議。
+
+### 工具一覽（跨 Agent）
+
+| Agent | 交給模型的工具 | 流程呼叫的內部工具 | 碰得到什麼 | 碰不到什麼 |
+|---|---|---|---|---|
+| A01 Orchestrator | 無（不呼叫模型） | — | 任務樹與狀態 | — |
+| A02 Requirement | `submit_requirements`、`ask_clarification` | `read_attachment_text`、`write_document` | 本任務對話的訊息、附件、文件與專案摘要 | 應用資料、repo |
+| A03 Architect（服務合約） | `submit_service_contract` | `write_document` | 需求文件、既有服務清單（名稱、種類、用途） | 原始碼、應用資料 |
+| A05 Database | `repo.read_tree`、`repo.read_file`、`repo.write_files`（只限 migration 與合成資料）、`contract.read`、`dsl.read`、`submit_work` | — | 這個應用的 repo（Agent token）、已確認的合約與 DSL | main 分支、其他 repo、資料庫、shell |
+| A06 Backend、A07 Frontend | 上列＋`sandbox.read_result`（`repo.write_files` 可寫整個服務目錄） | `repo.open_pr`、`sandbox.run_checks` | 同上＋建置結果 | 同上；Docker 與 Sandbox runner |
+| A11（`build`、`deployment` 階段，平台邏輯） | 無（不呼叫模型；註冊表只記 `sandbox.read_result`：`BUILD_STAGE_TOOLS`、`DEPLOY_STAGE_TOOLS`） | 合併閘門、合併 PR（管理 token）、建正式 image、建立版本、部署 | repo、registry、`deployments` | — |
+| A12 Maintenance | `query_logs`、`query_metrics`、`query_task_records`、`query_deployments`、`submit_diagnosis` | `execute_remediation`（白名單） | 日誌、指標、任務與部署中繼資料 | 任何資料庫查詢、正式資料、Docker |
+
+所有 Agent 都沒有 shell、資料庫與一般網路工具（A05～A07 的列舉測試與 A12 的註冊表測試斷言這件事）；工具定義在 `jb_one_agents/tools/`（`TOOLS`、`AGENT_TOOLS`）。
 
 ### 預算、逾時、重試
 

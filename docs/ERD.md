@@ -1,6 +1,6 @@
 # 資料庫 ERD
 
-反映 Alembic migration `0001`～`0007`、`0009`、`0011`～`0016`、`0010`（`database/migrations/versions/`；套用順序 0009 → 0011～0016 → 0010，`0008` 保留給 #69 的 event_outbox；Phase 7 的四個 migration 整合時從 `0008`～`0011` 重編為 `0013`～`0016`）與 ORM（`apps/api/app/models/`）。目前共 **36 張資料表**（不含 Alembic 自己的 `alembic_version`），以 PostgreSQL 實際 `alembic upgrade head` 後的結構核對過。改 schema 一律新增 migration，並同步本文件。
+反映 Alembic migration `0001`～`0007`、`0009`～`0018`（`database/migrations/versions/`；套用順序 0001～0007 → 0009 → 0011～0016 → 0010 → 0017 → 0018，`0008` 保留給 #69 的 event_outbox；Phase 7 的四個 migration 整合時從 `0008`～`0011` 重編為 `0013`～`0016`）與 ORM（`apps/api/app/models/`）。目前共 **37 張資料表**（不含 Alembic 自己的 `alembic_version`），以 PostgreSQL 實際 `alembic upgrade head` 後的結構核對過。改 schema 一律新增 migration，並同步本文件。
 
 | migration | 新增 |
 |---|---|
@@ -160,7 +160,7 @@ seed 的內建角色代碼：`system_admin`、`it_admin`、`department_admin`、
 | `code` | varchar(100) | NOT NULL，unique，格式 `<資源>.<動作>` |
 | `description` | text | 可 NULL |
 
-seed 的 **31 個**權限碼（定義在 `apps/api/app/core/permissions.py`）：`users.read`、`users.manage`、`departments.read`、`departments.manage`、`roles.read`、`roles.manage`、`projects.read`、`projects.create`、`projects.manage`、`conversations.read`、`conversations.write`、`audit_logs.read`、`settings.manage`、`system.health.read`，Phase 2 的 `agents.read`、`agents.manage`、`ai.usage.read`、`ai.tasks.manage`，P4-a（#47）的 `applications.read`、`applications.manage`、`contracts.confirm`、`gitea.admin`（#40 的 `code_services.read` 併入 `applications.read`；`code_services.manage` 依 #44 改用 `applications.manage`），以及 Phase 7 的 `ops.backups.read`、`ops.backups.manage`、`ops.incidents.read`、`ops.incidents.manage`、`ops.rules.manage`、`ops.overview.read`、`ops.settings.manage`（#57）、`ops.reports.read`、`ops.reports.manage`（#59）。
+seed 的 **32 個**權限碼（定義在 `apps/api/app/core/permissions.py`）：`users.read`、`users.manage`、`departments.read`、`departments.manage`、`roles.read`、`roles.manage`、`projects.read`、`projects.create`、`projects.manage`、`conversations.read`、`conversations.write`、`audit_logs.read`、`settings.manage`、`system.health.read`，Phase 2 的 `agents.read`、`agents.manage`、`ai.usage.read`、`ai.tasks.manage`，Phase 4 的 `applications.read`、`applications.manage`、`contracts.confirm`、`gitea.admin`（P4-a #47；#40 的 `code_services.read` 併入 `applications.read`，`code_services.manage` 依 #44 改用 `applications.manage`）、`app_secrets.manage`（P4-f #54），以及 Phase 7 的 `ops.backups.read`、`ops.backups.manage`、`ops.incidents.read`、`ops.incidents.manage`、`ops.rules.manage`、`ops.overview.read`、`ops.settings.manage`（#57）、`ops.reports.read`、`ops.reports.manage`（#59）。
 
 ## user_roles
 

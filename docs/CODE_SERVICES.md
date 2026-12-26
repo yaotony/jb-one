@@ -1,7 +1,63 @@
-# 程式碼服務（P4-b #49、P4-c #51、P4-d #52、P4-e #53、P4-f #54）
+# 程式碼服務（P4-b #49、P4-c #51、P4-d #52、P4-e #53、P4-f #54，P4-h #58 對照程式碼補齊）
 
 Metadata 做不到的功能交給程式碼服務（ADR-0002）：Agent 在應用 repo 裡寫 FastAPI（api）或 Next.js（page）服務，平台把它們部署成 container。本文件說明服務的**形狀**、模板與 manifest、DSL 引用語法、平台代理的簽章協定，Docker Sandbox 的**建置與品質檢查**（P4-c），Architect Agent 決定要有哪些服務的**服務合約**（P4-d），以及 Database／Backend／Frontend Agent
 依合約寫程式、開 PR、建置與自動修正的**程式碼階段**（P4-e），以及合併 PR、建正式 image、產生版本並部署到測試環境的**合併與部署**（P4-f）。術語見 `GLOSSARY.md`；DSL 欄位見 [APPLICATION_DSL.md](APPLICATION_DSL.md)；安全面見 [SECURITY.md](SECURITY.md)「程式碼服務簽章與代理」。
+
+## 端到端流程：合約 → 程式碼 → 建置 → 合併 → 部署 → 回復
+
+```mermaid
+flowchart TB
+    subgraph S1["1 需求與服務合約（api＋worker）"]
+        A1["使用者在工作區送出需求"] --> A2["需求分析 A02：五份文件"]
+        A2 --> A3["架構設計 A03：服務合約 service_contract"]
+        A3 -->|"沒有服務"| SK["程式碼階段 skipped、任務 succeeded（只有 DSL）"]
+        A3 -->|"有服務"| W1["架構設計與父任務 waiting_user"]
+        W1 -->|"Owner 在對話給修改意見"| A3
+        W1 -->|"POST /specifications/{id}/confirm（專案 Owner 或 contracts.confirm）"| B1
+    end
+    subgraph S2["2 程式碼階段（worker，只經 Agent token 與工具）"]
+        B1["資料庫設計 A05：migration、合成資料"] --> B2["後端 A06：api 服務"]
+        B2 --> B3["前端 A07：page 服務"]
+        B3 --> PR["每個服務一個 feature branch ai/任務/服務＋一個 PR（pr.opened）"]
+    end
+    subgraph S3["3 建置與檢查（sandbox-worker，Docker Sandbox）"]
+        PR --> C1["建 image，跑秘密掃描、Dockerfile 非 root、ruff／mypy／pytest 或 eslint／tsc／vitest"]
+        C1 -->|"失敗且未達 N 輪"| FIX["失敗項目（遮罩）交回 Agent 自動修正"]
+        FIX --> C1
+        C1 -->|"失敗且超過 N 輪、Token 預算或建置總時限"| HUM["任務 failed：需要人處理，PR 保留"]
+        C1 -->|"全部通過（build.completed）"| GATE["建置與檢查階段：每個服務 passed 且 commit＝分支 head"]
+    end
+    subgraph S4["4 合併（測試環境部署階段，A11 平台邏輯）"]
+        GATE -->|"CODE_AUTO_MERGE_ENABLED=false"| HOLD["停在建置通過、待合併"]
+        GATE --> M1["合併閘門再查一次"]
+        M1 --> M2["管理 token 合併 PR：鎖 head commit、force（pr.merged）"]
+        M2 --> M3["main commit 建正式 image 並 push registry（trigger=merge）"]
+        M3 --> M4["新 app_versions：DSL＋服務 image digest＋git_commit_hash"]
+    end
+    subgraph S5["5 部署到測試環境與回復"]
+        M4 --> D0{"缺應用憑證？"}
+        D0 -->|"是"| WS["deployments waiting_secrets"]
+        WS -->|"IT Admin PUT /applications/{id}/secrets"| D1
+        D0 -->|"否"| D1["runtime 套用 schema → 啟動服務 container → 健康檢查"]
+        D1 -->|"成功"| OK["test_version_id 切到新版（deploy.completed）、清理舊版 container"]
+        D1 -->|"起不來或健康檢查失敗"| RB["只移除新 container、自動退回上一版（deploy.rolled_back）"]
+        OK --> ROLL["手動回復：POST …/environments/test/rollback 切回任一舊版"]
+    end
+```
+
+| 階段 | 誰做 | 主要 SSE 事件 | 稽核 | 失敗時 |
+|---|---|---|---|---|
+| 服務合約 | A03（worker） | `document.created`（`service_contract`）、`task.status`（`waiting_user`） | `contract.confirm` | `AI_INVALID_OUTPUT`、`AI_NO_REQUIREMENTS`；合約可依意見重產 |
+| 程式碼 | A05／A06／A07（worker） | `stage.*`、`usage.updated`、`pr.opened` | — | `CODE_*`（見 [API_SPEC.md](API_SPEC.md)「程式碼服務的建置、程式碼階段與部署」） |
+| 建置與檢查 | sandbox-worker | `build.started`、`build.check`、`build.completed`／`build.failed` | `code_service.build.trigger`／`retry`（手動時） | 自動修正 N 輪；超過則「需要人處理」，可 `POST /builds/{id}/retry` 或對 PR 留意見 |
+| 合併 | 部署階段（worker，管理 token） | `pr.merged` | `application.pr_merged` | `DEPLOY_MERGE_FAILED`；任務 failed，重新執行不會重複合併 |
+| 正式 image 與版本 | sandbox-worker＋worker | `build.*`（`trigger=merge`） | — | `DEPLOY_RELEASE_BUILD_FAILED` |
+| 部署 | worker＋runtime＋sandbox-worker | `deploy.completed` | `application.deployed` | `waiting_secrets`；失敗自動退回並推 `deploy.rolled_back`，稽核 `application.rolled_back` |
+| 回復 | api＋worker | `deploy.completed` | `application.rollback_requested` | 同部署 |
+
+**前提**：測試環境部署階段要「新版本的 DSL 沿用目前測試版本（沒有就用最大版本號那一版）」，所以應用至少要有一個 DSL 版本。Phase 3 的 DSL 生成流程（#86）還沒完成，目前第一個 DSL 版本用 `make import-example-dsl` 匯入（見 [DEVELOPMENT.md](DEVELOPMENT.md)）；沒有任何 DSL 版本時部署階段以 `DEPLOY_NO_DSL` 失敗（PR 已合併，產生 DSL 後重新執行）。
+
+驗證層級：每一段都有假 Provider／假 Gitea／假 Sandbox／假 container runtime 的 pytest；Gitea、Docker、registry、container 這些「真的外部系統」的部分另有 `scripts/code-service-smoke.py`（手動執行，CI 不跑，見 [DEVELOPMENT.md](DEVELOPMENT.md)「code-service-smoke」）；真模型寫出來的合約與程式碼品質沒有驗證過（見 `PHASE_4_REPORT.md`）。
 
 實作位置：
 
@@ -24,8 +80,11 @@ Metadata 做不到的功能交給程式碼服務（ADR-0002）：Agent 在應用
 | 測試環境部署階段（P4-f） | `apps/agent-engine/jb_one_agents/agents/code/deploy_stage.py`（流程）、`apps/worker/jb_one_worker/release_runtime.py`（`DbReleaseRuntime`） |
 | 部署流程、服務 container（P4-f） | `apps/worker/jb_one_worker/deploy_flow.py`（等待憑證、自動退回）、`service_deploy_step.py`（`ServicesDeployStep`）、`service_deploys.py`＋`service_deploy_tasks.py`（sandbox-worker 端）、`apps/runtime/sandbox/jb_one_sandbox/containers.py`（`ContainerSpec`、docker SDK 實作） |
 | 回復、版本比較、正式發布、應用憑證（P4-f） | `apps/api/app/api/v1/app_releases.py`、`services/app_secrets.py`、`services/version_compare.py`、`services/deployments.py` |
+| 前端：版本頁、憑證設定頁、工作區程式碼階段（P4-g #55） | `apps/web/components/applications/`（程式碼服務、版本、憑證設定三個分頁）、`apps/web/components/workspace/`（階段清單、PR 留意見、部署事件通知） |
+| 真實環境 smoke test（P4-h） | `scripts/code-service-smoke.py` |
+| 權限矩陣測試（P4-h） | `apps/api/tests/test_phase4_permission_matrix.py` |
 
-> **代理暫放在平台 api。Phase 3 runtime（#82）出現後，這段要搬到 runtime 的 `/apps/{app_code}/svc/...`**，平台 api 的這條路由到時候移除。簽章協定與 `plan.services` 格式不變。
+> **代理暫放在平台 api。** Phase 3 的 runtime（#82）已經出現，但資料 CRUD、簽核引擎等還沒做、也沒有承接代理；這段要搬到 runtime 的 `/apps/{app_code}/svc/...`（#83 之後的 runtime 票），搬完後平台 api 的這條路由移除。簽章協定與 `plan.services` 格式不變。
 
 ## 服務的形狀
 
@@ -91,6 +150,7 @@ files = render_repo(
 ```
 
 - 驗章失敗回 401：`{"success": false, "error": {"code": "MISSING_SIGNATURE|INVALID_SIGNATURE|SIGNATURE_EXPIRED", "message": "…"}}`。`/healthz` 與 `/openapi.json` 免簽章。
+- `tests/test_openapi.py`（平台負責、Agent 不能改）驗證合約宣告的每個路徑都在 OpenAPI、沒有平台簽章的請求一律 401——不論端點實作了沒有。P4-h 之前它斷言「每個合約端點回 501」，Agent 一實作端點這個受保護的測試就會失敗、任何實作都過不了檢查（跑真 Sandbox 的 smoke 才發現），已改掉。
 - 同一個應用的多個 api 服務共用同一個資料庫 schema（`APP_DB_SCHEMA`，格式 `app_<…>`），所以 alembic 版本表依服務分開。schema 由平台的 runtime_admin 建立，服務自己不建。
 - 測試用 `create_app(Settings(...))` 注入設定，不讀環境變數。
 
@@ -406,9 +466,9 @@ Owner（或 `applications.manage`）在平台呼叫 `POST /services/{id}/pull-re
 | `CODE_GENERATION_TOKEN_BUDGET` | 2,000,000 | 一次生成所有程式碼階段合計的 Token 上限（用完 `budget_exceeded`，PR 保留） |
 | `CODE_BUILD_TOTAL_TIMEOUT_SECONDS` | 3,600 | 一次生成所有建置合計的等待時間（超過 `timeout`／`CODE_BUILD_TIMEOUT`，PR 保留） |
 | `agents.timeout_seconds`（A05／A06／A07） | 900／1,800／1,800 | 階段逾時；程式碼階段開始時寫回子任務的上限＝它＋建置總時限 |
+| `CODE_BUILD_POLL_SECONDS`、`CODE_AGENT_MAX_TURNS` | 3、25 | 輪詢間隔、工具迴圈上限 |
 
 「一次生成」＝worker 這次接手父任務起算（父任務 `input.code_run_started_at`）：合約確認、重新執行、PR 意見各算一次，所以總預算用完後重新執行或留 PR 意見還能再跑。
-| `CODE_BUILD_POLL_SECONDS`、`CODE_AGENT_MAX_TURNS` | 3、25 | 輪詢間隔、工具迴圈上限 |
 
 `llm_calls.metadata` 記 `stage`（每個 Agent 的呼叫都有）與 `service`（程式碼階段），模型管理依階段彙總成本用。
 
@@ -507,6 +567,8 @@ manifest 的 `required_secrets`（例如 `ERP_API_KEY`）由 IT Admin（`app_sec
 | `make test` | 快速測試，不需要網路：渲染檔案集合與決定性、Dockerfile 非 root、不合格合約、manifest、簽章、**api 模板在程序內執行**（`/healthz` 免簽章；`/whoami` 無簽章、簽章錯、過期各回 401）、代理單元與整合測試（整合測試需要 PostgreSQL／Redis） |
 | `make test-templates` | 對渲染出的 api 與 page 服務真的跑工具鏈：api 跑 `uv sync`、`ruff check`、`ruff format --check`、`mypy`、`pytest`；page 跑 `pnpm install`、`lint`、`typecheck`、`test`。需要 uv、Node 24、pnpm 10.15，第一次要連網；不涵蓋 `next build` 與 docker build（Sandbox 票 P4-c） |
 
+`scripts/code-service-smoke.py`（手動，CI 不跑）：在同一個程序串起合約→程式碼→建置→合併→正式 image→部署→升級→回復，真 Gitea、真 Docker、真模型各用環境旗標啟用，沒設就略過那一段，用法與結果見 [DEVELOPMENT.md](DEVELOPMENT.md)「code-service-smoke」。
+
 工具鏈測試用 `RUN_TEMPLATE_TOOLCHAIN=1` 啟用，沒設時 skip；設了但工具不存在會失敗，不會默默通過。CI 另有 `templates` job 必跑。
 
 程式碼階段（P4-e）：`make test` 跑 `apps/agent-engine/tests/test_engine_code_agents.py`（假 Provider＋`FakeGitClient`＋`FakeSandbox`：A05→A06→建置與檢查、修正迴圈與遮罩、輪數用完、平台錯誤、重新執行、PR 意見、工具邊界、Token 預算、輪數上限）與 `apps/api/tests/test_code_agents.py`（真 PostgreSQL／Redis：合約確認到待合併、修正、需要人處理與 SSE `build.failed`、PR 意見 API、Token 總預算、建置總時限、取消、Agent 停用）。
@@ -523,5 +585,8 @@ manifest 的 `required_secrets`（例如 `ERP_API_KEY`）由 IT Admin（`app_sec
 - **重放**：簽章不涵蓋 method、path、body（見上）。要更嚴的話可以改簽 method＋path，代價是編碼要正規化。
 - **服務的資料庫帳號**（P4-f）：#82 的 `app_<code>_test` 是 NOLOGIN、沒有密碼，平台沒有發給服務的資料庫帳密；`DATABASE_URL` 目前只能由維運另外建立可登入的角色後填 `CODE_SERVICE_DATABASE_URL_TEMPLATE`。之後由 runtime 為每個應用建立服務專用的登入角色。
 - **網路**（P4-f）：所有應用的服務共用一個 internal 網路 `code-services`，彼此連得到；之後改成每個應用一個網路。
-- **Docker 真實流程**（P4-f）：部署與健康檢查目前只有假 container runtime 的測試，`DockerContainerRuntime` 與 `push` 沒有自動化的真 Docker 驗證（`scripts/code-service-smoke.py` 還沒涵蓋部署）。
-- **前端**：版本頁（比較、回復）、憑證設定頁與部署事件的畫面在 #55 第二部分。
+- **Docker 真實流程**（P4-f、P4-h）：CI 沒有真 Docker 的測試；`scripts/code-service-smoke.py`（手動）在 P4-h 涵蓋了真 Gitea、真 Docker 的建置與檢查、合併、正式 image 與 push、container 啟動與健康檢查、簽章請求、升級與回復（模型是腳本化的）。沒有涵蓋：經 Celery 的 sandbox-worker（掛 socket 的容器內執行）、`ServiceDeployer` 的 Redis 世代與鎖、compose 的 `code-services` 網路、平台資料庫的版本與部署狀態機。
+- **服務資料表在測試環境沒有被建立**（P4-h 核對發現）：A05 寫的 Alembic migration 只在 Sandbox 的臨時 PostgreSQL 裡跑過（驗證用）；測試環境部署只由 runtime 套用 DSL 的 schema，服務 container 啟動時（`uvicorn`）與部署流程都沒有執行 `alembic upgrade`，所以有資料表的 api 服務在測試環境沒有自己的資料表。需要一個由平台執行的「服務 migration」部署步驟（用服務專用的資料庫角色，見上一條）。
+- **服務 container 沒有對外網路**（P4-h 核對發現）：`code-services` 是 internal 網路（沒有對外路由，這是隔離設計），所以服務**不能呼叫公司內部其他系統的 API**（#40 user story 12）；憑證注入已完成，但外連的網路路徑（例如只放行設定的 base URL 的 egress proxy）還沒設計，待 owner 決定。
+- **服務 API 的 DSL 權限檢查**：代理只驗證「專案成員」並簽章使用者與部門身分；依 DSL 的應用角色決定誰能呼叫服務的哪個端點，要等 runtime 承接代理後在那一層做（#40 user story 14 部分完成）。
+- **前端**：版本頁（比較、回復）、憑證設定頁、工作區部署事件已在 #55（#122、#127）完成；瀏覽器端沒有實機（Playwright）驗證，只有 vitest。預覽網址只顯示代理路徑（`/api/v1/apps/{code}/svc/{service}/`），不是可點的連結。

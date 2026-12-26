@@ -1,6 +1,6 @@
 # API 規格
 
-反映 `apps/api` 目前（Phase 2 結束，加上 P4-a #47 的 Application 端點，與 Phase 7 的監控底座 #45、資料庫備份 #46、異常紀錄 #48、Maintenance Agent #57、維運報告 #59）的實作；端點清單與 FastAPI 實際註冊的路由逐一核對過。開發環境可看互動文件 <http://127.0.0.1:8000/docs>（`/openapi.json`）；`APP_ENV=production` 時兩者都關閉。
+反映 `apps/api` 目前（Phase 0～4 與 Phase 7 的監控底座 #45、資料庫備份 #46、異常紀錄 #48、Maintenance Agent #57、維運報告 #59）的實作；端點清單與 FastAPI 實際註冊的路由逐一核對過（Phase 4 的端點、SSE 事件與錯誤碼由 P4-h #58 再核對一次，`apps/api/tests/test_phase4_permission_matrix.py` 對 Phase 4 的 17 個寫入與程式碼服務端點驗證權限（代理見 `test_service_proxy.py`））。開發環境可看互動文件 <http://127.0.0.1:8000/docs>（`/openapi.json`）；`APP_ENV=production` 時兩者都關閉。
 
 ## 總覽
 
@@ -25,6 +25,9 @@
 | Agent 管理 | `/agents` | Agent 管理 |
 | Application 與應用 repo | `/projects/{id}/application`、`/applications` | Application 與應用 repo |
 | 部署與重設測試資料 | `/applications/{id}/deployments`、`/deployments/{id}`、`/applications/{id}/test-data/reset` | 部署到測試環境與重設測試資料 |
+| 程式碼服務與建置 | `/applications/{id}/services`、`/applications/{id}/services/sync`、`/services/{id}`、`/services/{id}/builds`、`/builds/{id}`（`/log`、`/diff`、`/retry`）、`/services/{id}/pull-requests/{n}/comments` | 程式碼服務與建置 |
+| 合併、回復、版本比較、發布與應用憑證 | `/applications/{id}/environments/test/rollback`、`/applications/{id}/versions/compare`、`/applications/{id}/publish`、`/applications/{id}/secrets` | 合併、回復、版本比較與應用憑證 |
+| 程式碼服務代理 | `/apps/{app_code}/svc/{service}/{path}`（暫放在 api，不在 OpenAPI） | 程式碼服務代理 |
 | Metadata Runtime | `/runtime/health*`、`/runtime/apps/{code}/manifest`、`/runtime/internal/*`（獨立服務，port 8001） | Metadata Runtime API |
 | 資料庫備份 | `/ops/backups` | 資料庫備份 |
 | 異常紀錄與告警 | `/ops/alerts/webhook`、`/ops/incidents`、`/ops/events/ticket`、`/ops/alert-rules`、`/ops/silences`、`/ops/overview` | 異常紀錄與告警 |
@@ -342,7 +345,7 @@ SSE 事件的 wire 格式：`id: <task_events.id>`、`event: <event_type>`、`da
 程式碼階段（#53；流程、工具與修正迴圈見 [CODE_SERVICES.md](CODE_SERVICES.md)「程式碼階段」）：
 
 - **順序**：資料庫設計（A05）→ 後端（A06）→ 前端（A07）→ 建置與檢查（平台邏輯，不呼叫模型）→ 測試環境部署（A11，平台邏輯，P4-f #54）。合約裡沒有該 Agent 要處理的服務時階段直接 succeeded（就算 Agent 停用）；有工作而 Agent 停用 → 階段 failed（`detail_code=AI_AGENT_DISABLED`）。
-- **建置通過、待合併**：建置與檢查階段確認每個服務的 PR 都有通過的建置後，父任務 running → **queued**，`result.code_status=awaiting_merge`、`result.pull_requests`（`service`、`kind`、`pr_number`、`pr_url`、`branch`、`build_id`、`attempt`、`commit`），接著跑測試環境部署階段。只有 worker 設 `CODE_AUTO_MERGE_ENABLED=false`（緊急停用自動合併）時才停在這裡：父任務 running → **queued**、`result.held_stage=deployment`，對話寫系統訊息。
+- **建置通過、待合併**：建置與檢查階段確認每個服務的 PR 都有通過的建置後，階段 `result` 帶 `code_status=awaiting_merge`、`pull_requests`（`service`、`kind`、`pr_number`、`pr_url`、`branch`、`build_id`、`attempt`、`commit`），**worker 緊接著執行測試環境部署階段**（父任務維持 running）。只有 worker 設 `CODE_AUTO_MERGE_ENABLED=false`（緊急停用自動合併）時才停在這裡：父任務 running → **queued**、`result.held_stage=deployment`、`result.code_status=awaiting_merge`，對話寫系統訊息「建置通過、待合併」，這種父任務不算進行中。
 - **測試環境部署**（P4-f #54）：合併閘門（每個服務最新建置 passed 且 commit 是分支 head）→ 依服務名稱用管理 token 合併 PR（`pr.merged`）→ main commit 建正式 image 推到內部 registry → 新的 `app_versions`（DSL 沿用測試版本、`services` 鎖 image digest、`git_commit_hash`、`source_task_id`）→ 部署到測試環境。成功：階段 `result.code_status=deployed`、`app_version_id`、`version`、`deployment_id`、`merge_commit`、`images`，父任務 succeeded。健康檢查失敗：自動退回上一版，階段 failed（`detail_code=DEPLOY_ROLLED_BACK`，訊息含版本、原因與退回到哪一版）。缺應用憑證：階段 `waiting_user`（`result.waiting_reason=secrets`、`missing_secrets`、`deployment_id`），IT Admin `PUT /applications/{id}/secrets` 補齊後重新排入。進度存在父任務 `input.release`，重新執行不會重複合併或重建版本。
 - **失敗**：自動修正 N 輪（A06／A07 的 `max_retries`，預設 3）仍未通過 → 階段 failed（`agent_error`、`detail_code=CODE_CHECKS_FAILED`），對話有 Agent 訊息「需要人處理」與最後錯誤，PR 保留不合併。平台問題（Sandbox 不可用、佇列、repo 未就緒）`detail_code=CODE_BUILD_PLATFORM_ERROR`，不交給 Agent 修。一次生成（確認、重新執行、PR 意見各算一次）的程式碼階段合計 Token 超過 `CODE_GENERATION_TOKEN_BUDGET` → `budget_exceeded`；建置合計等待超過 `CODE_BUILD_TOTAL_TIMEOUT_SECONDS` → `timeout`（`detail_code=CODE_BUILD_TIMEOUT`）。取消後不再觸發建置、不再呼叫模型（已在 sandbox-worker 執行中的那一次建置會跑完）。
 - **重新執行**：`POST /ai/tasks/{id}/retry` 讓失敗的程式碼階段從上次的狀態接續：已經通過且沒有新 commit 的服務略過；上次修正輪數用完而失敗的服務直接從上次的檢查結果開始新一輪修正（沿用同一個 feature branch 與 PR）。
@@ -783,6 +786,7 @@ waiting_human → diagnosing（重新診斷）／auto_fixing（執行建議的�
 | 409 | `DEPLOYMENT_IN_PROGRESS` | 這個應用有 `queued`／`running` 的部署：不能再部署、也不能重設測試資料 |
 | 503 | `RUNTIME_NOT_CONFIGURED` | 重設測試資料時 api 尚未設定 `RUNTIME_INTERNAL_SECRET` |
 | 503 | `RUNTIME_UNAVAILABLE` | 重設測試資料時 runtime 連不上、逾時或回錯誤（細節寫進稽核 `application.test_data_reset` 的 `error_code`） |
+| 501 | `PUBLISH_NOT_AVAILABLE` | `POST /applications/{id}/publish`：正式發布在 Phase 5 才提供（ADR-0008），看得到應用的人一律回這個（Phase 4，P4-f #54） |
 | 503 | `GIT_NOT_CONFIGURED` | 重建應用 repo 時尚未設定 Gitea（`GITEA_URL`、`GITEA_ADMIN_TOKEN`） |
 | 503 | `GIT_PROVISION_FAILED` | 重建應用 repo 失敗（Gitea 不可用、權限不足等），原因在 `message` 與 `repo.last_error_code`：`GIT_UNAVAILABLE`、`GIT_PERMISSION_DENIED`、`GIT_CONFLICT`、`GIT_NOT_FOUND`、`GIT_REQUEST_REJECTED`（`integrations/git/jb_one_git/errors.py`） |
 | 其他 4xx／5xx | `HTTP_ERROR` | 其他 `HTTPException` |
@@ -821,6 +825,56 @@ waiting_human → diagnosing（重新診斷）／auto_fixing（執行建議的�
 
 另外會用到通用的 401、403、404（應用代碼不存在、看不到、專案已封存、服務名稱格式不合格、路徑含 `.`／`..`）。
 
+### 程式碼服務的建置、程式碼階段與部署（不是 HTTP 錯誤碼）
+
+這些代碼出現在建置（`code_service_builds.error_code`、`build.failed` 事件）、任務失敗的 `error.detail_code`（見下一節）與部署（`deployments.log[].error_code`、`deploy.rolled_back` 事件），**不會直接當成 HTTP 回應的 `error.code`**。
+
+建置（`code_service_builds.error_code`）：
+
+| 代碼 | 意思 |
+|---|---|
+| `CHECKS_FAILED` | 任一品質檢查未通過（`failed_checks` 列出名稱） |
+| `SANDBOX_BUILD_FAILED` | image 建不起來（Dockerfile 或相依套件的問題，程式碼本身的錯，交給 Agent 修） |
+| `SANDBOX_SOURCE_INVALID` | 服務目錄不合規則（非文字檔、檔案太多或太大、路徑跳出服務目錄，交給 Agent 修） |
+| `SANDBOX_UNAVAILABLE` | Docker 連不上、base image 不存在、推送 registry 失敗（平台問題，不交給 Agent） |
+| `QUEUE_UNAVAILABLE` | 無法排入 sandbox 佇列（建置記為 failed） |
+| `REPO_NOT_READY` | 應用 repo 還沒建立完成或沒有 Agent token |
+| `STALE_BUILD` | 超過 2 小時沒結束的建置（sandbox-worker 中途停止），被重試時標成失敗 |
+| `INTERNAL_ERROR` | 建置時的非預期例外；建置轉 failed、Gitea 狀態 error，名額照常釋放 |
+
+程式碼階段與測試環境部署階段（任務 `error.detail_code`，`error.code` 是上一節的原因代碼）：
+
+| 代碼 | 意思 |
+|---|---|
+| `CODE_CHECKS_FAILED` | 自動修正 N 輪後檢查仍未通過，需要人處理（PR 保留不合併） |
+| `CODE_BUILD_PLATFORM_ERROR` | 建置因平台問題沒有完成，不交給 Agent 修 |
+| `CODE_BUILD_TIMEOUT` | 這次生成的建置合計等待時間達 `CODE_BUILD_TOTAL_TIMEOUT_SECONDS` |
+| `CODE_NO_APPLICATION`、`CODE_CONTRACT_NOT_CONFIRMED`、`CODE_CONTRACT_INVALID` | 專案沒有 Application、找不到已確認的服務合約、合約格式不符 |
+| `CODE_NOT_CONFIGURED`、`CODE_REPO_NOT_READY` | worker 沒設 `SECRETS_ENCRYPTION_KEY`；應用 repo 或 Agent token 還沒建好 |
+| `AI_AGENT_DISABLED` | 合約有該 Agent 要處理的服務，但 Agent 停用 |
+| `DEPLOY_NOT_CONFIGURED` | worker 沒有 Gitea 管理 client（`GITEA_ADMIN_TOKEN`） |
+| `DEPLOY_NO_DSL` | 應用還沒有任何 DSL 版本，無法產生可部署的版本 |
+| `DEPLOY_MANIFEST_INVALID` | main 的 `jb-one.manifest.json` 讀不到或沒有這個服務 |
+| `DEPLOY_MERGE_FAILED` | 合併閘門或合併失敗：PR 已被關閉、已合併的不是建置過的 commit、head 在檢查之後變了 |
+| `DEPLOY_RELEASE_BUILD_FAILED` | main commit 的正式 image 建置或推送失敗 |
+| `DEPLOY_ROLLED_BACK` | 新版本服務起不來或健康檢查失敗，已自動退回上一版（PR 已合併） |
+| `DEPLOY_FAILED` | 其他部署失敗 |
+| `DEPLOY_SUPERSEDED` | 等待憑證的部署被新的部署取代，AI 任務不再等待 |
+
+部署（`deployments.log[].error_code`、`deploy.rolled_back.error_code`）：
+
+| 代碼 | 意思 |
+|---|---|
+| `DEPLOYMENT_REJECTED` | runtime 判定有破壞性變更（ADR-0015），版本與應用都不動 |
+| `SECRETS_MISSING` | 缺應用憑證（部署停在 `waiting_secrets`，日誌帶 `missing_secrets`） |
+| `SUPERSEDED` | 等待憑證的舊部署被新的部署取代 |
+| `QUEUE_UNAVAILABLE` | 無法排入 `agents` 佇列（`POST …/deployments`、回復回 503） |
+| `SERVICE_START_FAILED`、`SERVICE_HEALTH_CHECK_FAILED`、`STEP_TIMEOUT` | 服務 container 起不來、健康檢查沒過、部署步驟逾時：觸發自動退回 |
+| `SERVICE_DEPLOY_NOT_CONFIGURED`、`SERVICE_VERSION_INVALID` | worker 沒設服務部署所需的金鑰；版本的 `services` 內容不合格 |
+| `SERVICE_IMAGE_REJECTED` | image 不是設定的 registry、或不是以 digest 鎖定 |
+| `SERVICE_SECRETS_UNREADABLE` | 部署交給 sandbox-worker 的環境變數解不開（`SECRETS_ENCRYPTION_KEY` 不一致） |
+| `SERVICE_DEPLOY_SUPERSEDED`、`SERVICE_DEPLOY_EXPIRED` | 已有較新的部署，這份舊的服務工作直接放棄；工作超過期限不執行（只移除自己新建的 container） |
+
 ### 任務失敗原因（`agent_tasks.error.code`，不是 HTTP 錯誤碼）
 
 `budget_exceeded`、`timeout`、`provider_unavailable`、`provider_error`、`attachment_parse_failed`、`monthly_budget_exceeded`、`agent_error`、`queue_unavailable`；對照表見「AI 任務規則」的失敗原因。`detail_code` 可能是 Gateway 錯誤碼，或 `AI_TASK_TIMEOUT`、`AI_QUEUE_UNAVAILABLE`、`AI_ATTACHMENT_UNREADABLE`、`AI_AGENT_ERROR`、`AI_INVALID_OUTPUT`、`AI_NO_REQUIREMENTS`（架構設計找不到需求文件）。
@@ -831,7 +885,7 @@ waiting_human → diagnosing（重新診斷）／auto_fixing（執行建議的�
 
 ## 之後的端點
 
-規格書第六章的 Application、Metadata、Testing、Deployment API 由之後的 Phase 實作（Phase 3 起；P4-a #47 先做了〈Application 與應用 repo〉的唯讀端點與 repo 重建，其餘見 #81；#82 加了〈部署到測試環境與重設測試資料〉與〈Metadata Runtime API〉）。實作前要注意 ADR 的修改：
+規格書第六章的 Application、Metadata、Testing、Deployment API：Application、版本、部署、程式碼服務與建置、回復、版本比較、應用憑證與發布（501）已在 Phase 3～4 實作（見各章）。**Phase 4 票上規劃但還沒有的端點**：`POST /services/{id}/preview`（啟動預覽並回網址與到期時間；`DockerSandboxRunner.start_preview`／`stop_preview` 已有，API 與前端按鈕沒做）、查看 Gitea 設定與備份狀態的端點（權限碼 `gitea.admin` 已定義，沒有端點使用它）。Testing 與正式環境發布由 Phase 5 實作。實作前要注意 ADR 的修改：
 
 - 沒有 `POST /agents`；`PATCH /agents/{id}` 只能改執行設定（ADR-0005；已實作，見〈Agent 管理〉）。
 - 規格書 6.5 的 `POST /ai/analyze`、`POST /ai/specifications` 不做，由 `POST /ai/generate` 的流程涵蓋。

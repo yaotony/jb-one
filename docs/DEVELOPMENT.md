@@ -34,7 +34,7 @@ curl -s http://127.0.0.1:8000/health/ready
 | postgres | `127.0.0.1:5432` | 只在開發 override 綁本機 |
 | redis | `127.0.0.1:6379` | 只在開發 override 綁本機 |
 | gitea | `127.0.0.1:3001` | 內部 Gitea（應用 repo）；首次啟動要設定管理 token，見下方 |
-| registry | `127.0.0.1:5001` | 內部 image registry（Phase 4 的 build 才會用到） |
+| registry | `127.0.0.1:5001` | 內部 image registry：Sandbox base image（選用）與合併後的正式服務 image（P4-f，主機 Docker daemon 推送與拉取） |
 | Grafana（監控） | `127.0.0.1:3002` | 帳號見 `infrastructure/monitoring/README.md` |
 | Prometheus（監控） | `127.0.0.1:9090` | |
 | Alertmanager（監控） | `127.0.0.1:9093` | |
@@ -176,6 +176,31 @@ worker 沒有 hot reload；改了 `apps/worker` 或 `apps/agent-engine` 要重�
 
 完整清單與說明在 `.env.example`；後端的必填與預設值見 `apps/api/README.md`，Gateway 的見 `integrations/llm/README.md`，worker 的見 `apps/worker/README.md`。新增變數要同步更新 `.env.example` 與 `docker-compose.yml`（api 與 worker 共用同一組 `environment` anchor；runtime 有自己的 `environment`，不共用）。前端的 `NEXT_PUBLIC_API_URL`、`NEXT_PUBLIC_RUNTIME_URL` 在 build 時寫死。runtime 的變數說明見 `apps/runtime/README.md`。
 
+### 程式碼服務（Phase 4）相關設定變數
+
+`.env.example` 是唯一的完整清單（每個變數有說明與預設值）；compose 只把下列變數轉給對應的服務，**沒有列在 `.env.example` 的只有程式碼裡的預設值**（最後一列）。誰讀＝哪個 compose 服務的程序會讀。
+
+| 變數 | 預設 | 誰讀 | 說明 |
+|---|---|---|---|
+| `SECRETS_ENCRYPTION_KEY` | 開發時隨機（正式必填，≥32 字元） | api、worker、sandbox-worker | 加密應用 repo 的 Agent token、應用憑證與交給 sandbox-worker 的服務環境變數 |
+| `SERVICE_SIGNING_SECRET` | 開發時隨機（正式必填，≥32 字元） | api、worker | 代理簽章主金鑰；服務拿到的是依應用衍生的金鑰 |
+| `SERVICE_PROXY_TIMEOUT_SECONDS`、`SERVICE_PROXY_MAX_BODY_BYTES` | 30、10 MB | api | 代理逾時與請求內容上限 |
+| `GITEA_URL`、`GITEA_ADMIN_TOKEN`、`GITEA_ORG` | `http://gitea:3000`、空、`jb-one-apps` | api、worker（sandbox-worker 只拿 `GITEA_URL`） | 內部 Gitea；沒有管理 token 時 Project 照建、repo 記為待重試 |
+| `GITEA_TIMEOUT_SECONDS`、`GITEA_PROVISION_TIMEOUT_SECONDS`、`GITEA_REQUIRED_STATUS_CONTEXT`、`GITEA_AGENT_EMAIL_DOMAIN`、`GITEA_ROOT_URL`、`GITEA_HOST_PORT`、`REGISTRY_HOST_PORT` | 10、30、`jb-one/checks`、`agents.jb-one.local`、`http://127.0.0.1:3001/`、3001、5001 | api、worker、compose | Gitea 逾時、分支保護的狀態檢查名稱、對外網址與主機 port |
+| `DOCKER_SOCKET_GID` | 0 | sandbox-worker（compose `group_add`） | Docker socket 的群組 id；Linux 正式環境必填 |
+| `SANDBOX_WORKER_CONCURRENCY`、`SANDBOX_MAX_CONCURRENT_BUILDS` | 2、2 | sandbox-worker | Celery 併發；全平台同時建置上限（Redis，超過的排隊） |
+| `SANDBOX_CPUS`、`SANDBOX_MEMORY_MB`、`SANDBOX_PIDS_LIMIT` | 1、1024、256 | sandbox-worker | 每個 Sandbox 容器的資源上限 |
+| `SANDBOX_BUILD_TIMEOUT_SECONDS`、`SANDBOX_CHECK_TIMEOUT_SECONDS`、`SANDBOX_BUILD_NETWORK` | 900、600、`none` | sandbox-worker | 建置與檢查時限；建置網路（只有 owner 接受風險時才改 `bridge`） |
+| `SANDBOX_PYTHON_IMAGE`、`SANDBOX_NODE_IMAGE`、`SANDBOX_POSTGRES_IMAGE` | `jb-one/sandbox-python:3.13.18-1`、`jb-one/sandbox-node:24.24-1`、`pgvector/pgvector:0.8.7-pg18-trixie` | sandbox-worker | base image 與臨時資料庫 image（固定 tag，不可用 `latest`） |
+| `BUILD_LOG_MAX_BYTES`、`BUILD_LOG_TAIL_BYTES` | 5 MB、512 KB | sandbox-worker、api | 建置日誌單次上限、`GET /builds/{id}/log` 回傳的結尾長度（`BUILD_LOG_ROOT` 在 compose 固定為 `/data/build-logs`） |
+| `CODE_GENERATION_TOKEN_BUDGET`、`CODE_BUILD_TOTAL_TIMEOUT_SECONDS`、`CODE_BUILD_POLL_SECONDS`、`CODE_AGENT_MAX_TURNS` | 2,000,000、3600、3、25 | worker | 一次生成的 Token 總預算、建置合計等待上限、輪詢間隔、工具迴圈輪數 |
+| `CODE_AUTO_MERGE_ENABLED` | true | worker | false＝緊急停用自動合併，任務停在「建置通過、待合併」 |
+| `CODE_SERVICE_DATABASE_URL_TEMPLATE` | 空（不注入 `DATABASE_URL`） | worker | 服務連應用資料庫的連線字串樣板（`{role}`、`{schema}`、`{code}`） |
+| `CODE_SERVICE_DEPLOY_TIMEOUT_SECONDS`、`CODE_SERVICE_DEPLOY_POLL_SECONDS` | 600、2 | worker | 等服務啟動與健康檢查的上限與輪詢間隔 |
+| `CODE_SERVICE_REGISTRY`、`CODE_SERVICE_REPOSITORY_PREFIX`、`CODE_SERVICE_NETWORK` | `127.0.0.1:5001`、`jb-one-apps`、`jb-one-code-services` | sandbox-worker、compose | 正式 image 推去哪裡；服務 container 唯一連接的 internal 網路 |
+| `CODE_SERVICE_HEALTH_TIMEOUT_SECONDS`、`CODE_SERVICE_MEMORY_MB`、`CODE_SERVICE_CPUS`、`CODE_SERVICE_PIDS_LIMIT`、`CODE_SERVICE_LOCK_WAIT_SECONDS` | 60、512、1、256、600 | sandbox-worker | 每個服務的健康檢查時限、資源上限、同應用工作排隊上限 |
+| `SANDBOX_MAX_SOURCE_FILES`、`SANDBOX_MAX_SOURCE_BYTES`、`SANDBOX_IMAGE_PREFIX`、`SANDBOX_PREVIEW_NETWORK`、`SANDBOX_PREVIEW_TTL_SECONDS` | 2000、20 MB、`jb-one-sandbox`、`jb-one-sandbox-preview`、3600 | sandbox-worker | **不在 `.env.example`、compose 也沒有轉傳**（`SANDBOX_WORKDIR` 在 compose 固定為 `/tmp/jb-one-sandbox`），只有 `jb_one_sandbox.settings` 的預設值；要改要同時改 compose |
+
 ## 測試與檢查
 
 ### 各套件的 lint 與型別檢查範圍
@@ -293,26 +318,60 @@ pg_ctl -D "$SCRATCH/pg" stop
 
 限制：fakeredis 伺服器不支援 `evalsha`，所以撐不起真正的 Celery worker（任務測試一律用 eager 模式，不受影響）；`scripts/verify-seed-idempotent.sh` 需要 `psql` 與 `PSQL_URL`（格式 `postgresql://jb_one_test@127.0.0.1:55472/jb_one_test`）。
 
-### code-service-smoke：Docker Sandbox 的真實流程（P4-c #51）
+### code-service-smoke：程式碼服務完整流程的真實環境驗證（P4-c #51、P4-h #58）
 
-`scripts/code-service-smoke.py` 對**本機 compose 的 Gitea 與主機 Docker** 跑一次真的建置：用平台模板渲染一個服務 → 在 Gitea 建臨時 repo（`smoke_<隨機>`，含 main 分支保護與 Agent token）→ 推到分支 → 用 `DockerSandboxRunner`（與 sandbox-worker 同一份程式，只用 Agent token）建 image、跑全部檢查 → 回報 Gitea 狀態檢查 → 印出每項結果。**CI 不跑**，owner 驗收時手動執行；必須設 `JB_ONE_CODE_SERVICE_SMOKE=1`，沒設就直接結束。
+`scripts/code-service-smoke.py` 在同一個程序內串起程式碼服務的完整流程（不經過平台的 api 與資料庫），用的是和平台同一份程式：
+
+| 段落 | 做什麼 | 真的外部系統 |
+|---|---|---|
+| 1 contract | Architect Agent（A03）提交服務合約，`parse_service_contract` 驗證 | 模型（旗標） |
+| 2 repo | 建 Gitea 臨時 repo（`smoke_<隨機>`）、main 分支保護、只限該 repo 的 Agent token | Gitea（旗標） |
+| 3 code | A05／A06／A07 在 feature branch 寫程式、開 PR、Sandbox 建置與品質檢查（含自動修正） | 模型、Gitea、Docker（旗標） |
+| 4 merge | 合併閘門＋管理 token 合併 PR（鎖 head commit、force_merge）＋ Gitea 狀態檢查 | Gitea |
+| 5 release | main commit 建正式 image、推到 registry、取得 digest | Docker、registry |
+| 6 deploy | 依 digest 啟動服務 container（非 root、唯讀、`cap_drop ALL`、不發布 port、只接 internal 網路）、健康檢查、簽章請求（有簽章 200、沒簽章 401） | Docker |
+| 7 upgrade | v2：Agent token 在 feature branch 改一行 → PR → 建置 → 合併 → 新 image（digest 必須不同）→ 部署新版、切換後移除舊版 | Gitea、Docker |
+| 8 rollback | 新版起不來（簽章金鑰太短）時只移除新 container、v2 仍健康；再手動回復到 v1（本機 image 先清掉，從 registry 依 digest 拉回） | Docker |
+
+**沒有的環境就略過對應段落**（印出 `SKIP` 與原因，略過不算失敗）。**CI 不跑**，owner 驗收時手動執行；必須先設總旗標 `JB_ONE_CODE_SERVICE_SMOKE=1`（沒設就直接結束，結束碼 2），三個「真」的環境各一個旗標：
+
+| 旗標 | 需要 | 沒設時 |
+|---|---|---|
+| `JB_ONE_SMOKE_GITEA=1` | `GITEA_URL`（主機上 `http://127.0.0.1:3001`）、`GITEA_ADMIN_TOKEN`（`make gitea-admin-token`） | 用記憶體假 Gitea（`--fake-git` 強制用假的） |
+| `JB_ONE_SMOKE_DOCKER=1` | 主機 Docker、`make sandbox-images` 建好的 base image | 第 3 段用假 Sandbox（腳本化的通過結果），第 5～8 段略過 |
+| `JB_ONE_SMOKE_MODEL=1` | `ANTHROPIC_API_KEY`（**會花錢**；只在本程序讀、經 AI Gateway 遮罩） | 合約與程式碼都是腳本化的（固定的假模型回覆），同一條流程照走 |
 
 ```bash
-make up && make sandbox-images          # Gitea 與 base image；GITEA_ADMIN_TOKEN 見「Gitea 首次設定」
+make up && make sandbox-images           # Gitea 與 base image；GITEA_ADMIN_TOKEN 見「Gitea 首次設定」
 cd apps/api
-JB_ONE_CODE_SERVICE_SMOKE=1 GITEA_URL=http://127.0.0.1:3001 GITEA_ADMIN_TOKEN=<管理 token> \
-  uv run --frozen python ../../scripts/code-service-smoke.py --kind api      # 或 --kind page
-# 只驗證 Docker 那一段（不連 Gitea，用記憶體假 repo）
-JB_ONE_CODE_SERVICE_SMOKE=1 uv run --frozen python ../../scripts/code-service-smoke.py --fake-git
+# 離線：假 Gitea、假 Sandbox、腳本化模型，只驗證腳本與流程的接線（約 1 秒）
+JB_ONE_CODE_SERVICE_SMOKE=1 uv run --frozen python ../../scripts/code-service-smoke.py
+# 真 Gitea＋真 Docker，模型腳本化（不花錢；api 服務約 2 分鐘，--kind page 的建置約 3～4 分鐘）
+JB_ONE_CODE_SERVICE_SMOKE=1 JB_ONE_SMOKE_GITEA=1 JB_ONE_SMOKE_DOCKER=1 \
+  GITEA_URL=http://127.0.0.1:3001 GITEA_ADMIN_TOKEN=<管理 token> \
+  uv run --frozen python ../../scripts/code-service-smoke.py --kind api
+# 再加上真模型（花錢；由模型決定合約裡有哪些服務）
+... JB_ONE_SMOKE_MODEL=1 ANTHROPIC_API_KEY=<key> \
+  uv run --frozen python ../../scripts/code-service-smoke.py --request "每週依規則算工時並匯出 Excel"
 ```
 
 | 選項 | 說明 |
 |---|---|
-| `--kind api`／`page` | 服務種類（預設 api） |
-| `--fake-git` | 不連 Gitea，用 `FakeGitClient` |
-| `--verbose` | 即時印出建置日誌 |
+| `--kind api`／`page` | 腳本化模式的服務種類（預設 api；真模型時由合約決定） |
+| `--request "…"` | 真模型時交給 Architect Agent 的需求 |
+| `--fake-git` | 強制用 `FakeGitClient`（即使設了真 Gitea 旗標） |
+| `--registry host:port` | 用現成的 registry（例如 compose 的 `127.0.0.1:5001`）；預設自己起一個臨時的 `registry:3.1.5` |
+| `--skip-upgrade` | 略過第 7、8 段（v2 升級與回復），page 服務建議加（每次建置約 3 分鐘） |
+| `--keep` | 結束時保留臨時 container 與網路（除錯用） |
+| `--verbose` | 結束時印出建置日誌 |
 
-結束碼：0 全部通過、1 有檢查失敗、2 環境不完整（沒設旗標、缺 Gitea 設定、Docker 或 base image 不可用）。Sandbox 設定（`SANDBOX_*`）照環境變數讀，預設值同 `.env.example`。臨時 repo 留在 Gitea，不需要時到網頁刪除。
+結束碼：0 執行到的段落全部通過；1 有段落失敗；2 環境不完整（沒設總旗標、旗標啟用了但缺設定、Docker 或 base image 不可用）。臨時 registry、internal 網路、container 與從 registry 拉回的 image 結束時移除；Gitea 的臨時 repo 留著，不需要時到網頁刪除。
+
+**限制**：只驗證 Git、Docker、container 與簽章這些「真的外部系統」；平台的資料庫狀態機（`app_versions`、`deployments`、`test_version_id` 切換、`waiting_secrets`）、api 代理、Celery 路徑的 sandbox-worker 與 `ServiceDeployer` 的 Redis 世代鎖，仍只有 pytest 以假實作驗證。結果與已知問題見 `PHASE_4_REPORT.md`。
+
+**Docker Desktop 的注意事項**（跑 smoke 時踩到）：
+- 臨時 registry 必須綁**固定的主機 port**（腳本自己挑一個空的）。用 `-p 127.0.0.1::5000`（動態指派）時，Docker Desktop 的 daemon 推送多層 image 會失敗：`failed to do request: Head "https://127.0.0.1:…": connection refused`。compose 的 registry 用固定的 `REGISTRY_HOST_PORT`，沒有這個問題。
+- 啟用 containerd image store 的 Docker（Docker Desktop 預設），push 的串流沒有 `aux.Digest`，只有最後一行 `<tag>: digest: sha256:… size: …`；`DockerSandboxRunner.push` 兩種都會讀（P4-h 補上，有單元測試）。
 
 ### ai-smoke：用真模型手動驗證
 
@@ -347,10 +406,10 @@ uv run --frozen python ../../scripts/ai-smoke.py
 ```bash
 cd apps/api
 DATABASE_URL=postgresql+asyncpg://... uv run alembic -c ../../database/alembic.ini \
-  revision --autogenerate --rev-id 0017 -m "說明"
+  revision --autogenerate --rev-id 0019 -m "說明"
 ```
 
-目前最新是 `0010`（#81；鏈為 `0009` → `0011`～`0016` → `0010`，`0010` 沿用先前保留的編號；`0008` 保留給 #69；Phase 7 的四個 migration 整合時重編為 `0013`～`0016`），下一個用 `0017`，`down_revision` 接 `0010`。檢查產出的內容、把檔名改成英文 slug，更新 `docs/ERD.md`。應用啟動不會執行 migration。
+目前最新是 `0018`（鏈為 `0001`～`0007` → `0009` → `0011`～`0016` → `0010` → `0017` → `0018`；`0010` 沿用先前保留的編號；`0008` 保留給 #69；Phase 7 的四個 migration 整合時重編為 `0013`～`0016`），下一個用 `0019`，`down_revision` 接 `0018`。檢查產出的內容、把檔名改成英文 slug，更新 `docs/ERD.md`。應用啟動不會執行 migration。
 
 ## CI
 
@@ -360,6 +419,7 @@ DATABASE_URL=postgresql+asyncpg://... uv run alembic -c ../../database/alembic.i
 |---|---|
 | frontend | install、lint、typecheck、test、build |
 | backend | ruff（api、database、integrations/llm、integrations/git、application-dsl、generator/code、runtime/sandbox、agent-engine、worker）、mypy（三組）、`alembic upgrade head`、`alembic check`、seed 兩次比對、pytest（含真實 PostgreSQL／Redis；testpaths 含 agent-engine、worker、application-dsl、generator/code、runtime/sandbox） |
+| e2e | 跨服務 Playwright E2E（P5-g #71）：api、worker（`AI_PROVIDER=demo`）、web 直接在 runner 上啟動，跑登入、建 Project、工作區送需求、列表頁，不連真模型 |
 | templates | `make test-templates`：把渲染出的 api／page 程式碼服務真的裝起來跑 ruff／mypy／pytest 與 eslint／tsc／vitest（P4-b #49） |
 | infrastructure | `scripts/check-compose.sh`（含 sandbox-worker 加固、監控服務與解耦、主機 port 不重複檢查）、`scripts/check-monitoring.sh`（promtool、amtool、loki、儀表板 JSON）、gitleaks、pip-audit（排除 pillow 的 CVE-2026-137940，理由與解除條件見 `SECURITY.md`） |
 
@@ -367,7 +427,7 @@ DATABASE_URL=postgresql+asyncpg://... uv run alembic -c ../../database/alembic.i
 
 另有手動觸發的 `.github/workflows/loadtest.yml`（`workflow_dispatch`，不在必跑流程）：壓力測試與資安複檢，會 build image 並啟動 compose，見 [`OPERATIONS.md`](OPERATIONS.md)。
 
-> 截至 2026-12-25，三個 job 都因 GitHub 帳單問題沒有啟動，見 `PHASE_0_REPORT.md`、`PHASE_2_REPORT.md`。
+> 截至 2026-12-26，CI 已在 GitHub 上實際執行：main 的 push（`d3d1ee8`，P4-g 第二部分）六個 job（backend、infrastructure、e2e、restore-drill、frontend、templates）全部通過。Phase 0～2 期間因 GitHub 帳單問題整個沒有啟動的歷史見 `PHASE_0_REPORT.md`、`PHASE_2_REPORT.md`。
 
 ## 分支與派工（ADR-0007）
 

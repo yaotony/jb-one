@@ -62,17 +62,27 @@ Orchestrator 分派給某個 Agent 的一件工作（`agent_tasks`），一次�
 
 平台為某個應用 repo 產生、只能存取那一個 repo 的 Gitea 憑證（repo 專屬的受限帳號＋`write:repository`、`write:issue` scope），加密存在平台，只給 worker 使用。和平台用來建 repo 的「Gitea 管理 token」不同。
 
-## 程式碼服務與服務 manifest
+## 服務 manifest
 
-Metadata 做不到的功能，由 Agent 在應用 repo 寫成的 FastAPI（api）或 Next.js（page）服務；一個服務＝repo 根目錄的一個子目錄＝一個 container。repo 根目錄的 `jb-one.manifest.json`（服務 manifest）列出所有服務（名稱、種類、port、需要的 secret）。DSL 的 `services` 段落是引用目錄，manifest 是實際存在的服務清單，兩者用 `check_service_references` 對照。平台代理（之後是 runtime）用應用專屬金鑰簽章身分 header，服務只信任簽過章的請求。見 ADR-0002、`docs/CODE_SERVICES.md`。
+應用 repo 根目錄的 `jb-one.manifest.json`，列出這個 Application 實際存在的所有程式碼服務：名稱、種類（api／page）、port、健康檢查路徑、需要的應用憑證名稱（`required_secrets`），page 服務另有 `api_service`。一個服務＝repo 根目錄的一個子目錄＝一個 container。DSL 的 `services` 段落只是「這份 DSL 引用哪些服務」的目錄，manifest 才是實際存在的服務清單，兩者用 `check_service_references` 對照。平台（`POST /applications/{id}/services/sync`）讀它建立 `code_services`，部署時讀它決定每個服務的 port、健康檢查與要注入哪些憑證。見 `docs/CODE_SERVICES.md`「manifest」。
+
+_避免使用_：服務設定檔、service.yaml。
 
 ## 服務合約
 
-Architect Agent 讀完需求文件後產出的文件，說明哪些需求由 Application DSL（Metadata）涵蓋、哪些要拆成程式碼服務（api／page），每個服務的名稱、種類、端點或路由與需要的資料表。存成 `specifications` 的 `service_contract`（Markdown 說明加結構化 JSON）。Project Owner 確認服務合約之後，任務才會進入程式碼階段；合約沒有任何服務時，程式碼階段直接略過（`skipped`）。見 `docs/CODE_SERVICES.md`「服務合約」。
+Architect Agent（A03）讀完需求文件後產出、交給 Project Owner 確認的文件：哪些需求由 Application DSL（Metadata）涵蓋、哪些要拆成程式碼服務（api／page），以及每個服務的名稱、種類、端點或路由、需要的資料表與應用憑證名稱，並說明「為什麼 DSL 做不到」。存成 `specifications` 的 `service_contract`（Markdown 說明加結構化 JSON），狀態 `draft` → `confirmed`。**Project Owner 確認之後**（專案 owner 成員，或具 `contracts.confirm` 且可寫入該專案的管理者，`POST /specifications/{id}/confirm`），任務才會進入程式碼階段，程式碼只依確認過的合約產生；Owner 在對話給修改意見則產生新版（舊版保留）。合約沒有任何服務時，程式碼階段直接略過（`skipped`）。見 `docs/CODE_SERVICES.md`「服務合約」。
 
-## Docker Sandbox 與建置
+_避免使用_：API 規格、設計文件（指這個概念時）。
 
-程式碼服務的**建置**（`code_service_builds` 的一筆）＝在 Docker Sandbox 用平台預製的 base image 建 image，再跑品質檢查（秘密掃描、Dockerfile 非 root，加上 Ruff／mypy／pytest 或 ESLint／tsc／vitest）。**Docker Sandbox** 是用過即丟、沒有對外網路、有 CPU／記憶體／PID／時間上限的容器，由獨立的 **sandbox-worker**（唯一掛 Docker socket 的平台容器）建立與清除。建置狀態 queued → building → checking → passed／failed，結果回報成 Gitea 狀態檢查。見 `docs/CODE_SERVICES.md`「建置與品質檢查」。
+## 建置
+
+程式碼服務在 Docker Sandbox 裡的一次建置（`code_service_builds` 的一筆）：用平台預製的 base image 建 image，再跑品質檢查（秘密掃描、Dockerfile 非 root，加上 Ruff／mypy／pytest 或 ESLint／tsc／vitest）。狀態 queued → building → checking → passed／failed，結果回報成 Gitea 的狀態檢查（`jb-one/checks`）。`trigger` 是 `agent`（Agent 寫完程式碼後）、`manual`（Project owner 在畫面按「開始建置」）或 `merge`（合併後建正式 image，只有 build 與 push，不跑品質檢查）。檢查失敗時 Agent 會自動修正再建置（`attempt` 加一，有輪數上限）。見 `docs/CODE_SERVICES.md`「建置與品質檢查」。
+
+_避免使用_：編譯、pipeline、CI（指這個概念時；平台不用 Gitea Actions）。
+
+## Docker Sandbox
+
+用過即丟的容器環境：沒有對外網路、沒有正式資料庫連線、有 CPU／記憶體／PID／時間上限，建置與檢查完成後容器、臨時資料庫、網路與暫存來源碼全部移除。由獨立的 **sandbox-worker**（唯一掛 Docker socket 的平台容器，只聽 `sandbox` 佇列）建立與清除，同時也負責啟動測試環境的服務 container。見 ADR-0006、`docs/SECURITY.md`「Docker Sandbox 與 sandbox-worker」。
 
 ## 發布
 
@@ -82,7 +92,7 @@ _避免使用_：上線（容易和「平台正式上線」混淆）。
 
 ## 回復
 
-把正式環境退回上一個已發布的版本。健康檢查失敗時可以自動執行。
+把環境退回先前的版本。正式環境（Phase 5）退回上一個已發布的版本；Phase 4 已經有的是測試環境：手動切回任一舊的 `app_versions`（`POST /applications/{id}/environments/test/rollback`），以及部署健康檢查失敗時的「自動退回」。
 
 _避免使用_：Rollback（中文文件裡統一用「回復」，API 路徑維持 `/rollback`）。
 
@@ -112,7 +122,7 @@ Metadata Runtime 的 `/runtime/internal/*` 端點（部署、重設測試資料�
 
 ## 測試環境
 
-讓專案成員試用某個應用版本的執行環境。對 Metadata 應用來說，測試環境就是一個應用 schema 加上 `applications.test_version_id` 指標，沒有 build，也沒有 image。部署到測試環境只做加法的資料結構變更（ADR-0015），畫面上要有明顯的「測試環境」標示。部署到測試環境不叫發布。
+讓專案成員試用某個應用版本的執行環境。對 Metadata 應用來說，測試環境就是一個應用 schema 加上 `applications.test_version_id` 指標，沒有 build，也沒有 image；有程式碼服務的 Hybrid 應用，測試環境另外有每個服務的 container（依 `app_versions.services` 的 image digest 啟動，只接 internal 網路 `code-services`，平台代理轉送請求）。部署到測試環境只做加法的資料結構變更（ADR-0015），畫面上要有明顯的「測試環境」標示。部署到測試環境不叫發布。
 
 _避免使用_：預覽環境、staging。
 
@@ -122,7 +132,7 @@ AI 任務的「測試環境部署」階段合併 PR 之前的條件。Phase 4 �
 
 ## 應用憑證
 
-程式碼服務需要、但不能寫進程式碼的外部憑證（例如 ERP 的 API key），名稱在 manifest 的 `required_secrets` 宣告，值由 IT Admin 在平台填寫、加密存在 `app_secrets`，部署時才注入該服務的 container。缺少時部署停在「等待憑證」（`deployments.status=waiting_secrets`）。
+程式碼服務需要、但不能寫進程式碼的外部憑證（例如 ERP 的 API key），名稱在 manifest 的 `required_secrets` 宣告，值由 IT Admin（`app_secrets.manage`）在平台填寫（`PUT /applications/{id}/secrets`）、加密存在 `app_secrets`，部署時才注入「宣告了它的那個服務」的 container；Agent 與任何 API 回應、稽核、日誌都看不到值，只有名稱。缺少時部署停在「等待憑證」（`deployments.status=waiting_secrets`），補齊後自動重新部署。
 
 _避免使用_：密碼、環境變數（指這個概念時）。
 

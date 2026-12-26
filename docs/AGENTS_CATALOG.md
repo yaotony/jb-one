@@ -20,7 +20,7 @@
 | A08 | Workflow Agent | 流程自動化 | 否 | `claude-sonnet-5-5` | 200,000 | 600 | 2 | 6 |
 | A09 | QA Agent | 自動測試 | 否 | `claude-sonnet-5-5` | 200,000 | 600 | 2 | 5 |
 | A10 | Security Agent | 資安檢查 | 否 | `claude-sonnet-5-5` | 200,000 | 600 | 2 | 5 |
-| A11 | DevOps Agent | 建置及部署 | 否 | `claude-sonnet-5-5` | 200,000 | 600 | 2 | 5 |
+| A11 | DevOps Agent | 建置及部署 | 否（`build`、`deployment` 階段是平台邏輯，見下） | `claude-sonnet-5-5` | 200,000 | 600 | 2 | 5 |
 | A12 | Maintenance Agent | 維運及修復 | **是**（預設停用） | `claude-sonnet-5-5` | 60,000 | 300 | 0 | 7 |
 
 - 預算＝一次執行可用的 Token（輸入＋輸出）；逾時＝階段逾時；重試＝「重新執行」的上限，**不是**階段自動重試（見 AGENT_RULES.md）。例外：A03 的重試是服務合約重交上限（＋1）；**A05～A07 的重試是檢查失敗後的自動修正輪數上限**（預設 3，#53）。
@@ -82,6 +82,17 @@
 | 流程 | A06／A07 的 LangGraph：`context → service（每個服務一次：prepare → implement／revise → open_pr → checks ⇄ fix）↺ → summary`；A05：`context → migration ↺ → summary`。已通過且沒有新 commit／新意見的服務略過 |
 | 模型呼叫 | 每個服務：實作 1 次以上的工具迴圈（每輪 1 次呼叫，直到 `submit_work`）；每次修正再一個工具迴圈 |
 | 限制 | 自動修正輪數＝`agents.max_retries`（預設 3）；工具迴圈 `CODE_AGENT_MAX_TURNS`（25）；程式碼階段合計 `CODE_GENERATION_TOKEN_BUDGET`（2,000,000，每次派送重新計算）；建置合計 `CODE_BUILD_TOTAL_TIMEOUT_SECONDS`（3,600）。超過輪數 → 對話「需要人處理」、任務 failed、PR 保留不合併 |
+
+### A11 DevOps：`build`、`deployment` 階段（平台邏輯，Agent 本身未實作）
+
+任務樹的 `build`（建置與檢查）與 `deployment`（測試環境部署）兩個階段掛 A11 的代碼，但**不呼叫模型、沒有 prompt**，也沒有交給模型的工具（`tools/__init__.py` 的 `BUILD_STAGE_TOOLS`、`DEPLOY_STAGE_TOOLS` 只記讀取建置結果），是 worker 內的平台邏輯，所以 `agents` 表的 A11 仍是「未實作」、不能啟用（設定的模型、Token 預算對這兩個階段沒有作用；階段逾時取 A11 的逾時＋建置總時限）。
+
+| 階段 | 位置 | 做什麼 |
+|---|---|---|
+| `build`（建置與檢查，#53） | `apps/agent-engine/jb_one_agents/agents/code/build_stage.py`（`run_build_stage`、`verify_services`） | 確認每個服務的 PR 都有通過的建置、建置的 commit 就是分支目前的 head；結果 `code_status=awaiting_merge`、`pull_requests` |
+| `deployment`（測試環境部署，P4-f #54） | `agents/code/deploy_stage.py`＋`apps/worker/jb_one_worker/release_runtime.py`（`DbReleaseRuntime`）、`deploy_flow.py` | 合併閘門再查一次 → 管理 token 合併 PR（鎖 head commit）→ main commit 建正式 image 推 registry → 新 `app_versions` → 部署（等待憑證、啟動 container、健康檢查、失敗自動退回） |
+
+`CODE_AUTO_MERGE_ENABLED=false` 時 `deployment` 不執行，父任務停在「建置通過、待合併」。流程與失敗代碼見 [CODE_SERVICES.md](CODE_SERVICES.md)「合併與部署」；工具邊界見 [AGENT_RULES.md](AGENT_RULES.md)「工具一覽」。**是否把 A11 標成已實作**（例如之後讓模型分析部署失敗原因）是 owner 待決事項，見 `PHASE_4_REPORT.md`。
 
 ### A12 Maintenance Agent（#57）
 
