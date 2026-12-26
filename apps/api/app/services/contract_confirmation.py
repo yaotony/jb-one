@@ -13,8 +13,12 @@
    推 `task.status`，對話狀態改回 open 並寫一則系統訊息。這一版不把父任務交給 worker，
    程式碼階段由 P4-e（#53）之後的票接手執行（屆時在這裡排入佇列即可）。
 
-子任務等的是另一版合約時回 409（請確認最新版）；合約正在依修改意見重產（子任務 queued／running）時
-也回 409。任務已經結束（例如取消）時只確認文件本身。
+子任務等的是另一版合約時回 409（請確認最新版）；合約正在依修改意見重產（子任務 queued／running）、
+或 worker 剛把子任務轉 waiting_user 還沒彙總父任務時也回 409。任務已經結束（例如取消）時只確認
+文件本身。鎖定順序：spec → 父任務 → 子任務（與回覆、取消一樣先父後子）。
+
+父任務停在 queued 等程式碼生成時不算進行中（`agent_tasks.held_for_code_generation`）：同一段對話
+送出新需求會把它取消（`POST /ai/generate`），Dashboard 也不把它算成執行中。
 """
 
 from __future__ import annotations
@@ -57,21 +61,35 @@ def can_confirm_contract(
     return current.has(CONTRACT_PERMISSION) and scope.can_write(project, membership_role)
 
 
-async def _waiting_child(session: AsyncSession, spec: Specification) -> AgentTask | None:
+async def _lock_task_pair(
+    session: AsyncSession, spec: Specification
+) -> tuple[AgentTask, AgentTask] | None:
+    """產出這份合約的架構設計子任務與它的父任務；先鎖父任務再鎖子任務（與回覆、取消同順序）。"""
     if spec.source_task_id is None:
         return None
-    child = await session.get(AgentTask, spec.source_task_id, with_for_update=True)
-    if child is None or child.stage != ARCHITECTURE_STAGE or child.parent_task_id is None:
+    peek = await session.get(AgentTask, spec.source_task_id)
+    if peek is None or peek.stage != ARCHITECTURE_STAGE or peek.parent_task_id is None:
         return None
+    parent = await session.get(
+        AgentTask, peek.parent_task_id, with_for_update=True, populate_existing=True
+    )
+    child = await session.get(AgentTask, peek.id, with_for_update=True, populate_existing=True)
+    if parent is None or child is None:
+        return None
+    return parent, child
+
+
+def _check_waiting(spec: Specification, parent: AgentTask, child: AgentTask) -> bool:
+    """子任務是否正在等這份合約；等別版、正在重產、或狀態更新到一半時 409。"""
     if child.status in ("queued", "running"):
         raise AppError(
             409, ErrorCode.CONFLICT, "AI 正在依修改意見產生新版合約，請等新版產出後再確認"
         )
     if child.status != "waiting_user":
-        return None
+        return False
     result = child.result or {}
     if result.get("waiting_reason") != CONTRACT_WAITING_REASON:
-        return None
+        return False
     if result.get("contract_id") != str(spec.id):
         waiting_version = result.get("contract_version")
         raise AppError(
@@ -79,7 +97,10 @@ async def _waiting_child(session: AsyncSession, spec: Specification) -> AgentTas
             ErrorCode.CONFLICT,
             f"任務正在等待確認服務合約 v{waiting_version}，請確認最新版",
         )
-    return child
+    if parent.status != "waiting_user":
+        # worker 剛把子任務轉 waiting_user、還沒彙總父任務的空窗
+        raise AppError(409, ErrorCode.CONFLICT, "任務狀態正在更新，請稍候再確認")
+    return True
 
 
 def _code_stage_names() -> str:
@@ -90,12 +111,11 @@ async def advance_task(
     session: AsyncSession, spec: Specification, current: CurrentUser
 ) -> tuple[AgentTask | None, list[TaskEvent]]:
     """確認合約後讓等待中的任務離開 waiting_user（呼叫端已鎖定並確認了 spec；之後 commit）。"""
-    child = await _waiting_child(session, spec)
-    if child is None:
+    pair = await _lock_task_pair(session, spec)
+    if pair is None:
         return None, []
-    assert child.parent_task_id is not None  # noqa: S101 - _waiting_child 已檢查
-    parent = await session.get(AgentTask, child.parent_task_id, with_for_update=True)
-    if parent is None or parent.status != "waiting_user":
+    parent, child = pair
+    if not _check_waiting(spec, parent, child):
         return None, []
     moment = tasks.now()
     child_result: dict[str, Any] = {
@@ -131,7 +151,7 @@ async def advance_task(
             "stages": {c.stage: c.status for c in children if c.implemented},
             "contract_id": str(spec.id),
             "contract_version": spec.version,
-            "contract_status": "confirmed",
+            "contract_status": tasks.CONTRACT_CONFIRMED,
             "services": child_result.get("services"),
             "code_stages": "queued",
         }

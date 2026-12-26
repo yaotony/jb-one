@@ -260,6 +260,38 @@ describe("服務合約待確認（P4-d）", () => {
     expect(await screen.findByText("報表服務不需要，用 DSL 就好")).toBeInTheDocument();
   });
 
+  it("合約已確認、等待程式碼生成：不算進行中，新訊息送 POST /ai/generate；預覽沒有修改意見輸入框", async () => {
+    const world = contractWorld();
+    world.tasks["t-c"] = makeTask(
+      { id: "t-c", status: "queued", result: { contract_status: "confirmed", contract_id: "s-contract" } },
+      { status: "succeeded" },
+      { architecture: { status: "succeeded" } },
+    );
+    world.specs = [{ ...world.specs[0]!, status: "confirmed" }];
+    setup(world);
+    await waitFor(() => expect(screen.getByTestId("task-progress")).toHaveAttribute("data-status", "queued"));
+
+    // 產出文件裡打開合約：任務不在等它確認，不顯示修改意見
+    await userEvent.click(await screen.findByRole("button", { name: /SERVICE_CONTRACT\.md/ }));
+    const dialog = await screen.findByRole("dialog", { name: "SERVICE_CONTRACT.md" });
+    await within(dialog).findByTestId("contract-service-workhour_report");
+    expect(within(dialog).queryByLabelText("修改意見")).not.toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole("button", { name: "關閉預覽" }));
+
+    await userEvent.type(screen.getByLabelText("訊息內容"), "再加上加班費計算{Enter}");
+    await waitFor(() =>
+      expect(world.calls.find((c) => c.method === "POST" && c.path === "/api/v1/ai/generate")?.body).toEqual({
+        project_id: "p-1",
+        conversation_id: "c-1",
+        request: "再加上加班費計算",
+        attachment_ids: [],
+      }),
+    );
+    expect(world.calls.some((c) => c.method === "POST" && c.path === "/api/v1/conversations/c-1/messages")).toBe(
+      false,
+    );
+  });
+
   it("SSE：架構子任務 waiting_user 帶 waiting_reason／contract_id 就出現待確認區塊；合約不在清單時用 getSpecification 取", async () => {
     const world = contractWorld();
     world.specs = [];

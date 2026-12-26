@@ -130,7 +130,12 @@ class ServiceContractOutput(_Model):
         return {"schema_version": CONTRACT_SCHEMA_VERSION, **self.model_dump(mode="json")}
 
     def codegen_services(self) -> list[tuple[str, str, dict[str, Any]]]:
-        """`jb_one_codegen.render_repo()` 的輸入：[(kind, name, contract)]。"""
+        """`jb_one_codegen.render_repo()` 的輸入：[(kind, name, contract)]。
+
+        注意：page 服務的 `api_service` 可以指向應用裡既有、但這份合約沒列出的 api 服務
+        （`contract_problems` 允許）；這時要先和既有服務合併成完整清單再交給 `render_repo`，
+        否則它會因為找不到那個 api 服務而丟 `CodegenError`（P4-e #53 接手時處理）。
+        """
         return [(s.kind, s.name, s.codegen_contract()) for s in self.services]
 
 

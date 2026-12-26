@@ -158,7 +158,7 @@ stateDiagram-v2
 
 - 規則在 `apps/agent-engine/jb_one_agents/orchestrator/planner.py` 的 `TRANSITIONS`；API 與 worker 轉換前都檢查。
 - 任務樹有 7 個階段：`requirement`（A02）、`architecture`（A03）由 worker 執行；`database`、`backend`、`frontend`、`build`、`deployment` 是程式碼階段，建立時 `queued`，這一版 worker 不執行它們。`ui`、`workflow`、`testing`、`security` 不在新任務樹上，只保留 key 給舊任務樹的 `not_implemented` 子任務顯示（UI／流程由 #86 接回，測試／安全在 Phase 5）。`not_implemented` 與 `skipped` 都不參與彙總。
-- **服務合約**（#52）：架構設計產出的合約沒有任何服務 → worker 把程式碼階段從 `queued` 改成 `skipped`，父任務照常 succeeded。有服務 → 架構設計子任務與父任務 `waiting_user`；Project Owner 用 `POST /specifications/{id}/confirm` 確認後，架構設計 `waiting_user → succeeded`，父任務 `waiting_user → queued` 但**不交給 worker**，程式碼階段維持 `queued`，由 P4-e（#53）之後接手。Owner 在對話給修改意見則架構設計子任務重新排隊、產新版。
+- **服務合約**（#52）：架構設計產出的合約沒有任何服務 → worker 把程式碼階段從 `queued` 改成 `skipped`，父任務照常 succeeded。有服務 → 架構設計子任務與父任務 `waiting_user`；Project Owner 用 `POST /specifications/{id}/confirm` 確認後，架構設計 `waiting_user → succeeded`，父任務 `waiting_user → queued` 但**不交給 worker**，程式碼階段維持 `queued`，由 P4-e（#53）之後接手（worker 遇到下一個階段沒有 Agent 時不接手）。這種父任務不算進行中：同一段對話送出新需求會取消它，Dashboard 也不算它。Owner 在對話給修改意見則架構設計子任務重新排隊、產新版。
 - 父任務狀態由子任務彙總；`failed → queued` 只給重新執行用，`cancelled`、`handed_over` 不可重來。
 
 ### 後端分層（`apps/api/app`）

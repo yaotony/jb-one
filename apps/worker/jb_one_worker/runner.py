@@ -19,7 +19,8 @@
 （`CODE_STAGE_KEYS`）由 queued 改成 skipped、推 `task.status`，父任務照常彙總成 succeeded；
 合約有服務時 A03 回傳 `waiting_user`（`waiting_reason=confirm_contract`），之後由 api 的
 `POST /specifications/{id}/confirm`（Project Owner）讓任務離開 waiting_user（見
-`app.services.contract_confirmation`），worker 不參與。
+`app.services.contract_confirmation`），worker 不參與；之後就算父任務被排入（例如 Celery 重送），
+下一個階段沒有 Agent 時 worker 也不接手（回傳 held，不改任何狀態）。
 
 任務控制（#29）：
 - 同時執行上限：開始前向 Redis 取名額（`concurrency.acquire_slot`）；滿了任務留在 queued、
@@ -115,6 +116,11 @@ class TaskRunner:
             if parent.parent_task_id is not None or not await tasks.can_start(session, parent):
                 logger.info("agent_task_skipped", task_id=str(task_id), status=parent.status)
                 return "skipped"
+            upcoming = next_runnable(await tasks.load_children(session, parent.id))
+            if upcoming is not None and agent_for_stage(upcoming.stage or "") is None:
+                # 下一個階段還沒有 Agent（合約確認後等 P4-e 的程式碼階段，#52）：不接手、不改狀態
+                logger.info("agent_task_held", task_id=str(task_id), stage=upcoming.stage)
+                return "held"
             if not await acquire_slot(self._res, parent.id, parent.timeout_seconds):
                 if parent.status == "waiting_user":
                     # 回覆了釐清但沒有執行名額：父任務改回排隊，名額空出時照 FIFO 接續（#28）

@@ -24,6 +24,7 @@ from app.schemas.common import ErrorCode
 from app.services import agent_tasks as tasks
 from app.services.task_events import publish_events, record_event
 from app.services.task_failures import QUEUE_UNAVAILABLE, failure
+from jb_one_agents.agents import agent_for_stage
 
 logger = get_logger(__name__)
 
@@ -94,7 +95,7 @@ async def _mark_queue_failure(
         return
     events: list[TaskEvent] = []
     for child in await tasks.load_children(session, parent.id):
-        if child.status == "queued" and child.implemented:
+        if child.status == "queued" and agent_for_stage(child.stage or "") is not None:
             tasks.transition(child, "failed", error={**error, "stage": child.stage})
     tasks.transition(parent, "failed", error=error)
     events.append(

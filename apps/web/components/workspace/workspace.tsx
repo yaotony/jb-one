@@ -43,6 +43,7 @@ import { ProgressPanel } from "./progress-panel";
 import type { TaskActions } from "./task-controls";
 import { applyConfirmed } from "./document-preview";
 import { ProjectSummary } from "./project-summary";
+import { isContractConfirmed } from "./task-format";
 import { TaskProgress, waitingContract, type TaskView } from "./task-progress";
 import { CONVERSATION_STATUS } from "./workspace-format";
 
@@ -446,7 +447,9 @@ export function Workspace({
   ): Promise<boolean> => {
     const attachmentIds = attachments.map((a) => a.id);
     // 這段對話已有進行中的任務：當成補充訊息；否則送出需求交給 Agent
-    const busy = ACTIVE_TASK.has(taskViewsRef.current[conversationId]?.task.status ?? "");
+    // 合約已確認、等待程式碼生成的任務不算進行中（#52）：新的需求照常送出，後端會取消那個舊任務
+    const current = taskViewsRef.current[conversationId]?.task;
+    const busy = !!current && ACTIVE_TASK.has(current.status) && !isContractConfirmed(current);
     const result = busy
       ? await sendMessage(
           conversationId,
@@ -650,6 +653,8 @@ export function Workspace({
     if (!task || !conversationId || archived || !(context.project.my_role !== null || context.project.can_write)) {
       return undefined;
     }
+    // 只有任務正在等這份合約確認時，修改意見才會讓 Agent 產新版；其他時候不顯示輸入框
+    if (!waitingContract(task)) return undefined;
     return (text: string) => sendRevision(conversationId, task.id, text);
   };
 

@@ -17,6 +17,7 @@ from app.core.permissions import AUDITOR, DEPARTMENT_ADMIN, IT_ADMIN, SYSTEM_ADM
 from app.models import AgentTask, Conversation, Project, ProjectMember, User
 from app.schemas.common import SuccessResponse
 from app.schemas.project import AiTasks7d, DashboardSummary
+from app.services import agent_tasks as tasks
 from app.services.project_scope import ARCHIVED, build_scope, visible_projects
 from jb_one_llm import AIGateway
 
@@ -63,6 +64,8 @@ async def summary(
             .where(
                 AgentTask.parent_task_id.is_(None),
                 AgentTask.status.in_(_RUNNING_STATUSES),
+                # 合約已確認、等待程式碼生成的任務沒有在跑（#52）
+                tasks.not_held_for_code_generation(),
                 AgentTask.project_id.in_(visible_projects(scope).with_only_columns(Project.id)),
             )
         )
