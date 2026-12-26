@@ -200,7 +200,7 @@ CI（`.github/workflows/ci.yml`）在每個 PR 與 push 到 main 時執行 front
 **密碼有特殊字元連不上**
 密碼會直接組進連線 URL，請只用英數字與 `-`、`_`。
 
-**migration 在 `0011` 失敗（`extension "vector" is not available`）**
+**migration 在 `0019` 失敗（`extension "vector" is not available`）**
 資料庫沒有 pgvector。用 compose 的 `postgres`（pgvector 映像），或在主機的 PostgreSQL 安裝 pgvector 0.8 以上。
 
 **整合測試都被 skip**
