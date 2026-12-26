@@ -153,9 +153,14 @@ for py in (root / "apps/api/app/api").rglob("*.py"):
     prefix = "/api/v1" if "v1" in py.parts else ""
     for m in re.finditer(r"@router\.(get|post|put|patch|delete)\(\s*\"([^\"]+)\"", text):
         out["api"].append([m.group(1).upper(), prefix + m.group(2).replace("{path:path}", "{path}")])
-    m = re.search(r"api_route\(\s*\"([^\"]+)\"[^)]*methods=\[([^\]]+)\]", text, re.S)
-    if m:
-        for method in re.findall(r"\"([A-Z]+)\"", m.group(2)):
+    # `methods=` 可以是串列字面值，也可以是同一個檔案裡的常數（例如 n8n 代理的 `_PROXY_METHODS`）
+    route_re = r"api_route\(\s*\"([^\"]+)\"[^)]*?methods=(\[[^\]]*\]|[A-Za-z_]\w*)"
+    for m in re.finditer(route_re, text, re.S):
+        spec = m.group(2)
+        if not spec.startswith("["):
+            const = re.search(rf"^{spec}\s*(?::[^=]+)?=\s*([\[({{][^\])}}]*[\])}}])", text, re.M)
+            spec = const.group(1) if const else ""
+        for method in re.findall(r"\"([A-Z]+)\"", spec):
             out["api"].append([method, prefix + m.group(1).replace("{path:path}", "{path}")])
 from jb_one_llm.agents_catalog import AGENTS
 

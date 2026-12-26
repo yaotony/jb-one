@@ -1,6 +1,6 @@
 # API 規格
 
-反映 `apps/api` 與 Metadata Runtime（`apps/runtime`，獨立服務）目前（Phase 0～4，其中 Phase 3 為應用／版本／部署／應用角色指派與部門主管 #81、Metadata Runtime 與部署 #82、記錄與名錄 #83、簽核引擎與我的待簽 #84、生成流程與 continue #86；以及 Phase 7 的監控底座 #45、資料庫備份 #46、異常紀錄 #48、Maintenance Agent #57、維運報告 #59）的實作；端點清單與 FastAPI 實際註冊的路由逐一核對過（Phase 4 的端點、SSE 事件與錯誤碼由 P4-h #58 再核對一次，`apps/api/tests/test_phase4_permission_matrix.py` 對 Phase 4 的 17 個寫入與程式碼服務端點驗證權限（代理見 `test_service_proxy.py`））。開發環境可看互動文件 <http://127.0.0.1:8000/docs>（`/openapi.json`）；`APP_ENV=production` 時兩者都關閉。
+反映 `apps/api` 與 Metadata Runtime（`apps/runtime`，獨立服務）目前（Phase 0～4，其中 Phase 3 為應用／版本／部署／應用角色指派與部門主管 #81、Metadata Runtime 與部署 #82、記錄與名錄 #83、簽核引擎與我的待簽 #84、生成流程與 continue #86；Phase 6 不依賴 Phase 3 的 P6-a #69、P6-b #62、P6-c #63、P6-d #61、P6-f #70、P6-g1 #64（n8n 反向代理不在 OpenAPI）；以及 Phase 7 的監控底座 #45、資料庫備份 #46、異常紀錄 #48、Maintenance Agent #57、維運報告 #59）的實作；端點清單與 FastAPI 實際註冊的路由逐一核對過（Phase 4 的端點、SSE 事件與錯誤碼由 P4-h #58 再核對一次，`apps/api/tests/test_phase4_permission_matrix.py` 對 Phase 4 的 17 個寫入與程式碼服務端點驗證權限（代理見 `test_service_proxy.py`））。開發環境可看互動文件 <http://127.0.0.1:8000/docs>（`/openapi.json`）；`APP_ENV=production` 時兩者都關閉。
 
 ## 總覽
 
@@ -36,7 +36,10 @@
 | 維運報告 | `/ops/reports` | 維運報告 |
 | 平台內通知 | `/notifications` | 平台內通知 |
 | 知識庫 | `/knowledge` | 知識庫 |
-| 通知 | `/me/notification-preferences`、`/automation/recipients/resolve`、`/notifications/*` | 通知與平台節點 |
+| 自動化：n8n 編輯器反向代理 | `/automation/editor-session`、`/automation/n8n/*` | 自動化：n8n 編輯器反向代理 |
+| 外部連線 | `/integrations/connections*` | 外部連線 |
+| 自動化流程 | `/automation/catalog`、`/automation-flows*`、`/projects/{id}/automation-flows*`、`/automation/runs/*` | 自動化流程 |
+| 通知與平台節點 | `/me/notification-preferences`、`/automation/recipients/resolve`、`/notifications/*`、`/integrations/connections/{id}/invoke` | 通知與平台節點 |
 
 ## 統一回應格式
 
@@ -1105,6 +1108,7 @@ signature = hmac.new(secret.encode(), message.encode(), hashlib.sha256).hexdiges
 （稽核 `integration.credential_resolve_denied`，`reason=project_not_allowed`）；連線已停用 → 409 `INTEGRATION_DISABLED`（`reason=disabled`）；
 解密失敗 → 503 `INTEGRATIONS_KEY_MISMATCH`。成功回 `{connection_id, name, type, config, credentials: {secret}}`
 （無憑證的連線 `credentials` 為 `{}`），標頭 `Cache-Control: no-store`，稽核 `integration.credential_resolved`（`user_id` 為 NULL）。
+
 ## 通知與平台節點（`/api/v1`，P6-c，#63）
 
 n8n 的平台節點（`integrations/n8n/nodes`）呼叫的內部端點，與使用者的通知偏好。寄送邏輯在平台：SMTP／Teams／HTTP
@@ -1183,7 +1187,7 @@ request：`{channel, connection_id, project_id, event_id?, event_type?, flow_id?
 
 request：`{project_id, method: "GET"|"POST"|"PUT"|"PATCH"|"DELETE", path, query?: {k: 字串／數字／布林}, body?: 任意 JSON, flow_id?, event_id?}`
 
-- URL＝連線 `base_url`（去掉結尾 `/`）＋`/`＋`path`。`path` 不可含主機（`://`、`//` 開頭）、`\`、`?`、`#`、`..` 片段或
+- URL＝連線 `base_url`（去掉結尾 `/`）＋`/`＋`path`。`path` 不可含主機（含 `://` 或以兩個斜線開頭）、`\`、`?`、`#`、`..` 片段或
   `%2e%2e`／`%2f`／`%5c` → 422。認證依連線的 `auth_mode` 由平台加上；不跟隨轉址；主機先過 SSRF 檢查。
 - 只支援 `http` 類型：`database`、`smtp`、`teams_webhook` → 422 `INTEGRATION_TYPE_NOT_SUPPORTED`。允許清單、停用同 resolve
   （拒絕寫稽核 `integration.connection_invoke_denied`）。

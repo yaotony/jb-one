@@ -2,7 +2,11 @@
 
 企業內用自然語言提出需求、由 AI Agent 團隊完成開發與部署的平台。產品定位見 `PRODUCT.md`，術語見 `GLOSSARY.md`，架構決策見 `docs/adr/`（與規格書衝突時以 ADR 為準）。
 
-目前進度：**Phase 3 Metadata 生成引擎與 MVP**（程式與文件已完成，MVP 的真環境驗收劇本待 owner 實跑；完成項目、測試結果與尚未驗證的部分見 [PHASE_3_REPORT.md](PHASE_3_REPORT.md)）。員工在 Project 的 AI 工作區用一句話描述需求，Requirement Agent 產出需求文件，**Project Owner 確認文件後**，Architect、Database、UI、Workflow 四個 Agent 各產一段 Application DSL，平台組裝、驗證並**自動部署到測試環境**；Metadata Runtime 直接讀 DSL 執行，提供動態表單、列表、CRUD、依部門的資料列範圍、簽核流程（含「我的待簽」）與應用 Dashboard，不產生程式碼（ADR-0001、0011、0012）。MVP「IT 工作需求管理系統」的完整驗收步驟在 [docs/MVP_ACCEPTANCE.md](docs/MVP_ACCEPTANCE.md)。
+目前進度：Phase 0～4 與 Phase 7 已完成，**Phase 6 企業自動化整合**不依賴 Phase 3 的部分也已完成（見下方「Phase 6」）；**Phase 5（正式環境發布、QA 與資安閘門，#73～#79）尚未開始**。
+
+最新一段是 **Phase 3 Metadata 生成引擎與 MVP**（程式與文件已完成，MVP 的真環境驗收劇本待 owner 實跑；完成項目、測試結果與尚未驗證的部分見 [PHASE_3_REPORT.md](PHASE_3_REPORT.md)）。員工在 Project 的 AI 工作區用一句話描述需求，Requirement Agent 產出需求文件，**Project Owner 確認文件後**，Architect、Database、UI、Workflow 四個 Agent 各產一段 Application DSL，平台組裝、驗證並**自動部署到測試環境**；Metadata Runtime 直接讀 DSL 執行，提供動態表單、列表、CRUD、依部門的資料列範圍、簽核流程（含「我的待簽」）與應用 Dashboard，不產生程式碼（ADR-0001、0011、0012）。MVP「IT 工作需求管理系統」的完整驗收步驟在 [docs/MVP_ACCEPTANCE.md](docs/MVP_ACCEPTANCE.md)。
+
+**Phase 6 已完成的部分**：事件 outbox 與內建 n8n 執行器、自動化流程（版本、啟用同步 n8n、事件分送、平台排程、執行紀錄與重跑）與自動化中心、外部連線管理（憑證加密）、Email／Teams 通知與通知偏好、n8n 平台節點套件、知識庫與文件檢索（pgvector、Voyage embedding）、Requirement Agent 引用知識庫；n8n 只當受控執行器（ADR-0019）。依賴 Metadata Runtime 與 Application DSL 的子票（Runtime 簽核事件接 outbox、報表、應用對外 API 金鑰、Workflow Agent 產生自動化流程：#68、#66、#67、#72）原本等 Phase 3，Phase 3 已完成、可以開工。完成狀況、測試數、尚未驗證與待 owner 決定的項目見 [PHASE_6_REPORT.md](PHASE_6_REPORT.md)。
 
 建立在 Phase 0 工程底座、Phase 1 身分／權限／專案、Phase 2 AI 工作區與需求分析之上；**Phase 4 程式碼服務**與 Phase 7 的監控與維運底座也已併入（見下）：DSL 做不到的需求由 Architect 拆成**服務合約**（Project Owner 確認後才進入程式碼階段），Agent 在內部 Gitea 的應用 repo 開 feature branch 與 PR 寫程式、在 Docker Sandbox 建置與品質檢查（失敗自動修正）、合併後建正式 image 並部署到測試環境（鎖定 image digest 的新版本、健康檢查失敗自動退回、可手動回復），進度經 SSE 即時顯示；IT Admin 有 AI Agent 中心、應用程式中心的程式碼服務、版本與憑證設定。**正式環境發布、QA 與資安閘門在 Phase 5**，發布端點固定回 501。Phase 4 的完成狀況與尚未驗證項目見 [PHASE_4_REPORT.md](PHASE_4_REPORT.md)（前期見 [PHASE_2_REPORT.md](PHASE_2_REPORT.md)、[PHASE_0_REPORT.md](PHASE_0_REPORT.md)）。
 
@@ -14,18 +18,20 @@
 apps/
   api/            FastAPI 後端
   web/            Next.js 前端
-  agent-engine/   Agent 引擎：Orchestrator（A01）、Requirement（A02）、Architect（A03）、UI（A04）、Database（A05）、Backend／Frontend（A06、A07，只用於程式碼服務）、Workflow（A08）、Maintenance（A12）；A03／A05／A04／A08 在 Metadata 階段各產一段 DSL，`agents/generation/` 組裝與驗證
-  worker/         Celery worker：AI 任務、程式碼階段、建置（sandbox-worker）、合併與部署、備份與維運（ops-worker）
+  agent-engine/   Agent 引擎：Orchestrator（A01）、Requirement（A02，含知識庫檢索工具）、Architect（A03）、UI（A04）、Database（A05）、Backend／Frontend（A06、A07，只用於程式碼服務）、Workflow（A08）、Maintenance（A12）；A03／A05／A04／A08 在 Metadata 階段各產一段 DSL，`agents/generation/` 組裝與驗證
+  worker/         Celery worker：AI 任務、知識文件處理、程式碼階段、建置（sandbox-worker）、合併與部署、備份與維運（ops-worker）；事件投遞程序 event-dispatcher（與 api 同一個 image）
   generator/      code/：程式碼服務模板（api＝FastAPI、page＝Next.js）、manifest、簽章協定
   runtime/        jb_one_runtime（Metadata Runtime：manifest、部署、表單／列表／CRUD、簽核引擎、Dashboard）、sandbox/（Docker Sandbox runner）
 packages/         shared-types（前後端共用型別）、application-dsl（Application DSL 的 Schema、驗證與範例，見 docs/APPLICATION_DSL.md）；
                   ui-components、api-client、config 目前只有 README
 database/         Alembic migration、seed、PostgreSQL 初始化 SQL
-integrations/     llm（AI Gateway）、git（Gitea client 與記憶體假實作）；Entra ID、n8n、Storage（之後的 Phase）
+integrations/     llm（AI Gateway）、git（Gitea client 與記憶體假實作）、n8n（驗章範例流程、示範流程、匯入與安裝腳本）；Entra ID、Storage（之後的 Phase）
+  n8n/nodes/      平台節點套件 n8n-nodes-jb-one（TypeScript，獨立 npm 套件，不在 pnpm workspace）
 infrastructure/   docker（Sandbox base image）、monitoring、nginx、ci-cd、deployment 說明
-scripts/          CI 與維運腳本、ai-smoke.py（手動驗證 AI 流程：需求文件、生成並部署）、check-docs-alignment.py（文件與程式碼對照抽查）、code-service-smoke.py（手動驗證程式碼服務完整流程：Gitea、Docker、registry、container），兩者 CI 都不跑
+scripts/          CI 與維運腳本、ai-smoke.py（手動驗證 AI 流程：需求文件、生成並部署）、check-docs-alignment.py（文件與程式碼對照抽查）、code-service-smoke.py（手動驗證程式碼服務完整流程：Gitea、Docker、registry、container）、phase6-smoke.py（手動驗證 Phase 6 的 n8n 通知、知識庫引用），三個 smoke 腳本 CI 都不跑；integrations-rekey.py（外部連線換金鑰）
 tests/            跨服務測試（e2e）
-docs/             ADR、agent 設定與開發文件
+docs/             ADR（0001～0019）、agent 設定與開發文件
+apps/api/app/templates/   通知版型（Jinja2：Email HTML／純文字、Teams Adaptive Card）
 ```
 
 ## 需要的工具
@@ -39,7 +45,7 @@ docs/             ADR、agent 設定與開發文件
 
 ```bash
 cp .env.example .env      # 修改 change-me 密碼（DATABASE_URL、REDIS_URL 裡的也要一起改）
-make up                   # docker compose up -d --build：postgres、redis、api、runtime、worker、sandbox-worker、ops-worker、web、gitea、registry
+make up                   # docker compose up -d --build：postgres、redis、api、runtime、worker、sandbox-worker、ops-worker、event-dispatcher、n8n（含一次性服務）、web、gitea、registry
 make migrate              # 建立資料表（應用啟動不會自動 migrate）
 make seed                 # 建立 organization、預設部門、7 個角色、權限碼、12 個 Agent（可重複執行）
 curl -s http://127.0.0.1:8000/health/ready
@@ -62,8 +68,13 @@ curl -s http://127.0.0.1:8000/health/ready
 | web | `127.0.0.1:3000` | Next.js（production build，改程式碼要重新 `make up`） |
 | gitea | `127.0.0.1:3001` | 內部 Gitea（應用 repo）；首次設定見 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md#gitea-首次設定應用-repop4-a-47) |
 | registry | `127.0.0.1:5001` | 內部 image registry（Sandbox base image、正式服務 image） |
-| postgres | `127.0.0.1:5432` | PostgreSQL 18＋pgvector，只在開發 override 綁本機 |
+| event-dispatcher | 無 | 事件投遞程序（與 api 同一個 image）：把 outbox 事件簽章後送到 n8n，也負責平台排程；沒有對外 port |
+| n8n | `127.0.0.1:5678` | 自動化流程執行器（`n8nio/n8n:1.123.112`），只在開發 override 綁本機；編輯器請經 api 的 `/api/v1/automation/n8n/` 開（IT Admin） |
+| n8n-db-init、n8n-nodes-build、n8n-import | 無 | 一次性服務（跑完即結束）：建 n8n 的受限 DB Role、build 並安裝平台節點（需連 npm registry）、匯入驗章範例流程；順序 `n8n-db-init` → `n8n-nodes-build` → `n8n-import` → `n8n` |
+| postgres | `127.0.0.1:5432` | PostgreSQL 18＋pgvector（`pgvector/pgvector` 映像），只在開發 override 綁本機 |
 | redis | `127.0.0.1:6379` | Redis 8（有密碼），只在開發 override 綁本機 |
+
+`.env` 要先設 `N8N_ENCRYPTION_KEY`、`N8N_WEBHOOK_SECRET`、`N8N_DB_PASSWORD`（`.env.example` 有說明，缺值 compose 拒絕啟動）。
 
 正式環境用 `docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d`：PostgreSQL、Redis 不開 port，api（worker 用同一個 image）、web 必須指定固定版本的 image tag（`API_IMAGE_TAG`、`WEB_IMAGE_TAG`；api image 建置時帶 `ENGINE_VERSION`，web image 建置時要帶 `NEXT_PUBLIC_API_URL`）。
 
@@ -131,6 +142,21 @@ JB_ONE_CODE_SERVICE_SMOKE=1 uv run --frozen python ../../scripts/code-service-sm
 
 選項、旗標與限制見 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md#code-service-smoke程式碼服務完整流程的真實環境驗證p4-c-51p4-h-58)；隔離與憑證範圍見 [docs/SECURITY.md](docs/SECURITY.md)；Phase 4 沒驗證到的部分見 [PHASE_4_REPORT.md](PHASE_4_REPORT.md)。
 
+## Phase 6 手動驗證（n8n 通知、知識庫）
+
+Phase 6 的自動化與知識庫都沒有在真環境跑過；`scripts/phase6-smoke.py` 提供兩段手動情境（**CI 不跑**，只讀環境變數、不讀 `.env` 檔）：
+
+```bash
+cd apps/api
+set -a; source ../../.env; set +a
+# (a) 文件確認 → outbox 事件 → n8n 執行 → Project Owner 通知（需真 n8n；要寄真信需真 SMTP，或伺服器設 NOTIFICATIONS_REDIRECT_TO 改寄測試信箱）
+uv run --frozen python ../../scripts/phase6-smoke.py notify --project-id <有草稿文件的 Project ID> --smtp-connection-id <smtp 連線 ID>
+# (b) 上傳知識文件 → 檢索 → 需求分析引用知識庫（需 api 與 worker 都有真的 VOYAGE_API_KEY、ANTHROPIC_API_KEY，會花錢）
+uv run --frozen python ../../scripts/phase6-smoke.py knowledge
+```
+
+前置條件（`N8N_API_KEY`、smtp 連線與允許的 Project、`Project` 要有草稿文件）、選項與結束碼見 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md#phase6-smokephase-6-的兩段手動情境)；n8n 的完整 owner 驗證步驟見 [integrations/n8n/README.md](integrations/n8n/README.md)。通過只代表機制運作，信有沒有收到、引用是否貼切要人工確認。尚未驗證的項目與待 owner 決定的事項見 [PHASE_6_REPORT.md](PHASE_6_REPORT.md)。
+
 ## 登入流程
 
 - 員工在 `/login` 輸入員工編號或 Email 與密碼，前端呼叫 `POST /api/v1/auth/login`。成功後 access token 只放在瀏覽器記憶體（重新整理頁面就消失），refresh token 由後端設成 httpOnly cookie（Path `/api/v1/auth`，JavaScript 讀不到）。
@@ -164,9 +190,9 @@ pnpm --filter @jb-one/web dev                  # 開發伺服器 http://localhos
 pnpm lint && pnpm typecheck && pnpm test && pnpm build
 ```
 
-前端用 `NEXT_PUBLIC_API_URL`（預設 `http://127.0.0.1:8000`）呼叫後端；它在 build 時寫進前端，改了要重新 build。主要頁面：`/login`、`/dashboard`、`/projects`（含 `/projects/[id]/workspace` AI 工作區）、`/agents`（AI Agent 中心：Agent 管理、任務管理、模型管理）、`/settings`（使用者、部門、角色、稽核）。細節見 `apps/web/README.md`。
+前端用 `NEXT_PUBLIC_API_URL`（預設 `http://127.0.0.1:8000`）呼叫後端；它在 build 時寫進前端，改了要重新 build。主要頁面：`/login`、`/dashboard`、`/projects`（含 `/projects/[id]/workspace` AI 工作區）、`/agents`（AI Agent 中心：Agent 管理、任務管理、模型管理）、`/automation`（自動化中心：工作流程、排程管理、API 整合）、`/settings`（使用者、部門、角色、稽核、知識庫、通知偏好）。細節見 `apps/web/README.md`。
 
-CI（`.github/workflows/ci.yml`）在每個 PR 與 push 到 main 時執行 frontend、backend、templates、infrastructure、e2e 與 restore-drill 六個 job，整合測試一定會真的連 PostgreSQL 與 Redis（`REQUIRE_SERVICES=1`）。截至 2026-12-26 CI 已在 GitHub 上實際執行（main 最近一次 push 的六個 job 全數通過，歷史見 DEVELOPMENT.md「CI」）；沒有 docker 時可用臨時 PostgreSQL 與 fakeredis 在本機跑整合測試，做法見 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)。
+CI（`.github/workflows/ci.yml`）在每個 PR 與 push 到 main 時執行 frontend、backend、templates、infrastructure、e2e 與 restore-drill 六個 job，整合測試一定會真的連 PostgreSQL 與 Redis（`REQUIRE_SERVICES=1`）。截至 2026-12-26 CI 已在 GitHub 上實際執行（main 最近一次 push 的六個 job 全數通過，歷史見 DEVELOPMENT.md「CI」）；沒有 docker 時可用臨時 PostgreSQL 與 fakeredis 在本機跑整合測試，做法見 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)（**資料庫要裝 pgvector**：migration `0021` 起會建立 `vector` 擴充；compose 的 postgres 已是 pgvector 映像）。平台節點套件 `integrations/n8n/nodes` 沒有 CI job，要在本機跑 `npm ci && npm run lint && npm run build && npm test`。
 
 ## 分支與合併
 
@@ -192,11 +218,20 @@ CI（`.github/workflows/ci.yml`）在每個 PR 與 push 到 main 時執行 front
 **模型管理頁顯示「未設定」**
 `.env` 沒有 `ANTHROPIC_API_KEY`，或設定後沒有重新 `make up`（api 與 worker 都要重啟）。
 
+**自動化中心「啟用」流程回 503 `N8N_NOT_CONFIGURED`／502 `N8N_SYNC_FAILED`**
+`.env` 的 `N8N_API_KEY` 還沒建立（先經 `/api/v1/automation/n8n/` 開 n8n 編輯器、完成 owner 設定後到 Settings › n8n API 建立，填入後重啟 api），或 n8n／`n8n-nodes-build` 沒有正常啟動（`docker compose logs n8n n8n-nodes-build`）。
+
+**事件沒有送到 n8n／通知沒收到**
+看 `event-dispatcher` 是不是 healthy、`N8N_WEBHOOK_URL` 是否被設成空字串、`event_outbox` 有沒有卡在 pending；通知另外看 `notification_deliveries` 的 `status`、使用者的通知偏好，以及伺服器有沒有設 `NOTIFICATIONS_REDIRECT_TO`（改寄到測試信箱）。
+
 **5432／6379／8000／3000 port 被占用**
 在 `.env` 改 `POSTGRES_HOST_PORT`、`REDIS_HOST_PORT`、`API_HOST_PORT`、`WEB_HOST_PORT`。
 
 **密碼有特殊字元連不上**
 密碼會直接組進連線 URL，請只用英數字與 `-`、`_`。
+
+**migration 在 `0021` 失敗（`extension "vector" is not available`）**
+資料庫沒有 pgvector。用 compose 的 `postgres`（pgvector 映像），或在主機的 PostgreSQL 安裝 pgvector 0.8 以上。
 
 **整合測試都被 skip**
 沒有設定 `DATABASE_URL`／`REDIS_URL` 或連不上。用 `uv run pytest -rs` 可看到 skip 原因。
