@@ -83,6 +83,27 @@ celery -A jb_one_worker.celery_app worker --loglevel=INFO --queues=sandbox --hos
 - 測試：`build_runtime.override_build_runtime(settings=…, sandbox=…, git_factory=…, runner_factory=…)` 注入
   `FakeGitClient` 與 `jb_one_sandbox.testing.FakeSandbox`（見 `apps/api/tests/test_code_services.py`）。
 
+## 應用部署（#82）
+
+`deploy_tasks.py`、`deploys.py`、`deploy_runtime.py`：把應用版本部署到測試環境。任務 `jb_one.run_app_deployment`
+**走預設的 `agents` 佇列**（一般 worker 只消費 `agents`，不需要另開 worker；`celery_app` 的 `include` 已加入）。
+
+- api 的 `POST /applications/{id}/deployments` 建好 `queued` 的部署後呼叫 `enqueue_deployment(deployment_id)`。
+- `deploys.run_deployment(deployment_id) -> str`：鎖住 `deployments`，非 `queued` 回 `skipped`；轉 `running` 後呼叫
+  runtime 的 `POST /runtime/internal/deployments`（`Authorization: Bearer <RUNTIME_INTERNAL_SECRET>`、帶 `deployment_id`）。
+  `applied`／`noop` → 同一個交易把部署標 `succeeded` 並存 `plan`、應用 `test_version_id` 指向目標版本且狀態改 `testing`、
+  目標版本 `deployed`、其他 `deployed` 的版本改 `superseded`；commit 後 publish `jb-one:runtime:app-invalidated`
+  讓 runtime 的快取立刻失效。`rejected`（破壞性變更）→ 部署 `failed`，日誌列出欄位，版本與應用不動。HTTP 錯誤或例外 →
+  `failed`，日誌只記 `error_code` 與例外類別名稱（不寫 URL 或密鑰）。不論結果都寫稽核 `application.deployed`。
+- **可插入的步驟**：runtime 套用 schema 成功之後、切換測試版本之前，`DeploymentRunner(resources, steps=[...])` 依序執行每個 `DeployStep`（`async def __call__(ctx: DeployContext)`）。步驟可以在 `ctx.plan` 加自己的段落（例如 #54 的 `services`）、在 `ctx.log` 加日誌；丟 `DeployStepError` 時部署 `failed`、不切換測試版本（已套用的加法 DDL 保留）。目前沒有任何步驟。
+- **worker 中途死掉時，`running` 的部署不會自動標成失敗**（目前不處理；重送的任務看到不是 `queued` 就略過）。
+- `deploy_runtime.DeployWorkerSettings`：`DATABASE_URL`、`REDIS_URL`、`RUNTIME_INTERNAL_URL`（預設 `http://runtime:8001`）、
+  `RUNTIME_INTERNAL_SECRET`（必填）、`RUNTIME_DEPLOY_TIMEOUT_SECONDS`（預設 120）。**沒有** `runtime`／`runtime_admin`
+  資料庫角色的密碼：應用 schema 的 DDL 一律由 runtime 執行。
+- 測試：`deploy_runtime.override_deploy_runtime(settings=…, client_factory=…)`；`client_factory` 回傳 `httpx.AsyncClient`
+  的 async context manager，**在 worker 自己的 event loop 裡呼叫**（`_async.run_sync` 在測試中會開新執行緒與新 loop），
+  所以測試在 factory 裡建 runtime app 與 `httpx.ASGITransport`（見 `apps/api/tests/test_deploy_worker.py`）。
+
 ## 維運報告（#59）
 
 `ops_reports/`：每週一與每月 1 日 `OPS_REPORT_SCHEDULE` 產生上一個完整的週／月報告（任務 `jb_one.ops.report.weekly`／`monthly`，`ops` 佇列，`ops-worker` 內嵌 beat）。產生邏輯在 `app.services.ops_reports`（api 手動產生共用）；同一期間已有排程報告就回傳 `skipped`。測試用 `tasks.override_ops_reports(clients=…, config=…, sources=…, now=…)` 注入假外部來源與現在時間。說明見 `docs/OPERATIONS.md`〈維運報告〉。

@@ -41,7 +41,13 @@ export type TaskFailureCode =
   | "attachment_parse_failed"
   | "monthly_budget_exceeded"
   | "agent_error"
-  | "queue_unavailable";
+  | "queue_unavailable"
+  /** Metadata 生成（#86）：AI 多次修正仍交不出合格的應用定義 */
+  | "dsl_invalid"
+  /** 測試環境 dry-run 發現破壞性的資料結構變更 */
+  | "deploy_rejected"
+  /** 部署到測試環境失敗 */
+  | "deploy_failed";
 
 export interface TaskError {
   /** 原因代碼（TaskFailureCode；舊資料可能是其他字串） */
@@ -90,6 +96,20 @@ export const TASK_FAILURE_REASONS: Record<TaskFailureCode, { title: string; sugg
   queue_unavailable: {
     title: "背景工作佇列無法使用",
     suggestion: "任務沒有開始執行，請稍後按「重新執行」；持續發生請聯絡資訊中心。",
+  },
+  dsl_invalid: {
+    title: "應用定義沒有通過驗證",
+    suggestion:
+      "AI 多次修正仍不合格。請把需求描述得更具體（實體欄位、角色、流程），或拆小範圍後按「重新執行」；訊息列出了出錯的位置。",
+  },
+  deploy_rejected: {
+    title: "有破壞性的資料結構變更",
+    suggestion:
+      "測試環境只允許新增欄位或資料表。請在對話說明改成「新增欄位、保留舊欄位」後重新生成，或到應用頁重設測試資料。",
+  },
+  deploy_failed: {
+    title: "部署到測試環境失敗",
+    suggestion: "通常是暫時性的，請稍後按「重新執行」；持續發生請聯絡資訊中心。",
   },
 };
 
@@ -281,6 +301,8 @@ export type TaskEventType =
   | "message.created"
   | "document.created"
   | "usage.updated"
+  /** Metadata 階段完成後的產出卡（#86） */
+  | "artifact.created"
   /** 程式碼階段開了 PR（P4-e #53） */
   | "pr.opened"
   /** 程式碼服務建置（P4-c #51；`build.check` 為每項檢查的結果） */
@@ -288,10 +310,11 @@ export type TaskEventType =
   | "build.check"
   | "build.completed"
   | "build.failed"
-  /** 測試環境部署（P4-f #54 才會推；型別先預留，前端目前不處理） */
-  | "deploy.started"
+  /** 合併閘門把 PR 合併到 main（P4-f #54） */
+  | "pr.merged"
+  /** 測試環境部署成功／健康檢查失敗後自動退回上一版（P4-f #54） */
   | "deploy.completed"
-  | "deploy.failed"
+  | "deploy.rolled_back"
   | "heartbeat";
 
 export interface TaskStatusPayload {
@@ -305,10 +328,12 @@ export interface TaskStatusPayload {
   queue_position?: number | null;
   /** 子任務轉 waiting_user 時 Agent 提出的釐清問題（#28） */
   questions?: string[];
-  /** 等待原因：`confirm_contract` 表示等 Owner 確認服務合約（P4-d） */
+  /** 等待原因：`confirm_contract` 等 Owner 確認服務合約（P4-d）；`confirm_documents` 等確認需求文件再開始生成（#86） */
   waiting_reason?: string | null;
   /** 待確認的服務合約文件 id（waiting_reason 為 confirm_contract 時） */
   contract_id?: string | null;
+  /** 等待原因為 `secrets`（等待憑證，P4-f #54）時，還沒設定的憑證名稱 */
+  missing_secrets?: string[];
 }
 
 export interface StagePayload extends TaskStatusPayload {
@@ -344,6 +369,30 @@ export interface DocumentCreatedPayload {
   task_id: string;
   parent_task_id: string;
   specification: SpecificationItem;
+}
+
+/** Metadata 階段產出卡的種類（#86）。 */
+export type GenerationArtifactKind = "app_skeleton" | "data_model" | "pages" | "approvals" | "app_version";
+
+/** 產出卡（#86）：由程式從 DSL 片段整理，不靠模型；存在子任務 `result.artifact`。 */
+export interface GenerationArtifact {
+  kind: GenerationArtifactKind | (string & {});
+  title: string;
+  summary: string;
+  counts: Record<string, number>;
+  items: { label: string; detail: string }[];
+  /** app_version 卡才有：`/apps/<code>` */
+  link: string | null;
+}
+
+/** `artifact.created`：Metadata 階段完成後推送的產出卡（#86）。 */
+export interface ArtifactCreatedPayload {
+  task_id: string;
+  parent_task_id: string;
+  conversation_id: string | null;
+  stage: string;
+  agent_code: string;
+  artifact: GenerationArtifact;
 }
 
 /** `pr.opened`：程式碼階段（後端／前端子任務）在應用 repo 開了 PR。 */
@@ -385,8 +434,43 @@ export interface BuildCheckEventPayload extends BuildEventPayload {
   check: BuildCheck;
 }
 
-/** 測試環境部署事件（P4-f #54 定義內容；這裡先放寬鬆型別）。 */
-export type DeployEventPayload = Record<string, unknown>;
+/** `pr.merged`：測試環境部署階段用平台的管理 token 把 PR 合併到 main（P4-f #54）。 */
+export interface PrMergedPayload {
+  task_id: string;
+  parent_task_id: string;
+  stage: string;
+  service: string;
+  pr_number: number;
+  pr_url: string | null;
+  merge_commit: string;
+}
+
+/** `deploy.completed`：部署到測試環境成功（AI 任務觸發時 task_id 是部署子任務；手動部署為 null）。 */
+export interface DeployCompletedPayload {
+  deployment_id: string;
+  application_id: string;
+  app_version_id: string;
+  version: number;
+  /** 回復部署時：從哪個版本切回來 */
+  rollback_from: string | null;
+  /** 這次啟動（或沿用）的程式碼服務名稱 */
+  services: string[];
+}
+
+/** `deploy.rolled_back`：新版本的服務起不來或健康檢查失敗，平台已自動退回上一版。 */
+export interface DeployRolledBackPayload {
+  application_id: string;
+  failed_deployment_id: string;
+  /** 回復那一筆部署 */
+  deployment_id: string;
+  from_version: number;
+  to_version: number;
+  to_app_version_id: string;
+  /** 回復部署本身的結果（succeeded／failed） */
+  result: string;
+  reason: string | null;
+  error_code: string | null;
+}
 
 interface EventBase<T extends TaskEventType, P> {
   id: number;
@@ -406,17 +490,18 @@ export type TaskEvent =
   | EventBase<"usage.updated", UsagePayload>
   | EventBase<"message.created", MessageCreatedPayload>
   | EventBase<"document.created", DocumentCreatedPayload>
+  | EventBase<"artifact.created", ArtifactCreatedPayload>
   | EventBase<"pr.opened", PrOpenedPayload>
   | EventBase<"build.started", BuildEventPayload>
   | EventBase<"build.check", BuildCheckEventPayload>
   | EventBase<"build.completed", BuildEventPayload>
   | EventBase<"build.failed", BuildEventPayload>
-  | EventBase<"deploy.started", DeployEventPayload>
-  | EventBase<"deploy.completed", DeployEventPayload>
-  | EventBase<"deploy.failed", DeployEventPayload>;
+  | EventBase<"pr.merged", PrMergedPayload>
+  | EventBase<"deploy.completed", DeployCompletedPayload>
+  | EventBase<"deploy.rolled_back", DeployRolledBackPayload>;
 
-/** 父任務 `result.code_status`：程式碼階段做完、建置通過，等待合併（P4-e #53）。 */
-export type CodeStatus = "awaiting_merge" | (string & {});
+/** 父任務 `result.code_status`：建置通過待合併（P4-e #53；自動合併停用時）、已部署到測試環境（P4-f #54）。 */
+export type CodeStatus = "awaiting_merge" | "deployed" | (string & {});
 
 /** 父任務 `result.pull_requests` 的一筆（建置通過、待合併）。 */
 export interface CodePullRequest {

@@ -24,9 +24,51 @@ export const ARCHITECT_STEPS: StepDefinition[] = [
   { key: "contract", label: "儲存合約與回覆摘要" },
 ];
 
+/** Metadata 階段（A03／A05／A04／A08）共用的流程節點（#86；與 apps/agent-engine generation 一致）。 */
+export const GENERATION_STEPS: StepDefinition[] = [
+  { key: "context", label: "讀取已確認文件與前面階段" },
+  { key: "generate", label: "產生應用定義片段" },
+  { key: "finish", label: "驗證通過、整理產出" },
+];
+
+/** 各 Metadata 階段「產生…」那一步的段落名稱。 */
+const GENERATION_SECTION: Record<string, string> = {
+  app_skeleton: "模組、選單與角色",
+  data_model: "資料模型",
+  ui: "頁面與儀表板",
+  workflow: "簽核流程",
+};
+
+/** 產生版本與測試部署（app_release，平台邏輯、不呼叫模型）的流程節點（#86）。 */
+export const RELEASE_STEPS: StepDefinition[] = [
+  { key: "assemble", label: "組裝並驗證應用定義" },
+  { key: "version", label: "建立應用版本" },
+  { key: "dry_run", label: "檢查資料結構變更" },
+  { key: "deploy", label: "部署到測試環境" },
+];
+
+/** Metadata 生成階段（#86）：應用架構、資料模型、UI、流程，最後是產生版本與測試部署。 */
+export const METADATA_STAGES = ["app_skeleton", "data_model", "ui", "workflow", "app_release"];
+
 /** 依階段代碼選預設細項（stage.started 沒帶 steps 時用）。 */
 export function defaultSteps(stage: string | null | undefined): StepDefinition[] {
-  return stage === "architecture" ? ARCHITECT_STEPS : REQUIREMENT_STEPS;
+  if (stage === "architecture") return ARCHITECT_STEPS;
+  if (stage === "app_release") return RELEASE_STEPS;
+  if (stage && stage in GENERATION_SECTION) {
+    return GENERATION_STEPS.map((step) =>
+      step.key === "generate" ? { ...step, label: `產生${GENERATION_SECTION[stage]}` } : step,
+    );
+  }
+  return REQUIREMENT_STEPS;
+}
+
+/** 確認文件閘門（#86）：需求文件做完、等人確認後才開始生成。 */
+export const DOCUMENTS_AWAITING_LABEL = "需求文件待確認";
+export const DOCUMENTS_PENDING_NOTE = "確認文件後開始";
+
+/** 任務停在確認文件閘門：`waiting_user` 且 `result.waiting_reason === "confirm_documents"`。 */
+export function isAwaitingDocuments(task: AgentTask): boolean {
+  return task.status === "waiting_user" && task.result?.waiting_reason === "confirm_documents";
 }
 
 /** 程式碼階段：合約確認後排隊等待，這一版不會執行。 */
@@ -40,6 +82,8 @@ export const NEEDS_HUMAN_LABEL = "需要人處理";
 
 export const CODE_PENDING_NOTE = "等待程式碼生成（後續版本提供）";
 export const SKIPPED_NOTE = "不需要程式碼服務";
+/** Metadata 應用（沒有程式碼服務）的後端／前端格子（#86）。 */
+export const METADATA_SKIPPED_NOTE = "Metadata 應用不需要（沒有程式碼服務）";
 export const CONTRACT_CONFIRMED_LABEL = "合約已確認，等待程式碼生成";
 
 /** 尚未提供的階段說明：依階段代碼。 */
@@ -57,6 +101,26 @@ export function isContractConfirmed(task: AgentTask): boolean {
 /** 程式碼階段做完、建置通過，停在待合併（父任務 `result.code_status`，P4-e #53）。 */
 export function isAwaitingMerge(task: AgentTask): boolean {
   return task.status === "queued" && task.result?.code_status === "awaiting_merge";
+}
+
+export const WAITING_SECRETS_LABEL = "等待憑證";
+
+/**
+ * 部署階段在等應用憑證（P4-f #54）：子任務 `waiting_user` 且 `result.waiting_reason=secrets`，
+ * 父任務彙總後同樣帶 `waiting_reason`／`missing_secrets`。不是這種等待就回 null。
+ */
+export function waitingSecrets(task: AgentTask): { missing: string[] } | null {
+  const child = task.children.find((c) => c.status === "waiting_user" && c.result?.waiting_reason === "secrets");
+  const parent = task.status === "waiting_user" && task.result?.waiting_reason === "secrets" ? task.result : null;
+  const source = child?.result ?? parent;
+  if (!source) return null;
+  const names = source.missing_secrets ?? parent?.missing_secrets;
+  return { missing: Array.isArray(names) ? names.map(String) : [] };
+}
+
+/** 子任務是不是在等應用憑證。 */
+export function isWaitingSecrets(child: AgentTask): boolean {
+  return child.status === "waiting_user" && child.result?.waiting_reason === "secrets";
 }
 
 /** 會讓人需要介入的程式碼階段失敗（自動修正用完、平台問題…）。 */
@@ -92,8 +156,14 @@ const ORDER_STAGE: Record<TaskStatus, OrderStage> = {
 
 function stageNote(task: AgentTask, child: AgentTask): string | undefined {
   if (child.status === "not_implemented") return notImplementedNote(child.stage);
-  if (child.status === "skipped") return SKIPPED_NOTE;
+  if (child.status === "skipped") {
+    return child.stage === "backend" || child.stage === "frontend" ? METADATA_SKIPPED_NOTE : SKIPPED_NOTE;
+  }
+  if (child.status === "queued" && isAwaitingDocuments(task) && METADATA_STAGES.includes(child.stage ?? "")) {
+    return DOCUMENTS_PENDING_NOTE;
+  }
   if (child.status === "queued" && isAwaitingMerge(task) && child.stage === "deployment") return "待合併後部署";
+  if (isWaitingSecrets(child)) return WAITING_SECRETS_LABEL;
   if (child.status === "queued" && isContractConfirmed(task) && CODE_STAGES.includes(child.stage ?? "")) {
     return CODE_PENDING_NOTE;
   }

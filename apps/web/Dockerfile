@@ -22,9 +22,12 @@ RUN --mount=type=cache,target=/root/.local/share/pnpm/store \
 FROM deps AS builder
 # NEXT_PUBLIC_* 會在 build 時寫進前端程式碼：填「瀏覽器」連得到的後端位址
 ARG NEXT_PUBLIC_API_URL=http://127.0.0.1:8000
+# 應用執行服務（apps/runtime）位址，瀏覽器直接呼叫它；正式環境由反向代理對外（要擋 /runtime/internal/*）
+ARG NEXT_PUBLIC_RUNTIME_URL=http://127.0.0.1:8001
 # 只有 "true" 才顯示可用的「使用 Microsoft 登入」按鈕，要與 api 的 SSO_ENABLED 一致
 ARG NEXT_PUBLIC_SSO_ENABLED=false
 ENV NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL} \
+    NEXT_PUBLIC_RUNTIME_URL=${NEXT_PUBLIC_RUNTIME_URL} \
     NEXT_PUBLIC_SSO_ENABLED=${NEXT_PUBLIC_SSO_ENABLED} \
     NEXT_TELEMETRY_DISABLED=1
 COPY apps/web apps/web

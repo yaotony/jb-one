@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { IBM_Plex_Mono, Noto_Sans_TC } from "next/font/google";
 
 import { AuthProvider } from "@/components/auth/auth-provider";
-import { AppShell } from "@/components/layout/app-shell";
+import { ShellSwitch } from "@/components/layout/shell-switch";
 import "./globals.css";
 
 const notoSansTc = Noto_Sans_TC({
@@ -28,7 +28,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
     <html lang="zh-Hant" className={`${notoSansTc.variable} ${plexMono.variable}`}>
       <body>
         <AuthProvider>
-          <AppShell>{children}</AppShell>
+          <ShellSwitch>{children}</ShellSwitch>
         </AuthProvider>
       </body>
     </html>

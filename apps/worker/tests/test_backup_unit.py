@@ -91,9 +91,12 @@ def test_celery_app_routes_backups_to_ops_queue(monkeypatch: pytest.MonkeyPatch)
     assert app.conf.beat_schedule[BEAT_ENTRY]["schedule"] == crontab(hour=4, minute=5)
     assert str(app.conf.timezone) == "Asia/Tokyo"
     # 異常紀錄（#48）的 jb_one.ops.* 也走同一個佇列，兩邊的路由合併；
-    # 程式碼服務建置（P4-c #51）固定走 sandbox 佇列的路由也要保留
+    # 程式碼服務建置（P4-c #51）與啟動、清理服務 container（P4-f #54）
+    # 固定走 sandbox 佇列的路由也要保留
     assert app.conf.task_routes == {
         "jb_one.run_code_service_build": {"queue": "sandbox"},
+        "jb_one.run_service_deploy": {"queue": "sandbox"},
+        "jb_one.run_service_cleanup": {"queue": "sandbox"},
         "jb_one.backup.*": {"queue": OPS_QUEUE},
         "jb_one.ops.*": {"queue": OPS_QUEUE},
     }

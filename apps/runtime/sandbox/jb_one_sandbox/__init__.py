@@ -11,6 +11,18 @@
 假實作（測試用）在 `jb_one_sandbox.testing`；秘密掃描與 Dockerfile 檢查在 `static_checks`。
 """
 
+from jb_one_sandbox.containers import (
+    ContainerRuntime,
+    ContainerRuntimeFactory,
+    ContainerSpec,
+    ContainerStartError,
+    DockerContainerRuntime,
+    HealthResult,
+    ServiceContainer,
+    service_base_url,
+    service_container_name,
+    service_fingerprint,
+)
 from jb_one_sandbox.docker_runner import DockerSandboxRunner, parse_check_output
 from jb_one_sandbox.errors import (
     SandboxBuildError,
@@ -60,7 +72,13 @@ __all__ = [
     "BuiltImage",
     "CheckResult",
     "CheckStatus",
+    "ContainerRuntime",
+    "ContainerRuntimeFactory",
+    "ContainerSpec",
+    "ContainerStartError",
+    "DockerContainerRuntime",
     "DockerSandboxRunner",
+    "HealthResult",
     "LogSink",
     "Preview",
     "RunnerFactory",
@@ -72,6 +90,7 @@ __all__ = [
     "SandboxSourceError",
     "SandboxUnavailableError",
     "SecretFinding",
+    "ServiceContainer",
     "ServiceKind",
     "ServiceSpec",
     "dockerfile_user_check",
@@ -83,6 +102,9 @@ __all__ = [
     "scan_files",
     "scan_text",
     "secret_scan_check",
+    "service_base_url",
+    "service_container_name",
+    "service_fingerprint",
     "static_checks",
     "tool_checks_for",
 ]

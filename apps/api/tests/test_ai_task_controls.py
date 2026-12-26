@@ -48,7 +48,9 @@ from tests.task_helpers import (
     SseEvent,
     agent_worker,
     capture_app,
+    confirm_and_continue,
     contract_step,
+    generation_steps,
     open_sse,
     parse_sse,
     submit_step,
@@ -279,7 +281,15 @@ async def test_cancel_queued_task_directly_and_by_manager(world: World) -> None:
 
 
 async def test_retry_failed_task_creates_new_execution(world: World) -> None:
-    fake = FakeProvider([FakeStep.error(503), submit_step(), summary_step(), contract_step()])
+    fake = FakeProvider(
+        [
+            FakeStep.error(503),
+            submit_step(),
+            summary_step(),
+            *generation_steps(),
+            contract_step(),
+        ]
+    )
     with world.worker(fake, ai_max_retries=0):
         failed = (await world.generate()).json()["data"]
         task_id = failed["task_id"]
@@ -289,8 +299,11 @@ async def test_retry_failed_task_creates_new_execution(world: World) -> None:
         assert (await world.control(world.outsider, task_id, "retry")).status_code == 404
         assert (await world.control(world.auditor, task_id, "retry")).status_code == 403
         response = await world.control(world.member, task_id, "retry")
-    assert response.status_code == 202, response.text
-    task = response.json()["data"]
+        assert response.status_code == 202, response.text
+        # 重新執行後需求分析成功，停在確認文件閘門（#86）；確認並 continue 後才跑完
+        assert response.json()["data"]["status"] == "waiting_user"
+        await confirm_and_continue(world.owner, task_id)
+        task = (await world.member.get(f"/api/v1/ai/tasks/{task_id}")).json()["data"]
     assert task["status"] == "succeeded"
     assert task["retry_count"] == 1 and task["error"] is None
     child_id = uuid.UUID(task["children"][0]["id"])
@@ -302,7 +315,17 @@ async def test_retry_failed_task_creates_new_execution(world: World) -> None:
     )
     assert [(e.attempt, e.status) for e in executions] == [(1, "failed"), (2, "succeeded")]
     statuses = _parent_statuses(await world.events(task_id))
-    assert statuses == ["queued", "running", "failed", "queued", "running", "succeeded"]
+    assert statuses == [
+        "queued",
+        "running",
+        "failed",
+        "queued",
+        "running",
+        "waiting_user",
+        "queued",
+        "running",
+        "succeeded",
+    ]
     [audit] = await _audit(world, "ai.task.retry", task_id)
     assert audit.details["retry_count"] == 1
 
@@ -467,7 +490,7 @@ async def test_eleventh_task_queues_then_starts_when_slot_frees(world: World) ->
         world.app, f"/api/v1/projects/{world.project_id}/events?ticket={ticket['data']['ticket']}"
     )
     try:
-        fake = FakeProvider([submit_step(), summary_step(), contract_step()])
+        fake = FakeProvider([submit_step(), summary_step(), *generation_steps(), contract_step()])
         with world.worker(fake, task_key_prefix=prefix):
             eleventh = (await world.generate()).json()["data"]
             eleventh_id = eleventh["task_id"]
@@ -484,15 +507,22 @@ async def test_eleventh_task_queues_then_starts_when_slot_frees(world: World) ->
             async with open_resources() as resources:
                 await release_and_dispatch(resources, ids[0])
 
-        def done(evs: list[SseEvent]) -> bool:
-            return any(
-                e.event == "task.status"
-                and e.data["task_id"] == eleventh_id
-                and e.data["payload"]["status"] == "succeeded"
-                for e in evs
-            )
+            def reached(status: str) -> Callable[[list[SseEvent]], bool]:
+                def done(evs: list[SseEvent]) -> bool:
+                    return any(
+                        e.event == "task.status"
+                        and e.data["task_id"] == eleventh_id
+                        and e.data["payload"]["status"] == status
+                        for e in evs
+                    )
 
-        events = await stream.wait_for(done)
+                return done
+
+            # 名額空出後開始跑，需求分析完成就停在確認文件閘門（#86）
+            await stream.wait_for(reached("waiting_user"))
+            assert fake.calls == 2
+            await confirm_and_continue(world.owner, eleventh_id)
+            events = await stream.wait_for(reached("succeeded"))
     finally:
         await stream.close()
         await redis.delete(running_key)
@@ -511,14 +541,25 @@ async def test_eleventh_task_queues_then_starts_when_slot_frees(world: World) ->
         ("queued", None),
         ("queued", 1),
         ("running", None),
+        ("waiting_user", None),
+        ("queued", None),
+        ("running", None),
         ("succeeded", None),
     ]
     task = await world.task(eleventh_id)
     assert task["status"] == "succeeded" and "queue_position" not in task["result"]
-    assert fake.calls == 3  # 產生文件＋更新專案摘要（#28）＋架構設計（#52）
+    # 產生文件＋更新專案摘要（#28）＋四個 DSL 階段（#86）＋架構設計（#52）
+    assert fake.calls == 7
     agent_messages = await _rows(
         world.database_url,
         select(Message.role).where(Message.task_id == uuid.UUID(eleventh_id)),
     )
-    # 需求、需求分析摘要、架構設計摘要（#52）
-    assert sorted(m.role for m in agent_messages) == ["agent", "agent", "user"]
+    # 需求、需求分析摘要、閘門與 continue 的系統訊息（#86）、發布摘要（A11）、架構設計摘要（#52）
+    assert sorted(m.role for m in agent_messages) == [
+        "agent",
+        "agent",
+        "agent",
+        "system",
+        "system",
+        "user",
+    ]

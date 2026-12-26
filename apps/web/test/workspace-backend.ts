@@ -31,6 +31,8 @@ export interface World {
   specContents: Record<string, Specification>;
   /** 任務控制（cancel／retry／handover）要回的錯誤；沒有就照狀態機更新任務（#29） */
   taskActionError?: { status: number; code: string; message: string };
+  /** 開始生成（POST /ai/tasks/{id}/continue）要回的錯誤；沒有就把任務轉成 queued（#86） */
+  continueError?: { status: number; code: string; message: string };
   /** AI 專案摘要（GET /projects/p-1/context）與重新整理後的摘要（#28） */
   context?: ProjectContext;
   refreshedSummary?: string;
@@ -162,6 +164,21 @@ export function fakeBackend(world: World) {
     if (taskMatch && method === "GET") {
       const task = world.tasks[taskMatch[1]!];
       return task ? jsonResponse(ok(task)) : jsonResponse(errorBody("NOT_FOUND", "找不到這個任務"), 404);
+    }
+    const continueMatch = /^\/api\/v1\/ai\/tasks\/([^/]+)\/continue$/.exec(path);
+    if (continueMatch && method === "POST") {
+      const task = world.tasks[continueMatch[1]!];
+      if (!task) return jsonResponse(errorBody("NOT_FOUND", "找不到這個任務"), 404);
+      if (world.continueError) {
+        const { status, code, message } = world.continueError;
+        return jsonResponse(errorBody(code, message), status);
+      }
+      const result: Record<string, unknown> = { ...(task.result ?? {}), generation_status: "continued" };
+      delete result.waiting_reason;
+      delete result.waiting_stage;
+      const next: AgentTask = { ...task, status: "queued", result };
+      world.tasks[task.id] = next;
+      return jsonResponse(ok(next), 202);
     }
     const actionMatch = /^\/api\/v1\/ai\/tasks\/([^/]+)\/(cancel|retry|handover)$/.exec(path);
     if (actionMatch && method === "POST") {

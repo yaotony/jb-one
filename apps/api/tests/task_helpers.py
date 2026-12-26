@@ -6,6 +6,10 @@
 - 假 Provider 腳本：`submit_step()`（產出文件）、`summary_step()`（成功後更新專案摘要）、
   `ask_step([...])`（提出釐清問題）、`contract_step(...)`（架構設計交服務合約，#52；不給服務＝
   全部由 DSL 涵蓋，程式碼階段 skipped、任務 succeeded）。
+- Metadata 生成流程（#86）：需求分析成功後任務停在「確認文件閘門」；要往下跑要先
+  `confirm_and_continue(owner, task_id)`（確認六份文件再 `POST /ai/tasks/{id}/continue`），
+  腳本加上 `generation_steps(app_code)`（四個 DSL 階段的提交），部署用 `runtime_ok()` 的
+  假 runtime（`agent_worker` 預設就會裝上）。
 - `read_sse()`：直接驅動 ASGI app 讀 SSE（httpx 的 ASGITransport 會等整個回應結束，
   不適合不會結束的串流）；讀到指定事件或逾時就送 disconnect。
 """
@@ -16,13 +20,16 @@ import asyncio
 import json
 import uuid
 from collections.abc import Callable, Iterator, MutableMapping
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+import httpx
 from fastapi import FastAPI
+from pydantic import SecretStr
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -32,7 +39,9 @@ from jb_one_agents.agents.requirement import ASK_TOOL_NAME, SUBMIT_TOOL_NAME
 from jb_one_agents.testing import sample_contract, sample_requirements
 from jb_one_llm import AIGateway, RedisStateStore
 from jb_one_llm.testing import FakeProvider, FakeStep, gateway_test_settings
+from jb_one_runtime.contracts import DEPLOYMENTS_PATH
 from jb_one_worker.celery_app import celery_app
+from jb_one_worker.deploy_runtime import DeployWorkerSettings, override_deploy_runtime
 from jb_one_worker.runtime import override_runtime
 from jb_one_worker.settings import WorkerSettings
 
@@ -46,6 +55,8 @@ SUMMARY_INPUT_TOKENS = 300
 SUMMARY_OUTPUT_TOKENS = 120
 CONTRACT_INPUT_TOKENS = 2000
 CONTRACT_OUTPUT_TOKENS = 800
+GENERATION_INPUT_TOKENS = 4000
+GENERATION_OUTPUT_TOKENS = 2500
 
 
 def submit_step(call_id: str = "toolu_submit", **overrides: Any) -> FakeStep:
@@ -88,6 +99,125 @@ def ask_step(
     )
 
 
+def generation_steps(
+    app_code: str = "demo_app",
+    *,
+    input_tokens: int = GENERATION_INPUT_TOKENS,
+    output_tokens: int = GENERATION_OUTPUT_TOKENS,
+) -> list[FakeStep]:
+    """Metadata 階段（#86）：A03、A05、A04、A08 各提交一段 DSL 片段（`sample_fragments`）。"""
+    from jb_one_agents.agents.architect.dsl import SUBMIT_APP_SKELETON_TOOL_NAME
+    from jb_one_agents.agents.database.dsl import SUBMIT_DATA_MODEL_TOOL_NAME
+    from jb_one_agents.agents.ui import SUBMIT_PAGES_TOOL_NAME
+    from jb_one_agents.agents.workflow import SUBMIT_APPROVALS_TOOL_NAME
+    from jb_one_agents.testing import sample_fragments
+
+    fragments = sample_fragments(app_code)
+    names = {
+        "app_skeleton": SUBMIT_APP_SKELETON_TOOL_NAME,
+        "data_model": SUBMIT_DATA_MODEL_TOOL_NAME,
+        "ui": SUBMIT_PAGES_TOOL_NAME,
+        "workflow": SUBMIT_APPROVALS_TOOL_NAME,
+    }
+    return [
+        FakeStep.reply(
+            "",
+            tool_calls=[(f"toolu_{stage}", name, fragments[stage])],
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+        )
+        for stage, name in names.items()
+    ]
+
+
+async def confirm_and_continue(actor: Any, task_id: str) -> Any:
+    """確認任務這一版的六份需求文件，再 `POST /ai/tasks/{id}/continue`（#86）。
+
+    `actor` 要是專案 Owner（確認文件是 Owner 的權限，也能 continue）；回傳 continue 的回應。
+    """
+    task = await actor.get(f"{TASKS}/{task_id}")
+    assert task.status_code == 200, task.text
+    for document in task.json()["data"]["result"]["documents"]:
+        confirmed = await actor.post(f"/api/v1/specifications/{document['id']}/confirm", {})
+        assert confirmed.status_code == 200, confirmed.text
+    response = await actor.post(f"{TASKS}/{task_id}/continue", {})
+    assert response.status_code in (200, 202), response.text
+    return response
+
+
+@dataclass
+class FakeRuntime:
+    """假 runtime（`runtime_ok()`）：記錄呼叫；`destructive` 非空時 dry-run 回 rejected。"""
+
+    destructive: list[dict[str, Any]] = field(default_factory=list)
+    unavailable: bool = False
+    requests: list[dict[str, Any]] = field(default_factory=list)
+
+    @property
+    def dry_runs(self) -> list[dict[str, Any]]:
+        return [r for r in self.requests if r.get("dry_run")]
+
+    @property
+    def deploys(self) -> list[dict[str, Any]]:
+        return [r for r in self.requests if not r.get("dry_run")]
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        assert request.url.path == DEPLOYMENTS_PATH
+        body = json.loads(request.content)
+        self.requests.append(body)
+        if self.unavailable:
+            return httpx.Response(503, json={"error": {"code": "RUNTIME_UNAVAILABLE"}})
+        dry_run = bool(body.get("dry_run"))
+        status = "rejected" if self.destructive else "planned" if dry_run else "applied"
+        return httpx.Response(
+            200,
+            json={
+                "data": {
+                    "status": status,
+                    "app_version_id": body["app_version_id"],
+                    "from_app_version_id": None,
+                    "is_rollback": False,
+                    "operations": [],
+                    "destructive": self.destructive,
+                    "retained": [],
+                    "applied_at": None if dry_run or status == "rejected" else _now(),
+                }
+            },
+        )
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+@contextmanager
+def runtime_ok(
+    database_url: str,
+    redis_url: str,
+    *,
+    destructive: list[dict[str, Any]] | None = None,
+    unavailable: bool = False,
+) -> Iterator[FakeRuntime]:
+    """把 worker 呼叫 runtime 內部介面的 HTTP 換成假的：dry-run 回 planned、正式部署回 applied。
+
+    `destructive`：給了就讓 dry-run 回 rejected（含這些破壞性變更）；`unavailable`：回 503。
+    """
+    fake = FakeRuntime(destructive=list(destructive or []), unavailable=unavailable)
+    settings = DeployWorkerSettings(
+        database_url=database_url,
+        redis_url=redis_url,
+        runtime_internal_secret=SecretStr("test-internal-secret-" + "x" * 16),
+    )
+
+    def client_factory() -> httpx.AsyncClient:
+        return httpx.AsyncClient(
+            transport=httpx.MockTransport(fake.handle), base_url="http://runtime.test"
+        )
+
+    with override_deploy_runtime(settings=settings, client_factory=client_factory):
+        yield fake
+
+
 @contextmanager
 def agent_worker(
     fake: FakeProvider,
@@ -97,8 +227,12 @@ def agent_worker(
     attachment_root: Path,
     max_concurrent_tasks: int = 10,
     task_key_prefix: str | None = None,
+    deploy_runtime: bool = True,
+    worker_settings: dict[str, Any] | None = None,
     **gateway_settings: object,
-) -> Iterator[None]:
+) -> Iterator[FakeRuntime]:
+    """worker 環境。`deploy_runtime`（預設開）同時裝上假 runtime（`runtime_ok()`）並回傳它。"""
+
     def gateway_factory(factory: async_sessionmaker[AsyncSession], redis: Redis) -> AIGateway:
         settings = gateway_test_settings(
             anthropic_api_key="sk-ant-test-not-real",
@@ -112,19 +246,27 @@ def agent_worker(
             providers=[fake],
         )
 
-    worker_settings = WorkerSettings(
+    settings = WorkerSettings(
         database_url=database_url,
         redis_url=redis_url,
         attachment_root=str(attachment_root),
         ai_max_concurrent_tasks=max_concurrent_tasks,
         # 每個測試用自己的併發名額集合，互不影響
         task_redis_key_prefix=task_key_prefix or f"jb-one-test:tasks:{uuid.uuid4().hex}",
+        **(worker_settings or {}),
     )
     previous = celery_app.conf.task_always_eager
     celery_app.conf.task_always_eager = True
     try:
-        with override_runtime(settings=worker_settings, gateway_factory=gateway_factory):
-            yield
+        with ExitStack() as stack:
+            stack.enter_context(
+                override_runtime(settings=settings, gateway_factory=gateway_factory)
+            )
+            if deploy_runtime:
+                runtime = stack.enter_context(runtime_ok(database_url, redis_url))
+            else:
+                runtime = FakeRuntime()
+            yield runtime
     finally:
         celery_app.conf.task_always_eager = previous
 

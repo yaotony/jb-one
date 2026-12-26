@@ -8,6 +8,9 @@
 - `git_factory(agent_token)`：只限單一應用 repo 的 Gitea client（Agent token，不用管理 token）；
 - `enqueue_build(build_id)`：把建置交給 sandbox 佇列（sandbox-worker 執行；
   Celery eager 時同步跑完）。
+
+測試環境部署階段（P4-f #54）另外需要 `admin_git_factory()`：用平台的 Gitea 管理 token
+（`GITEA_ADMIN_TOKEN`）建 client，只用來合併 PR；讀程式碼仍用 Agent token。
 """
 
 from __future__ import annotations
@@ -65,6 +68,28 @@ def default_git_factory(settings: WorkerSettings) -> GitFactory:
     return make
 
 
+AdminGitFactory = Callable[[], GitClient]
+
+
+def default_admin_git_factory(settings: WorkerSettings) -> AdminGitFactory:
+    """用平台的管理 token 建 Gitea client（只給合併閘門合併 PR）。"""
+
+    def make() -> GitClient:
+        if settings.gitea_url is None or settings.gitea_admin_token is None:
+            raise CodeStageConfigurationError(
+                "worker 尚未設定 GITEA_URL 或 GITEA_ADMIN_TOKEN，無法合併 PR"
+            )
+        return GiteaClient(
+            GiteaSettings(
+                gitea_url=settings.gitea_url,
+                gitea_admin_token=settings.gitea_admin_token,
+                gitea_timeout_seconds=settings.gitea_timeout_seconds,
+            )
+        )
+
+    return make
+
+
 def default_enqueue_build(build_id: uuid.UUID) -> None:
     from jb_one_worker.build_tasks import enqueue_build
 
@@ -109,6 +134,7 @@ class _Overrides:
     gateway_factory: GatewayFactory | None = None
     git_factory: GitFactory | None = None
     enqueue_build: EnqueueBuild | None = None
+    admin_git_factory: AdminGitFactory | None = None
 
 
 _overrides = _Overrides()
@@ -121,18 +147,21 @@ def override_runtime(
     gateway_factory: GatewayFactory | None = None,
     git_factory: GitFactory | None = None,
     enqueue_build: EnqueueBuild | None = None,
+    admin_git_factory: AdminGitFactory | None = None,
 ) -> Iterator[None]:
-    """測試用：在 with 區塊內換掉 worker 設定、Gateway、Gitea client 與建置派送。"""
+    """測試用：在 with 區塊內換掉 worker 設定、Gateway、Gitea client（含管理 client）與建置派送。"""
     previous = _Overrides(
         _overrides.settings,
         _overrides.gateway_factory,
         _overrides.git_factory,
         _overrides.enqueue_build,
+        _overrides.admin_git_factory,
     )
     _overrides.settings = settings
     _overrides.gateway_factory = gateway_factory
     _overrides.git_factory = git_factory
     _overrides.enqueue_build = enqueue_build
+    _overrides.admin_git_factory = admin_git_factory
     try:
         yield
     finally:
@@ -140,6 +169,7 @@ def override_runtime(
         _overrides.gateway_factory = previous.gateway_factory
         _overrides.git_factory = previous.git_factory
         _overrides.enqueue_build = previous.enqueue_build
+        _overrides.admin_git_factory = previous.admin_git_factory
 
 
 @dataclass
@@ -151,6 +181,7 @@ class WorkerResources:
     gateway: AIGateway
     git_factory: GitFactory | None = None
     enqueue_build: EnqueueBuild = default_enqueue_build
+    admin_git_factory: AdminGitFactory | None = None
 
 
 @asynccontextmanager
@@ -170,6 +201,9 @@ async def open_resources() -> AsyncIterator[WorkerResources]:
                 gateway,
                 git_factory=_overrides.git_factory or default_git_factory(settings),
                 enqueue_build=_overrides.enqueue_build or default_enqueue_build,
+                admin_git_factory=(
+                    _overrides.admin_git_factory or default_admin_git_factory(settings)
+                ),
             )
         finally:
             for name in ("anthropic", "openai", "local"):

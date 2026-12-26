@@ -103,6 +103,11 @@ function UsageFigures() {
 /** 階段代碼 → 名稱（`llm_calls.metadata.stage`）；沒列到的直接顯示代碼。 */
 const STAGE_LABEL: Record<string, string> = {
   requirement: "需求分析",
+  app_skeleton: "應用架構",
+  data_model: "資料模型",
+  ui: "UI 生成",
+  workflow: "流程",
+  app_release: "產生版本與測試部署",
   architecture: "架構設計",
   database: "資料庫設計",
   backend: "後端",
