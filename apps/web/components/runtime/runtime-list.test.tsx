@@ -105,6 +105,13 @@ describe("RuntimeListPage", () => {
     expect(lastListParams(fetchImpl).get("page")).toBe("1");
   });
 
+  it("範圍篩選的第一格（起）帶篩選欄位的 id，讓欄位標籤指得到", async () => {
+    renderList();
+    const from = await screen.findByLabelText("期望完成日（起）");
+    expect(from).toHaveAttribute("id", "filter-expected_date");
+    expect(screen.getByLabelText("期望完成日（迄）")).not.toHaveAttribute("id");
+  });
+
   it("狀態篩選的選項來自簽核流程的狀態", async () => {
     renderList();
     await screen.findByText("申請新電腦");

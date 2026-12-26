@@ -20,7 +20,7 @@ from jb_one_runtime.records.serialize import (
     record_values,
     to_json,
 )
-from jb_one_runtime.records.service import _unique_violation
+from jb_one_runtime.records.service import unique_violation
 
 ITEM = entity_table("item")
 UID = uuid.UUID(int=5)
@@ -151,24 +151,24 @@ def details_of(error: RuntimeAppError | None) -> list[tuple[str, str]]:
 def test_unique_violation_maps_single_field_index() -> None:
     name = index_name("item", ["uniq"], True, prefix="ux")
 
-    assert details_of(_unique_violation(ITEM, violation(name))) == [("uniq", "unique")]
+    assert details_of(unique_violation(ITEM, violation(name))) == [("uniq", "unique")]
 
 
 def test_unique_violation_maps_composite_index_to_every_field() -> None:
     name = index_name("item", ["pair_a", "pair_b"], True)
 
-    assert details_of(_unique_violation(ITEM, violation(name))) == [
+    assert details_of(unique_violation(ITEM, violation(name))) == [
         ("pair_a", "unique"),
         ("pair_b", "unique"),
     ]
 
 
 def test_unique_violation_unknown_constraint_falls_back_to_record() -> None:
-    assert details_of(_unique_violation(ITEM, violation("something_else"))) == [
+    assert details_of(unique_violation(ITEM, violation("something_else"))) == [
         ("_record", "unique")
     ]
-    assert details_of(_unique_violation(ITEM, violation(None))) == [("_record", "unique")]
+    assert details_of(unique_violation(ITEM, violation(None))) == [("_record", "unique")]
 
 
 def test_other_integrity_errors_are_not_mapped() -> None:
-    assert _unique_violation(ITEM, violation("x", sqlstate="23503")) is None  # 外鍵違規
+    assert unique_violation(ITEM, violation("x", sqlstate="23503")) is None  # 外鍵違規

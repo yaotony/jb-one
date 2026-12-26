@@ -212,6 +212,24 @@ def test_pattern_after_length_check() -> None:
     assert only_error("code", "AB-123456789") == [("code", "too_long")]  # 長度先於 pattern
 
 
+def test_pattern_is_never_evaluated_on_over_long_input(monkeypatch: pytest.MonkeyPatch) -> None:
+    """ReDoS 防護：超過 max_length 的字串不會進到 re.search。"""
+    import re
+
+    calls: list[str] = []
+    real_search = re.search
+
+    def spy(pattern: str, value: str, *args: Any) -> Any:
+        calls.append(value)
+        return real_search(pattern, value, *args)
+
+    monkeypatch.setattr(re, "search", spy)
+    assert only_error("code", "A" * 10_000) == [("code", "too_long")]
+    assert calls == []
+    assert only_error("code", "AB-12") == []
+    assert calls == ["AB-12"]
+
+
 def test_pattern_uses_search_semantics() -> None:
     dsl = unit_dsl_json()
     for entity in dsl["entities"]:

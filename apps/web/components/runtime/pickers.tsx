@@ -25,6 +25,8 @@ export interface PickerProps {
   invalid?: boolean;
   describedBy?: string;
   placeholder?: string;
+  /** 必填欄位：輸入框帶 `aria-required`。 */
+  required?: boolean;
 }
 
 interface ComboboxOption {
@@ -44,7 +46,11 @@ function Combobox({
   invalid,
   describedBy,
   placeholder,
-}: Pick<PickerProps, "id" | "value" | "label" | "onChange" | "disabled" | "invalid" | "describedBy" | "placeholder"> & {
+  required,
+}: Pick<
+  PickerProps,
+  "id" | "value" | "label" | "onChange" | "disabled" | "invalid" | "describedBy" | "placeholder" | "required"
+> & {
   search: (text: string) => Promise<ComboboxOption[] | null>;
 }) {
   const generated = React.useId();
@@ -112,9 +118,16 @@ function Combobox({
   if (value) {
     return (
       <div className="flex items-center gap-2">
-        <span id={baseId} className="field-input flex-1" aria-describedby={describedBy}>
-          {label || value}
-        </span>
+        {/* 唯讀輸入框：可聚焦、可被 <label htmlFor> 標示，螢幕閱讀器讀得到目前選取的值。 */}
+        <input
+          id={baseId}
+          readOnly
+          className="field-input flex-1"
+          value={label || value}
+          aria-required={required || undefined}
+          aria-invalid={invalid || undefined}
+          aria-describedby={describedBy}
+        />
         {disabled ? null : (
           <button
             type="button"
@@ -139,6 +152,7 @@ function Combobox({
         aria-autocomplete="list"
         aria-activedescendant={active >= 0 ? `${baseId}-opt-${active}` : undefined}
         aria-invalid={invalid || undefined}
+        aria-required={required || undefined}
         aria-describedby={describedBy}
         autoComplete="off"
         className="field-input"
@@ -229,7 +243,9 @@ export function ReferencePicker({
   const titleField = entity?.title_field ?? null;
   const search = React.useCallback(
     async (text: string) => {
-      const result = await listRecords(code, refEntity, { q: text, page_size: 20 }, clientOptions);
+      // 被參照實體沒有 title_field 時後端不接受 q（422），只列第一頁。
+      const query = titleField ? { q: text, page_size: 20 } : { page_size: 20 };
+      const result = await listRecords(code, refEntity, query, clientOptions);
       if (!result.ok) return null;
       return result.data.items.map((record) => {
         const label = referenceLabel(record, titleField);
@@ -246,6 +262,7 @@ export function ReferencePicker({
         disabled
         value=""
         placeholder="沒有權限選擇"
+        aria-required={props.required || undefined}
         aria-describedby={props.describedBy}
       />
     );
@@ -262,6 +279,7 @@ export function DepartmentSelect({
   clientOptions,
   disabled,
   invalid,
+  required,
   describedBy,
   emptyLabel = "（不指定）",
 }: {
@@ -272,6 +290,7 @@ export function DepartmentSelect({
   clientOptions?: ApiClientOptions;
   disabled?: boolean;
   invalid?: boolean;
+  required?: boolean;
   describedBy?: string;
   emptyLabel?: string;
 }) {
@@ -283,6 +302,7 @@ export function DepartmentSelect({
       value={value}
       disabled={disabled}
       aria-invalid={invalid || undefined}
+      aria-required={required || undefined}
       aria-describedby={describedBy}
       onChange={(event) => onChange(event.target.value)}
     >

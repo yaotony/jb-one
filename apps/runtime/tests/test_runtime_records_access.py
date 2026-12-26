@@ -168,3 +168,14 @@ def test_union_with_tree_and_own() -> None:
     assert record_allows(row(ME, X), scopes, Subject())
     assert record_allows(row(OTHER, C), scopes, Subject())
     assert not record_allows(row(OTHER, X), scopes, Subject())
+
+
+def test_is_editable_follows_state_flags_and_treats_null_state_as_editable() -> None:
+    from jb_one_runtime.records.tables import is_editable
+
+    item = entity_table("item")  # 有簽核流程：draft 可編輯、done 不可
+    assert is_editable(item, "draft") is True
+    assert is_editable(item, "done") is False
+    assert is_editable(item, "unknown_state") is False
+    # 實體後來才加簽核流程：舊記錄的 state 是 NULL，視為可編輯
+    assert is_editable(item, None) is True

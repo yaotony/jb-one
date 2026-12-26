@@ -190,6 +190,7 @@ function FilterControl({
       control = (
         <div className="flex items-center gap-1">
           <CommitInput
+            id={id}
             type={type}
             aria-label={`${field.name}（起）`}
             value=""

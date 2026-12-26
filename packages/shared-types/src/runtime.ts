@@ -123,7 +123,8 @@ export interface RuntimeHistoryChange {
 
 export interface RuntimeHistoryEntry {
   id: number;
-  action: "create" | "update" | "delete";
+  /** CRUD 是 `create`／`update`／`delete`；#84 起簽核 transition 也會寫入，可能是其他字串。 */
+  action: string;
   actor: { id: string; name: string } | null;
   from_state: string | null;
   to_state: string | null;

@@ -19,11 +19,22 @@ import { afterDeleteHref, canDeleteRecord, editHref } from "./navigation";
 import { PageHeading } from "./page-heading";
 import { referenceLabel } from "./pickers";
 
-const ACTION_LABELS: Record<RuntimeHistoryEntry["action"], string> = {
+const ACTION_LABELS: Record<string, string> = {
   create: "建立",
   update: "修改",
   delete: "刪除",
 };
+
+/** 異動紀錄的動作名稱：CRUD 用固定標籤；其他（#84 的 transition）找實體的 transition 名稱，找不到就依狀態變化顯示。 */
+export function historyActionLabel(entry: RuntimeHistoryEntry, entity: RuntimeEntity): string {
+  const fixed = ACTION_LABELS[entry.action];
+  if (fixed) return fixed;
+  const transitionCode = entry.action.startsWith("transition:") ? entry.action.slice("transition:".length) : entry.action;
+  const transition = entity.transitions.find((item) => item.code === transitionCode);
+  if (transition) return transition.name;
+  if (entry.from_state !== entry.to_state) return "狀態變更";
+  return entry.action;
+}
 
 /** detail 頁：欄位區塊、編輯／刪除、異動紀錄時間軸。 */
 export function RuntimeDetailPage({
@@ -225,7 +236,7 @@ function HistoryTimeline({
                 <p>
                   <span className="font-bold">{entry.actor?.name ?? "系統"}</span>
                   <span className="data mx-2 text-ink-2">{formatDateTime(entry.created_at)}</span>
-                  <span>{ACTION_LABELS[entry.action]}</span>
+                  <span>{historyActionLabel(entry, entity)}</span>
                 </p>
                 {entry.changes.length > 0 ? (
                   <ul className="mt-1 list-none p-0 text-ink-2">

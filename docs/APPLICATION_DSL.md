@@ -117,7 +117,7 @@ TypeScript 型別只描述結構，驗證一律在後端做。
 
 | `type` | 用途 | 型別專屬屬性 |
 |---|---|---|
-| `string` | 單行文字，建成 `varchar(max_length)`，沒寫 `max_length` 時是 `varchar(255)` | `min_length`、`max_length`（1～10000）、`pattern`（正規表示式，只比對） |
+| `string` | 單行文字，建成 `varchar(max_length)`，沒寫 `max_length` 時是 `varchar(255)` | `min_length`、`max_length`（1～10000）、`pattern`（正規表示式，只比對；最長 200 字，不可有巢狀量詞如 `(a+)+`、`(a*)*` 或量詞內的多字元分支如 `(a|aa)+`，違反時 `ref.invalid_value`） |
 | `text` | 多行文字，建成 `text`（長度只在寫入時檢查） | `min_length`、`max_length` |
 | `integer` | 整數 | `min`、`max` |
 | `decimal` | 小數 | `min`、`max`、`scale`（小數位數 0～6，預設 2） |

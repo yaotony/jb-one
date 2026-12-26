@@ -350,6 +350,7 @@ function FormBody({
             value={text}
             label={labels[field.code] ?? ""}
             invalid={props.invalid}
+            required={field.required}
             describedBy={props.describedBy}
             clientOptions={clientOptions}
             onChange={(value, label) => {
@@ -368,6 +369,7 @@ function FormBody({
             value={text}
             label={labels[field.code] ?? ""}
             invalid={props.invalid}
+            required={field.required}
             describedBy={props.describedBy}
             clientOptions={clientOptions}
             onChange={(value, label) => {
@@ -383,6 +385,7 @@ function FormBody({
             id={props.id}
             value={text}
             invalid={props.invalid}
+            required={field.required}
             describedBy={props.describedBy}
             clientOptions={clientOptions}
             onChange={(value) => setValue(field.code, value)}

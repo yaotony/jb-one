@@ -189,7 +189,7 @@ describe("RuntimeFormPage（新增）", () => {
 
     await userEvent.click(option);
     expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
-    expect(screen.getByText("wang")).toBeInTheDocument();
+    expect(screen.getByDisplayValue("wang")).toBeInTheDocument();
 
     await userEvent.click(screen.getByRole("button", { name: "送出" }));
     await waitFor(() => expect(requestsTo(fetchImpl, "POST", "/records")).toHaveLength(1));
@@ -206,7 +206,7 @@ describe("RuntimeFormPage（新增）", () => {
     expect(input).toHaveAttribute("aria-activedescendant", screen.getByRole("option", { name: /wang2/ }).id);
     await userEvent.keyboard("{Enter}");
     expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
-    expect(screen.getByText("wang2")).toBeInTheDocument();
+    expect(screen.getByDisplayValue("wang2")).toBeInTheDocument();
     expect(router.push).not.toHaveBeenCalled();
 
     await userEvent.click(screen.getByRole("button", { name: /清除/ }));
@@ -231,6 +231,49 @@ describe("RuntimeFormPage（新增）", () => {
     await userEvent.click(screen.getByRole("button", { name: "送出" }));
     await waitFor(() => expect(requestsTo(fetchImpl, "POST", "/records")).toHaveLength(1));
     expect(bodyOf(fetchImpl, "POST", "/records").asset).toBe("a-1");
+  });
+
+  it("reference 的被參照實體沒有 title_field：不送 q，只列第一頁", async () => {
+    const noTitle: RuntimeManifest = {
+      ...manifest,
+      entities: manifest.entities.map((entity) => (entity.code === "asset" ? { ...entity, title_field: null } : entity)),
+    };
+    const fetchImpl = renderForm({}, { manifest: noTitle });
+    await userEvent.type(screen.getByLabelText("相關資產"), "筆");
+    await screen.findByRole("option", { name: "a-1" });
+    const calls = requestsTo(fetchImpl, "GET", "/entities/asset/records");
+    expect(calls.length).toBeGreaterThan(0);
+    for (const call of calls) {
+      expect(call.url.searchParams.has("q")).toBe(false);
+      expect(call.url.searchParams.get("page_size")).toBe("20");
+    }
+  });
+
+  it("選擇器的可及性：必填帶 aria-required；選取後顯示可聚焦、被 label 標示的唯讀輸入框", async () => {
+    const required: RuntimeManifest = {
+      ...manifest,
+      entities: manifest.entities.map((entity) =>
+        entity.code === "work_request"
+          ? {
+              ...entity,
+              fields: entity.fields.map((field) => (field.code === "asset" || field.code === "requester_dept" ? { ...field, required: true } : field)),
+            }
+          : entity,
+      ),
+    };
+    renderForm({}, { manifest: required });
+    expect(screen.getByRole("combobox", { name: "相關資產" })).toHaveAttribute("aria-required", "true");
+    expect(screen.getByLabelText(/需求部門/)).toHaveAttribute("aria-required", "true");
+
+    await userEvent.type(screen.getByLabelText(/相關資產/), "筆");
+    await userEvent.click(await screen.findByRole("option", { name: "筆電" }));
+    const selected = screen.getByLabelText(/相關資產/);
+    expect(selected.tagName).toBe("INPUT");
+    expect(selected).toHaveAttribute("readonly");
+    expect(selected).toHaveValue("筆電");
+    expect(selected).toHaveAttribute("aria-required", "true");
+    selected.focus();
+    expect(selected).toHaveFocus();
   });
 
   it("reference 對被參照實體沒有 read 權限：停用並顯示「沒有權限選擇」", () => {
@@ -278,7 +321,7 @@ describe("RuntimeFormPage（編輯）", () => {
     expect(title).toHaveValue("申請新電腦");
     expect(screen.getByLabelText(/預估工時/)).toHaveValue(12.5);
     expect(screen.getByLabelText("期望完成日")).toHaveValue("2027-01-10");
-    expect(screen.getByText("wang")).toBeInTheDocument();
+    expect(screen.getByDisplayValue("wang")).toBeInTheDocument();
     expect(screen.queryByText(/建立時間：送出時自動記錄/)).not.toBeInTheDocument();
 
     await userEvent.clear(title);

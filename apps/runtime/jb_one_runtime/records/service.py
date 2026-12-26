@@ -5,6 +5,9 @@
 - 寫入流程在單一應用交易裡完成：檢查 → 寫入 → `record_history`；任何 `RuntimeAppError` 都 rollback。
 - 錯誤順序：404 實體 → 403 動作（沒有 read／create）→ 404 記錄（不存在、已刪除、不在讀取範圍，
   三者回應完全相同）→ 403 範圍（update／delete）→ 409 不可編輯 → 422 驗證。
+- 沒有底線開頭的 helper（`entity_table`、`require_scopes`、`parse_record_id`、`record_not_found`、
+  `fetch_rows`、`lock_row`、`load_for_write`、`build_records`、`platform_checks`、`reference_errors`、
+  `unique_errors`、`unique_violation`、`write_history`）是公開介面，給 #84 的 transition 重用。
 """
 
 from __future__ import annotations
@@ -63,7 +66,7 @@ def _entity_not_found() -> RuntimeAppError:
     return RuntimeAppError(404, ErrorCode.NOT_FOUND, "找不到這個資料類型")
 
 
-def _record_not_found() -> RuntimeAppError:
+def record_not_found() -> RuntimeAppError:
     return RuntimeAppError(404, ErrorCode.NOT_FOUND, "找不到這筆資料")
 
 
@@ -75,22 +78,22 @@ def _target_code(spec: FieldSpec) -> str:
     return spec.field.entity if isinstance(spec.field, m.ReferenceField) else ""
 
 
-def _entity(ctx: RequestContext, entity_code: str) -> EntityTable:
+def entity_table(ctx: RequestContext, entity_code: str) -> EntityTable:
     et = build_entity_table(ctx.dsl, ctx.app_code, entity_code)
     if et is None:
         raise _entity_not_found()
     return et
 
 
-def _parse_id(record_id: str) -> uuid.UUID:
+def parse_record_id(record_id: str) -> uuid.UUID:
     """不是合法的 UUID → 404（不是 422，避免透露格式資訊）。"""
     try:
         return uuid.UUID(record_id)
     except ValueError:
-        raise _record_not_found() from None
+        raise record_not_found() from None
 
 
-def _require_scopes(
+def require_scopes(
     ctx: RequestContext, entity_code: str, action: str, message: str
 ) -> tuple[dict[str, frozenset[str]], frozenset[str]]:
     scopes = action_scopes(ctx.dsl, entity_code, ctx.role_codes)
@@ -126,7 +129,7 @@ def _display_joins(
     return joins
 
 
-async def _fetch(
+async def fetch_rows(
     conn: AsyncConnection,
     ctx: RequestContext,
     et: EntityTable,
@@ -158,7 +161,7 @@ async def _fetch(
     return [dict(row._mapping) for row in await conn.execute(stmt)]
 
 
-async def _lock_row(
+async def lock_row(
     conn: AsyncConnection,
     et: EntityTable,
     record_id: uuid.UUID,
@@ -238,7 +241,7 @@ def _display(et: EntityTable, row: Mapping[str, Any], names: _Names) -> dict[str
     return display
 
 
-async def _build_records(
+async def build_records(
     ctx: RequestContext,
     et: EntityTable,
     rows: Sequence[dict[str, Any]],
@@ -262,8 +265,8 @@ async def _build_records(
 async def list_records(
     ctx: RequestContext, entity_code: str, query_items: Sequence[tuple[str, str]]
 ) -> tuple[list[dict[str, Any]], dict[str, int]]:
-    et = _entity(ctx, entity_code)
-    scopes, read = _require_scopes(ctx, entity_code, "read", "你沒有讀取這個資料類型的權限")
+    et = entity_table(ctx, entity_code)
+    scopes, read = require_scopes(ctx, entity_code, "read", "你沒有讀取這個資料類型的權限")
     lq: ListQuery = parse_list_query(query_items, ctx.dsl, et, ctx.role_codes)
     where = [
         et.col("deleted_at").is_(None),
@@ -272,19 +275,19 @@ async def list_records(
     ]
     async with app_role_connection(ctx.engine, ctx.app_code) as conn:
         total = await conn.scalar(sa.select(sa.func.count()).select_from(et.table).where(*where))
-        rows = await _fetch(
+        rows = await fetch_rows(
             conn, ctx, et, where, order_by=lq.order_by, limit=lq.page_size, offset=lq.offset
         )
-    records = await _build_records(ctx, et, rows, scopes)
+    records = await build_records(ctx, et, rows, scopes)
     return records, {"page": lq.page, "page_size": lq.page_size, "total": int(total or 0)}
 
 
 async def get_record(ctx: RequestContext, entity_code: str, record_id: str) -> dict[str, Any]:
-    et = _entity(ctx, entity_code)
-    scopes, read = _require_scopes(ctx, entity_code, "read", "你沒有讀取這個資料類型的權限")
-    rid = _parse_id(record_id)
+    et = entity_table(ctx, entity_code)
+    scopes, read = require_scopes(ctx, entity_code, "read", "你沒有讀取這個資料類型的權限")
+    rid = parse_record_id(record_id)
     async with app_role_connection(ctx.engine, ctx.app_code) as conn:
-        rows = await _fetch(
+        rows = await fetch_rows(
             conn,
             ctx,
             et,
@@ -295,14 +298,14 @@ async def get_record(ctx: RequestContext, entity_code: str, record_id: str) -> d
             ],
         )
     if not rows:
-        raise _record_not_found()
-    return (await _build_records(ctx, et, rows, scopes))[0]
+        raise record_not_found()
+    return (await build_records(ctx, et, rows, scopes))[0]
 
 
 # ---- 驗證的資料庫階段 ----
 
 
-async def _platform_checks(
+async def platform_checks(
     ctx: RequestContext, et: EntityTable, values: Mapping[str, Any]
 ) -> list[FieldError]:
     """user／department 欄位：在進入應用角色之前，用平台連線檢查（只對通過型別檢查的值）。"""
@@ -334,7 +337,7 @@ async def _platform_checks(
     return errors
 
 
-async def _reference_errors(
+async def reference_errors(
     conn: AsyncConnection, ctx: RequestContext, et: EntityTable, values: Mapping[str, Any]
 ) -> list[FieldError]:
     """reference 的記錄必須存在、未刪除、在使用者對被參照實體的讀取範圍內（D4）。"""
@@ -364,7 +367,7 @@ async def _reference_errors(
     return errors
 
 
-async def _unique_errors(
+async def unique_errors(
     conn: AsyncConnection,
     et: EntityTable,
     merged: Mapping[str, Any],
@@ -398,7 +401,7 @@ async def _unique_errors(
     return errors
 
 
-def _unique_violation(et: EntityTable, exc: IntegrityError) -> RuntimeAppError | None:
+def unique_violation(et: EntityTable, exc: IntegrityError) -> RuntimeAppError | None:
     """並行寫入時資料庫的唯一索引擋下 → 422 `unique`；欄位從索引名稱對回去，對不到用 `_record`。"""
     cause = getattr(exc.orig, "__cause__", None) or exc.orig
     if getattr(cause, "sqlstate", None) != "23505":
@@ -414,7 +417,7 @@ def _unique_violation(et: EntityTable, exc: IntegrityError) -> RuntimeAppError |
     return validation_error([FieldError(field, "unique", "這個值已經有人使用") for field in fields])
 
 
-async def _write_history(
+async def write_history(
     conn: AsyncConnection,
     ctx: RequestContext,
     et: EntityTable,
@@ -443,17 +446,17 @@ async def _write_history(
 
 
 async def create_record(ctx: RequestContext, entity_code: str, body: Any) -> dict[str, Any]:
-    et = _entity(ctx, entity_code)
-    scopes, _ = _require_scopes(ctx, entity_code, "create", "你沒有新增這個資料類型的權限")
+    et = entity_table(ctx, entity_code)
+    scopes, _ = require_scopes(ctx, entity_code, "create", "你沒有新增這個資料類型的權限")
     values, errors = validate_create(
         et.entity, body, default_context(ctx.user_id, ctx.department_id)
     )
-    errors += await _platform_checks(ctx, et, values)
+    errors += await platform_checks(ctx, et, values)
     state = et.approval.initial_state if et.approval else None
     async with app_role_connection(ctx.engine, ctx.app_code) as conn:
         touched = {code for code, value in values.items() if value is not None}
-        errors += await _reference_errors(conn, ctx, et, values)
-        errors += await _unique_errors(conn, et, values, touched, None)
+        errors += await reference_errors(conn, ctx, et, values)
+        errors += await unique_errors(conn, et, values, touched, None)
         if errors:
             raise validation_error(errors)
         row_values: dict[str, Any] = {
@@ -467,12 +470,12 @@ async def create_record(ctx: RequestContext, entity_code: str, body: Any) -> dic
                 sa.insert(et.table).values(row_values).returning(et.col("id"))
             )
         except IntegrityError as exc:
-            mapped = _unique_violation(et, exc)
+            mapped = unique_violation(et, exc)
             if mapped is None:
                 raise
             raise mapped from None
         assert isinstance(new_id, uuid.UUID)  # noqa: S101 - RETURNING id 一定有值
-        await _write_history(
+        await write_history(
             conn,
             ctx,
             et,
@@ -485,11 +488,11 @@ async def create_record(ctx: RequestContext, entity_code: str, body: Any) -> dic
             ),
         )
         # 建立者即使沒有 read 權限，仍回傳剛建立的記錄（所以這裡不加讀取範圍條件）
-        rows = await _fetch(conn, ctx, et, [et.col("id") == new_id])
-    return (await _build_records(ctx, et, rows, scopes))[0]
+        rows = await fetch_rows(conn, ctx, et, [et.col("id") == new_id])
+    return (await build_records(ctx, et, rows, scopes))[0]
 
 
-async def _load_for_write(
+async def load_for_write(
     conn: AsyncConnection,
     ctx: RequestContext,
     et: EntityTable,
@@ -499,9 +502,9 @@ async def _load_for_write(
     action: str,
 ) -> dict[str, Any]:
     """read 範圍內（否則 404）→ 該動作範圍內（否則 403）→ editable（否則 409）。"""
-    row = await _lock_row(conn, et, record_id, read, ctx)
+    row = await lock_row(conn, et, record_id, read, ctx)
     if row is None:
-        raise _record_not_found()
+        raise record_not_found()
     action_scope = scopes.get(action)
     if action_scope is None or not record_allows(row, action_scope, ctx):
         verb = "修改" if action == "update" else "刪除"
@@ -516,14 +519,14 @@ async def _load_for_write(
 async def update_record(
     ctx: RequestContext, entity_code: str, record_id: str, body: Any
 ) -> dict[str, Any]:
-    et = _entity(ctx, entity_code)
-    scopes, read = _require_scopes(ctx, entity_code, "read", "你沒有讀取這個資料類型的權限")
-    rid = _parse_id(record_id)
+    et = entity_table(ctx, entity_code)
+    scopes, read = require_scopes(ctx, entity_code, "read", "你沒有讀取這個資料類型的權限")
+    rid = parse_record_id(record_id)
     values, errors = validate_update(et.entity, body)
-    errors += await _platform_checks(ctx, et, values)
+    errors += await platform_checks(ctx, et, values)
     failed = {error.field for error in errors}
     async with app_role_connection(ctx.engine, ctx.app_code) as conn:
-        row = await _load_for_write(conn, ctx, et, rid, read, scopes, "update")
+        row = await load_for_write(conn, ctx, et, rid, read, scopes, "update")
         changes = {
             code: (row[code], value)
             for code, value in values.items()
@@ -534,8 +537,8 @@ async def update_record(
             **{c: v for c, (_, v) in changes.items()},
         }
         changed_values = {code: new for code, (_, new) in changes.items()}
-        errors += await _reference_errors(conn, ctx, et, changed_values)
-        errors += await _unique_errors(conn, et, merged, set(changes), rid)
+        errors += await reference_errors(conn, ctx, et, changed_values)
+        errors += await unique_errors(conn, et, merged, set(changes), rid)
         if errors:
             raise validation_error(errors)
         if changes:
@@ -546,11 +549,11 @@ async def update_record(
                     .values({**changed_values, "updated_at": sa.func.now()})
                 )
             except IntegrityError as exc:
-                mapped = _unique_violation(et, exc)
+                mapped = unique_violation(et, exc)
                 if mapped is None:
                     raise
                 raise mapped from None
-            await _write_history(
+            await write_history(
                 conn,
                 ctx,
                 et,
@@ -560,16 +563,16 @@ async def update_record(
                 to_state=row["state"],
                 changes=changes_payload(et, changes),
             )
-        rows = await _fetch(conn, ctx, et, [et.col("id") == rid])
-    return (await _build_records(ctx, et, rows, scopes))[0]
+        rows = await fetch_rows(conn, ctx, et, [et.col("id") == rid])
+    return (await build_records(ctx, et, rows, scopes))[0]
 
 
 async def delete_record(ctx: RequestContext, entity_code: str, record_id: str) -> dict[str, Any]:
-    et = _entity(ctx, entity_code)
-    scopes, read = _require_scopes(ctx, entity_code, "read", "你沒有讀取這個資料類型的權限")
-    rid = _parse_id(record_id)
+    et = entity_table(ctx, entity_code)
+    scopes, read = require_scopes(ctx, entity_code, "read", "你沒有讀取這個資料類型的權限")
+    rid = parse_record_id(record_id)
     async with app_role_connection(ctx.engine, ctx.app_code) as conn:
-        row = await _load_for_write(conn, ctx, et, rid, read, scopes, "delete")
+        row = await load_for_write(conn, ctx, et, rid, read, scopes, "delete")
         deleted_at: Any = None
         if et.entity.soft_delete:
             deleted_at = await conn.scalar(
@@ -580,7 +583,7 @@ async def delete_record(ctx: RequestContext, entity_code: str, record_id: str) -
             )
         else:  # D11：硬刪除，`record_history` 照寫
             await conn.execute(sa.delete(et.table).where(et.col("id") == rid))
-        await _write_history(
+        await write_history(
             conn,
             ctx,
             et,
@@ -633,9 +636,9 @@ def _as_uuid(value: Any) -> uuid.UUID | None:
 async def record_history(
     ctx: RequestContext, entity_code: str, record_id: str
 ) -> list[dict[str, Any]]:
-    et = _entity(ctx, entity_code)
-    _, read = _require_scopes(ctx, entity_code, "read", "你沒有讀取這個資料類型的權限")
-    rid = _parse_id(record_id)
+    et = entity_table(ctx, entity_code)
+    _, read = require_scopes(ctx, entity_code, "read", "你沒有讀取這個資料類型的權限")
+    rid = parse_record_id(record_id)
     history = history_table(ctx.app_code)
     async with app_role_connection(ctx.engine, ctx.app_code) as conn:
         visible = await conn.scalar(
@@ -646,7 +649,7 @@ async def record_history(
             )
         )
         if visible is None:
-            raise _record_not_found()
+            raise record_not_found()
         stmt = (
             sa.select(
                 history.c.id,

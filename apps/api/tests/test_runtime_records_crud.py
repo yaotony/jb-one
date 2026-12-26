@@ -254,6 +254,23 @@ async def test_non_editable_state_blocks_patch_and_delete(world: CrudWorld) -> N
     ).status_code == 200
 
 
+async def test_null_state_is_editable_for_records_created_before_approvals(
+    world: CrudWorld,
+) -> None:
+    """實體後來才加簽核流程時，舊記錄的 state 是 NULL：視為可編輯（PATCH、DELETE 都可以）。"""
+    record_id = await world.create("a1")
+    await world.sql("UPDATE <s>work_request SET state = NULL WHERE id = $1", uuid.UUID(record_id))
+
+    detail = (await world.get("a1", f"{world.base()}/{record_id}")).json()["data"]
+    assert detail["values"]["state"] is None
+    assert detail["actions"] == ["update", "delete"]
+    patch = await world.patch("a1", f"{world.base()}/{record_id}", {"title": "舊記錄"})
+    assert patch.status_code == 200, patch.text
+    assert patch.json()["data"]["values"]["state"] is None  # PATCH 不會補上 state
+    delete = await world.delete("a1", f"{world.base()}/{record_id}")
+    assert delete.status_code == 200, delete.text
+
+
 async def test_permission_errors_come_before_not_editable(world: CrudWorld) -> None:
     record_id = await world.create("a1")
     await world.sql(

@@ -7,7 +7,7 @@ import { apiFail, jsonResponse } from "@/test/helpers";
 import { clientOptions } from "@/test/project-fixtures";
 import { historyFixture, makeRecord, manifest, ok, requestsTo, routedFetch, RT } from "@/test/runtime-fixtures";
 
-import { RuntimeDetailPage } from "./runtime-detail";
+import { historyActionLabel, RuntimeDetailPage } from "./runtime-detail";
 
 const router = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn() }));
 vi.mock("next/navigation", () => ({ useRouter: () => router }));
@@ -133,5 +133,23 @@ describe("RuntimeDetailPage", () => {
   it("404：找不到這筆資料", async () => {
     renderDetail({ routes: { [`GET ${ONE}`]: () => jsonResponse(apiFail("NOT_FOUND", "找不到這筆資料"), 404) } });
     expect(await screen.findByRole("alert")).toHaveTextContent("找不到這筆資料");
+  });
+});
+
+describe("historyActionLabel", () => {
+  const entity = { ...manifest.entities[0]!, transitions: [{ code: "submit", name: "送出", from: ["draft"], to: "pending_manager" }] };
+  const base = { id: 1, actor: null, changes: [], comment: null, created_at: "2026-12-26T00:00:00+00:00" };
+
+  it("CRUD 用固定標籤", () => {
+    expect(historyActionLabel({ ...base, action: "create", from_state: null, to_state: "draft" }, entity)).toBe("建立");
+    expect(historyActionLabel({ ...base, action: "update", from_state: "draft", to_state: "draft" }, entity)).toBe("修改");
+    expect(historyActionLabel({ ...base, action: "delete", from_state: "draft", to_state: null }, entity)).toBe("刪除");
+  });
+
+  it("其他動作（#84 的 transition）：找 transition 名稱，找不到依狀態變化，最後顯示原字串", () => {
+    expect(historyActionLabel({ ...base, action: "submit", from_state: "draft", to_state: "pending_manager" }, entity)).toBe("送出");
+    expect(historyActionLabel({ ...base, action: "transition:submit", from_state: "draft", to_state: "pending_manager" }, entity)).toBe("送出");
+    expect(historyActionLabel({ ...base, action: "approve", from_state: "pending_manager", to_state: "closed" }, entity)).toBe("狀態變更");
+    expect(historyActionLabel({ ...base, action: "comment", from_state: "draft", to_state: "draft" }, entity)).toBe("comment");
   });
 });

@@ -132,7 +132,10 @@ def history_table(app_code: str) -> sa.TableClause:
 
 
 def is_editable(et: EntityTable, state: str | None) -> bool:
-    """D3：有簽核流程的實體，目前狀態必須是 `editable: true`；沒有簽核流程不受限。"""
-    if et.approval is None:
+    """D3：有簽核流程的實體，目前狀態必須是 `editable: true`；沒有簽核流程不受限。
+
+    `state` 是 NULL（實體後來才加簽核流程，舊記錄沒有狀態）視為可編輯，否則這些記錄永遠改不了。
+    """
+    if et.approval is None or state is None:
         return True
     return any(s.code == state and s.editable for s in et.approval.states)

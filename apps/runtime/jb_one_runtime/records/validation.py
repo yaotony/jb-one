@@ -99,6 +99,10 @@ def _coerce_string(field: m.StringField | m.TextField, value: Any) -> str:
         max_length = DEFAULT_STRING_LENGTH
     _length_check(value, field.min_length, max_length)
     if isinstance(field, m.StringField) and field.pattern is not None:
+        # ReDoS 防護：比對的字串長度一定先被 max_length（沒寫時 255，DSL 上限 10000）擋住；
+        # pattern 本身的巢狀量詞與長度由 DSL 的引用檢查擋下（`jb_one_dsl` 的 `pattern_problem`）。
+        if len(value) > (max_length or DEFAULT_STRING_LENGTH):  # 保險：上面已檢查過
+            raise InvalidValueError("too_long", f"長度不可超過 {max_length} 個字")
         try:
             matched = re.search(field.pattern, value) is not None
         except re.error:  # DSL 驗證已檢查過，這裡只是保險
