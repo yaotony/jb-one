@@ -74,7 +74,7 @@ P4-e（#53）加入程式碼階段：服務合約確認後，`worker` 依序執�
 | n8n | compose `n8n`（`n8nio/n8n:1.123.112`）、`integrations/n8n/` | 自動化流程執行器；內部網路、不開 port（開發 override 綁 `127.0.0.1:5678`）；非 root、`cap_drop: ALL`；資料在 `n8n` schema；編輯器只經 api 反向代理給 `automation.manage` |
 | n8n-db-init、n8n-nodes-build、n8n-import | compose 一次性服務（`restart: "no"`） | 啟動順序 `n8n-db-init`（建 n8n 的受限 Role 與 schema）→ `n8n-nodes-build`（build 平台節點套件 `n8n-nodes-jb-one` 並裝進 n8n-data volume，需連 npm registry）→ `n8n-import`（匯入並啟用驗章範例流程）→ `n8n`；每次 `up` 都冪等重跑 |
 | agent-engine | `apps/agent-engine`（`jb_one_agents`） | A01 Orchestrator 的階段與狀態機（純邏輯，`orchestrator/`）、A02 Requirement Agent（`agents/requirement/`，工具含 `knowledge_search`）、A03 Architect Agent 的服務合約子圖（`agents/architect/contract/`，#52）與應用架構 DSL 子圖（`agents/architect/dsl/`，#86）、A05／A04／A08 的 DSL 子圖（`agents/database/dsl/`、`agents/ui/`、`agents/workflow/`）、共用的生成迴圈與 `app_release` 平台邏輯（`agents/generation/`，#86）、A05 Database／A06 Backend／A07 Frontend Agent（`agents/{database,backend,frontend}/`，共用流程在 `agents/code/`：工作區與 PR、工具迴圈、自動修正迴圈、建置與檢查階段、測試環境部署階段 `deploy_stage.py`；工具在 `tools/code.py`，#53）；各有 prompt、工具、LangGraph 圖；不碰資料庫，只依賴 `AgentRuntime`／`CodeRuntime`／`ReleaseRuntime`／`AppReleaseRuntime` 介面 |
-| AI Gateway | `integrations/llm`（`jb_one_llm`） | 唯一能呼叫模型的出口：遮罩、預算、熔斷、重試、`llm_calls`、成本；Provider：Anthropic 已實作，OpenAI 與本地模型只有骨架（ADR-0014）；`embed()` 的 embedding Provider：Voyage 已實作、OpenAI 骨架（ADR-0018） |
+| AI Gateway | `integrations/llm`（`jb_one_llm`） | 唯一能呼叫模型的出口：遮罩、預算、熔斷、重試、`llm_calls`、成本；Provider：Anthropic 已實作，OpenAI 與本地模型只有骨架（ADR-0014）；`embed()` 的 embedding Provider：Voyage 與 OpenAI 皆已實作（ADR-0018） |
 | Gitea client | `integrations/git`（`jb_one_git`） | `GitClient` 介面（`create_repo`、`get_tree`、`resolve_ref`、`read_file`、`commit_files`、`open_pr`、`get_diff`、`comment_pr`、`merge_pr`、`set_status`、`protect_branch`、`create_repo_token`）、HTTP 實作 `GiteaClient`（Gitea API v1）、記憶體假實作 `testing.FakeGitClient`（測試注入 `app.state.git_client`） |
 | shared-types | `packages/shared-types` | 前後端共用型別（含 SSE 事件型別），對齊 `apps/api/app/schemas/` |
 | codegen | `apps/generator/code`（`jb_one_codegen`） | 程式碼服務模板（api＝FastAPI、page＝Next.js）、`jb-one.manifest.json` 的建置與驗證、代理簽章協定 v1（`signing.py` 只用標準函式庫，渲染 api 模板時原封不動複製進服務）、應用專屬衍生金鑰。api 以 path dependency 安裝。見 [CODE_SERVICES.md](CODE_SERVICES.md) |
@@ -470,7 +470,7 @@ flowchart TB
 | [ADR-0015](adr/0015-test-deployments-apply-additive-schema-changes-only.md) | 應用版本部署到測試環境只做加法變更 | 刪欄位、改型別等破壞性變更部署失敗；欄位代碼不可改作他用；**已實作**（#82 planner） |
 | [ADR-0016](adr/0016-runtime-uses-platform-token-and-per-app-db-roles.md) | runtime 以平台 access token 認證，切換應用專屬 DB Role 隔離 | `runtime`／`runtime_admin` 角色；每個應用一個 schema 與 NOLOGIN 角色，請求時 `SET ROLE`；**已實作**（#81 角色、#82 runtime） |
 | [ADR-0017](adr/0017-department-manager-on-departments.md) | 部門主管記在 `departments.manager_user_id` | 簽核的「申請人部門主管」從這裡解析；空缺時沿上層部門往上找（找不到才送出失敗）；**已實作**（#81 欄位與 API、#84 解析） |
-| [ADR-0018](adr/0018-embedding-provider.md) | embedding 走 AI Gateway 的 `embed()`，第一版用 Voyage AI（voyage-3.5、1024 維） | 只送遮罩後文字；維度寫死在 migration；OpenAI 只有骨架、本地 embedding 不做；**已實作**（P6-f，#70） |
+| [ADR-0018](adr/0018-embedding-provider.md) | embedding 走 AI Gateway 的 `embed()`，第一版用 Voyage AI（voyage-3.5、1024 維） | 只送遮罩後文字；維度寫死在 migration；OpenAI 為第二個可用供應商（#115）、本地 embedding 不做；**已實作**（P6-f，#70） |
 | [ADR-0019](adr/0019-n8n-as-controlled-executor.md) | n8n 只當受控執行器 | 流程定義由平台保管並為唯一真實來源（啟用時覆寫）；事件只由平台 outbox 送出；每條流程獨立 webhook；n8n 不保存業務狀態、不碰憑證；停用以平台為準；Code 節點風險與未來限制；**已實作**（P6-a／b／c，#69、#62、#63） |
 
 ## 事件管線與 n8n 邊界（已實作，#69）

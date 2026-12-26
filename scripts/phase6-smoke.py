@@ -11,7 +11,8 @@
              需要：真 n8n（且 `N8N_API_KEY` 已設定）、event-dispatcher 在跑、SMTP 外部連線；
              要避免打擾真人，伺服器端請設 `NOTIFICATIONS_REDIRECT_TO`。
   knowledge  上傳一份知識文件 → 切段與 embedding → 檢索 → 需求分析引用這份文件
-             需要：api 與 worker 都有 `VOYAGE_API_KEY` 與 `ANTHROPIC_API_KEY`（會花錢，金額很小）。
+             需要：api 與 worker 都有 embedding 供應商的 key（依 `AI_EMBEDDING_PROVIDER`：
+             `VOYAGE_API_KEY` 或 `OPENAI_API_KEY`）與 `ANTHROPIC_API_KEY`（會花錢，金額很小）。
              需求分析完成後任務停在確認文件閘門（#86），腳本到此判定，不繼續生成應用。
 
 腳本**只讀環境變數**（不讀 `.env` 檔、不印出密碼與任何金鑰；伺服器端的 key 腳本碰不到）：
@@ -407,7 +408,7 @@ def run_knowledge(args: argparse.Namespace, settings: Mapping[str, str]) -> int:
             if document["processing_status"] == "failed":
                 raise SmokeError(
                     f"文件處理失敗：{document.get('processing_error')}"
-                    "（常見原因：api／worker 沒有 VOYAGE_API_KEY、每月預算已滿）"
+                    "（常見原因：api／worker 沒有 embedding 供應商的 key、每月預算已滿）"
                 )
             if not document["ai_usable"]:
                 raise SmokeError("文件已處理但標示為『不可被 AI 使用』（分級被封鎖）")
@@ -417,7 +418,7 @@ def run_knowledge(args: argparse.Namespace, settings: Mapping[str, str]) -> int:
             hits = api_data(
                 client.post("/api/v1/knowledge/search", json={"query": args.query, "limit": 5}),
                 "檢索知識庫",
-                usage_hint="VOYAGE_API_KEY 沒設定時回 503。",
+                usage_hint="embedding 供應商的 key 沒設定時回 503。",
             )
             hit_list: list[dict[str, Any]] = hits["hits"] if isinstance(hits, dict) else hits
             ours = [h for h in hit_list if h["document_id"] == document_id]

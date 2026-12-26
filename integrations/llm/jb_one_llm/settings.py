@@ -9,7 +9,14 @@ from __future__ import annotations
 from decimal import Decimal
 from typing import Literal
 
-from pydantic import Field, SecretStr, ValidationError, ValidationInfo, field_validator
+from pydantic import (
+    Field,
+    SecretStr,
+    ValidationError,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from jb_one_llm.masking import MaskRuleConfigError, rules_from_json
@@ -26,8 +33,12 @@ DEFAULT_EMBEDDING_PRICES_JSON = (
     '{"voyage-3.5": {"input": 0.06, "output": 0},'
     ' "voyage-3.5-lite": {"input": 0.02, "output": 0},'
     ' "voyage-3-large": {"input": 0.18, "output": 0},'
-    ' "voyage-3": {"input": 0.06, "output": 0}}'
+    ' "voyage-3": {"input": 0.06, "output": 0},'
+    ' "text-embedding-3-small": {"input": 0.02, "output": 0},'
+    ' "text-embedding-3-large": {"input": 0.13, "output": 0}}'
 )
+# 各 embedding 供應商的預設模型（AI_EMBEDDING_MODEL 未設定時使用）
+DEFAULT_EMBEDDING_MODELS = {"voyage": "voyage-3.5", "openai": "text-embedding-3-small"}
 # pgvector 的 HNSW 索引只支援 2000 維以內的 vector
 EMBEDDING_MAX_DIMENSIONS = 2000
 
@@ -78,9 +89,12 @@ class GatewaySettings(BaseSettings):
 
     # ---- Embedding（P6-f，#70；ADR-0018）----
     ai_embedding_provider: EmbeddingProviderName = Field(
-        default="voyage", description="產生知識庫向量的供應商（voyage；openai 只有骨架）"
+        default="voyage", description="產生知識庫向量的供應商（voyage｜openai）"
     )
-    ai_embedding_model: str = "voyage-3.5"
+    ai_embedding_model: str = Field(
+        default="",
+        description="未設定時依 provider：voyage → voyage-3.5、openai → text-embedding-3-small",
+    )
     ai_embedding_dimensions: int = Field(
         default=1024,
         ge=1,
@@ -95,11 +109,30 @@ class GatewaySettings(BaseSettings):
         default=None, description="Voyage AI API key；未設定時知識庫處理會失敗並標示原因"
     )
     voyage_base_url: str | None = Field(default=None, description="一般不用設；測試或內部 proxy")
+    openai_api_key: SecretStr | None = Field(
+        default=None,
+        description="OpenAI API key（目前只用於 embedding）；未設定時 provider 為「未設定」",
+    )
+    openai_base_url: str | None = Field(
+        default=None, description="選填；OpenAI 相容端點或內部 proxy，預設 https://api.openai.com"
+    )
 
-    @field_validator("anthropic_api_key", "voyage_api_key", mode="before")
+    @field_validator("anthropic_api_key", "voyage_api_key", "openai_api_key", mode="before")
     @classmethod
     def _empty_key_is_unset(cls, value: object) -> object:
         return None if isinstance(value, str) and not value.strip() else value
+
+    @field_validator("openai_base_url", mode="before")
+    @classmethod
+    def _empty_base_url_is_unset(cls, value: object) -> object:
+        return None if isinstance(value, str) and not value.strip() else value
+
+    @model_validator(mode="after")
+    def _default_embedding_model(self) -> GatewaySettings:
+        self.ai_embedding_model = (
+            self.ai_embedding_model.strip() or DEFAULT_EMBEDDING_MODELS[self.ai_embedding_provider]
+        )
+        return self
 
     @field_validator("anthropic_prices_json", mode="before")
     @classmethod
@@ -136,6 +169,10 @@ class GatewaySettings(BaseSettings):
     @property
     def anthropic_configured(self) -> bool:
         return self.anthropic_api_key is not None
+
+    @property
+    def openai_configured(self) -> bool:
+        return self.openai_api_key is not None
 
     @property
     def voyage_configured(self) -> bool:

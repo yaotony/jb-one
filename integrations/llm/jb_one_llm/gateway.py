@@ -55,9 +55,9 @@ from jb_one_llm.pricing import PriceTable, parse_prices
 from jb_one_llm.providers.anthropic import AnthropicProvider
 from jb_one_llm.providers.base import EmbeddingProvider, Provider
 from jb_one_llm.providers.loadtest import LoadTestProvider
+from jb_one_llm.providers.openai_embedding import OpenAIEmbeddingProvider
 from jb_one_llm.providers.placeholders import (
     LocalProvider,
-    OpenAIEmbeddingProvider,
     OpenAIProvider,
 )
 from jb_one_llm.providers.voyage import VoyageProvider
@@ -789,7 +789,7 @@ def build_gateway(
     fake_tool_inputs: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> AIGateway:
     """正式組裝：Anthropic（依 key 決定是否已設定）＋ OpenAI／Local 佔位；
-    embedding：Voyage（依 key）＋ OpenAI 骨架（ADR-0018）。
+    embedding：Voyage、OpenAI（各依 key；ADR-0018）。
 
     `AI_FAKE_PROVIDER=true`（只允許非 production，見 `GatewaySettings`）時，Anthropic 換成
     `LoadTestProvider`（壓力測試用，不連外部）；`fake_tool_inputs` 是它遇到工具呼叫時的固定輸入
@@ -810,12 +810,17 @@ def build_gateway(
         None if voyage_key is None else voyage_key.get_secret_value(),
         base_url=settings.voyage_base_url,
     )
+    openai_key = settings.openai_api_key
+    openai_embedding_provider = OpenAIEmbeddingProvider(
+        None if openai_key is None else openai_key.get_secret_value(),
+        base_url=settings.openai_base_url,
+    )
     return AIGateway(
         settings,
         state=state,
         call_log=call_log,
         providers=[anthropic_provider, OpenAIProvider(), LocalProvider()],
-        embedding_providers=[voyage_provider, OpenAIEmbeddingProvider()],
+        embedding_providers=[voyage_provider, openai_embedding_provider],
         clock=clock,
         sleep=sleep,
     )

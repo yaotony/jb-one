@@ -317,6 +317,7 @@ def gateway_test_settings(**overrides: object) -> GatewaySettings:
     values: dict[str, object] = {
         "anthropic_api_key": None,
         "voyage_api_key": None,
+        "openai_api_key": None,
         "ai_retry_base_delay_seconds": 0.0,
         "ai_retry_max_delay_seconds": 0.0,
         "ai_request_timeout_seconds": 5.0,
