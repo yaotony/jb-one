@@ -4,6 +4,7 @@ import type { Application } from "@jb-one/shared-types";
 import Link from "next/link";
 import * as React from "react";
 
+import { useCan } from "@/components/admin/use-can";
 import { useLoader } from "@/components/admin/use-loader";
 import { PageHeader } from "@/components/layout/page-header";
 import { Button } from "@/components/ui/button";
@@ -16,6 +17,7 @@ import { applicationStatusLabel } from "./application-status";
 import { ApplicationDeployments } from "./application-deployments";
 import { ApplicationOverview } from "./application-overview";
 import { ApplicationRoles } from "./application-roles";
+import { ApplicationSecrets, SECRETS_PERMISSION } from "./application-secrets";
 import { ApplicationVersions } from "./application-versions";
 import { TestDataReset } from "./test-data-reset";
 
@@ -24,11 +26,13 @@ const TABS = [
   { id: "versions", label: "版本" },
   { id: "deployments", label: "部署紀錄" },
   { id: "roles", label: "應用角色指派" },
+  /** 只有 `app_secrets.manage` 看得到 */
+  { id: "secrets", label: "憑證設定" },
 ] as const;
 
 type TabId = (typeof TABS)[number]["id"];
 
-/** 應用明細：概覽、版本、部署紀錄、應用角色指派四個分頁（頁內切換）。 */
+/** 應用明細：概覽、版本、部署紀錄、應用角色指派四個分頁，加上有 `app_secrets.manage` 才看得到的憑證設定（頁內切換）。 */
 export function ApplicationDetail({
   applicationId,
   pollIntervalMs,
@@ -42,6 +46,8 @@ export function ApplicationDetail({
   const [updated, setUpdated] = React.useState<Application | null>(null);
   const [resetOpen, setResetOpen] = React.useState(false);
   const baseId = React.useId();
+  const canSecrets = useCan(SECRETS_PERMISSION);
+  const visibleTabs = TABS.filter((item) => item.id !== "secrets" || canSecrets);
 
   const state = loader.state;
   if (state.status === "loading") {
@@ -103,7 +109,7 @@ export function ApplicationDetail({
       ) : null}
 
       <div role="tablist" aria-label="應用明細分頁" className="mb-4 flex gap-1 border-b border-dashed border-rule">
-        {TABS.map((item) => {
+        {visibleTabs.map((item) => {
           const selected = tab === item.id;
           return (
             <button
@@ -132,6 +138,7 @@ export function ApplicationDetail({
         ) : null}
         {tab === "deployments" ? <ApplicationDeployments applicationId={application.id} pollIntervalMs={pollIntervalMs} /> : null}
         {tab === "roles" ? <ApplicationRoles applicationId={application.id} /> : null}
+        {tab === "secrets" ? <ApplicationSecrets applicationId={application.id} /> : null}
       </div>
     </>
   );

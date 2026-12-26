@@ -39,6 +39,7 @@ import {
 import { Composer } from "./composer";
 import { ConversationList } from "./conversation-list";
 import { MessageThread, type ThreadMessage } from "./message-thread";
+import type { DeployEventRef } from "./code-stages";
 import { ProgressPanel } from "./progress-panel";
 import type { TaskActions } from "./task-controls";
 import { applyConfirmed } from "./document-preview";
@@ -96,6 +97,22 @@ function withQueuePosition(task: AgentTask, position: number | null | undefined)
   delete rest.queue_position;
   if (position === null) return Object.keys(rest).length ? rest : null;
   return { ...rest, queue_position: position };
+}
+
+/** 父任務轉 waiting_user 帶 waiting_reason／missing_secrets（等待憑證，P4-f #54）；離開等待就清掉。 */
+function withWaiting(
+  result: AgentTask["result"],
+  payload: { status: string; waiting_reason?: string | null; missing_secrets?: string[] },
+): AgentTask["result"] {
+  const rest = { ...(result ?? {}) };
+  if (payload.status !== "waiting_user") {
+    if (rest.waiting_reason !== "secrets") return result;
+    delete rest.waiting_reason;
+    delete rest.missing_secrets;
+    return Object.keys(rest).length ? rest : null;
+  }
+  if (payload.waiting_reason !== "secrets") return result;
+  return { ...rest, waiting_reason: "secrets", missing_secrets: payload.missing_secrets ?? [] };
 }
 
 /** 任務控制的操作者：Workspace 預設取自登入資訊（`/auth/me`），測試可直接給。 */
@@ -318,6 +335,7 @@ export function Workspace({
             if (payload.questions?.length) extra.questions = payload.questions;
             if (payload.waiting_reason) extra.waiting_reason = payload.waiting_reason;
             if (payload.contract_id) extra.contract_id = payload.contract_id;
+            if (payload.missing_secrets) extra.missing_secrets = payload.missing_secrets;
             updateView(conversationOfTask(payload.task_id), (view) => ({
               ...view,
               task: patchChild(view.task, payload.task_id, {
@@ -340,7 +358,7 @@ export function Workspace({
                 ...view.task,
                 status: payload.status,
                 error: payload.error,
-                result: withQueuePosition(view.task, payload.queue_position),
+                result: withWaiting(withQueuePosition(view.task, payload.queue_position), payload),
               },
             }));
             // 別人確認了服務合約（waiting_user → queued，#52）：事件不帶 result，重抓任務才知道
@@ -469,6 +487,46 @@ export function Workspace({
                 : [...list, next],
             };
           });
+          break;
+        }
+        case "pr.merged": {
+          const payload = event.payload;
+          updateView(conversationOfTask(payload.task_id), (view) => ({
+            ...view,
+            mergedPullRequests: [
+              ...(view.mergedPullRequests ?? []).filter(
+                (p) => !(p.service === payload.service && p.pr_number === payload.pr_number),
+              ),
+              {
+                service: payload.service,
+                pr_number: payload.pr_number,
+                pr_url: payload.pr_url,
+                merge_commit: payload.merge_commit,
+              },
+            ],
+          }));
+          break;
+        }
+        case "deploy.completed":
+        case "deploy.rolled_back": {
+          // 手動部署與回復沒有 AI 任務（task_id 為 null），不屬於任何工單
+          if (!event.task_id) break;
+          const payload = event.payload;
+          const entry: DeployEventRef =
+            "failed_deployment_id" in payload
+              ? {
+                  kind: "rolled_back",
+                  key: payload.deployment_id,
+                  fromVersion: payload.from_version,
+                  toVersion: payload.to_version,
+                  result: payload.result,
+                  reason: payload.reason,
+                }
+              : { kind: "completed", key: payload.deployment_id, version: payload.version, services: payload.services };
+          updateView(conversationOfTask(event.task_id), (view) => ({
+            ...view,
+            deploys: [...(view.deploys ?? []).filter((d) => d.key !== entry.key), entry],
+          }));
           break;
         }
         case "document.created": {

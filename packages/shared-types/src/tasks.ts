@@ -310,6 +310,8 @@ export interface TaskStatusPayload {
   waiting_reason?: string | null;
   /** 待確認的服務合約文件 id（waiting_reason 為 confirm_contract 時） */
   contract_id?: string | null;
+  /** 等待原因為 `secrets`（等待憑證，P4-f #54）時，還沒設定的憑證名稱 */
+  missing_secrets?: string[];
 }
 
 export interface StagePayload extends TaskStatusPayload {
