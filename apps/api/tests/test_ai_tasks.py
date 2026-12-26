@@ -36,6 +36,8 @@ from tests.project_helpers import (
     sign_in,
 )
 from tests.task_helpers import (
+    CONTRACT_INPUT_TOKENS,
+    CONTRACT_OUTPUT_TOKENS,
     GENERATE,
     SUBMIT_INPUT_TOKENS,
     SUBMIT_OUTPUT_TOKENS,
@@ -46,6 +48,7 @@ from tests.task_helpers import (
     SseEvent,
     agent_worker,
     capture_app,
+    contract_step,
     open_sse,
     parse_sse,
     submit_step,
@@ -65,6 +68,11 @@ EXPECTED_SEQUENCE = [
     ],
     ("usage.updated", "summary"),
     ("stage.completed", "requirement"),
+    # 架構設計（A03，#52）：合約沒有服務 → 程式碼階段 skipped（子任務的 task.status 不列）
+    ("stage.started", "architecture"),
+    ("usage.updated", "generate"),
+    ("document.created", "service_contract"),
+    ("stage.completed", "architecture"),
     ("task.status", "succeeded"),
 ]
 
@@ -179,7 +187,7 @@ async def _task_events(world: World, task_id: str, **query: str) -> tuple[int, l
 
 
 async def test_generate_runs_requirement_agent_to_completion(world: World) -> None:
-    fake = FakeProvider([submit_step(), summary_step()])
+    fake = FakeProvider([submit_step(), summary_step(), contract_step()])
     with _worker(world, fake):
         response = await world.generate()
     assert response.status_code == 202, response.text
@@ -187,22 +195,37 @@ async def test_generate_runs_requirement_agent_to_completion(world: World) -> No
     task = data["task"]
     assert task["status"] == "succeeded"
     assert task["agent_code"] == "A01" and task["task_type"] == "generate"
-    assert data["estimated_steps"] == 5
+    assert data["estimated_steps"] == 5 + 3  # 需求分析 5 步＋架構設計 3 步（#52）
     assert data["message"]["role"] == "user" and data["message"]["task_id"] == task["id"]
     children = task["children"]
-    assert len(children) == 10
+    assert [c["stage"] for c in children] == [
+        "requirement",
+        "architecture",
+        "database",
+        "backend",
+        "frontend",
+        "build",
+        "deployment",
+    ]
     assert children[0]["stage"] == "requirement" and children[0]["status"] == "succeeded"
-    assert {c["status"] for c in children[1:]} == {"not_implemented"}
+    # 合約沒有服務（全部由 DSL 涵蓋）：架構設計完成、程式碼階段 skipped、父任務 succeeded（#52）
+    assert children[1]["status"] == "succeeded" and children[1]["agent_code"] == "A03"
+    assert {c["status"] for c in children[2:]} == {"skipped"}
+    assert task["result"]["code_stages"] == "skipped"
     assert task["usage"] == {
-        "input_tokens": SUBMIT_INPUT_TOKENS + SUMMARY_INPUT_TOKENS,
-        "output_tokens": SUBMIT_OUTPUT_TOKENS + SUMMARY_OUTPUT_TOKENS,
-        "cost_twd": pytest.approx((1500 * 2 + 3520 * 10) / 1_000_000 * 32, abs=0.0001),
+        "input_tokens": SUBMIT_INPUT_TOKENS + SUMMARY_INPUT_TOKENS + CONTRACT_INPUT_TOKENS,
+        "output_tokens": SUBMIT_OUTPUT_TOKENS + SUMMARY_OUTPUT_TOKENS + CONTRACT_OUTPUT_TOKENS,
+        # A02 用 sonnet（每百萬 Token 輸入 2、輸出 10 美元），A03 預設 opus（4、20）
+        "cost_twd": pytest.approx(
+            ((1500 * 2 + 3520 * 10) + (2000 * 4 + 800 * 20)) / 1_000_000 * 32, abs=0.0001
+        ),
     }
     assert task["result"]["version"] == 1 and len(task["result"]["documents"]) == 6
     assert task["last_event_id"] is not None
 
     task_id = uuid.UUID(task["id"])
     child_id = uuid.UUID(children[0]["id"])
+    architecture_id = uuid.UUID(children[1]["id"])
     conversation_id = uuid.UUID(data["conversation_id"])
 
     # 五份文件＋JSON 存為 v1（draft）
@@ -215,15 +238,25 @@ async def test_generate_runs_requirement_agent_to_completion(world: World) -> No
             Specification.source_task_id,
         ).where(Specification.conversation_id == conversation_id),
     )
-    assert sorted(s.document_type for s in specs) == sorted(
+    requirement_specs = [s for s in specs if s.document_type != "service_contract"]
+    assert sorted(s.document_type for s in requirement_specs) == sorted(
         ["prd", "srs", "user_stories", "acceptance_criteria", "business_rules", "structured"]
     )
-    assert {(s.version, s.status, s.source_task_id) for s in specs} == {(1, "draft", child_id)}
+    assert {(s.version, s.status, s.source_task_id) for s in requirement_specs} == {
+        (1, "draft", child_id)
+    }
+    # 架構設計的服務合約 v1（draft）
+    [contract] = [s for s in specs if s.document_type == "service_contract"]
+    assert (contract.version, contract.status, contract.source_task_id) == (
+        1,
+        "draft",
+        architecture_id,
+    )
 
     # 對話多一則 Agent 訊息，狀態 completed
     messages = (await world.member.get(f"/api/v1/conversations/{conversation_id}/messages")).json()
     roles = [(m["role"], m["agent_code"]) for m in messages["data"]]
-    assert roles == [("user", None), ("agent", "A02")]
+    assert roles == [("user", None), ("agent", "A02"), ("agent", "A03")]
     agent_message = messages["data"][1]
     assert agent_message["task_id"] == str(task_id)
     assert "功能模組：2 個" in agent_message["content"]
@@ -255,9 +288,9 @@ async def test_generate_runs_requirement_agent_to_completion(world: World) -> No
 
     # 任務查詢與執行日誌
     detail = (await world.member.get(f"{TASKS}/{task_id}")).json()["data"]
-    assert detail["status"] == "succeeded" and len(detail["children"]) == 10
+    assert detail["status"] == "succeeded" and len(detail["children"]) == 7
     logs = (await world.member.get(f"{TASKS}/{task_id}/logs")).json()["data"]
-    assert len(logs) == 1 and logs[0]["stage"] == "requirement"
+    assert [entry["stage"] for entry in logs] == ["requirement", "architecture"]
     types = [entry["type"] for entry in logs[0]["log"]]
     assert types[0] == "status" and types[-1] == "status" and "llm_call" in types
     llm = next(e for e in logs[0]["log"] if e["type"] == "llm_call")
@@ -269,7 +302,7 @@ async def test_generate_runs_requirement_agent_to_completion(world: World) -> No
             f"{PROJECTS}/{world.project_id}/specifications", conversation_id=str(conversation_id)
         )
     ).json()["data"]
-    assert len(listing) == 6 and {item["version"] for item in listing} == {1}
+    assert len(listing) == 7 and {item["version"] for item in listing} == {1}
     prd = next(item for item in listing if item["document_type"] == "prd")
     assert prd["filename"] == "PRD.md"
     content = (await world.member.get(f"/api/v1/specifications/{prd['id']}")).json()["data"]
@@ -281,7 +314,17 @@ async def test_generate_runs_requirement_agent_to_completion(world: World) -> No
 
 
 async def test_second_generate_in_same_conversation_creates_version_two(world: World) -> None:
-    fake = FakeProvider([submit_step(), summary_step(), submit_step("toolu_2"), summary_step()])
+    fake = FakeProvider(
+        [
+            submit_step(),
+            summary_step(),
+            contract_step(),
+            submit_step("toolu_2"),
+            summary_step(),
+            # 同對話已有合約 v1：這次是修改版，change_summary 必填
+            contract_step(change_summary="加上盤點，仍全部由 DSL 涵蓋"),
+        ]
+    )
     with _worker(world, fake):
         first = (await world.generate()).json()["data"]
         second = await world.generate(conversation_id=first["conversation_id"], request="再加盤點")
@@ -293,14 +336,14 @@ async def test_second_generate_in_same_conversation_creates_version_two(world: W
     everything = await world.member.get(
         path, conversation_id=first["conversation_id"], latest="false"
     )
-    assert len(everything.json()["data"]) == 12
+    assert len(everything.json()["data"]) == 12 + 2  # 兩版需求文件＋兩版服務合約
 
 
 # ---- SSE ----
 
 
 async def test_task_events_sequence_and_last_event_id_replay(world: World) -> None:
-    with _worker(world, FakeProvider([submit_step(), summary_step()])):
+    with _worker(world, FakeProvider([submit_step(), summary_step(), contract_step()])):
         task_id = (await world.generate()).json()["data"]["task_id"]
 
     status, events = await _task_events(world, task_id)
@@ -308,7 +351,7 @@ async def test_task_events_sequence_and_last_event_id_replay(world: World) -> No
     assert _sequence(events) == EXPECTED_SEQUENCE
     ids = [e.id or 0 for e in events]
     assert all(ids) and ids == sorted(ids)
-    assert [e.event for e in events].count("message.created") == 2
+    assert [e.event for e in events].count("message.created") == 3  # 需求、A02、A03
 
     # 帶 Last-Event-ID 重連：只補發之後的事件
     cut = events[3].id
@@ -334,7 +377,7 @@ async def test_project_events_stream_live_then_replay(world: World) -> None:
     try:
         assert stream.status == 200
         assert stream.headers["content-type"].startswith("text/event-stream")
-        with _worker(world, FakeProvider([submit_step(), summary_step()])):
+        with _worker(world, FakeProvider([submit_step(), summary_step(), contract_step()])):
             task_id = (await world.generate()).json()["data"]["task_id"]
         events = await stream.wait_for(
             lambda evs: any(_key(e) == ("task.status", "succeeded") for e in evs)
@@ -356,7 +399,7 @@ async def test_project_events_stream_live_then_replay(world: World) -> None:
     ]
     assert _sequence(mine) == EXPECTED_SEQUENCE
     created = [e for e in mine if e.event == "message.created"]
-    assert [e.data["payload"]["message"]["role"] for e in created] == ["user", "agent"]
+    assert [e.data["payload"]["message"]["role"] for e in created] == ["user", "agent", "agent"]
 
     # 斷線後帶 Last-Event-ID 重連：補發資料庫裡較新的事件
     cut = mine[2].id
@@ -438,7 +481,7 @@ async def test_ticket_and_subscription_permissions(world: World) -> None:
 
 
 async def test_task_access_and_generate_permissions(world: World) -> None:
-    with _worker(world, FakeProvider([submit_step(), summary_step()])):
+    with _worker(world, FakeProvider([submit_step(), summary_step(), contract_step()])):
         task_id = (await world.generate()).json()["data"]["task_id"]
         assert (await world.generate(world.auditor)).status_code == 403
         assert (await world.generate(world.outsider)).status_code == 404
@@ -549,6 +592,7 @@ async def test_image_attachment_recognized_and_masked(world: World) -> None:
             ),
             submit_step(),
             summary_step(),
+            contract_step(),
         ]
     )
     with _worker(world, fake):
@@ -560,7 +604,9 @@ async def test_image_attachment_recognized_and_masked(world: World) -> None:
     assert response.status_code == 202, response.text
     task = response.json()["data"]["task"]
     assert task["status"] == "succeeded"
-    assert task["usage"]["input_tokens"] == 900 + SUBMIT_INPUT_TOKENS + SUMMARY_INPUT_TOKENS
+    assert task["usage"]["input_tokens"] == (
+        900 + SUBMIT_INPUT_TOKENS + SUMMARY_INPUT_TOKENS + CONTRACT_INPUT_TOKENS
+    )
 
     [row] = await _rows(
         world.database_url,

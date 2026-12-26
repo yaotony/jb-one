@@ -12,7 +12,7 @@ import { Copy } from "@/components/ui/copy";
 import { Pill, type PillTone } from "@/components/ui/pill";
 import { ErrorState, LoadingState } from "@/components/ui/state";
 import { FailureNotice, TaskControls, type TaskActions } from "@/components/workspace/task-controls";
-import { formatCost, formatTokens } from "@/components/workspace/task-format";
+import { SKIPPED_NOTE, formatCost, formatTokens, notImplementedNote } from "@/components/workspace/task-format";
 import { describeFailure } from "@/lib/admin-api";
 import { getTaskLogs, getTaskOverview } from "@/lib/ai-api";
 import { cancelTask, getTask, handoverTask, retryTask } from "@/lib/tasks-api";
@@ -237,9 +237,11 @@ function TaskTree({ root }: { root: AgentTask }) {
             <span className="font-bold">{task.name}</span>
             {taskStatusPill(task.status)}
             <span className="data ml-auto text-xs text-ink-3">
-              {task.implemented
-                ? `${formatTokens(task.usage.input_tokens)} / ${formatTokens(task.usage.output_tokens)} Token・${formatCost(task.usage.cost_twd)}`
-                : "Phase 3 起提供"}
+              {task.status === "skipped"
+                ? SKIPPED_NOTE
+                : task.implemented
+                  ? `${formatTokens(task.usage.input_tokens)} / ${formatTokens(task.usage.output_tokens)} Token・${formatCost(task.usage.cost_twd)}`
+                  : notImplementedNote(task.stage)}
             </span>
           </li>
         );

@@ -249,13 +249,13 @@ AI Agent 中心 › 模型管理頁使用。所有回應都不含 API key。
 ## AI 任務與 SSE（`/api/v1`）
 
 ```
-POST /ai/generate ──► 父任務（A01 generate）＋ 10 個階段子任務（只有「需求分析」實際執行）
+POST /ai/generate ──► 父任務（A01 generate）＋ 7 個階段子任務（需求分析、架構設計由 worker 執行；程式碼階段待服務合約確認）
                       └─ worker 逐階段執行；進度經 SSE 推給前端
 ```
 
 | Method | Path | 說明 | 權限 |
 |---|---|---|---|
-| POST | `/ai/generate` | `{project_id, conversation_id?, request, attachment_ids?}`：寫入使用者訊息（沒給對話就新建）、建立父任務＋全部階段子任務（只有需求分析執行，其餘 `not_implemented`），交給 Celery worker；回 202 `{task_id, conversation_id, message, estimated_steps, task}`。對話已有進行中任務 409；需求分析 Agent 停用 409；佇列無法使用 503（任務記為 failed）；本月成本達上限 429 `AI_MONTHLY_BUDGET_EXCEEDED` | `conversations.write`＋可寫入 |
+| POST | `/ai/generate` | `{project_id, conversation_id?, request, attachment_ids?}`：寫入使用者訊息（沒給對話就新建）、建立父任務＋全部階段子任務（需求分析、架構設計由 worker 執行；資料庫設計、後端、前端、建置與檢查、測試環境部署為程式碼階段，建立時 `queued`，由服務合約決定略過或待後續票執行），交給 Celery worker；回 202 `{task_id, conversation_id, message, estimated_steps, task}`。對話已有進行中任務 409；需求分析或架構設計 Agent 停用 409；佇列無法使用 503（任務記為 failed）；本月成本達上限 429 `AI_MONTHLY_BUDGET_EXCEEDED` | `conversations.write`＋可寫入 |
 | GET | `/ai/tasks/{id}` | 任務樹（children 為各階段）、status、error、累計 usage（Token／成本）、`last_event_id` | `conversations.read`＋看得到 |
 | GET | `/ai/tasks/{id}/logs` | 每次執行：模型、Token、成本、`engine_version`、`log`（不含 prompt 原文）。輸出前再清一次金鑰（`api_key`、`Authorization`、`sk-ant-…`、Bearer／JWT）、遮罩前原文欄位（`prompt`、`raw`、`messages`…）與個資（#31） | 同上，且須是發起人或有 `ai.tasks.manage`／`agents.read`；同專案其他成員 403、看不到專案 404 |
 | GET | `/ai/tasks` | 任務管理列表（#31，只列父任務、全平台）：`id`、`project_id`／`project_name`、`created_by`／`creator_username`／`creator_employee_no`、`agent_code`（A01）、`current_agent_code`／`current_stage`／`current_stage_name`（目前或最後的階段）、`status`、`error`、`cancel_requested`、`retry_count`／`max_retries`、`queue_position`、`created_at`／`started_at`／`completed_at`、`input_tokens`／`output_tokens`／`cost_twd`（所有階段 `agent_executions` 彙總）。篩選 `status`、`project_id`、`agent_code`（父任務或任一階段）、`from`／`to`（建立時間，含）；`page`（1 起）、`page_size`（1～200，預設 20）、`sort`（`created_at`、`started_at`、`completed_at`、`status`、`project`、`input_tokens`、`output_tokens`、`cost_twd`，前面加 `-` 由大到小，預設 `-created_at`）；`meta` 有 `page`、`page_size`、`total`。不支援的排序、未知狀態、`from` 晚於 `to` 422 | `ai.tasks.manage`（管理）或 `agents.read`（唯讀，例如 Auditor），否則 403 |
@@ -273,18 +273,18 @@ POST /ai/generate ──► 父任務（A01 generate）＋ 10 個階段子任務
 
 ticket 無效／已用過／過期 401；ticket 不是這個專案或使用者已看不到該專案 404。事件 `id` 是 `task_events.id`；沒有事件時每 15 秒送 `event: heartbeat`（不帶 id）。事件型別與 payload 見下表。
 
-一次到底的事件順序：`message.created`（使用者）→ `task.status` queued → running → `stage.started` → `usage.updated`（generate）→ `document.created` ×5 → `message.created`（Agent 摘要）→ `usage.updated`（summary，更新專案摘要）→ `stage.completed` → `task.status` succeeded。失敗時改為 `stage.failed` → `task.status` failed，`error.message` 是給使用者看的原因。
+一次到底的事件順序：`message.created`（使用者）→ `task.status` queued → running → `stage.started` → `usage.updated`（generate）→ `document.created` ×5 → `message.created`（Agent 摘要）→ `usage.updated`（summary，更新專案摘要）→ `stage.completed`（需求分析）；接著架構設計：`stage.started` → `usage.updated` → `document.created`（`service_contract`）→ `message.created`（Agent 的合約摘要）。合約沒有任何服務：`stage.completed` → 每個程式碼階段各一個 `task.status`（skipped）→ 父任務 `task.status` succeeded。合約有服務：架構設計子任務 `task.status` waiting_user（帶 `waiting_reason=confirm_contract`）→ 父任務 waiting_user，等 Project Owner 確認或在對話給修改意見（見「服務合約確認」）。失敗時改為 `stage.failed` → `task.status` failed，`error.message` 是給使用者看的原因。
 
 SSE 事件的 wire 格式：`id: <task_events.id>`、`event: <event_type>`、`data: <JSON>`；`data` 是 `{id, task_id, project_id, event_type, payload, created_at}`。連線一開始先送 `retry: 3000`（毫秒）。型別定義：`packages/shared-types/src/tasks.ts`（`TaskEvent`）。
 
 | `event` | 觸發 | payload |
 |---|---|---|
-| `task.status` | 任務（父或子）狀態改變 | `task_id`、`parent_task_id`（父任務為 null）、`conversation_id`、`stage`、`status`、`error`、`queue_position`；子任務進入 `waiting_user` 時另帶 `questions`（釐清問題清單） |
+| `task.status` | 任務（父或子）狀態改變 | `task_id`、`parent_task_id`（父任務為 null）、`conversation_id`、`stage`、`status`、`error`、`queue_position`；子任務進入 `waiting_user` 時另帶 `questions`（釐清問題清單）；架構設計子任務等服務合約確認時改帶 `waiting_reason`（`confirm_contract`）、`contract_id`、`contract_version`；父任務的 `result` 另有 `waiting_stage`、`waiting_reason`、`contract_id`、`contract_version`、`services`（合約裡的服務）、`questions`（固定 `[]`）。程式碼階段被略過時，每個被略過的子任務各推一個 `task.status`（`status=skipped`） |
 | `stage.started` | 階段開始 | 子任務的 `task_id`、`stage`、`agent_code`、`name`、`order_index`、`status`、`error`，另帶 `steps`（進度清單 `{key, label}`）、`execution_id`、`engine_version` |
 | `stage.completed` | 階段完成 | 同上，帶 `result` |
 | `stage.failed` | 階段失敗 | 同上，`error` 為 `{code, message, stage, suggestion, detail_code}` |
 | `message.created` | 對話新增訊息（使用者、Agent、系統） | `message`（同訊息 API 格式） |
-| `document.created` | 產生一份規格文件 | `task_id`、`parent_task_id`、`specification`（同文件列表格式；只有五份 Markdown 會推，`REQUIREMENTS.json` 不推） |
+| `document.created` | 產生一份規格文件 | `task_id`、`parent_task_id`、`specification`（同文件列表格式；需求的五份 Markdown 與 `service_contract` 會推，`REQUIREMENTS.json` 不推） |
 | `usage.updated` | 每次模型呼叫後 | `task_id`、`parent_task_id`、`stage`、`step`、`model`、本次 `input_tokens`／`output_tokens`／`cost_twd`、整個任務累計 `total_*`、`budget_tokens`、`used_tokens` |
 | `build.started` | 程式碼服務建置開始（sandbox-worker 取得名額，P4-c #51） | `build`（`build_id`、`service_id`、`service_name`、`application_id`、`status`、`trigger`、`attempt`、`git_branch`、`git_commit`、`pr_number`、`image_digest`、`duration_ms`、`error_code`、`error_message`、`failed_checks`） |
 | `build.check` | 每一項檢查有結果（含 `build` 這一步） | `build`、`check`（`name`、`label`、`status`、`summary`、`details`、`duration_ms`） |
@@ -302,6 +302,13 @@ SSE 事件的 wire 格式：`id: <task_events.id>`、`event: <event_type>`、`da
 - **修改指令**：同一段對話已有文件時，Agent 的輸入含上一版五份文件與結構化 JSON，由 Agent 在 `submit_requirements` 標 `mode`（new／revision；沒有上一版一律 new）；revision 必須附 `change_summary`（段落層級的差異說明），寫成 version+1（`supersedes_id` 指向上一版），Agent 訊息附上差異說明，舊版保留可查。任務 `result` 帶 `mode`、`change_summary`。
 - **專案上下文**：進模型前的組裝＝系統提示＋專案摘要＋各類型已確認（否則最新）文件＋本對話最近 N 則使用者訊息（`AI_CONTEXT_MAX_MESSAGES`，預設 30）。超過 `AI_CONTEXT_MAX_TOKENS`（預設 60000，token 以 UTF-8 位元組 / 3 估計）先截最舊的訊息，有截掉（或仍超過）就先呼叫模型重摘要（步驟 `summarize`）再組裝。任務成功後再以一次模型呼叫（步驟 `summary`，上限 `AI_CONTEXT_SUMMARY_MAX_TOKENS`，預設 800）更新摘要，失敗只記警告。AI 執行中送出的補充訊息會在下一次執行時納入輸入。
 
+服務合約確認（#52，沒有新端點）：
+
+- **產出**：需求分析成功後 Architect Agent（A03）產出 `service_contract` 文件，判斷哪些需求由 Application DSL 涵蓋、哪些拆成程式碼服務（格式見 [CODE_SERVICES.md](CODE_SERVICES.md)「服務合約」）。合約沒有任何服務時，5 個程式碼階段（`database`、`backend`、`frontend`、`build`、`deployment`）由 `queued` 改成 `skipped`，父任務照常 succeeded；有服務時架構設計子任務與父任務進入 `waiting_user`，對話狀態也轉 waiting_user。找不到需求文件時階段 failed，`detail_code` 為 `AI_NO_REQUIREMENTS`。
+- **確認**：`POST /specifications/{id}/confirm`（`{id}` 是 `service_contract`）。權限與一般文件不同：專案 owner 成員，或具 `contracts.confirm` 且可寫入該專案的管理者（System Admin、IT Admin）；其他人 403，包含一般成員，以及平台角色是 Project Owner 但不是這個專案 owner 的人。任務正在等的是別版合約 → 409「任務正在等待確認服務合約 vN，請確認最新版」；合約正在依修改意見重產（架構設計子任務 queued／running）→ 409。確認後：架構設計子任務 waiting_user → succeeded（`stage.completed`）、父任務 waiting_user → queued（`result.contract_status=confirmed`、`code_stages=queued`）、對話狀態改回 open 並寫一則系統訊息、寫稽核 `contract.confirm`（取代 `specification.confirm`；`details`：`project_id`、`conversation_id`、`version`、`services`（服務數）、`task_id`、`superseded`）。**父任務不會交給 worker**，程式碼階段維持 `queued`，由 P4-e（#53）之後的票接手。任務已結束（例如已取消）時只確認文件本身。
+- **修改意見**：Owner 在同一段對話 `POST /conversations/{id}/messages`（可帶 `reply_to_task_id`，值是父任務）：架構設計子任務重新排隊，Agent 以 checkpoint 之後的使用者訊息當修改意見產出新版（v1 保留，新版的 `supersedes_id` 指向上一版），再次進入等待確認。
+- **任務狀態 `skipped`**：只出現在程式碼階段子任務，表示服務合約沒有任何服務而略過；不參與父任務彙總（同 `not_implemented`），也不能再轉成其他狀態。
+
 任務控制：`/ai/tasks/{id}/cancel|retry|handover` 的 `{id}` 可為父任務或子任務，一律作用在整棵任務樹，三者都寫稽核（`ai.task.cancel`／`ai.task.retry`／`ai.task.handover`）。
 
 - **失敗原因**：`error` ＝ `{code, message, stage, suggestion, detail_code}`。`code` 是原因代碼：`budget_exceeded`（Token 預算用完）、`timeout`（模型逾時）、`provider_unavailable`（供應商暫時不可用）、`provider_error`（模型拒絕請求）、`attachment_parse_failed`（文件解析失敗）、`monthly_budget_exceeded`（本月成本上限）、`agent_error`（Agent 無法完成）、`queue_unavailable`（佇列無法使用）；`suggestion` 是下一步建議，`detail_code` 是原始錯誤代碼（`AI_PROVIDER_UNAVAILABLE`、`AI_TASK_TIMEOUT`…）。對照表：`apps/api/app/services/task_failures.py`，前端同一份在 `packages/shared-types/src/tasks.ts` 的 `TASK_FAILURE_REASONS`。
@@ -315,11 +322,11 @@ SSE 事件的 wire 格式：`id: <task_events.id>`、`event: <event_type>`、`da
 |---|---|---|---|
 | GET | `/projects/{id}/specifications` | 文件列表（不含內容）；`conversation_id`、`type`（或 `document_type`）、`status`（`draft`／`confirmed`／`superseded`）、`version`、`latest`（每段對話每種文件只回最新版本；沒給時，有 `status` 或 `version` 篩選就列全部版本，否則 true） | `conversations.read`＋看得到 |
 | GET | `/specifications/{id}` | 文件內容：Markdown `content` 或結構化 `structured`；另有 `supersedes_id`（同對話同類型的上一版）、`confirmed_at`、`confirmed_by` | 同上 |
-| POST | `/specifications/{id}/confirm` | 標為已確認。同專案同 `document_type` 只能有一份 `confirmed`：原本已確認的那份改成 `superseded`（partial unique index 保證）。重複確認回原資料；專案已封存 409。寫稽核 `specification.confirm` | 專案 owner 或具 `projects.manage` 的管理者；成員、Auditor 403；看不到 404 |
+| POST | `/specifications/{id}/confirm` | 標為已確認。同專案同 `document_type` 只能有一份 `confirmed`：原本已確認的那份改成 `superseded`（partial unique index 保證）。重複確認回原資料；專案已封存 409。寫稽核 `specification.confirm`。`document_type=service_contract` 走服務合約確認的分支（權限、409 情境與後續轉換見「AI 任務規則」的服務合約確認；改寫稽核 `contract.confirm`，不寫 `specification.confirm`） | 專案 owner 或具 `projects.manage` 的管理者；成員、Auditor 403；看不到 404。服務合約：專案 owner 成員，或具 `contracts.confirm` 且可寫入該專案（System Admin、IT Admin）；其他人 403 |
 | GET | `/projects/{id}/context` | AI 記得的專案摘要：`summary`（沒有時空字串）、`token_estimate`、`source_task_id`、`updated_at`、上下文上限（`max_tokens`、`max_messages`、`summary_max_tokens`）、組裝時帶入的 `documents`（各類型已確認版，沒有就最新版） | `conversations.read`＋看得到 |
 | POST | `/projects/{id}/context/refresh` | 經 AI Gateway 重新產生摘要（`agent_code` A02；遮罩、預算、`llm_calls` 照常），回同上格式。模型失敗 503，原摘要不變。寫稽核 `project_context.refresh` | `conversations.write`＋可寫入專案內容（成員或管理者） |
 
-`document_type`：`prd`、`srs`、`user_stories`、`acceptance_criteria`、`business_rules`、`structured`；對應檔名 `PRD.md`、`SRS.md`、`USER_STORIES.md`、`ACCEPTANCE_CRITERIA.md`、`BUSINESS_RULES.md`、`REQUIREMENTS.json`。同一對話的所有文件共用一個版本號。
+`document_type`：`prd`、`srs`、`user_stories`、`acceptance_criteria`、`business_rules`、`structured`、`service_contract`；對應檔名 `PRD.md`、`SRS.md`、`USER_STORIES.md`、`ACCEPTANCE_CRITERIA.md`、`BUSINESS_RULES.md`、`REQUIREMENTS.json`、`SERVICE_CONTRACT.md`。需求文件（前六種）同一對話共用一個版本號；`service_contract` 的版本號在同對話的合約之間遞增，與需求文件各自獨立。`service_contract` 的 `content`（Markdown）與 `structured`（JSON）都有。專案上下文只取需求文件，不含服務合約。
 
 ## Agent 管理（`/api/v1/agents`）
 
@@ -336,7 +343,7 @@ ADR-0005：Agent 的 prompt、工具與流程在程式碼裡，**沒有 `POST /a
 
 - 每項回傳：`id`、`code`、`name`、`agent_type`、`model_provider`、`model_name`、`token_budget`、`timeout_seconds`、`max_retries`、`status`（`enabled`／`disabled`）、`implemented`、`description`（負責的工作）、`calls_7d`、`cost_7d_twd`、`updated_at`。
 - **7 日成本**：`llm_calls` 依 `agent_code` 彙總最近 7 日（缺價格的呼叫計入次數、不計入成本；沒有 `agent_code` 的呼叫不算在任何 Agent）。
-- **未實作**（`implemented=false`，目前 A03～A12）：啟用與 `PATCH` 回 409（`CONFLICT`）。
+- **未實作**（`implemented=false`，目前 A04～A12）：啟用與 `PATCH` 回 409（`CONFLICT`）。
 - **模型**不在允許清單回 422（`VALIDATION_ERROR`）。
 - **稽核**：`agent.updated`、`agent.enabled`、`agent.disabled`；`resource_type` 為 `agent`、`resource_id` 為 Agent id，`details` 為 `{code, changes: [{field, from, to}]}`。沒有實際變更（值相同、已是目標狀態）不寫稽核。`changes` 用清單，因為稽核會遮蔽名稱含 `token` 的 key（`token_budget`）。
 
@@ -448,7 +455,7 @@ ADR-0005：Agent 的 prompt、工具與流程在程式碼裡，**沒有 `POST /a
 
 ### 任務失敗原因（`agent_tasks.error.code`，不是 HTTP 錯誤碼）
 
-`budget_exceeded`、`timeout`、`provider_unavailable`、`provider_error`、`attachment_parse_failed`、`monthly_budget_exceeded`、`agent_error`、`queue_unavailable`；對照表見「AI 任務規則」的失敗原因。`detail_code` 可能是 Gateway 錯誤碼，或 `AI_TASK_TIMEOUT`、`AI_QUEUE_UNAVAILABLE`、`AI_ATTACHMENT_UNREADABLE`、`AI_AGENT_ERROR`、`AI_INVALID_OUTPUT`。
+`budget_exceeded`、`timeout`、`provider_unavailable`、`provider_error`、`attachment_parse_failed`、`monthly_budget_exceeded`、`agent_error`、`queue_unavailable`；對照表見「AI 任務規則」的失敗原因。`detail_code` 可能是 Gateway 錯誤碼，或 `AI_TASK_TIMEOUT`、`AI_QUEUE_UNAVAILABLE`、`AI_ATTACHMENT_UNREADABLE`、`AI_AGENT_ERROR`、`AI_INVALID_OUTPUT`、`AI_NO_REQUIREMENTS`（架構設計找不到需求文件）。
 
 ### SSO（302 `?error=`，不是 JSON）
 

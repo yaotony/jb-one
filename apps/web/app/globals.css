@@ -657,3 +657,24 @@
 .md table { border-collapse: collapse; width: 100%; font-size: 13px; }
 .md th, .md td { border: 1px solid var(--rule); padding: 4px 8px; text-align: left; vertical-align: top; }
 .md th { color: var(--ink-2); font-weight: 500; background: var(--bg); }
+
+/* 服務合約預覽與待確認區塊（P4-d） */
+.contract { display: flex; flex-direction: column; gap: 14px; margin-bottom: 18px; font-size: 13.5px; }
+.contract p, .contract ul { margin: 0; }
+.contract ul { padding-left: 1.2em; }
+.contract-summary { font-size: 14px; line-height: 1.7; }
+.contract-services { list-style: none; padding-left: 0 !important; display: flex; flex-direction: column; gap: 10px; }
+.contract-service {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius);
+  padding: 10px 12px;
+}
+.contract-service-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.contract-service table { border-collapse: collapse; width: 100%; font-size: 12.5px; }
+.contract-service th, .contract-service td { text-align: left; padding: 3px 8px; border-bottom: 1px dashed var(--rule); }
+.contract-label { font-size: 12px; font-weight: 700; margin: 0 0 2px; }
+.contract-secret { margin-right: 6px; padding: 0 4px; border: 1px solid var(--rule); border-radius: var(--radius); }
+.contract-revise { display: flex; flex-direction: column; gap: 8px; border-top: 1px dashed var(--rule); padding: 12px 20px; }

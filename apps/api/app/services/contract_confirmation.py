@@ -1,0 +1,148 @@
+"""服務合約的確認（#52）：`POST /specifications/{id}/confirm` 遇到 `service_contract` 時用。
+
+權限：專案的 owner 成員，或具 `contracts.confirm` 且可寫入該專案的管理者（System Admin、IT Admin）；
+其他人（含一般成員）403。
+
+確認時若產出這份合約的架構設計子任務正在 `waiting_user` 等它：
+
+1. 子任務 `waiting_user → succeeded`（result 記下合約與確認者，拿掉 checkpoint），
+   推 `stage.completed`；
+2. 程式碼階段（資料庫設計、後端、前端、建置與檢查、測試環境部署）維持 `queued`；
+3. 父任務 `waiting_user → queued`（`result.contract_status="confirmed"`、
+   `code_stages="queued"`），
+   推 `task.status`，對話狀態改回 open 並寫一則系統訊息。這一版不把父任務交給 worker，
+   程式碼階段由 P4-e（#53）之後的票接手執行（屆時在這裡排入佇列即可）。
+
+子任務等的是另一版合約時回 409（請確認最新版）；合約正在依修改意見重產（子任務 queued／running）時
+也回 409。任務已經結束（例如取消）時只確認文件本身。
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api.deps import CurrentUser
+from app.core.errors import AppError
+from app.models import AgentTask, Project, Specification, TaskEvent
+from app.schemas.common import ErrorCode
+from app.services import agent_tasks as tasks
+from app.services import task_controls as controls
+from app.services.project_scope import OWNER, ProjectScope
+from app.services.task_events import record_event
+from jb_one_agents.agents import SERVICE_CONTRACT
+from jb_one_agents.agents.architect import CONTRACT_WAITING_REASON
+from jb_one_agents.orchestrator import CODE_STAGE_KEYS, STAGES_BY_KEY
+
+CONTRACT_PERMISSION = "contracts.confirm"
+CONTRACT_FORBIDDEN = "只有專案 Owner 可以確認服務合約"
+ARCHITECTURE_STAGE = "architecture"
+CONFIRMED_MESSAGE = (
+    "服務合約 v{version} 已確認。程式碼階段（{stages}）已排入任務，會在後續版本開始執行。"
+)
+_DROP_FROM_RESULT = ("waiting_stage", "waiting_reason", "questions", "checkpoint")
+
+
+def is_contract(spec: Specification) -> bool:
+    return spec.document_type == SERVICE_CONTRACT
+
+
+def can_confirm_contract(
+    current: CurrentUser, scope: ProjectScope, project: Project, membership_role: str | None
+) -> bool:
+    """專案 owner 成員一律可以；其他人要有 `contracts.confirm` 而且可寫入這個專案。"""
+    if membership_role == OWNER:
+        return True
+    return current.has(CONTRACT_PERMISSION) and scope.can_write(project, membership_role)
+
+
+async def _waiting_child(session: AsyncSession, spec: Specification) -> AgentTask | None:
+    if spec.source_task_id is None:
+        return None
+    child = await session.get(AgentTask, spec.source_task_id, with_for_update=True)
+    if child is None or child.stage != ARCHITECTURE_STAGE or child.parent_task_id is None:
+        return None
+    if child.status in ("queued", "running"):
+        raise AppError(
+            409, ErrorCode.CONFLICT, "AI 正在依修改意見產生新版合約，請等新版產出後再確認"
+        )
+    if child.status != "waiting_user":
+        return None
+    result = child.result or {}
+    if result.get("waiting_reason") != CONTRACT_WAITING_REASON:
+        return None
+    if result.get("contract_id") != str(spec.id):
+        waiting_version = result.get("contract_version")
+        raise AppError(
+            409,
+            ErrorCode.CONFLICT,
+            f"任務正在等待確認服務合約 v{waiting_version}，請確認最新版",
+        )
+    return child
+
+
+def _code_stage_names() -> str:
+    return "、".join(STAGES_BY_KEY[key].name for key in STAGES_BY_KEY if key in CODE_STAGE_KEYS)
+
+
+async def advance_task(
+    session: AsyncSession, spec: Specification, current: CurrentUser
+) -> tuple[AgentTask | None, list[TaskEvent]]:
+    """確認合約後讓等待中的任務離開 waiting_user（呼叫端已鎖定並確認了 spec；之後 commit）。"""
+    child = await _waiting_child(session, spec)
+    if child is None:
+        return None, []
+    assert child.parent_task_id is not None  # noqa: S101 - _waiting_child 已檢查
+    parent = await session.get(AgentTask, child.parent_task_id, with_for_update=True)
+    if parent is None or parent.status != "waiting_user":
+        return None, []
+    moment = tasks.now()
+    child_result: dict[str, Any] = {
+        k: v for k, v in (child.result or {}).items() if k not in _DROP_FROM_RESULT
+    }
+    child_result.update(
+        {
+            "summary": f"服務合約 v{spec.version} 已確認",
+            "contract_id": str(spec.id),
+            "contract_version": spec.version,
+            "contract_status": "confirmed",
+            "confirmed_by": str(current.user.id),
+        }
+    )
+    tasks.transition(child, "succeeded", at=moment, result=child_result)
+    stage_payload = tasks.stage_payload(child)
+    stage_payload["result"] = child.result
+    events: list[TaskEvent] = [
+        await record_event(
+            session,
+            task_id=child.id,
+            project_id=child.project_id,
+            event_type="stage.completed",
+            payload=stage_payload,
+        )
+    ]
+    children = await tasks.load_children(session, parent.id)
+    parent_result: dict[str, Any] = {
+        k: v for k, v in (parent.result or {}).items() if k not in _DROP_FROM_RESULT
+    }
+    parent_result.update(
+        {
+            "stages": {c.stage: c.status for c in children if c.implemented},
+            "contract_id": str(spec.id),
+            "contract_version": spec.version,
+            "contract_status": "confirmed",
+            "services": child_result.get("services"),
+            "code_stages": "queued",
+        }
+    )
+    tasks.transition(parent, "queued", at=moment, result=parent_result)
+    events.append(await controls.status_event(session, parent))
+    events.append(
+        await controls.post_system_message(
+            session,
+            parent,
+            CONFIRMED_MESSAGE.format(version=spec.version, stages=_code_stage_names()),
+        )
+    )
+    return parent, events

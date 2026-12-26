@@ -1,6 +1,6 @@
-# 程式碼服務（P4-b #49、P4-c #51）
+# 程式碼服務（P4-b #49、P4-c #51、P4-d #52）
 
-Metadata 做不到的功能交給程式碼服務（ADR-0002）：Agent 在應用 repo 裡寫 FastAPI（api）或 Next.js（page）服務，平台把它們部署成 container。本文件說明服務的**形狀**、模板與 manifest、DSL 引用語法、平台代理的簽章協定，以及 Docker Sandbox 的**建置與品質檢查**（P4-c）。術語見 `GLOSSARY.md`；DSL 欄位見 [APPLICATION_DSL.md](APPLICATION_DSL.md)；安全面見 [SECURITY.md](SECURITY.md)「程式碼服務簽章與代理」。
+Metadata 做不到的功能交給程式碼服務（ADR-0002）：Agent 在應用 repo 裡寫 FastAPI（api）或 Next.js（page）服務，平台把它們部署成 container。本文件說明服務的**形狀**、模板與 manifest、DSL 引用語法、平台代理的簽章協定，Docker Sandbox 的**建置與品質檢查**（P4-c），以及 Architect Agent 決定要有哪些服務的**服務合約**（P4-d）。術語見 `GLOSSARY.md`；DSL 欄位見 [APPLICATION_DSL.md](APPLICATION_DSL.md)；安全面見 [SECURITY.md](SECURITY.md)「程式碼服務簽章與代理」。
 
 實作位置：
 
@@ -14,6 +14,8 @@ Metadata 做不到的功能交給程式碼服務（ADR-0002）：Agent 在應用
 | 建置流程（sandbox-worker） | `apps/worker/jb_one_worker/builds.py`、`build_tasks.py`、`build_runtime.py` |
 | Sandbox base image | `infrastructure/docker/sandbox-python.Dockerfile`、`sandbox-node.Dockerfile` |
 | 前端「程式碼服務」分頁 | `apps/web/components/applications/`（`/projects/{id}/application`） |
+| 服務合約的產出（Architect Agent，P4-d） | `apps/agent-engine/jb_one_agents/agents/architect/contract/`（`schema.py`、`prompt.py`、`graph.py`） |
+| 服務合約的確認（P4-d） | `apps/api/app/services/contract_confirmation.py`、`api/v1/project_documents.py`（`POST /specifications/{id}/confirm`） |
 
 > **代理暫放在平台 api。Phase 3 runtime（#82）出現後，這段要搬到 runtime 的 `/apps/{app_code}/svc/...`**，平台 api 的這條路由到時候移除。簽章協定與 `plan.services` 格式不變。
 
@@ -275,12 +277,58 @@ runner 由 `RunnerFactory(git, log)` 每次建置建立一個：`git` 是只限�
 
 `SANDBOX_MAX_CONCURRENT_BUILDS`（2）、`SANDBOX_CPUS`（1）、`SANDBOX_MEMORY_MB`（1024）、`SANDBOX_PIDS_LIMIT`（256）、`SANDBOX_BUILD_TIMEOUT_SECONDS`（900）、`SANDBOX_CHECK_TIMEOUT_SECONDS`（600）、`SANDBOX_BUILD_NETWORK`（none）、`SANDBOX_PYTHON_IMAGE`、`SANDBOX_NODE_IMAGE`、`SANDBOX_POSTGRES_IMAGE`、`SANDBOX_MAX_SOURCE_FILES`（2000）、`SANDBOX_MAX_SOURCE_BYTES`（20 MB）、`BUILD_LOG_ROOT`、`BUILD_LOG_MAX_BYTES`；api 另讀 `BUILD_LOG_ROOT`、`BUILD_LOG_TAIL_BYTES`。完整說明在 `.env.example`。
 
+## 服務合約（Architect Agent 產出，#52）
+
+服務合約是 Architect Agent（A03）讀完需求文件後交給 Owner 確認的文件：哪些需求由 Application DSL 涵蓋，哪些拆成程式碼服務。存成 `specifications` 的 `service_contract`（`content` 是 Markdown，`structured` 是下列 JSON）；確認後才會進入程式碼階段。Agent 的流程與限制見 [AGENTS_CATALOG.md](AGENTS_CATALOG.md) 的 A03，確認的 API 與權限見 [API_SPEC.md](API_SPEC.md)「AI 任務規則」的服務合約確認。
+
+### `structured` 的結構（`schema_version` 1）
+
+| 欄位 | 說明 |
+|---|---|
+| `schema_version` | 目前 1 |
+| `mode` | `new`（第一版）或 `revision`（依修改意見產的新版；`change_summary` 必填） |
+| `summary` | 整體說明，給 Owner 看（1～3000 字） |
+| `dsl_scope` | 由 Application DSL 涵蓋的需求（字串清單，最多 50 項） |
+| `services` | 要有的程式碼服務，最多 10 個；全部由 DSL 涵蓋時給空陣列（程式碼階段會 `skipped`） |
+| `change_summary` | 這一版改了什麼（`revision` 才必填） |
+| `open_questions` | 需要 Owner 回答的問題（最多 20 項） |
+
+`services[]` 的欄位：
+
+| 欄位 | 說明 | 進 codegen |
+|---|---|---|
+| `name`、`kind` | 服務名稱與種類（`api`／`page`），規則同「服務的形狀」 | 是（`render_service(kind, name, …)` 的參數） |
+| `change` | `new`（新增服務）或 `existing`（修改既有服務） | 否 |
+| `title`、`purpose`、`required_secrets` | 同「合約」 | 是，原樣 |
+| `endpoints`（`{method, path, summary}`）、`routes`（`{path, title}`）、`api_service` | 同「合約」 | 是，原樣 |
+| `rationale` | 為什麼 Application DSL 做不到 | 否 |
+| `requirement_refs` | 對應的需求編號 | 否 |
+| `tables` | 服務自己需要的資料表 `[{name, purpose}]`（`name` 為小寫英文與底線），之後 Database Agent 依此產生 migration | 否 |
+
+「是」的欄位會原樣進 `jb_one_codegen.ServiceContract`：`ContractService.codegen_contract()` 回傳該服務的合約 dict，`ServiceContractOutput.codegen_services()` 回傳 `[(kind, name, contract)]`，可直接交給 `render_repo`。每個服務在驗證時就呼叫 `parse_contract()`，所以通過驗證的合約一定能渲染（端點路徑、保留名稱等規則與 codegen 完全一致）。
+
+額外的規則（`submit_service_contract` 驗證，不合格以 `tool_result(is_error)` 回給模型重交）：
+
+- `api` 服務至少一個 endpoint；`page` 服務至少一個 route。
+- `page` 服務不能有 `tables`（資料表放在它呼叫的 api 服務）；同一服務的資料表名稱不可重複。
+- 服務名稱在合約內不可重複。
+- `change=existing` 必須是 Application 既有的服務，而且種類相同；`change=new` 不能與既有服務同名。
+- `api_service` 必須指向這份合約或既有服務裡的 `api` 服務。
+
+後續的 Agent 用 `jb_one_agents.agents.architect.contract.parse_service_contract(structured)` 讀回 `specifications.structured`（格式不符丟 `ValidationError`）。
+
+### 確認流程
+
+1. 需求分析成功後，架構設計階段產出 `service_contract`。合約沒有服務 → 資料庫設計、後端、前端、建置與檢查、測試環境部署 5 個程式碼階段改成 `skipped`，任務 succeeded。
+2. 有服務 → 架構設計子任務與父任務 `waiting_user`，Owner 檢視後可在對話給修改意見（產新版，舊版保留），或用 `POST /specifications/{id}/confirm` 確認。
+3. 確認後架構設計 succeeded、父任務回到 `queued`，程式碼階段維持 `queued`；**這一版不會自動執行**，由 P4-e（#53）之後的票接手。
+
 ## 測試
 
 | 指令 | 內容 |
 |---|---|
 | `make test` | 快速測試，不需要網路：渲染檔案集合與決定性、Dockerfile 非 root、不合格合約、manifest、簽章、**api 模板在程序內執行**（`/healthz` 免簽章；`/whoami` 無簽章、簽章錯、過期各回 401）、代理單元與整合測試（整合測試需要 PostgreSQL／Redis） |
-| `make test-templates` | 對渲染出的 api 與 page 服務真的跑工具鏈：api 跑 `uv sync`、`ruff check`、`ruff format --check`、`mypy`、`pytest`；page 跑 `pnpm install`、`lint`、`typecheck`、`test`。需要 uv、Node 24、pnpm 10.15，第一次要連網；不涵蓋 `next build` 與 docker build（Sandbox 票 P4-d） |
+| `make test-templates` | 對渲染出的 api 與 page 服務真的跑工具鏈：api 跑 `uv sync`、`ruff check`、`ruff format --check`、`mypy`、`pytest`；page 跑 `pnpm install`、`lint`、`typecheck`、`test`。需要 uv、Node 24、pnpm 10.15，第一次要連網；不涵蓋 `next build` 與 docker build（Sandbox 票 P4-c） |
 
 工具鏈測試用 `RUN_TEMPLATE_TOOLCHAIN=1` 啟用，沒設時 skip；設了但工具不存在會失敗，不會默默通過。CI 另有 `templates` job 必跑。
 

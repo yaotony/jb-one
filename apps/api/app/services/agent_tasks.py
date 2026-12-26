@@ -101,7 +101,9 @@ def build_task_tree(
             )
         )
     orchestrator = agents.get(plan.agent_code)
-    runnable = [c for c in children if c.implemented]
+    # 預算與逾時只加總 worker 會執行的階段（程式碼階段 implemented=True 但這一版不執行，#52）
+    runnable_keys = {s.stage for s in plan.runnable_stages}
+    runnable = [c for c in children if c.stage in runnable_keys]
     parent = AgentTask(
         id=parent_id,
         project_id=project_id,

@@ -495,6 +495,14 @@ def run_live(args: argparse.Namespace, directory: Path, settings: Mapping[str, s
                         payload = event.get("payload") or {}
                         if event.get("event_type") != "task.status":
                             continue
+                        if (
+                            payload.get("status") == "waiting_user"
+                            and payload.get("waiting_reason") == "confirm_contract"
+                        ):
+                            # 架構設計產出有服務的合約（#52）：等 Owner 確認，煙霧測試到此為止
+                            result.status = "waiting_contract"
+                            log("架構設計產出服務合約，等待 Project Owner 確認（不自動確認）")
+                            break
                         if payload.get("status") == "waiting_user" and payload.get("questions"):
                             if waiting_replies >= args.max_replies:
                                 result.status = "waiting_user"
@@ -546,10 +554,11 @@ def run_live(args: argparse.Namespace, directory: Path, settings: Mapping[str, s
         )
         for spec in specs:
             detail = api_data(client.get(f"/api/v1/specifications/{spec['id']}"), "讀取文件")
+            # 服務合約（#52）content 與 structured 都有：存 Markdown 說明
             body = (
-                json.dumps(detail["structured"], ensure_ascii=False, indent=2)
-                if detail.get("structured") is not None
-                else (detail.get("content") or "")
+                detail["content"]
+                if detail.get("content")
+                else json.dumps(detail.get("structured"), ensure_ascii=False, indent=2)
             )
             result.documents.append(
                 save_document(directory, spec["filename"], spec["version"], body)
@@ -568,7 +577,8 @@ def run_live(args: argparse.Namespace, directory: Path, settings: Mapping[str, s
 
 
 def exit_code_for(result: SmokeResult) -> int:
-    if result.status == "succeeded" and len(result.documents) >= 5:
+    # 需求文件五份以上；架構設計停在「等待確認合約」也算正常完成（#52）
+    if result.status in ("succeeded", "waiting_contract") and len(result.documents) >= 5:
         return EXIT_OK
     return EXIT_TIMEOUT if result.status == "waiting_user" else EXIT_FAILED
 

@@ -43,7 +43,7 @@ P4-c（#51）加入程式碼服務的建置與品質檢查：`code_services`／`
 | worker | `apps/worker`（`jb_one_worker`） | Celery worker，queue `agents`。`TaskRunner` 逐階段執行任務、寫 `task_events` 並推播；`DbAgentRuntime` 是 agent-engine 要求的 `AgentRuntime` 的資料庫實作；`concurrency` 管全平台同時執行名額 |
 | sandbox-worker | 同上（`jb_one_worker.builds`、`build_tasks`、`build_runtime`），compose 服務 `sandbox-worker` | 同一個 image、只聽 queue `sandbox`：`BuildRunner` 執行建置狀態機、寫 `code_service_builds` 與 `build.*` 事件、回報 Gitea 狀態檢查；`SANDBOX_MAX_CONCURRENT_BUILDS` 全平台併發上限（Redis，同 #29 的做法）。設定 `BuildWorkerSettings` 刻意不含 Gitea 管理 token 等平台秘密 |
 | sandbox | `apps/runtime/sandbox`（`jb_one_sandbox`） | Sandbox runner 介面（`build`、`run_checks`、`start_preview`、`stop_preview`、`release`）、Docker 實作 `DockerSandboxRunner`（docker SDK）、假實作 `testing.FakeSandbox`、秘密掃描與 Dockerfile 檢查（`static_checks`）。base image 在 `infrastructure/docker` |
-| agent-engine | `apps/agent-engine`（`jb_one_agents`） | A01 Orchestrator 的階段與狀態機（純邏輯）、A02 Requirement Agent（prompt、工具、LangGraph 圖）；不碰資料庫，只依賴 `AgentRuntime` 介面 |
+| agent-engine | `apps/agent-engine`（`jb_one_agents`） | A01 Orchestrator 的階段與狀態機（純邏輯，`orchestrator/`）、A02 Requirement Agent（`agents/requirement/`）、A03 Architect Agent 的服務合約子圖（`agents/architect/contract/`，#52；同一個 `agents/architect/` 模組之後由 #86 加 `dsl/` 子圖），各有 prompt、工具、LangGraph 圖；不碰資料庫，只依賴 `AgentRuntime` 介面 |
 | AI Gateway | `integrations/llm`（`jb_one_llm`） | 唯一能呼叫模型的出口：遮罩、預算、熔斷、重試、`llm_calls`、成本；Provider：Anthropic 已實作，OpenAI 與本地模型只有骨架（ADR-0014） |
 | Gitea client | `integrations/git`（`jb_one_git`） | `GitClient` 介面（`create_repo`、`get_tree`、`resolve_ref`、`read_file`、`commit_files`、`open_pr`、`get_diff`、`comment_pr`、`merge_pr`、`set_status`、`protect_branch`、`create_repo_token`）、HTTP 實作 `GiteaClient`（Gitea API v1）、記憶體假實作 `testing.FakeGitClient`（測試注入 `app.state.git_client`） |
 | shared-types | `packages/shared-types` | 前後端共用型別（含 SSE 事件型別），對齊 `apps/api/app/schemas/` |
@@ -104,7 +104,7 @@ sequenceDiagram
     participant K as worker
     participant G as AI Gateway
     U->>A: POST /ai/generate
-    A->>DB: 使用者訊息、父任務與全部階段子任務
+    A->>DB: 使用者訊息、父任務與全部階段子任務（7 個階段）
     A->>R: Celery delay（run_agent_task）
     A-->>U: 202 task_id
     U->>A: POST /ai/events/ticket
@@ -123,6 +123,7 @@ sequenceDiagram
     K->>DB: specifications、agent_executions、task_events
     K->>R: PUBLISH
     A-->>U: usage.updated、document.created、message.created、stage.completed、task.status
+    Note over K,A: 需求分析完成後接著執行架構設計（A03）：產出 service_contract；沒有服務 → 程式碼階段 skipped；有服務 → waiting_user，等 Project Owner 確認
     Note over U,A: 斷線時換新 ticket 並帶 Last-Event-ID，api 先從 task_events 補發 id 較大的事件，再接即時推播（去重）
 ```
 
@@ -135,9 +136,11 @@ sequenceDiagram
 stateDiagram-v2
     [*] --> queued
     queued --> running
-    running --> waiting_user : Requirement Agent 回問釐清
-    waiting_user --> queued : 使用者回覆（子任務）
+    queued --> skipped : 服務合約沒有服務（程式碼階段）
+    running --> waiting_user : Requirement Agent 回問釐清／Architect Agent 等合約確認
+    waiting_user --> queued : 使用者回覆（子任務）／確認合約（父任務）
     waiting_user --> running : 父任務接續
+    waiting_user --> succeeded : 確認服務合約（架構設計子任務）
     running --> succeeded
     running --> failed
     failed --> queued : 重新執行
@@ -148,12 +151,14 @@ stateDiagram-v2
     running --> handed_over
     waiting_user --> handed_over
     succeeded --> [*]
+    skipped --> [*]
     cancelled --> [*]
     handed_over --> [*]
 ```
 
 - 規則在 `apps/agent-engine/jb_one_agents/orchestrator/planner.py` 的 `TRANSITIONS`；API 與 worker 轉換前都檢查。
-- 尚未實作的階段（`architecture`、`database`、`ui`、`backend`、`frontend`、`workflow`、`testing`、`security`、`deployment` 共 9 個）建立時就是 `not_implemented`，不參與彙總，畫面才看得到整條流程。
+- 任務樹有 7 個階段：`requirement`（A02）、`architecture`（A03）由 worker 執行；`database`、`backend`、`frontend`、`build`、`deployment` 是程式碼階段，建立時 `queued`，這一版 worker 不執行它們。`ui`、`workflow`、`testing`、`security` 不在新任務樹上，只保留 key 給舊任務樹的 `not_implemented` 子任務顯示（UI／流程由 #86 接回，測試／安全在 Phase 5）。`not_implemented` 與 `skipped` 都不參與彙總。
+- **服務合約**（#52）：架構設計產出的合約沒有任何服務 → worker 把程式碼階段從 `queued` 改成 `skipped`，父任務照常 succeeded。有服務 → 架構設計子任務與父任務 `waiting_user`；Project Owner 用 `POST /specifications/{id}/confirm` 確認後，架構設計 `waiting_user → succeeded`，父任務 `waiting_user → queued` 但**不交給 worker**，程式碼階段維持 `queued`，由 P4-e（#53）之後接手。Owner 在對話給修改意見則架構設計子任務重新排隊、產新版。
 - 父任務狀態由子任務彙總；`failed → queued` 只給重新執行用，`cancelled`、`handed_over` 不可重來。
 
 ### 後端分層（`apps/api/app`）

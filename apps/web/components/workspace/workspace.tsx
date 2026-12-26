@@ -43,7 +43,7 @@ import { ProgressPanel } from "./progress-panel";
 import type { TaskActions } from "./task-controls";
 import { applyConfirmed } from "./document-preview";
 import { ProjectSummary } from "./project-summary";
-import { TaskProgress, type TaskView } from "./task-progress";
+import { TaskProgress, waitingContract, type TaskView } from "./task-progress";
 import { CONVERSATION_STATUS } from "./workspace-format";
 
 type Pane = "list" | "chat" | "progress";
@@ -86,7 +86,7 @@ function upsertDocument(list: SpecificationItem[], doc: SpecificationItem): Spec
   return [...rest, doc].sort((a, b) => DOC_ORDER.indexOf(a.document_type) - DOC_ORDER.indexOf(b.document_type));
 }
 
-const DOC_ORDER = ["prd", "srs", "user_stories", "acceptance_criteria", "business_rules", "structured"];
+const DOC_ORDER = ["prd", "srs", "user_stories", "acceptance_criteria", "business_rules", "structured", "service_contract"];
 
 /** task.status 帶的排隊位置（#29）寫回 `result.queue_position`。 */
 function withQueuePosition(task: AgentTask, position: number | null | undefined): AgentTask["result"] {
@@ -166,6 +166,8 @@ export function Workspace({
     taskViewsRef.current = taskViews;
   }, [taskViews]);
   const progressRequested = useRef(new Set<string>());
+  // 失敗重送時要帶回原本的 reply_to_task_id（合約修改意見）
+  const replyTargets = useRef(new Map<string, string>());
 
   const updateThread = useCallback((id: string, update: (thread: Thread) => Thread) => {
     setThreads((current) => {
@@ -307,13 +309,19 @@ export function Workspace({
           const payload = event.payload;
           if (payload.parent_task_id !== null) {
             // 子任務轉 waiting_user 時帶 Agent 的釐清問題（#28）
-            const questions = payload.questions?.length ? { result: { questions: payload.questions } } : {};
+            // P4-d：等待確認服務合約時帶 waiting_reason、contract_id
+            const extra: Record<string, unknown> = {};
+            if (payload.questions?.length) extra.questions = payload.questions;
+            if (payload.waiting_reason) extra.waiting_reason = payload.waiting_reason;
+            if (payload.contract_id) extra.contract_id = payload.contract_id;
             updateView(conversationOfTask(payload.task_id), (view) => ({
               ...view,
               task: patchChild(view.task, payload.task_id, {
                 status: payload.status,
                 error: payload.error,
-                ...questions,
+                ...(Object.keys(extra).length
+                  ? { result: { ...(view.task.children.find((c) => c.id === payload.task_id)?.result ?? {}), ...extra } }
+                  : {}),
               }),
             }));
             break;
@@ -365,7 +373,9 @@ export function Workspace({
           const payload = event.payload;
           updateView(payload.conversation_id ?? conversationOfTask(payload.task_id), (view) => ({
             ...view,
+            lastStep: event.event_type === "stage.started" ? null : view.lastStep,
             steps: event.event_type === "stage.started" && payload.steps?.length ? payload.steps : view.steps,
+            stepsStage: event.event_type === "stage.started" && payload.steps?.length ? payload.stage : view.stepsStage,
             task: patchChild(view.task, payload.task_id, { status: payload.status, error: payload.error }),
           }));
           break;
@@ -427,12 +437,22 @@ export function Workspace({
   };
 
   // ---- 送訊息（樂觀更新、失敗重送） ----
-  const deliver = async (conversationId: string, localId: string, content: string, attachments: Attachment[]) => {
+  const deliver = async (
+    conversationId: string,
+    localId: string,
+    content: string,
+    attachments: Attachment[],
+    replyTo?: string,
+  ): Promise<boolean> => {
     const attachmentIds = attachments.map((a) => a.id);
     // 這段對話已有進行中的任務：當成補充訊息；否則送出需求交給 Agent
     const busy = ACTIVE_TASK.has(taskViewsRef.current[conversationId]?.task.status ?? "");
     const result = busy
-      ? await sendMessage(conversationId, { content, attachment_ids: attachmentIds }, clientOptions)
+      ? await sendMessage(
+          conversationId,
+          { content, attachment_ids: attachmentIds, ...(replyTo ? { reply_to_task_id: replyTo } : {}) },
+          clientOptions,
+        )
       : await (async () => {
           const generated = await generate(
             {
@@ -455,8 +475,10 @@ export function Workspace({
           m.state !== "sent" && m.localId === localId ? { ...m, state: "failed", error } : m,
         ),
       }));
-      return;
+      if (replyTo) replyTargets.current.set(localId, replyTo);
+      return false;
     }
+    replyTargets.current.delete(localId);
     updateThread(conversationId, (t) => ({
       ...t,
       messages: t.messages
@@ -473,6 +495,7 @@ export function Workspace({
         )
         .sort(byActivity),
     );
+    return true;
   };
 
   const send = (content: string, attachments: Attachment[]) => {
@@ -489,6 +512,17 @@ export function Workspace({
     void deliver(selectedId, localId, content, attachments);
   };
 
+  /** 合約修改意見：樂觀更新中欄訊息，走 sendMessage 並指定回覆的父任務（P4-d）。 */
+  const sendRevision = (conversationId: string, taskId: string, content: string): Promise<boolean> => {
+    localSeq += 1;
+    const localId = `local-${localSeq}`;
+    updateThread(conversationId, (t) => ({
+      ...t,
+      messages: [...t.messages, { state: "sending", localId, content, attachments: [], created_at: new Date().toISOString() }],
+    }));
+    return deliver(conversationId, localId, content, [], taskId);
+  };
+
   const retry = (localId: string) => {
     if (!selectedId) return;
     const message = threads[selectedId]?.messages.find((m) => m.state === "failed" && m.localId === localId);
@@ -499,7 +533,7 @@ export function Workspace({
         m.state !== "sent" && m.localId === localId ? { ...m, state: "sending", error: undefined } : m,
       ),
     }));
-    void deliver(selectedId, localId, message.content, message.attachments);
+    void deliver(selectedId, localId, message.content, message.attachments, replyTargets.current.get(localId));
   };
 
   const discard = (localId: string) => {
@@ -595,6 +629,28 @@ export function Workspace({
     setDocuments((current) =>
       Object.fromEntries(Object.entries(current).map(([id, list]) => [id, applyConfirmed(list, spec)])),
     );
+    // 合約確認後後端把 architecture 轉 succeeded、父任務轉 queued：重抓任務讓工單更新（SSE 也會推）
+    const taskId = spec.document_type === "service_contract" ? taskViewsRef.current[spec.conversation_id ?? ""]?.task.id : null;
+    if (taskId && spec.conversation_id) {
+      const conversationId = spec.conversation_id;
+      void getTask(taskId, clientOptions).then((result) => {
+        if (!result.ok) return;
+        setTaskViews((current) => {
+          const view = current[conversationId];
+          return view ? { ...current, [conversationId]: { ...view, task: result.data } } : current;
+        });
+      });
+    }
+  };
+
+  const reviseHandler = (context: ProgressContext) => {
+    const task = context.task?.task;
+    const conversationId = context.conversation?.id;
+    const archived = context.project.status === "archived";
+    if (!task || !conversationId || archived || !(context.project.my_role !== null || context.project.can_write)) {
+      return undefined;
+    }
+    return (text: string) => sendRevision(conversationId, task.id, text);
   };
 
   const defaultProgress = (context: ProgressContext) => {
@@ -607,7 +663,13 @@ export function Workspace({
           clientOptions={clientOptions}
           actions={taskActions(context)}
           canConfirm={!archived && context.project.can_write}
+          canConfirmContract={
+            !archived &&
+            (context.project.my_role === "owner" ||
+              (context.project.can_write && (actor?.permissions.includes("contracts.confirm") ?? false)))
+          }
           onConfirmed={markConfirmed}
+          onRevise={reviseHandler(context)}
         />
         <ProjectSummary
           projectId={context.project.id}
@@ -728,7 +790,9 @@ export function Workspace({
               ) : null}
               {selectedId && taskViews[selectedId]?.task.status === "waiting_user" && canWrite ? (
                 <p className="ws-waiting-hint" data-testid="waiting-hint">
-                  AI 正在等你回覆上面的問題，直接在下方輸入回覆即可，任務會接著完成。
+                  {waitingContract(taskViews[selectedId]!.task)
+                    ? "服務合約等你確認；要修改就直接在下方輸入修改意見。"
+                    : "AI 正在等你回覆上面的問題，直接在下方輸入回覆即可，任務會接著完成。"}
                 </p>
               ) : null}
               {canWrite && !archivedConversation ? (

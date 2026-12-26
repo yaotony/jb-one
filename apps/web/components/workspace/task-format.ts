@@ -17,7 +17,36 @@ export const REQUIREMENT_STEPS: StepDefinition[] = [
   { key: "documents", label: "儲存文件與回覆摘要" },
 ];
 
-export const NOT_IMPLEMENTED_NOTE = "Phase 3 起提供";
+/** Architect Agent（A03）的流程節點（與 apps/agent-engine 一致；stage.started 也會帶）。 */
+export const ARCHITECT_STEPS: StepDefinition[] = [
+  { key: "context", label: "讀取需求文件與既有服務" },
+  { key: "generate", label: "規劃服務合約" },
+  { key: "contract", label: "儲存合約與回覆摘要" },
+];
+
+/** 依階段代碼選預設細項（stage.started 沒帶 steps 時用）。 */
+export function defaultSteps(stage: string | null | undefined): StepDefinition[] {
+  return stage === "architecture" ? ARCHITECT_STEPS : REQUIREMENT_STEPS;
+}
+
+/** 程式碼階段：合約確認後排隊等待，這一版不會執行。 */
+export const CODE_STAGES = ["database", "backend", "frontend", "build", "deployment"];
+
+export const CODE_PENDING_NOTE = "等待程式碼生成（後續版本提供）";
+export const SKIPPED_NOTE = "不需要程式碼服務";
+export const CONTRACT_CONFIRMED_LABEL = "合約已確認，等待程式碼生成";
+
+/** 尚未提供的階段說明：依階段代碼。 */
+export function notImplementedNote(stage: string | null | undefined): string {
+  if (stage === "ui" || stage === "workflow") return "Phase 3 起提供";
+  if (stage === "testing" || stage === "security") return "Phase 5 起提供";
+  return "尚未提供";
+}
+
+/** 父任務排隊中且服務合約已確認：等待程式碼生成（這一版不會執行）。 */
+export function isContractConfirmed(task: AgentTask): boolean {
+  return task.status === "queued" && task.result?.contract_status === "confirmed";
+}
 
 export const TASK_STATUS_LABEL: Record<TaskStatus, { label: string; tone: "ok" | "warn" | "bad" | "info" | "gray" }> = {
   queued: { label: "排隊中", tone: "gray" },
@@ -28,6 +57,7 @@ export const TASK_STATUS_LABEL: Record<TaskStatus, { label: string; tone: "ok" |
   cancelled: { label: "已取消", tone: "gray" },
   handed_over: { label: "人工處理", tone: "warn" },
   not_implemented: { label: "尚未提供", tone: "gray" },
+  skipped: { label: "不需要", tone: "gray" },
 };
 
 const ORDER_STAGE: Record<TaskStatus, OrderStage> = {
@@ -39,9 +69,19 @@ const ORDER_STAGE: Record<TaskStatus, OrderStage> = {
   cancelled: "failed",
   handed_over: "failed",
   not_implemented: "skipped",
+  skipped: "skipped",
 };
 
-/** 子任務（階段）→ 工單格子：done 黃、doing 粉、not_implemented 灰字「Phase 3 起提供」。 */
+function stageNote(task: AgentTask, child: AgentTask): string | undefined {
+  if (child.status === "not_implemented") return notImplementedNote(child.stage);
+  if (child.status === "skipped") return SKIPPED_NOTE;
+  if (child.status === "queued" && isContractConfirmed(task) && CODE_STAGES.includes(child.stage ?? "")) {
+    return CODE_PENDING_NOTE;
+  }
+  return undefined;
+}
+
+/** 子任務（階段）→ 工單格子：done 黃、doing 粉、not_implemented／skipped 灰字說明。 */
 export function orderSteps(task: AgentTask): OrderStep[] {
   return [...task.children]
     .sort((a, b) => a.order_index - b.order_index)
@@ -50,7 +90,7 @@ export function orderSteps(task: AgentTask): OrderStep[] {
       who: child.agent_code,
       what: child.name,
       stage: ORDER_STAGE[child.status],
-      note: child.status === "not_implemented" ? NOT_IMPLEMENTED_NOTE : undefined,
+      note: stageNote(task, child),
     }));
 }
 
@@ -65,10 +105,13 @@ export function stepStates(
   documentCount: number,
 ): StepState[] {
   if (status === "succeeded") return steps.map(() => "done");
-  if (!status || status === "queued" || status === "not_implemented") return steps.map(() => "pending");
+  if (!status || status === "queued" || status === "not_implemented" || status === "skipped") {
+    return steps.map(() => "pending");
+  }
   const index = (key: string) => Math.max(0, steps.findIndex((s) => s.key === key));
   let current: number;
-  if (documentCount > 0 || lastStep === "generate") current = index("documents");
+  // 文件產出後（或最後一次用量是 generate）算到最後一步（documents／contract）
+  if (documentCount > 0 || lastStep === "generate") current = Math.max(0, steps.length - 1);
   else current = index("generate");
   const active: StepState = status === "running" || status === "waiting_user" ? "doing" : "failed";
   return steps.map((_, i) => (i < current ? "done" : i === current ? active : "pending"));

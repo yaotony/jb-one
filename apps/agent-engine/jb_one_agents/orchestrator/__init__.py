@@ -2,6 +2,7 @@
 
 from jb_one_agents.orchestrator.planner import (
     GENERATE_TASK_TYPE,
+    INACTIVE_STATUSES,
     TASK_STATUSES,
     TERMINAL_STATUSES,
     TRANSITIONS,
@@ -15,6 +16,8 @@ from jb_one_agents.orchestrator.planner import (
     plan_generation,
 )
 from jb_one_agents.orchestrator.stages import (
+    CODE_STAGE_KEYS,
+    DEFERRED_STAGES,
     ORCHESTRATOR_CODE,
     STAGES,
     STAGES_BY_KEY,
@@ -22,7 +25,10 @@ from jb_one_agents.orchestrator.stages import (
 )
 
 __all__ = [
+    "CODE_STAGE_KEYS",
+    "DEFERRED_STAGES",
     "GENERATE_TASK_TYPE",
+    "INACTIVE_STATUSES",
     "ORCHESTRATOR_CODE",
     "STAGES",
     "STAGES_BY_KEY",

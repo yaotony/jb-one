@@ -4,7 +4,9 @@
 - 新增：寫入全部欄位（模型、預算等用這裡的預設值）。
 - 已存在：只更新 name、agent_type、implemented（程式碼決定的欄位）；model_provider、model_name、
   token_budget、timeout_seconds、max_retries、status 是 IT Admin 可調的執行設定，不覆寫。
-  例外：implemented=False 的 Agent 一律維持 disabled（未實作的 Agent 不可啟用）。
+  例外：implemented=False 的 Agent 一律維持 disabled（未實作的 Agent 不可啟用）；
+  從未實作變成已實作（例如 #52 的 A03）時改成 enabled，因為原本的 disabled 是被強制的，
+  不是 IT Admin 的選擇（之後 IT Admin 停用的設定不會再被覆寫）。
 
 prompt、工具與 LangGraph 流程會在 `apps/agent-engine` 各 Agent 的模組裡定義（#27 起）；
 這份清單只放 seed 需要的識別與預設執行設定，agent-engine 之後可以改成從這裡讀。
@@ -56,7 +58,7 @@ AGENTS: tuple[AgentDefinition, ...] = (
         "Architect Agent",
         "architect",
         "系統架構",
-        implemented=False,
+        implemented=True,
         model_name="claude-opus-5-5",
     ),
     AgentDefinition("A04", "UI Agent", "ui", "介面設計", implemented=False),

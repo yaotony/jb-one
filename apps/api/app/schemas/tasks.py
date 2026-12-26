@@ -24,9 +24,16 @@ TaskStatus = Literal[
     "cancelled",
     "handed_over",
     "not_implemented",
+    "skipped",
 ]
 DocumentType = Literal[
-    "prd", "srs", "user_stories", "acceptance_criteria", "business_rules", "structured"
+    "prd",
+    "srs",
+    "user_stories",
+    "acceptance_criteria",
+    "business_rules",
+    "structured",
+    "service_contract",
 ]
 SpecificationStatus = Literal["draft", "confirmed", "superseded"]
 

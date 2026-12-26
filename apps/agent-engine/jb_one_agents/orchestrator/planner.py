@@ -3,8 +3,13 @@
 這裡只有純邏輯（不碰資料庫）；持久化在 apps/api（建立）與 apps/worker（執行）。
 
 任務狀態機（#24）：`queued → running → waiting_user → running → succeeded | failed | cancelled |
-handed_over`。這張票（#27）只會用到 queued、running、succeeded、failed；`not_implemented` 是
-尚未實作的階段的固定狀態，不參與彙總。
+handed_over`。不參與彙總的狀態（`INACTIVE_STATUSES`）：
+
+- `not_implemented`：舊任務樹上尚未實作的佔位階段（固定狀態）。
+- `skipped`（#52）：服務合約沒有任何服務，程式碼階段由 worker 從 queued 改成 skipped。
+
+服務合約有服務時（#52）：架構設計子任務 `waiting_user` 等 Project Owner 確認合約；確認後子任務
+`succeeded`、父任務 `waiting_user → queued`，程式碼階段維持 `queued`（這一版不執行）。
 """
 
 from __future__ import annotations
@@ -24,6 +29,7 @@ TaskStatus = Literal[
     "cancelled",
     "handed_over",
     "not_implemented",
+    "skipped",
 ]
 TASK_STATUSES: tuple[TaskStatus, ...] = (
     "queued",
@@ -34,21 +40,29 @@ TASK_STATUSES: tuple[TaskStatus, ...] = (
     "cancelled",
     "handed_over",
     "not_implemented",
+    "skipped",
 )
 TERMINAL_STATUSES: frozenset[str] = frozenset({"succeeded", "failed", "cancelled", "handed_over"})
+# 不參與父任務彙總、也不會再被執行的子任務狀態
+INACTIVE_STATUSES: frozenset[str] = frozenset({"not_implemented", "skipped"})
 
 # 允許的狀態轉換；worker／api 轉換前都要檢查
 TRANSITIONS: dict[str, frozenset[str]] = {
-    "queued": frozenset({"running", "failed", "cancelled", "handed_over"}),
+    # skipped：服務合約沒有服務時，程式碼階段直接略過（#52）
+    "queued": frozenset({"running", "failed", "cancelled", "handed_over", "skipped"}),
     "running": frozenset({"waiting_user", "succeeded", "failed", "cancelled", "handed_over"}),
     # 使用者回覆釐清後子任務改回 queued 等 worker 接手（#28）；父任務由 worker 轉 running
-    "waiting_user": frozenset({"queued", "running", "failed", "cancelled", "handed_over"}),
+    # Project Owner 確認服務合約時，等待確認的架構設計子任務直接 succeeded（#52）
+    "waiting_user": frozenset(
+        {"queued", "running", "succeeded", "failed", "cancelled", "handed_over"}
+    ),
     "succeeded": frozenset(),
     # 重新執行（#29 `POST /ai/tasks/{id}/retry`）：失敗的任務與子任務回到 queued
     "failed": frozenset({"queued"}),
     "cancelled": frozenset(),
     "handed_over": frozenset(),
     "not_implemented": frozenset(),
+    "skipped": frozenset(),
 }
 
 GENERATE_TASK_TYPE = "generate"
@@ -70,6 +84,8 @@ class PlannedStage:
     name: str
     order_index: int
     implemented: bool
+    # worker 這一版會執行（Agent 已實作）；程式碼階段 implemented=True 但 runnable=False
+    runnable: bool = True
 
     @property
     def initial_status(self) -> TaskStatus:
@@ -84,19 +100,20 @@ class TaskPlan:
 
     @property
     def runnable_stages(self) -> tuple[PlannedStage, ...]:
-        return tuple(stage for stage in self.stages if stage.implemented)
+        """worker 會執行的階段：建立任務時要求對應 Agent 已啟用，預算與逾時也只加總這些。"""
+        return tuple(stage for stage in self.stages if stage.implemented and stage.runnable)
 
 
 def plan_generation(stages: Sequence[StageDefinition] = STAGES) -> TaskPlan:
     """一句話需求 → 完整任務樹（父任務 A01＋全部階段）。
 
-    第一版不依需求內容調整階段（新應用、修改、問答的判斷由 Requirement Agent 之後的票處理）。
+    不依需求內容調整階段：程式碼階段要不要執行由架構設計的服務合約決定（#52）。
     """
     return TaskPlan(
         task_type=GENERATE_TASK_TYPE,
         agent_code=ORCHESTRATOR_CODE,
         stages=tuple(
-            PlannedStage(s.key, s.agent_code, s.name, index, s.implemented)
+            PlannedStage(s.key, s.agent_code, s.name, index, s.implemented, s.runnable)
             for index, s in enumerate(stages)
         ),
     )
@@ -116,7 +133,7 @@ class ChildState(Protocol):
 def next_runnable[T: ChildState](children: Sequence[T]) -> T | None:
     """依順序找下一個要執行的階段；前面的階段沒有成功就停止（回傳 None）。"""
     for child in sorted(children, key=lambda c: c.order_index):
-        if not child.implemented or child.status == "not_implemented":
+        if not child.implemented or child.status in INACTIVE_STATUSES:
             continue
         if child.status == "succeeded":
             continue
@@ -125,8 +142,8 @@ def next_runnable[T: ChildState](children: Sequence[T]) -> T | None:
 
 
 def aggregate_status(statuses: Sequence[str]) -> TaskStatus:
-    """父任務狀態由子任務彙總（`not_implemented` 不計）。"""
-    active = [s for s in statuses if s != "not_implemented"]
+    """父任務狀態由子任務彙總（`not_implemented`、`skipped` 不計）。"""
+    active = [s for s in statuses if s not in INACTIVE_STATUSES]
     if not active:
         return "succeeded"
     for status in ("failed", "cancelled", "handed_over", "waiting_user", "running"):

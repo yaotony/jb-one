@@ -40,14 +40,18 @@ describe("右欄任務進度（SSE）", () => {
     const taskId = Object.keys(world.tasks)[0]!;
     const requirementId = `${taskId}-requirement`;
 
-    // 工單列出全部 10 個階段：需求分析等待中，其餘灰字「Phase 3 起提供」
-    await waitFor(() => expect(cells()).toHaveLength(10));
+    // 工單列出全部 7 個階段，都在等待中
+    await waitFor(() => expect(cells()).toHaveLength(7));
+    expect(cells().map((c) => c.textContent)).toEqual([
+      "A02需求分析等待中",
+      "A03架構設計等待中",
+      "A05資料庫設計等待中",
+      "A06後端等待中",
+      "A07前端等待中",
+      "A11建置與檢查等待中",
+      "A11測試環境部署等待中",
+    ]);
     expect(cells()[0]).toHaveAttribute("data-stage", "pending");
-    expect(cells()[0]).toHaveTextContent("A02需求分析");
-    for (const cell of cells().slice(1)) {
-      expect(cell).toHaveAttribute("data-stage", "skipped");
-      expect(cell).toHaveTextContent("Phase 3 起提供");
-    }
     expect(screen.getByTestId("task-progress")).toHaveAttribute("data-status", "queued");
 
     const base = { parent_task_id: null, conversation_id: "c-1", stage: null, error: null };

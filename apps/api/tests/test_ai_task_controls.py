@@ -48,9 +48,11 @@ from tests.task_helpers import (
     SseEvent,
     agent_worker,
     capture_app,
+    contract_step,
     open_sse,
     parse_sse,
     submit_step,
+    summary_step,
 )
 
 pytestmark = pytest.mark.integration
@@ -257,7 +259,8 @@ async def test_cancel_queued_task_directly_and_by_manager(world: World) -> None:
     assert response.status_code == 202, response.text
     task = response.json()["data"]
     assert task["status"] == "cancelled"
-    assert {c["status"] for c in task["children"]} == {"cancelled", "not_implemented"}
+    # 7 個階段（#52）都還在 queued，全部轉 cancelled
+    assert {c["status"] for c in task["children"]} == {"cancelled"}
     messages = await _messages(world, first["conversation_id"])
     assert messages[-1]["content"] == "任務已取消"
     assert _parent_statuses(await world.events(first["task_id"])) == ["queued", "cancelled"]
@@ -276,7 +279,7 @@ async def test_cancel_queued_task_directly_and_by_manager(world: World) -> None:
 
 
 async def test_retry_failed_task_creates_new_execution(world: World) -> None:
-    fake = FakeProvider([FakeStep.error(503), submit_step()])
+    fake = FakeProvider([FakeStep.error(503), submit_step(), summary_step(), contract_step()])
     with world.worker(fake, ai_max_retries=0):
         failed = (await world.generate()).json()["data"]
         task_id = failed["task_id"]
@@ -464,7 +467,7 @@ async def test_eleventh_task_queues_then_starts_when_slot_frees(world: World) ->
         world.app, f"/api/v1/projects/{world.project_id}/events?ticket={ticket['data']['ticket']}"
     )
     try:
-        fake = FakeProvider([submit_step()])
+        fake = FakeProvider([submit_step(), summary_step(), contract_step()])
         with world.worker(fake, task_key_prefix=prefix):
             eleventh = (await world.generate()).json()["data"]
             eleventh_id = eleventh["task_id"]
@@ -512,9 +515,10 @@ async def test_eleventh_task_queues_then_starts_when_slot_frees(world: World) ->
     ]
     task = await world.task(eleventh_id)
     assert task["status"] == "succeeded" and "queue_position" not in task["result"]
-    assert fake.calls == 2  # 產生文件＋更新專案摘要（#28）
+    assert fake.calls == 3  # 產生文件＋更新專案摘要（#28）＋架構設計（#52）
     agent_messages = await _rows(
         world.database_url,
         select(Message.role).where(Message.task_id == uuid.UUID(eleventh_id)),
     )
-    assert sorted(m.role for m in agent_messages) == ["agent", "user"]
+    # 需求、需求分析摘要、架構設計摘要（#52）
+    assert sorted(m.role for m in agent_messages) == ["agent", "agent", "user"]
