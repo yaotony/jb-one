@@ -14,6 +14,7 @@
 | `0008` | `backup_runs`（資料庫備份紀錄，Phase 7） |
 | `0009` | `incidents`、`incident_events`、`alert_rules`、`notifications`（異常紀錄、告警規則、平台內通知，Phase 7 #48） |
 | `0010` | `remediation_actions`、`ops_settings`；`incidents.diagnosis_task_id`；`agent_tasks.project_id` 改可 NULL（A12 診斷任務，Phase 7 #57） |
+| `0011` | `ops_reports`（維運報告：週報、月報，Phase 7 #59） |
 
 ```mermaid
 erDiagram
@@ -64,6 +65,7 @@ erDiagram
     agent_tasks |o--o{ remediation_actions : "task_id"
     users |o--o{ remediation_actions : "triggered_by_user_id"
     users |o--o{ ops_settings : "updated_by"
+    users |o--o{ ops_reports : "generated_by_user_id"
 ```
 
 ## 共通欄位
@@ -130,7 +132,7 @@ seed 的內建角色代碼：`system_admin`、`it_admin`、`department_admin`、
 | `code` | varchar(100) | NOT NULL，unique，格式 `<資源>.<動作>` |
 | `description` | text | 可 NULL |
 
-seed 的 **25 個**權限碼（定義在 `apps/api/app/core/permissions.py`）：`users.read`、`users.manage`、`departments.read`、`departments.manage`、`roles.read`、`roles.manage`、`projects.read`、`projects.create`、`projects.manage`、`conversations.read`、`conversations.write`、`audit_logs.read`、`settings.manage`、`system.health.read`，以及 Phase 2 的 `agents.read`、`agents.manage`、`ai.usage.read`、`ai.tasks.manage`，Phase 7 的 `ops.backups.read`、`ops.backups.manage`、`ops.incidents.read`、`ops.incidents.manage`、`ops.rules.manage`、`ops.overview.read`、`ops.settings.manage`（#57）。
+seed 的 **27 個**權限碼（定義在 `apps/api/app/core/permissions.py`）：`users.read`、`users.manage`、`departments.read`、`departments.manage`、`roles.read`、`roles.manage`、`projects.read`、`projects.create`、`projects.manage`、`conversations.read`、`conversations.write`、`audit_logs.read`、`settings.manage`、`system.health.read`，以及 Phase 2 的 `agents.read`、`agents.manage`、`ai.usage.read`、`ai.tasks.manage`，Phase 7 的 `ops.backups.read`、`ops.backups.manage`、`ops.incidents.read`、`ops.incidents.manage`、`ops.rules.manage`、`ops.overview.read`、`ops.settings.manage`（#57）、`ops.reports.read`、`ops.reports.manage`（#59）。
 
 ## user_roles
 
@@ -417,6 +419,26 @@ SSE 的來源（事件先寫這張表、commit 後才經 Redis 推播）；沒�
 ## ops_settings（0010）
 
 維運設定（key-value，#57）：`key` varchar(100) 主鍵、`value` jsonb、`updated_by`（FK → users，SET NULL）、`updated_at`。目前的 key：`auto_remediation_enabled`（bool）、`hourly_limit_default`（int）、`actions`（`{代碼: {enabled, hourly_limit}}`）。沒有那一列時用環境變數的預設值（`OPS_AUTO_REMEDIATION_ENABLED`、`OPS_REMEDIATION_HOURLY_LIMIT`），所以 migration 與 seed 都不寫資料。母單 #43 的觀察期、備份保留天數之後也放這裡。
+
+## ops_reports（0011）
+
+維運報告（#59）：每週一與每月 1 日由 ops-worker 產生，IT Admin 也能手動產生。
+
+| 欄位 | 型別 | 限制 |
+|---|---|---|
+| `id` | uuid | 主鍵 |
+| `period_type` | varchar(20) | CHECK `weekly`／`monthly` |
+| `period_start`、`period_end` | timestamptz | `period_end > period_start`；起含、迄**不含**（`BACKUP_TIMEZONE` 當地午夜） |
+| `title` | varchar(200) | 例如「維運週報 2026-11-02 ～ 2026-11-08」 |
+| `content` | text | Markdown（固定模板渲染；AI 摘要有開才有該段） |
+| `metrics` | jsonb | 所有數字（可用性、異常、MTTR、修復、誤報、Token 與成本、容量、備份、`ai_summary` 狀態） |
+| `generated_at` | timestamptz | 預設 now() |
+| `generated_by` | varchar(20) | CHECK `schedule`／`user` |
+| `generated_by_user_id` | uuid，FK → users（SET NULL） | 手動產生的人；排程為 NULL |
+
+索引 `(period_start)`；部分唯一索引 `(period_type, period_start) WHERE generated_by = 'schedule'`（同一期間的排程報告只有一份，手動產生可重複）。
+
+`ops_settings` 另有 key `report_ai_summary_enabled`（bool）：報告是否加 AI 摘要，沒有那一列時用 `OPS_REPORT_AI_SUMMARY_ENABLED`。
 
 ## 與規格書 5.1、5.2 的差異
 

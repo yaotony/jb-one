@@ -26,6 +26,7 @@
 | 資料庫備份 | `/ops/backups` | 資料庫備份 |
 | 異常紀錄與告警 | `/ops/alerts/webhook`、`/ops/incidents`、`/ops/events/ticket`、`/ops/alert-rules`、`/ops/silences`、`/ops/overview` | 異常紀錄與告警 |
 | Maintenance Agent 與白名單修復 | `/ops/incidents/{id}/diagnose`、`/ops/incidents/{id}/actions`、`/ops/settings` | 異常紀錄與告警 › Maintenance Agent |
+| 維運報告 | `/ops/reports` | 維運報告 |
 | 平台內通知 | `/notifications` | 平台內通知 |
 
 ## 統一回應格式
@@ -371,6 +372,24 @@ ADR-0005：Agent 的 prompt、工具與流程在程式碼裡，**沒有 `POST /a
 - 409 的 `details`：`[{backup_run_id, status}]`（進行中的那筆）。「進行中」只算建立時間在 `BACKUP_TIMEOUT_SECONDS` 以內的紀錄，更舊的視為中斷，下一次備份時改為 failed。
 - **稽核**：手動觸發 `ops.backup.requested`（操作者為觸發的人，`resource_type` 為 `backup_run`）；備份失敗 `ops.backup.failed`（操作者為系統，`details` 含 `kind`、`trigger`、`error`、`requested_by`）。備份成功不寫稽核，只寫 `backup_runs`。
 
+## 維運報告（`/api/v1/ops/reports`）
+
+維運中心（Phase 7，#59）。每週一與每月 1 日由 ops-worker 自動產生，IT Admin 也能手動指定期間產生。指標定義、設定值與排錯見 `docs/OPERATIONS.md`〈維運報告〉。
+
+權限碼：讀取 `ops.reports.read`（System Admin、IT Admin、Auditor）；手動產生 `ops.reports.manage`（System Admin、IT Admin）。Auditor 讀 200、產生 403；其他角色一律 403；未登入 401。
+
+| Method | Path | 說明 | 失敗 |
+|---|---|---|---|
+| GET | `/ops/reports` | 報告列表（不含內容），期間新到舊。查詢參數：`page`（預設 1）、`page_size`（1～100，預設 20）、`period_type`（weekly／monthly）。`meta`：`page`、`page_size`、`total` | 401、403、422 |
+| GET | `/ops/reports/{id}` | 詳情：列表欄位加 `content`（Markdown）與 `metrics`（所有數字，JSON） | 401、403、404、422 |
+| GET | `/ops/reports/{id}/pdf` | 下載 PDF（`application/pdf`，`Content-Disposition: attachment`）；不是統一回應格式 | 401、403、404、422 |
+| POST | `/ops/reports/generate` | 手動產生指定期間的報告（同步，回 **201** 與詳情）。Body：`period_type`（weekly／monthly）、`period_start`（日期，含）、`period_end`（日期，含，省略時週報＝起日起 7 天、月報＝起日所在月月底）、`ai_summary`（預設 true；false＝這次不要 AI 摘要） | 401、403、422（結束早於起始、起始是未來、超過 366 天） |
+
+- 日期都是 `BACKUP_TIMEZONE`（預設 `Asia/Taipei`）的當地日期；回傳的 `period_start`／`period_end` 是 UTC 時間戳，`period_end` **不含**。
+- 每筆列表欄位：`id`、`period_type`、`period_start`、`period_end`、`title`、`generated_at`、`generated_by`（schedule／user）、`generated_by_user_id`（排程為 null）、`headline`（`availability_percent`、`incident_total`、`cost_twd`、`ai_summary`：generated／disabled／skipped／failed）。
+- `metrics` 的頂層鍵：`period`、`availability`、`incidents`、`mttr`、`remediation`、`false_positive`、`llm`、`capacity`、`backups`、`ai_summary`（定義見 `app/services/ops_reports/metrics.py`）。
+- 手動產生每次都新增一份（不覆蓋排程那份）；**稽核** `ops.report.generated`（`resource_type` 為 `ops_report`，`details` 含 `period_type`、`period_start`、`period_end`）。
+
 ## 異常紀錄與告警（`/api/v1/ops`）
 
 維運中心（Phase 7，#48）。每一個告警都變成一筆可以追蹤到關閉的「異常紀錄」（incident）：Alertmanager 經 webhook 送進來的告警、與 worker 偵測到的平台內部事件（任務卡住、同一個 Agent 連續失敗、AI Gateway 熔斷、備份失敗）都走同一個建立／合併邏輯（`app/services/incidents.py`）。運作方式、設定值與 runbook 見 `docs/OPERATIONS.md`〈異常紀錄與告警〉。
@@ -384,6 +403,8 @@ ADR-0005：Agent 的 prompt、工具與流程在程式碼裡，**沒有 `POST /a
 | `ops.rules.manage` | System Admin、IT Admin | 改規則閾值／嚴重度、啟用停用、靜音時段新增修改刪除 |
 | `ops.overview.read` | System Admin、IT Admin、Auditor | 系統監控彙總 |
 | `ops.settings.manage` | System Admin、IT Admin | 修改維運設定（自動修復總開關、白名單動作啟用與上限）（#57） |
+
+維運報告的權限碼（`ops.reports.read`、`ops.reports.manage`）見〈維運報告〉。
 
 其他角色一律 403；未登入 401。`GET /ops/settings` 有 `ops.incidents.read` 或 `ops.settings.manage` 任一即可。
 

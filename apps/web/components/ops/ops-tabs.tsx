@@ -11,6 +11,7 @@ import { cn } from "@/lib/utils";
 const TABS: readonly { href: string; label: string; permission: string }[] = [
   { href: "/ops/monitoring", label: "系統監控", permission: "ops.overview.read" },
   { href: "/ops/incidents", label: "異常紀錄", permission: "ops.incidents.read" },
+  { href: "/ops/reports", label: "維運報告", permission: "ops.reports.read" },
   { href: "/ops/rules", label: "告警規則", permission: "ops.rules.manage" },
   { href: "/ops/settings", label: "維運設定", permission: "ops.settings.manage" },
 ];

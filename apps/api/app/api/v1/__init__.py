@@ -19,6 +19,7 @@ from app.api.v1 import (
     ops_incidents,
     ops_maintenance,
     ops_overview,
+    ops_reports,
     ops_rules,
     project_documents,
     projects,
@@ -49,4 +50,5 @@ router.include_router(ops_incidents.router)
 router.include_router(ops_maintenance.router)
 router.include_router(ops_rules.router)
 router.include_router(ops_overview.router)
+router.include_router(ops_reports.router)
 router.include_router(notifications.router)

@@ -7,12 +7,15 @@ api（webhook、系統監控彙總）與 worker（規則檔、偵測）共用。
 
 from __future__ import annotations
 
+import re
+
 from pydantic import Field, SecretStr, ValidationError, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.core.backup_config import config_error
 
 WEBHOOK_TOKEN_MIN_LENGTH = 16
+_SCHEDULE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 
 
 class OpsConfig(BaseSettings):
@@ -88,6 +91,50 @@ class OpsConfig(BaseSettings):
         le=720,
         description="上傳後沒有送出的附件超過幾小時算過期暫存檔（「釋放附件暫存檔」動作）",
     )
+
+    # ---- 維運報告（#59）----
+    ops_report_enabled: bool = Field(
+        default=True, description="是否啟用每週一與每月 1 日的排程報告（手動產生不受影響）"
+    )
+    ops_report_schedule: str = Field(
+        default="08:00",
+        description="排程報告的產生時間 HH:MM（Celery 時區，即 BACKUP_TIMEZONE 的當地時間）",
+    )
+    ops_report_ai_summary_enabled: bool = Field(
+        default=True,
+        description=(
+            "報告是否加上 AI「摘要與建議」段落的預設值（ops_settings 的 report_ai_summary_enabled "
+            "有設定就以資料庫為準）；false＝完全不呼叫模型，報告其餘段落照常產生"
+        ),
+    )
+    ops_report_pdf_font_path: str | None = Field(
+        default=None,
+        description=(
+            "PDF 內嵌的 TrueType 字型檔路徑（含繁體中文）；未設定時用 PDF 內建的繁體中文字型"
+            "（不內嵌，由閱讀器的系統字型顯示）"
+        ),
+    )
+
+    @field_validator("ops_report_schedule")
+    @classmethod
+    def _check_report_schedule(cls, value: str) -> str:
+        value = value.strip()
+        if not _SCHEDULE.match(value):
+            raise ValueError("格式必須是 HH:MM（24 小時制）")
+        return value
+
+    @field_validator("ops_report_pdf_font_path")
+    @classmethod
+    def _optional_path(cls, value: str | None) -> str | None:
+        return None if value is None or not value.strip() else value.strip()
+
+    @property
+    def report_hour(self) -> int:
+        return int(self.ops_report_schedule.split(":")[0])
+
+    @property
+    def report_minute(self) -> int:
+        return int(self.ops_report_schedule.split(":")[1])
 
     @field_validator("ops_alert_webhook_token")
     @classmethod

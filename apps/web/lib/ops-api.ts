@@ -18,13 +18,18 @@ import type {
   IncidentStreamEvent,
   IncidentStreamEventType,
   OpsOverview,
+  OpsReportDetail,
+  OpsReportItem,
+  GenerateReportRequest,
+  ReportPeriodType,
   OpsSettings,
   OpsSettingsUpdate,
   PageMeta,
   RemediationActionItem,
 } from "@jb-one/shared-types";
 
-import { authFetch, type ApiClientOptions, type ApiResult } from "./api-client";
+import { authFetch, refreshAccessToken, type ApiClientOptions, type ApiResult } from "./api-client";
+import { getAccessToken } from "./auth/session";
 import { API_URL } from "./config";
 import type { EventSourceFactory, EventSourceLike } from "./tasks-api";
 
@@ -272,4 +277,60 @@ export function subscribeIncidentEvents(
     source?.close();
     source = null;
   };
+}
+
+// ---- 維運報告（#59） ----
+
+export interface ListOpsReportsQuery {
+  page?: number;
+  pageSize?: number;
+  periodType?: ReportPeriodType | "";
+}
+
+export type OpsReportsPage = { items: OpsReportItem[]; meta: PageMeta };
+
+export async function listOpsReports(
+  query: ListOpsReportsQuery = {},
+  options?: ApiClientOptions,
+): Promise<ApiResult<OpsReportsPage>> {
+  const params = new URLSearchParams();
+  params.set("page", String(query.page ?? 1));
+  params.set("page_size", String(query.pageSize ?? 20));
+  if (query.periodType) params.set("period_type", query.periodType);
+  const result = await jsonFetch<OpsReportItem[]>(`/api/v1/ops/reports?${params.toString()}`, {}, options);
+  if (!result.ok) return result;
+  return { ...result, data: { items: result.data, meta: result.meta as unknown as PageMeta } };
+}
+
+export const getOpsReport = (id: string, options?: ApiClientOptions) =>
+  jsonFetch<OpsReportDetail>(`/api/v1/ops/reports/${enc(id)}`, {}, options);
+
+export const generateOpsReport = (body: GenerateReportRequest, options?: ApiClientOptions) =>
+  jsonFetch<OpsReportDetail>("/api/v1/ops/reports/generate", post(body), options);
+
+export type PdfDownload =
+  | { ok: true; blob: Blob; filename: string }
+  | { ok: false; message: string };
+
+/** 下載報告 PDF：端點需要 Bearer，所以不能用 `<a href>`；401 時 refresh 一次再重試。 */
+export async function downloadOpsReportPdf(id: string, options: ApiClientOptions = {}): Promise<PdfDownload> {
+  const base = (options.baseUrl ?? API_URL).replace(/\/+$/, "");
+  const doFetch = options.fetchImpl ?? fetch;
+  const send = () => {
+    const token = getAccessToken();
+    return doFetch(`${base}/api/v1/ops/reports/${enc(id)}/pdf`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      cache: "no-store",
+    });
+  };
+  try {
+    let response = await send();
+    if (response.status === 401 && (await refreshAccessToken(options))) response = await send();
+    if (!response.ok) {
+      return { ok: false, message: response.status === 403 ? "沒有權限下載這份報告" : `下載失敗（${response.status}）` };
+    }
+    return { ok: true, blob: await response.blob(), filename: `ops-report-${id.slice(0, 8)}.pdf` };
+  } catch (error) {
+    return { ok: false, message: error instanceof Error ? error.message : "無法連線到後端" };
+  }
 }

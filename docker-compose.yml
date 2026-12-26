@@ -179,6 +179,12 @@ services:
       OPS_AUTO_DIAGNOSE_WINDOW_SECONDS: ${OPS_AUTO_DIAGNOSE_WINDOW_SECONDS:-3600}
       OPS_REMEDIATION_QUEUES: ${OPS_REMEDIATION_QUEUES:-agents,ops}
       OPS_TEMP_ATTACHMENT_MAX_AGE_HOURS: ${OPS_TEMP_ATTACHMENT_MAX_AGE_HOURS:-24}
+      # ---- 維運報告（#59）：ops-worker 每週一與每月 1 日 OPS_REPORT_SCHEDULE（BACKUP_TIMEZONE 的當地時間）
+      # 產生；AI 摘要可關閉（關閉時報告仍完整產生）；PDF 字型留空＝用 PDF 內建繁體中文字型 ----
+      OPS_REPORT_ENABLED: ${OPS_REPORT_ENABLED:-true}
+      OPS_REPORT_SCHEDULE: ${OPS_REPORT_SCHEDULE:-08:00}
+      OPS_REPORT_AI_SUMMARY_ENABLED: ${OPS_REPORT_AI_SUMMARY_ENABLED:-true}
+      OPS_REPORT_PDF_FONT_PATH: ${OPS_REPORT_PDF_FONT_PATH:-}
     volumes:
       # 容器是 read_only，附件只能寫在這個 volume
       - attachments:/data/attachments

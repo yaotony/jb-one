@@ -1,4 +1,4 @@
-"""維運（Phase 7）：資料庫備份紀錄、白名單修復動作、維運設定。
+"""維運（Phase 7）：資料庫備份紀錄、白名單修復動作、維運設定、維運報告。
 
 - `backup_runs`：每次備份（排程或手動）一筆。`kind` 目前只有 `postgres`（平台庫 pg_dump，#46）；
   `gitea` 是母單 #43 預留的種類，之後的票才會寫入。
@@ -147,4 +147,54 @@ class OpsSetting(Base):
     )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+# ---- 維運報告（#59）----
+
+REPORT_PERIOD_TYPES = ("weekly", "monthly")
+REPORT_GENERATORS = ("schedule", "user")
+
+
+class OpsReport(UUIDPrimaryKeyMixin, Base):
+    """一份維運報告（每週一、每月 1 日由 ops-worker 產生，IT Admin 也能手動指定期間產生）。
+
+    - `period_start`（含）～`period_end`（不含）：統計區間（以 `BACKUP_TIMEZONE` 的當地午夜切）。
+    - `content`：Markdown，由固定模板渲染；數字全部來自 `metrics`（查詢結果），AI 只寫
+      「摘要與建議」一段（可關閉，關閉時整段略過）。
+    - `metrics`：彙整出的所有數字（JSON），欄位格式見 `app/services/ops_reports/metrics.py`。
+    - 同一期間的排程報告只會有一份（部分唯一索引，避免 beat 重送產生重複）；手動產生可以重複
+      （每次一份新的）。
+    """
+
+    __tablename__ = "ops_reports"
+    __table_args__ = (
+        CheckConstraint(_in("period_type", REPORT_PERIOD_TYPES), name="period_type_valid"),
+        CheckConstraint(_in("generated_by", REPORT_GENERATORS), name="generated_by_valid"),
+        CheckConstraint("period_end > period_start", name="period_order"),
+        Index(
+            "uq_ops_reports_scheduled_period",
+            "period_type",
+            "period_start",
+            unique=True,
+            postgresql_where=text("generated_by = 'schedule'"),
+        ),
+        Index("ix_ops_reports_period_start", "period_start"),
+    )
+
+    period_type: Mapped[str] = mapped_column(String(20), nullable=False)
+    period_start: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    period_end: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    metrics: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'{}'::jsonb")
+    )
+    generated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    generated_by: Mapped[str] = mapped_column(String(20), nullable=False)
+    # 手動產生的人（排程為 NULL）
+    generated_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )

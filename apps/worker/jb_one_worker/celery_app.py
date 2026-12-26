@@ -23,12 +23,14 @@ def _env_flag(name: str) -> bool:
 
 
 def create_celery_app() -> Celery:
-    # 備份（#46）與異常紀錄（#48）：路由到 `ops` 佇列與 beat 排程，設定見 backups/schedule.py、
-    # ops_monitor/schedule.py（兩邊的 task_routes 與 beat_schedule 合併）
+    # 備份（#46）、異常紀錄（#48）與維運報告（#59）：路由到 `ops` 佇列與 beat 排程，設定見
+    # backups/schedule.py、ops_monitor/schedule.py、ops_reports/schedule.py
+    # （各邊的 task_routes 與 beat_schedule 合併）
     from app.core.backup_config import load_backup_config
     from app.core.ops_config import load_ops_config
     from jb_one_worker.backups.schedule import backup_celery_settings
     from jb_one_worker.ops_monitor.schedule import ops_monitor_celery_settings
+    from jb_one_worker.ops_reports.schedule import ops_reports_celery_settings
 
     redis_url = os.environ.get("REDIS_URL", "redis://127.0.0.1:6379/0")
     app = Celery(
@@ -40,6 +42,7 @@ def create_celery_app() -> Celery:
             "jb_one_worker.backups.tasks",
             "jb_one_worker.ops_monitor.tasks",
             "jb_one_worker.maintenance.tasks",
+            "jb_one_worker.ops_reports.tasks",
         ],
     )
     app.conf.update(
@@ -57,11 +60,17 @@ def create_celery_app() -> Celery:
         worker_hijack_root_logger=False,
     )
     backups = backup_celery_settings(load_backup_config())
-    monitor = ops_monitor_celery_settings(load_ops_config())
+    ops_config = load_ops_config()
+    monitor = ops_monitor_celery_settings(ops_config)
+    reports = ops_reports_celery_settings(ops_config)
     app.conf.update(backups)
     app.conf.update(
-        task_routes={**backups["task_routes"], **monitor["task_routes"]},
-        beat_schedule={**backups["beat_schedule"], **monitor["beat_schedule"]},
+        task_routes={**backups["task_routes"], **monitor["task_routes"], **reports["task_routes"]},
+        beat_schedule={
+            **backups["beat_schedule"],
+            **monitor["beat_schedule"],
+            **reports["beat_schedule"],
+        },
     )
     return app
 

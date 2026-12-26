@@ -54,3 +54,7 @@ celery -A jb_one_worker.celery_app worker --loglevel=INFO --queues=agents
 環境變數：`DATABASE_URL`、`REDIS_URL`、`ATTACHMENT_ROOT`（讀圖片附件）、AI Gateway 的 `ANTHROPIC_*`／`AI_*`、
 `ENGINE_VERSION`（image build 時寫入）、`AI_MAX_CONCURRENT_TASKS`、`TASK_REDIS_KEY_PREFIX`（預設 `jb-one:tasks`）、
 `LOG_LEVEL`、`METRICS_TOKEN`、`METRICS_ALLOWED_CIDRS`、`WORKER_METRICS_PORT`、`PROMETHEUS_MULTIPROC_DIR`（compose 設成 tmpfs 底下的目錄）。
+
+## 維運報告（#59）
+
+`ops_reports/`：每週一與每月 1 日 `OPS_REPORT_SCHEDULE` 產生上一個完整的週／月報告（任務 `jb_one.ops.report.weekly`／`monthly`，`ops` 佇列，`ops-worker` 內嵌 beat）。產生邏輯在 `app.services.ops_reports`（api 手動產生共用）；同一期間已有排程報告就回傳 `skipped`。測試用 `tasks.override_ops_reports(clients=…, config=…, sources=…, now=…)` 注入假外部來源與現在時間。說明見 `docs/OPERATIONS.md`〈維運報告〉。

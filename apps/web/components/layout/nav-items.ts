@@ -1,6 +1,7 @@
 import {
   AlertTriangle,
   Bot,
+  FileText,
   FolderKanban,
   Home,
   LayoutDashboard,
@@ -34,6 +35,7 @@ export const NAV_ITEMS: readonly NavItem[] = [
   // 維運中心（規格書 7.1，P7-d）：三個項目各依自己的權限碼顯示；一般成員三項都看不到，群組標題隨之消失。
   { href: "/ops/monitoring", label: "系統監控", icon: Activity, permission: "ops.overview.read", group: "維運中心" },
   { href: "/ops/incidents", label: "異常紀錄", icon: AlertTriangle, permission: "ops.incidents.read", group: "維運中心" },
+  { href: "/ops/reports", label: "維運報告", icon: FileText, permission: "ops.reports.read", group: "維運中心" },
   { href: "/ops/rules", label: "告警規則", icon: SlidersHorizontal, permission: "ops.rules.manage", group: "維運中心" },
   { href: "/ops/settings", label: "維運設定", icon: Wrench, permission: "ops.settings.manage", group: "維運中心" },
   { href: "/settings", label: "設定", icon: Settings, permission: "settings.manage" },

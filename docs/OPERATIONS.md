@@ -1,6 +1,6 @@
 # 維運手冊
 
-平台上線後的日常維運：備份與還原、異常紀錄與告警。之後的票會再補上 runbook、災難復原手冊、壓力測試與上線檢查清單（母單 #43）。
+平台上線後的日常維運：備份與還原、異常紀錄與告警、Maintenance Agent、維運報告。之後的票會再補上 runbook、災難復原手冊、壓力測試與上線檢查清單（母單 #43）。
 
 ## 備份與還原
 
@@ -247,3 +247,77 @@ A12 Maintenance Agent（#57）在 medium 以上的異常建立後自動接手診
 **同一個問題被拒絕自動修復**
 
 時間軸的 `action_refused` 會寫原因：總開關暫停、動作被停用、或同一目標一小時內已修復達上限。上限是防止無限重啟的煞車，請人工確認根因後再處理；確實需要時可以在維運設定頁暫時調高該動作的上限。
+
+## 維運報告
+
+每週一與每月 1 日，ops-worker 自動產生一份維運報告；主管在「維運中心 › 維運報告」線上閱讀或下載 PDF。IT Admin 也能手動產生指定期間的報告。
+
+### 運作方式
+
+- **排程**：ops-worker 的 beat 在每週一與每月 1 日的 `OPS_REPORT_SCHEDULE`（預設 `08:00`）產生「上一個完整的週（週一～週日）／月」的報告。時間與期間的切分都用 `BACKUP_TIMEZONE`（預設 `Asia/Taipei`）的當地午夜。同一期間的排程報告只會有一份（資料庫唯一索引），beat 重送或 ops-worker 重啟不會重複；手動產生每次都是一份新的，不覆蓋排程那份。
+- **數字全部來自查詢**，AI 不參與計算：
+
+| 指標 | 來源與定義 |
+|---|---|
+| 可用性 | `incidents` 中 `service_unhealthy` 規則的異常（不含誤報）從建立到「來源恢復／關閉／期間結束」的區間，所有服務聯集即停機時間，可用性 ＝ 1 － 停機 ÷ 期間。這是**估算**（精度取決於告警偵測間隔），不是探測結果；沒有用 Prometheus 查 `up` |
+| 異常數、MTTR | 期間內建立的異常依嚴重度計數；MTTR ＝ 已解決（resolved）異常的 `resolved_at － first_seen` 平均 |
+| 自動修復比例與成功率 | 期間內建立、非誤報的異常中，有 Agent 觸發且驗證通過的修復動作者的比例；成功率 ＝ 這些異常的 Agent 動作中，實際執行（succeeded／verification_failed／failed）者的成功比例，拒絕與前置檢查未過不計 |
+| 誤報率 | 期間內建立的異常中標為「誤報」的比例 |
+| Token 與成本 | `llm_calls`（依 Agent 拆分；缺價格的呼叫另列） |
+| 容量趨勢 | 資料庫大小（`pg_database_size`，產生當下，並與上一期同類型報告比較）、附件（`attachments` 累計到期間結束）、每日任務數（`agent_tasks` 建立日）、最近 6 個月成本（`llm_calls`）、磁碟使用率（Prometheus，產生當下；查不到時顯示「暫時無法取得」） |
+| 備份狀態 | 期間內結束的 `backup_runs`：成功率、最近一次與最近一次成功 |
+
+- **Markdown 由固定模板渲染**，段落固定：關鍵指標、可用性、異常紀錄、自動修復與誤報、Token 與成本、容量趨勢、備份狀態、資料來源與說明。所有數字另存在 `ops_reports.metrics`（JSON）。
+- **AI「摘要與建議」**：有開啟時，報告最前面多一段，由 AI Gateway（`agent_code` 為 `ops_report`，受每月預算與熔斷限制，記在 `llm_calls`）依統計數字撰寫；只送彙整後的數字，不送異常內文、日誌或正式資料。**預算用完、熔斷、供應商沒設定或任何錯誤都只是略過這一段**，報告其餘部分照常產生（`metrics.ai_summary.status` 為 `skipped`／`failed`，原因一併記錄）。
+- **PDF**：由報告的 Markdown 即時轉出，使用純 Python 的 `reportlab`，image 不需要任何系統套件。中文預設用 PDF 內建的繁體中文字型（不內嵌，Acrobat、Chrome、Preview 等閱讀器用系統字型顯示）；要內嵌字型（例如離線列印環境）就設定 `OPS_REPORT_PDF_FONT_PATH` 指向含繁體中文的 TrueType 字型檔（`.ttf`，需自行放進 image 或掛載）。
+
+### 設定值
+
+| 變數 | 預設 | 說明 |
+|---|---|---|
+| `OPS_REPORT_ENABLED` | `true` | 是否排程產生（手動產生不受影響） |
+| `OPS_REPORT_SCHEDULE` | `08:00` | 排程時間 HH:MM（`BACKUP_TIMEZONE` 的當地時間） |
+| `OPS_REPORT_AI_SUMMARY_ENABLED` | `true` | 是否加上 AI 摘要的預設值；`false` ＝完全不呼叫模型 |
+| `OPS_REPORT_PDF_FONT_PATH` | 空 | PDF 內嵌的 TrueType 字型檔路徑 |
+
+資料庫的 `ops_settings` 有 `report_ai_summary_enabled`（布林）這一列時以它為準，不用改環境變數、不用重啟：
+
+```sql
+INSERT INTO ops_settings (key, value) VALUES ('report_ai_summary_enabled', 'false'::jsonb)
+ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now();
+```
+
+手動產生時也可以只對該次傳 `ai_summary: false`。
+
+### 日常使用
+
+| 想做的事 | 做法 |
+|---|---|
+| 看報告 | 「維運中心 › 維運報告」（需 `ops.reports.read`：System Admin、IT Admin、Auditor）；`GET /api/v1/ops/reports`、`/{id}` |
+| 下載 PDF | 報告頁「下載 PDF」；`GET /api/v1/ops/reports/{id}/pdf` |
+| 補產生某期間 | 報告頁「手動產生」（需 `ops.reports.manage`：System Admin、IT Admin）；`POST /api/v1/ops/reports/generate`。結束日期省略時週報＝起日起 7 天、月報＝起日所在月月底；期間最長 366 天、起日不可是未來 |
+| 關閉 AI 摘要 | 見上面的設定值 |
+
+### 常見問題
+
+**週一沒有新報告**
+
+1. ops-worker 有沒有在跑（`docker compose ps ops-worker`；beat 內嵌在這個服務）。
+2. `OPS_REPORT_ENABLED` 是否為 `true`、`OPS_REPORT_SCHEDULE` 的時間是否已過（`BACKUP_TIMEZONE` 的當地時間）。
+3. `docker compose logs ops-worker | grep jb_one.ops.report`；任務回傳 `skipped` 代表該期間已有排程報告。缺的那一期用手動產生補上。
+
+**報告沒有「摘要與建議」**
+
+看報告的 `metrics.ai_summary`（`GET /ops/reports/{id}`）：`disabled` 是設定或該次要求關閉；`skipped` 的 `reason` 會寫原因（月預算用完、熔斷、供應商沒設定…）；`failed` 看 ops-worker／api 日誌的 `ops_report_ai_summary_failed`。
+
+**可用性不是 100% 但服務一直都正常**
+
+可用性是依異常紀錄估算的：該服務的 `service_unhealthy` 異常若是誤報，標為「誤報」後重新產生該期間報告即可排除；仍在處理中的異常會算到期間結束。
+
+**磁碟使用率顯示「暫時無法取得」**
+
+Prometheus 查不到（監控元件沒開或位址 `OPS_PROMETHEUS_URL` 不對），其餘數字不受影響。
+
+**PDF 的中文變成方塊**
+
+閱讀器缺少繁體中文系統字型；改用 Acrobat／Chrome，或設定 `OPS_REPORT_PDF_FONT_PATH` 內嵌字型。

@@ -192,3 +192,11 @@
 - Project 相關 API（含 Agent 任務、日誌、SSE）套用同一套可見性檢查，且要有權限測試（ADR-0010）。
 - SSO 不自動建立帳號（ADR-0013）。
 - 密碼用 Argon2id；SSO 用 OIDC Authorization Code + PKCE（規格書 3.2、6.2）。
+
+### 維運報告（Phase 7，#59，ADR-0004）
+
+- **AI 只看彙整數字**：「摘要與建議」只把統計後的 metrics（次數、比例、成本）交給 AI Gateway，不含異常內文、日誌、使用者資料或正式資料；Gateway 照常遮罩、受每月預算與熔斷限制，呼叫記在 `llm_calls`（`agent_code` 為 `ops_report`）。可用 `OPS_REPORT_AI_SUMMARY_ENABLED` 或 `ops_settings.report_ai_summary_enabled` 完全關閉。
+- **AI 輸出不改變報告結構**：AI 文字的標題一律降到第三層以下，數字以模板產生的表格為準；前端用 react-markdown 渲染（不解析原始 HTML）。
+- **權限**：讀取與下載 PDF 需 `ops.reports.read`（System Admin、IT Admin、Auditor）；手動產生需 `ops.reports.manage`（System Admin、IT Admin），並寫稽核 `ops.report.generated`。PDF 下載回應帶 `Cache-Control: no-store`。
+- **PDF 轉換**是純 Python（`reportlab`），不呼叫外部程式、不抓遠端資源。
+

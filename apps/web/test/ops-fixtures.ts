@@ -7,6 +7,8 @@ import type {
   IncidentItem,
   IncidentStreamEvent,
   OpsOverview,
+  OpsReportDetail,
+  OpsReportItem,
   OpsSettings,
   RemediationActionItem,
 } from "@jb-one/shared-types";
@@ -240,5 +242,25 @@ export const opsSettings = (over: Partial<OpsSettings> = {}): OpsSettings => ({
   maintenance_agent: { code: "A12", status: "enabled", implemented: true },
   updated_at: "2026-12-24T00:00:00Z",
   updated_by: null,
+  ...over,
+});
+
+export const report = (over: Partial<OpsReportItem> = {}): OpsReportItem => ({
+  id: "rep-1",
+  period_type: "weekly",
+  period_start: "2026-11-01T16:00:00Z",
+  period_end: "2026-11-08T16:00:00Z",
+  title: "維運週報 2026-11-02 ～ 2026-11-08",
+  generated_at: "2026-11-09T00:00:00Z",
+  generated_by: "schedule",
+  generated_by_user_id: null,
+  headline: { availability_percent: 99.95, incident_total: 5, cost_twd: 1234.5, ai_summary: "generated" },
+  ...over,
+});
+
+export const reportDetail = (over: Partial<OpsReportDetail> = {}): OpsReportDetail => ({
+  ...report(over),
+  content: "# 維運週報\n\n## 關鍵指標\n\n| 指標 | 數值 |\n| --- | --- |\n| 異常數 | 5 |\n\n- 重點**加粗**\n",
+  metrics: {},
   ...over,
 });

@@ -187,3 +187,12 @@ uv run ruff check . ../../database && uv run mypy . && uv run pytest -q -rs
 ```
 
 需要 PostgreSQL／Redis 的測試標記 `integration`，沒有設定 `DATABASE_URL`／`REDIS_URL` 或連不上時自動 skip；CI 設 `REQUIRE_SERVICES=1`，連不上就失敗。
+
+## 維運報告（#59）
+
+| 端點 | 權限碼 |
+|---|---|
+| `GET /api/v1/ops/reports`、`/{id}`、`/{id}/pdf` | `ops.reports.read`（System Admin、IT Admin、Auditor） |
+| `POST /api/v1/ops/reports/generate` | `ops.reports.manage`（System Admin、IT Admin） |
+
+產生邏輯在 `app/services/ops_reports/`（`metrics.py` 彙整數字、`render.py` Markdown 模板、`ai_summary.py` 經 Gateway 的摘要、`pdf.py` reportlab 轉 PDF、`service.py` 串起來）；排程在 ops-worker（`apps/worker/jb_one_worker/ops_reports`）。測試：`tests/test_ops_reports.py`（固定假資料逐項核對數字）。說明見 `docs/OPERATIONS.md`〈維運報告〉。

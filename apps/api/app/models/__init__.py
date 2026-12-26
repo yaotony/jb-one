@@ -15,7 +15,7 @@ from app.models.identity import (
     UserRole,
 )
 from app.models.incidents import AlertRule, Incident, IncidentEvent, Notification
-from app.models.ops import BackupRun, OpsSetting, RemediationAction
+from app.models.ops import BackupRun, OpsReport, OpsSetting, RemediationAction
 from app.models.project import Project, ProjectMember
 from app.models.task import (
     AgentExecution,
@@ -41,6 +41,7 @@ __all__ = [
     "LlmCall",
     "Message",
     "Notification",
+    "OpsReport",
     "OpsSetting",
     "Organization",
     "Permission",

@@ -106,3 +106,9 @@ organizations、departments（`parent_id` 自參照）、users、roles、permiss
 - `notifications`：平台內通知。
 - 權限碼 `ops.incidents.read`、`ops.incidents.manage`、`ops.rules.manage`、`ops.overview.read` 由 seed 寫入；既有資料庫升級後要重跑 `make seed`。
 - 欄位見 `docs/ERD.md`；降級直接刪四張表（異常紀錄、規則調整、通知會遺失）。
+
+## 維運報告（0011）
+
+- `ops_reports`：週報、月報（`period_type`、`period_start`～`period_end`（不含）、`title`、`content` Markdown、`metrics` JSONB、`generated_at`、`generated_by` schedule／user、`generated_by_user_id`）。部分唯一索引 `(period_type, period_start) WHERE generated_by = 'schedule'`：同一期間的排程報告只有一份。
+- 權限碼 `ops.reports.read`、`ops.reports.manage` 由 seed 寫入（不在 migration）；既有資料庫升級後要重跑 `make seed`。
+- 降級直接刪表（報告內容會遺失）。
