@@ -1,0 +1,23 @@
+# gitleaks 設定（CI 的 infrastructure job 掃完整 git 歷史）。
+# 沿用預設規則；只把「一定是測試用假值」的路徑排除：測試檔、產生器的測試模板、
+# 以及 scripts/security-recheck.sh 裡故意送錯 token 驗證 401 的那行。
+# 正式程式碼（apps/*/app、integrations、packages 等）沒有任何例外。
+title = "jb-one"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "測試與測試模板裡的假金鑰（test-signing-key-…、sk-live-… 等都是寫死的測試值）"
+paths = [
+  '''(^|/)tests?/''',
+  '''(^|/)conftest\.py$''',
+  '''(^|/)test_[^/]+\.py$''',
+  '''\.test\.tsx?$''',
+  '''\.tmpl$''',
+]
+
+[[allowlists]]
+description = "security-recheck.sh 用錯的 token 打 /metrics 驗證會被拒絕"
+paths = ['''^scripts/security-recheck\.sh$''']
+regexes = ['''wrong-token-for-recheck''']

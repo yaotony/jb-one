@@ -88,8 +88,11 @@ def _set_passwords() -> None:
         if secret is None:
             _log.warning("沒有設定 %s 角色的密碼：沒有密碼的角色無法用密碼登入", role)
             continue
-        # 密碼已由設定驗證限制為 [A-Za-z0-9_-]{8,128}，放進字串字面值是安全的
-        op.execute(sa.text(f"ALTER ROLE {role} PASSWORD '{secret.get_secret_value()}'"))
+        # 密碼已由設定驗證限制為 [A-Za-z0-9_-]{8,128}，放進字串字面值是安全的；ALTER ROLE 的密碼
+        # 不能用綁定參數，role 是上面的字面值。nosemgrep：規則 py-sql-string-formatting
+        op.execute(
+            sa.text(f"ALTER ROLE {role} PASSWORD '{secret.get_secret_value()}'")  # nosemgrep
+        )
 
 
 def _grant() -> None:
@@ -107,9 +110,10 @@ def _grant() -> None:
         )
     )
     op.execute(sa.text("GRANT USAGE ON SCHEMA public TO runtime"))
-    op.execute(sa.text(f"GRANT SELECT ON TABLE {_READ_TABLES} TO runtime"))
+    # nosemgrep（以下兩行）：只插入模組常數的表名與欄位清單，沒有外部輸入
+    op.execute(sa.text(f"GRANT SELECT ON TABLE {_READ_TABLES} TO runtime"))  # nosemgrep
     # users 只開放非敏感欄位（欄位層級權限）
-    op.execute(sa.text(f"GRANT SELECT ({_USERS_COLUMNS}) ON TABLE users TO runtime"))
+    op.execute(sa.text(f"GRANT SELECT ({_USERS_COLUMNS}) ON TABLE users TO runtime"))  # nosemgrep
 
 
 def upgrade() -> None:
@@ -122,7 +126,8 @@ def upgrade() -> None:
 def downgrade() -> None:
     # 角色存在才收回權限（可能已被別的資料庫的降級刪除）
     op.execute(
-        sa.text(
+        # nosemgrep：只插入模組常數或字面值 role 名稱，沒有外部輸入
+        sa.text(  # nosemgrep
             f"""
             DO $$
             BEGIN
@@ -138,7 +143,8 @@ def downgrade() -> None:
     )
     for role in ("runtime", "runtime_admin"):
         op.execute(
-            sa.text(
+            # nosemgrep：role 是迴圈裡的字面值，沒有外部輸入
+            sa.text(  # nosemgrep
                 f"""
                 DO $$
                 BEGIN
@@ -154,7 +160,8 @@ def downgrade() -> None:
         )
     for role in ("runtime", "runtime_admin"):
         op.execute(
-            sa.text(
+            # nosemgrep：role 是迴圈裡的字面值，沒有外部輸入
+            sa.text(  # nosemgrep
                 f"""
                 DO $$
                 BEGIN
