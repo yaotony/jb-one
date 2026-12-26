@@ -442,7 +442,7 @@ Owner（或 `applications.manage`）在平台呼叫 `POST /services/{id}/pull-re
   "build_id": "…"}}
 ```
 
-`port`、`health_path`、`required_secrets`、`api_service` 取自 main 的 manifest。**只改 DSL 的版本不重新 build**：`create_app_version` 沒有帶 `services` 時沿用**目前測試版本**（還沒有測試版本時用最大版本號那一版）的 `services` 與 `git_commit_hash`，和合併後的版本一樣以測試版本為基準；部署時 container 指紋相同，直接沿用執行中的 container。
+`port`、`health_path`、`required_secrets`、`api_service` 取自 main 的 manifest。**只改 DSL 的版本不重新 build**：`create_app_version` 沒有帶 `services` 時沿用**目前測試版本**（還沒有測試版本時用最大版本號那一版）的 `services` 與 `git_commit_hash`，和合併後的版本一樣以測試版本為基準；部署時 container 指紋相同，直接沿用執行中的 container。取捨：若有新合併、還在等憑證而沒部署的版本，之後再做的只改 DSL 版本會沿用測試版本的舊 image。
 
 ### 部署流程（`deploy_flow.execute_deployment`）
 
