@@ -49,6 +49,7 @@ describe('JbOneEventTrigger', () => {
     const result = await run(ctx);
     expect(responses.status).toBeUndefined();
     expect(result.workflowData![0][0].json).toMatchObject({ event_id: EVENT_ID, flow_id: 'f1' });
+    expect(result.webhookResponse).toEqual({ received: true, duplicate: false, event_id: EVENT_ID });
     expect(staticData.seenEventIds).toEqual([EVENT_ID]);
   });
 

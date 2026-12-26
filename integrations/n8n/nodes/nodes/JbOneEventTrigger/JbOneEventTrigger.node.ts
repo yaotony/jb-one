@@ -94,7 +94,10 @@ export class JbOneEventTrigger implements INodeType {
     }
     store.seenEventIds = [...seen, envelope.event_id].slice(-KEEP_EVENT_IDS);
 
+    // responseMode=onReceived 時若不給 webhookResponse，n8n 會把 responseData 的預設值
+    // （字串 "firstEntryJson"）當成回應 body；平台只看 2xx，但回 JSON 才和重複事件的回應一致。
     return {
+      webhookResponse: { received: true, duplicate: false, event_id: envelope.event_id },
       workflowData: [
         [{ json: { ...envelope, flow_id: envelope.data?.flow_id ?? null } }],
       ],
