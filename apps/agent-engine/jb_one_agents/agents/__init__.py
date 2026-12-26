@@ -1,5 +1,10 @@
 """各 Agent 的定義（ADR-0005：prompt、工具、流程都在程式碼裡）。"""
 
+from jb_one_agents.agents.architect.dsl import (
+    SUBMIT_APP_SKELETON_TOOL_NAME,
+    AppSkeletonFragment,
+    run_app_skeleton_agent,
+)
 from jb_one_agents.agents.base import (
     DOCUMENT_FILENAMES,
     MARKDOWN_DOCUMENTS,
@@ -16,7 +21,24 @@ from jb_one_agents.agents.base import (
     DocumentRef,
     DocumentType,
     ExistingService,
+    GenerationInputs,
     ProjectContext,
+)
+from jb_one_agents.agents.database.dsl import (
+    SUBMIT_DATA_MODEL_TOOL_NAME,
+    DataModelFragment,
+    run_data_model_agent,
+)
+from jb_one_agents.agents.generation import (
+    READ_DSL_SCHEMA_TOOL_NAME,
+    RELEASE_STEP_LABELS,
+    AppReleaseInputs,
+    AppReleaseRuntime,
+    DeployOutcome,
+    DryRunOutcome,
+    assemble_dsl,
+    run_app_release,
+    stage_issues,
 )
 from jb_one_agents.agents.registry import (
     AGENT_DEFINITIONS,
@@ -27,6 +49,18 @@ from jb_one_agents.agents.registry import (
     agent_for_stage,
     agent_tools,
 )
+from jb_one_agents.agents.ui import (
+    SUBMIT_PAGES_TOOL_NAME,
+    UI_AGENT_CODE,
+    PagesFragment,
+    run_ui_agent,
+)
+from jb_one_agents.agents.workflow import (
+    SUBMIT_APPROVALS_TOOL_NAME,
+    WORKFLOW_AGENT_CODE,
+    ApprovalsFragment,
+    run_workflow_agent,
+)
 
 __all__ = [
     "AGENT_DEFINITIONS",
@@ -34,22 +68,46 @@ __all__ = [
     "DOCUMENT_FILENAMES",
     "MAINTENANCE_AGENT",
     "MARKDOWN_DOCUMENTS",
+    "READ_DSL_SCHEMA_TOOL_NAME",
+    "RELEASE_STEP_LABELS",
     "REQUIREMENT_DOCUMENTS",
     "SERVICE_CONTRACT",
+    "SUBMIT_APPROVALS_TOOL_NAME",
+    "SUBMIT_APP_SKELETON_TOOL_NAME",
+    "SUBMIT_DATA_MODEL_TOOL_NAME",
+    "SUBMIT_PAGES_TOOL_NAME",
+    "UI_AGENT_CODE",
+    "WORKFLOW_AGENT_CODE",
     "AgentDefinition",
     "AgentError",
     "AgentResult",
     "AgentRuntime",
+    "AppReleaseInputs",
+    "AppReleaseRuntime",
+    "AppSkeletonFragment",
+    "ApprovalsFragment",
     "AttachmentInput",
     "ContextDocument",
     "ContextLimits",
     "ContractInputs",
     "ConversationMessage",
+    "DataModelFragment",
+    "DeployOutcome",
     "DocumentRef",
     "DocumentType",
+    "DryRunOutcome",
     "ExistingService",
+    "GenerationInputs",
     "MaintenanceAgentDefinition",
+    "PagesFragment",
     "ProjectContext",
     "agent_for_stage",
     "agent_tools",
+    "assemble_dsl",
+    "run_app_release",
+    "run_app_skeleton_agent",
+    "run_data_model_agent",
+    "run_ui_agent",
+    "run_workflow_agent",
+    "stage_issues",
 ]

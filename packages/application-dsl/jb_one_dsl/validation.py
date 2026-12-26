@@ -109,6 +109,37 @@ def validate(dsl: object) -> ValidationResult:
     return ValidationResult(dsl_version=version, dsl=model)
 
 
+def validate_sections(
+    sections: Mapping[str, object], version: str = LATEST_DSL_VERSION
+) -> tuple[ValidationIssue, ...]:
+    """只驗證幾個頂層段落的結構（例如生成流程中還沒組成整份 DSL 時的 `app`、`roles`、`menu`）。
+
+    用完整 Schema 裡這些段落的定義（含 `$defs`）做 JSON Schema 驗證；**不做跨段落引用檢查**
+    （引用的段落可能還沒產生）。錯誤路徑與 `validate()` 相同（例如 `$.roles[0].code`）。
+    不認得的段落名稱丟 `KeyError`。
+    """
+    if version not in _VERSIONS:
+        raise KeyError(f"不支援的 dsl_version {version!r}，支援：{'、'.join(_VERSIONS)}")
+    schema = _schema(version)
+    unknown = [key for key in sections if key not in schema["properties"]]
+    if unknown:
+        raise KeyError(f"Application DSL 沒有這些段落：{'、'.join(unknown)}")
+    sub = _section_schema(version, tuple(sorted(sections)))
+    return tuple(schema_issues(Draft202012Validator(sub), sub, dict(sections)))
+
+
+@cache
+def _section_schema(version: str, keys: tuple[str, ...]) -> dict[str, Any]:
+    schema = _schema(version)
+    return {
+        "$schema": schema.get("$schema"),
+        "type": "object",
+        "properties": {key: schema["properties"][key] for key in keys},
+        "required": list(keys),
+        "$defs": schema["$defs"],
+    }
+
+
 def load_dsl(dsl: object) -> ApplicationDsl:
     """驗證並回傳模型；不合格時丟 `DslValidationError`（含全部錯誤）。"""
     result = validate(dsl)
@@ -131,4 +162,5 @@ __all__ = [
     "json_schema",
     "load_dsl",
     "validate",
+    "validate_sections",
 ]

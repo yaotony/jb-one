@@ -733,6 +733,18 @@ def test_json_schema_is_a_valid_draft_2020_12_schema() -> None:
         json_schema("0.9")
 
 
+def test_validate_sections_checks_structure_only() -> None:
+    """只驗幾個段落的結構：不要求其他段落存在，也不做跨段落引用檢查。"""
+    from jb_one_dsl import validate_sections
+
+    example = mvp_example()
+    sections = {"app": example["app"], "roles": example["roles"], "menu": example["menu"]}
+    assert validate_sections(sections) == ()  # menu 引用的頁面不在這裡，也不報錯
+    bad = {**sections, "roles": [{"code": "Bad Code", "name": "x"}]}
+    issues = validate_sections(bad)
+    assert issues and issues[0].path.startswith("$.roles[0]")
+    with pytest.raises(KeyError):
+        validate_sections({"nope": []})
 # ---- pattern 的 ReDoS 防護 ----
 
 

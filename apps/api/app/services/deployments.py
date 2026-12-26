@@ -119,15 +119,51 @@ async def create_deployment(
     if version.status == "rejected":
         raise AppError(409, ErrorCode.CONFLICT, "已退回的版本不能部署")
 
-    # 鎖住應用那一列，兩個同時送出的部署會排隊，第二個看得到第一個
-    # （session 是 expire_on_commit=False，重新讀取最新值）
+    deployment, superseded = await prepare_test_deployment(
+        session,
+        application_id,
+        version,
+        deployed_by=current.user.id,
+        rollback=rollback,
+        message="已排入回復（切回指定版本）" if rollback else "已排入部署佇列",
+    )
+    if events_out is not None:
+        events_out.extend(superseded)
+    await session.commit()
+    await session.refresh(deployment)
+    return deployment
+
+
+async def prepare_test_deployment(
+    session: AsyncSession,
+    application_id: uuid.UUID,
+    version: AppVersion,
+    *,
+    deployed_by: uuid.UUID | None,
+    message: str,
+    rollback: bool = False,
+) -> tuple[Deployment, list[TaskEvent]]:
+    """建立 `queued` 的測試環境部署（api 的 `create_deployment` 與 worker 共用；不 commit）。
+
+    1. 鎖住應用那一列（同時送出的部署會排隊，第二個看得到第一個）；
+    2. 已有 queued／running 的部署 → 409 `DEPLOYMENT_IN_PROGRESS`；
+    3. 決定 `rollback_from`：明確的回復（`rollback=True`）或目標版本號小於目前測試版本號時，
+       記「目前測試版本的 id」；
+    4. 同應用還在「等待憑證」的舊部署改成 failed（`supersede_waiting`；不然補齊憑證後
+       會把舊版蓋回）；
+    5. 建立部署並 flush。
+
+    回傳（部署, 要在 commit 後推播的 `task.status` 事件）。
+    """
+    # session 是 expire_on_commit=False，重新讀取最新值
     application = await session.scalar(
         select(Application)
         .where(Application.id == application_id)
         .with_for_update()
         .execution_options(populate_existing=True)
     )
-    assert application is not None  # noqa: S101 - 上面已確認看得到
+    if application is None:
+        raise AppError(404, ErrorCode.NOT_FOUND, "找不到這個應用")
     await _ensure_no_deployment_in_progress(session, application_id)
 
     rollback_from: uuid.UUID | None = None
@@ -145,25 +181,18 @@ async def create_deployment(
             rollback_from = application.test_version_id
 
     superseded = await supersede_waiting(session, application_id)
-    if events_out is not None:
-        events_out.extend(superseded)
     deployment = Deployment(
         application_id=application_id,
         app_version_id=version.id,
         environment="test",
         status="queued",
-        deployed_by=current.user.id,
+        deployed_by=deployed_by,
         rollback_from=rollback_from,
-        log=[
-            log_entry(
-                "info", "queued", "已排入回復（切回指定版本）" if rollback else "已排入部署佇列"
-            )
-        ],
+        log=[log_entry("info", "queued", message)],
     )
     session.add(deployment)
-    await session.commit()
-    await session.refresh(deployment)
-    return deployment
+    await session.flush()
+    return deployment, superseded
 
 
 async def supersede_waiting(session: AsyncSession, application_id: uuid.UUID) -> list[TaskEvent]:
