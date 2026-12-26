@@ -311,6 +311,7 @@ async def continue_task(
         if locked is not None and locked.status == "queued":
             error = failure(QUEUE_UNAVAILABLE, reason, detail_code="AI_QUEUE_UNAVAILABLE")
             tasks.transition(locked, "failed", error=error)
+            await emit_task_outcome(session, locked)
             event = await controls.status_event(session, locked)
             await session.commit()
             await publish_events(_redis(request), [event])

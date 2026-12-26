@@ -34,6 +34,7 @@ from app.models import (
     AppVersion,
     AuditLog,
     Deployment,
+    EventOutbox,
     TaskEvent,
 )
 from app.services.llm_calls import SqlCallLogStore
@@ -727,6 +728,19 @@ async def test_new_deployment_supersedes_waiting_one_and_fails_the_waiting_stage
     assert task["status"] == "failed"
     assert task["error"]["detail_code"] == "DEPLOY_SUPERSEDED"
     assert _stages(task)["deployment"]["status"] == "failed"
+    # 父任務轉 failed 也要寫 outbox 的 agent_task.failed（#69）
+    engine = create_async_engine(world.url)
+    try:
+        async with AsyncSession(engine) as session:
+            failed = list(
+                await session.scalars(
+                    select(EventOutbox).where(EventOutbox.event_type == "agent_task.failed")
+                )
+            )
+    finally:
+        await engine.dispose()
+    [event] = [event for event in failed if event.payload["task"]["id"] == task_id]
+    assert event.payload["error"]["detail_code"] == "DEPLOY_SUPERSEDED"
 
     # 之後補憑證也不會把舊版本部署上去
     await world.set_secret()
