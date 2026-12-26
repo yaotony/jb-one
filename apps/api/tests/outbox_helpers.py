@@ -30,6 +30,7 @@ from app.services.event_delivery import (
     EVENT_ID_HEADER,
     SIGNATURE_HEADER,
     TIMESTAMP_HEADER,
+    Alerter,
     OutboxDispatcher,
     verify_signature,
 )
@@ -177,10 +178,12 @@ async def outbox_world(database_url: str) -> AsyncIterator[OutboxWorld]:
     n8n = FakeN8n(clock)
     clients: list[httpx.AsyncClient] = []
 
-    def make(**overrides: Any) -> OutboxDispatcher:
+    def make(*, alerter: Alerter | None = None, **overrides: Any) -> OutboxDispatcher:
         client = httpx.AsyncClient(transport=n8n.transport())
         clients.append(client)
-        return OutboxDispatcher(factory, automation_settings(**overrides), client, clock=clock)
+        return OutboxDispatcher(
+            factory, automation_settings(**overrides), client, clock=clock, alerter=alerter
+        )
 
     try:
         yield OutboxWorld(factory, clock, n8n, make, since)

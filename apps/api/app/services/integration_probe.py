@@ -155,6 +155,16 @@ class ConnectionProber:
         self._smtp_ssl_factory = smtp_ssl_factory or _default_smtp_ssl
         self._pg_connect = pg_connect or _default_pg_connect
 
+    # ---- 給通知寄送與外部連線代呼叫（#63）共用的依賴（測試換成假的就一起換掉）----
+
+    @property
+    def http_transport(self) -> httpx.AsyncBaseTransport | None:
+        return self._http_transport
+
+    def smtp_client(self, security: str, host: str, port: int, timeout: float) -> SmtpLike:
+        factory = self._smtp_ssl_factory if security == "ssl" else self._smtp_factory
+        return factory(host, port, timeout)
+
     # ---- SSRF ----
 
     async def ensure_allowed(self, host: str, port: int) -> None:

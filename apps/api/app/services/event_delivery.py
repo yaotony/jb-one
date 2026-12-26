@@ -22,7 +22,9 @@
    - 其他 4xx（400、401 驗章失敗、403、413、422…）→ failed，不再重試（要人工處理後改回 pending）。
 4. **告警**：通道連續失敗（不論可否重試）達 `AUTOMATION_ALERT_FAILURE_THRESHOLD` 次，或從第一次失敗
    起超過 `AUTOMATION_ALERT_AFTER_SECONDS` 秒，寫一筆稽核 `automation.delivery_failed`（同一段異常
-   只寫一次）；之後第一次成功寫 `automation.delivery_recovered`，並把退避中、沒有被認領的事件
+   只寫一次）；交易 commit 後再交給 `alerter`（P6-c，#63：寄 Email／Teams 給具 `automation.manage`
+   的使用者，見 `app/services/automation_alerts.py`；沒設定告警連線時沒有 alerter，只有稽核）。
+   之後第一次成功寫 `automation.delivery_recovered`，並把退避中、沒有被認領的事件
    改成立即可送，讓積壓的事件馬上補投。已知限制：通道狀態在任何一筆成功時歸零，所以「只有某一筆
    一直回 5xx、其他都成功」不會告警（只有 warning 日誌與 `attempts`／`last_error`）。
 
@@ -38,7 +40,7 @@ import hmac
 import json
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -75,6 +77,7 @@ _ERROR_MAX_LENGTH = 500
 _BODY_SNIPPET_LENGTH = 200
 
 Clock = Callable[[], datetime]
+Alerter = Callable[[dict[str, Any]], Awaitable[None]]
 
 
 def _utcnow() -> datetime:
@@ -209,11 +212,13 @@ class OutboxDispatcher:
         client: httpx.AsyncClient,
         *,
         clock: Clock = _utcnow,
+        alerter: Alerter | None = None,
     ) -> None:
         self._factory = session_factory
         self._settings = settings
         self._client = client
         self._clock = clock
+        self._alerter = alerter
 
     @property
     def lease_seconds(self) -> float:
@@ -317,6 +322,16 @@ class OutboxDispatcher:
         return classify(response)
 
     async def _record(self, event_id: uuid.UUID, outcome: Outcome) -> None:
+        alert = await self._record_outcome(event_id, outcome)
+        if alert is not None and self._alerter is not None:
+            try:
+                await self._alerter(alert)
+            except Exception:  # 告警寄送失敗不影響投遞
+                logger.exception("automation_delivery_alert_notify_failed")
+
+    async def _record_outcome(self, event_id: uuid.UUID, outcome: Outcome) -> dict[str, Any] | None:
+        """回寫結果；這次剛好觸發告警時回傳告警內容（交易已 commit）。"""
+        alert: dict[str, Any] | None = None
         now = self._clock()
         async with self._factory() as session:
             # 先鎖通道狀態再鎖事件（恢復時的批次 UPDATE 也是持有狀態鎖再動事件，順序一致不會死結）
@@ -324,7 +339,7 @@ class OutboxDispatcher:
             event = await session.get(EventOutbox, event_id, with_for_update=True)
             if event is None or event.status != "pending":
                 await session.rollback()
-                return
+                return None
             event.attempts += 1
             event.locked_until = None
             if outcome.kind == "delivered":
@@ -347,7 +362,7 @@ class OutboxDispatcher:
                     event.next_attempt_at = now + timedelta(seconds=delay)
                 else:
                     event.status = "failed"
-                await self._on_failure(session, state, now, outcome.error or "")
+                alert = await self._on_failure(session, state, now, outcome.error or "")
                 logger.warning(
                     "automation_event_delivery_failed",
                     event_id=str(event_id),
@@ -357,23 +372,24 @@ class OutboxDispatcher:
                     error=outcome.error,
                 )
             await session.commit()
+        return alert
 
     async def _on_failure(
         self, session: AsyncSession, state: AutomationDeliveryState, now: datetime, error: str
-    ) -> None:
+    ) -> dict[str, Any] | None:
         state.consecutive_failures += 1
         state.failing_since = state.failing_since or now
         state.last_failure_at = now
         state.last_error = error
         if state.alerting:
-            return
+            return None
         settings = self._settings
         elapsed = (now - state.failing_since).total_seconds()
         if (
             state.consecutive_failures < settings.automation_alert_failure_threshold
             and elapsed < settings.automation_alert_after_seconds
         ):
-            return
+            return None
         state.alerting = True
         pending = await session.scalar(
             select(func.count()).select_from(EventOutbox).where(EventOutbox.status == "pending")
@@ -389,6 +405,7 @@ class OutboxDispatcher:
             system_entry(DELIVERY_FAILED_ACTION, AUDIT_RESOURCE_TYPE, state.channel, details)
         )
         logger.error("automation_delivery_alert", **details)
+        return details
 
     async def _on_success(
         self, session: AsyncSession, state: AutomationDeliveryState, now: datetime

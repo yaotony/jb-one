@@ -33,6 +33,7 @@ from app.models.identity import (
 from app.models.incidents import AlertRule, Incident, IncidentEvent, Notification
 from app.models.integration import ExternalConnection, ExternalConnectionProject
 from app.models.knowledge import KnowledgeChunk, KnowledgeDocument
+from app.models.notification import NotificationDelivery, NotificationPreference
 from app.models.ops import BackupRun, OpsReport, OpsSetting, RemediationAction
 from app.models.project import Project, ProjectMember
 from app.models.task import (
@@ -76,6 +77,8 @@ __all__ = [
     "LlmCall",
     "Message",
     "Notification",
+    "NotificationDelivery",
+    "NotificationPreference",
     "OpsReport",
     "OpsSetting",
     "Organization",

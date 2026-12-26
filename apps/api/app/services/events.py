@@ -46,6 +46,13 @@ EVENT_TYPES: tuple[str, ...] = (
     AGENT_TASK_FAILED,
     SCHEDULE_TICK,
 )
+# 畫面與通知用的中文名稱（自動化中心的觸發型別、通知偏好、通知版型共用）
+EVENT_LABELS: dict[str, str] = {
+    SPECIFICATION_CONFIRMED: "規格文件確認",
+    AGENT_TASK_COMPLETED: "AI 任務完成",
+    AGENT_TASK_FAILED: "AI 任務失敗",
+    SCHEDULE_TICK: "排程",
+}
 # 只能送給指定流程的型別（呼叫端一定要帶 target_flow_id）
 TARGETED_ONLY_EVENT_TYPES: tuple[str, ...] = (SCHEDULE_TICK,)
 

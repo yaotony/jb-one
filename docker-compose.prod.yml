@@ -34,6 +34,9 @@
 #   RUNTIME_INTERNAL_SECRET（內部介面共享密鑰，至少 32 字元，api、worker、runtime 要同一個值）。
 #   runtime 只綁 127.0.0.1:8001，由反向代理對外：**反向代理必須擋下 `/runtime/internal/*`**
 #   （部署與重設測試資料只給 api、worker 在 compose 內部網路呼叫，不可經公網轉送），見 docs/SECURITY.md
+# - 平台節點（#63）：一次性服務 n8n-nodes-build 在 up 時 build integrations/n8n/nodes 並裝進 n8n-data，
+#   需要連 npm registry；平台節點呼叫內部 API 需要 INTERNAL_SERVICE_SECRET（沒設定時內部端點回 503）。
+#   通知改寄（NOTIFICATIONS_REDIRECT_TO／NOTIFICATIONS_ALLOWLIST）正式環境不要設定
 
 services:
   postgres:
@@ -155,6 +158,9 @@ services:
 
   n8n-db-init:
     image: pgvector/pgvector:0.8.7-pg18-trixie
+
+  n8n-nodes-build:
+    image: n8nio/n8n:1.123.112
 
   n8n-import:
     image: n8nio/n8n:1.123.112

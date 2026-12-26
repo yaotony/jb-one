@@ -98,6 +98,8 @@ COPY --chown=app:app apps/generator/code/ /srv/apps/generator/code/
 COPY --chown=app:app apps/runtime/ /srv/apps/runtime/
 COPY --chown=app:app apps/agent-engine/ /srv/apps/agent-engine/
 COPY --chown=app:app apps/worker/ /srv/apps/worker/
+# seed 的示範自動化流程（#63）讀這裡的 JSON
+COPY --chown=app:app integrations/n8n/workflows/ /srv/integrations/n8n/workflows/
 
 USER app
 EXPOSE 8000

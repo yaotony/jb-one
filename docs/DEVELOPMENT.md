@@ -46,8 +46,8 @@ curl -s http://127.0.0.1:8000/health/ready
 | n8n | `127.0.0.1:5678` | 只在開發 override 綁本機；webhook 與 `/healthz`。編輯器請經平台 `/api/v1/automation/n8n/` 開（見 `integrations/n8n/README.md`） |
 
 `.env` 另外要設 `N8N_ENCRYPTION_KEY`、`N8N_WEBHOOK_SECRET`（各至少 32 字元）與 `N8N_DB_PASSWORD`，
-compose 缺值拒絕啟動。啟動順序：`n8n-db-init`（建 n8n 的受限 DB Role 與 schema）→ `n8n-import`
-（匯入驗章範例流程）→ `n8n`；`event-dispatcher` 負責把事件送到 n8n（outbox 表要先 `make migrate`）。
+compose 缺值拒絕啟動。啟動順序：`n8n-db-init`（建 n8n 的受限 DB Role 與 schema）→ `n8n-nodes-build`
+（build 平台節點套件並裝進 n8n，需要連 npm registry，#63）→ `n8n-import`（匯入驗章範例流程）→ `n8n`；`event-dispatcher` 負責把事件送到 n8n（outbox 表要先 `make migrate`）。
 
 `make down` 停止服務（保留資料 volume），`make logs`、`make ps` 看狀態，`make config` 驗證 compose 檔，`make help` 列出全部指令。`make up` 會把目前的 git commit 當 `ENGINE_VERSION` 傳給 image，`agent_executions.engine_version` 才記得到是哪一版 prompt 跑的。
 
@@ -286,6 +286,13 @@ make test-templates   # api：uv sync、ruff check、ruff format --check、mypy�
 
 需要 uv、Node 24（`.nvmrc`）、pnpm 10.15.0，**第一次執行要連網**安裝套件，約 1～3 分鐘。這些測試標記 `toolchain`，沒設 `RUN_TEMPLATE_TOOLCHAIN=1` 時 skip（`make test-templates` 會設）；設了但找不到 uv 或 pnpm 會失敗，不是 skip。CI 的 `templates` job 必跑。不涵蓋 `next build` 與 docker build。見 [CODE_SERVICES.md](CODE_SERVICES.md)。
 
+平台節點套件（`integrations/n8n/nodes`，獨立的 npm 套件，不在 pnpm workspace；#63）：
+
+```bash
+cd integrations/n8n/nodes
+npm ci && npm run lint && npm run build && npm test
+```
+
 ### 整合測試需要的服務
 
 - 標記 `integration` 的測試需要 PostgreSQL 與 Redis；沒設定 `DATABASE_URL`／`REDIS_URL` 或連不上就 skip，`REQUIRE_SERVICES=1` 時改為失敗（CI 設定了它）。用 `uv run pytest -rs` 看 skip 原因。
@@ -483,10 +490,10 @@ npx markdownlint-cli2                       # 規則與範圍在根目錄的 .ma
 ```bash
 cd apps/api
 DATABASE_URL=postgresql+asyncpg://... uv run alembic -c ../../database/alembic.ini \
-  revision --autogenerate --rev-id 0022 -m "說明"
+  revision --autogenerate --rev-id 0023 -m "說明"
 ```
 
-目前最新是 `0022`（鏈為 `0001`～`0007` → `0009` → `0011`～`0016` → `0010` → `0017` → `0018` → `0019` → `0020` → `0021` → `0022`；`0010` 沿用先前保留的編號；`0008` 未使用（原本保留給 #69，#69 的 event_outbox 最後接在 main 之後編為 `0019`）；Phase 7 的四個 migration 整合時重編為 `0013`～`0016`；`0020` 是外部連線 #61、`0021` 是知識庫 #70、`0022` 是自動化流程 #62），下一個用 `0023`，`down_revision` 接 `0022`。檢查產出的內容、把檔名改成英文 slug，更新 `docs/ERD.md`。應用啟動不會執行 migration。
+目前最新是 `0023`（鏈為 `0001`～`0007` → `0009` → `0011`～`0016` → `0010` → `0017` → `0018` → `0019` → `0020` → `0021` → `0022` → `0023`；`0010` 沿用先前保留的編號；`0008` 未使用（原本保留給 #69，#69 的 event_outbox 最後接在 main 之後編為 `0019`）；Phase 7 的四個 migration 整合時重編為 `0013`～`0016`；`0020` 是外部連線 #61、`0021` 是知識庫 #70、`0022` 是自動化流程 #62、`0023` 是通知 #63），下一個用 `0024`，`down_revision` 接 `0023`。檢查產出的內容、把檔名改成英文 slug，更新 `docs/ERD.md`。應用啟動不會執行 migration。
 
 ## 外部連線本機設定與 rekey 指令（#61）
 

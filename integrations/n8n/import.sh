@@ -20,12 +20,25 @@ trap 'rm -rf "$work"' EXIT
 
 for file in /seed/workflows/*.json; do
   target="$work/$(basename "$file")"
+  # 沒有頂層 id 的是「平台管理的自動化流程」範本（例如 jb-one-spec-confirmed-notify.json，#63）：
+  # 由平台 seed 寫進 automation_flows、IT Admin 啟用時才推送到 n8n，這裡不直接匯入。
+  set +e
   node -e '
     const fs = require("fs");
     const [src, dst] = process.argv.slice(1);
     const text = fs.readFileSync(src, "utf8");
+    if (!JSON.parse(text).id) process.exit(3);
     fs.writeFileSync(dst, text.split("__JB_ONE_WEBHOOK_SECRET__").join(process.env.JB_ONE_WEBHOOK_SECRET), { mode: 0o600 });
   ' "$file" "$target"
+  code=$?
+  set -e
+  if [ "$code" -eq 3 ]; then
+    echo "略過 $file（平台管理的流程範本，不直接匯入 n8n）"
+    continue
+  elif [ "$code" -ne 0 ]; then
+    echo "讀取 $file 失敗" >&2
+    exit "$code"
+  fi
   echo "匯入 $file"
   n8n import:workflow --input="$target"
 done

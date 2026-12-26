@@ -6,7 +6,10 @@
 | 檔案 | 用途 |
 |---|---|
 | `workflows/jb-one-event-receiver.json` | 平台事件接收流程（驗章範例）：Webhook → 驗 HMAC 與去重 → 不符回 401 |
-| `import.sh` | compose 一次性服務 `n8n-import` 執行：把 webhook secret 套進流程、匯入 `workflows/*.json` 並啟用接收流程 |
+| `workflows/jb-one-spec-confirmed-notify.json` | 示範的**平台管理流程**（#63）：平台事件觸發 → 收件人解析（Project Owner）→ 送 Email → 回報執行結果。沒有頂層 `id`，`n8n-import` 不匯入；由 seed 寫進 `automation_flows`（草稿） |
+| `import.sh` | compose 一次性服務 `n8n-import` 執行：把 webhook secret 套進流程、匯入 `workflows/*.json`（略過沒有 `id` 的平台管理流程）並啟用接收流程 |
+| `nodes/` | 平台節點套件 `n8n-nodes-jb-one`（#63，TypeScript）：六個節點，見下方「平台節點套件」 |
+| `build-nodes.sh` | compose 一次性服務 `n8n-nodes-build` 執行：build `nodes/` 並裝進 n8n 的社群節點目錄 |
 | `db-init.sh` | compose 一次性服務 `n8n-db-init` 執行（postgres image 的 psql）：建立 n8n 專用的受限 DB Role 與它擁有的 `n8n` schema |
 
 ## 事件管線
@@ -72,7 +75,8 @@ X-JB-Signature: sha256=<hex>
 
 連續失敗達 `AUTOMATION_ALERT_FAILURE_THRESHOLD` 次（預設 5）或持續 `AUTOMATION_ALERT_AFTER_SECONDS` 秒
 （預設 300）寫一筆稽核 `automation.delivery_failed`（同一段異常只寫一次），恢復後寫
-`automation.delivery_recovered`。Email／Teams 告警由 P6-c 接上。
+`automation.delivery_recovered`。設定 `AUTOMATION_ALERT_CONNECTION_ID`（smtp 或 teams_webhook 連線）後，
+告警同時寄 Email／Teams 給具 `automation.manage` 的使用者（#63，見「平台節點套件 › 投遞告警」）。
 
 failed 的事件要人工處理（例如修正 secret 後）才會再送，目前沒有介面，用 SQL：
 
@@ -140,7 +144,7 @@ JSON 的暫存複本、`n8n import:workflow` 匯入，再 `n8n update:workflow -
 - 平台的白名單只允許少數節點型別（見 `GET /api/v1/automation/catalog`）。Code 節點在白名單內，可以發任意
   HTTP 請求，這是已知風險（`docs/SECURITY.md`）。
 
-### 兩個佔位字串
+### 三個佔位字串
 
 定義裡任何字串值中的佔位字串，推送時才由平台替換（資料庫只存佔位，不存真值）：
 
@@ -148,6 +152,10 @@ JSON 的暫存複本、`n8n import:workflow` 匯入，再 `n8n update:workflow -
 |---|---|
 | `__JB_ONE_WEBHOOK_SECRET__` | `N8N_WEBHOOK_SECRET`（驗章、回報簽章用）。平台沒有設定 secret 時保留原字串，驗章一律失敗（fail-closed） |
 | `__JB_ONE_FLOW_ID__` | 這條流程的 ID |
+| `__JB_ONE_INTERNAL_SECRET__` | `INTERNAL_SERVICE_SECRET`（平台節點呼叫內部 API 的簽章金鑰，#63）。沒設定時保留原字串，節點拒絕送出 |
+
+**平台節點的這三個參數要在定義裡明確寫出來**（`secret`、`internalSecret`、`flowId`）：n8n 對沒寫的參數用節點的
+預設值，預設值雖然也是佔位字串，但不在定義裡就不會被平台替換。示範流程 `jb-one-spec-confirmed-notify.json` 可以照抄。
 
 流程的觸發節點後面請接一個和範例流程相同的驗章 Code 節點（複製 `jb-one-event-receiver.json` 的
 「驗章與去重」，secret 寫佔位字串）。
@@ -188,6 +196,100 @@ return $input.all();
 - 以上 JavaScript 沒有在真 n8n 上跑過（`this.helpers.httpRequest` 在 Code 節點的行為、`$execution.id` 的型別），
   需要 owner 驗證。
 
+## 平台節點套件（#63）
+
+`nodes/` 是 n8n community node 套件 `n8n-nodes-jb-one`。**節點只負責呼叫平台**：收件人解析、通知版型、寄送、外部連線
+的憑證都在平台，SMTP 密碼、Teams Webhook URL、HTTP API key 不會出現在 n8n（沒有 n8n credential）。
+
+### 六個節點
+
+| 節點（型別） | 作用 | 主要參數 | 呼叫平台 |
+|---|---|---|---|
+| 平台事件觸發（`n8n-nodes-jb-one.jbOneEventTrigger`） | Webhook 觸發；驗 `X-JB-Signature`／`X-JB-Timestamp`（±300 秒、常數時間比對、header 與 body 的事件 ID 一致），不符回 401；事件 ID 去重（node 層級 static data，最多 1000 個，重複回 200 `duplicate: true` 不觸發）。輸出＝事件 envelope＋`flow_id` | `path`（啟用時平台改寫成 `jb-one-flows/{flow_id}`；`isFullPath`）、`secret`＝`__JB_ONE_WEBHOOK_SECRET__` | — |
+| 收件人解析（`.jbOneRecipients`） | 規則：申請人、部門主管、指定角色（`project:owner`／`project:member`／平台角色代碼）、指定使用者、目前簽核人（平台回 501）。輸出每位收件人一個 item：`{recipient: {user_id, display_name, email, channels, visibility}, payload, event_id, event_type, project_id, flow_id}`；沒有收件人時 0 個 item（後面的節點不會執行） | `rules`、`channels` | `POST /api/v1/automation/recipients/resolve` |
+| 送 Email（`.jbOneSendEmail`） | 每個收件人 item：`channels` 不含 email → `skipped`；否則先 render 再 send。有失敗時節點丟錯（走錯誤分支） | `connectionId`（smtp 連線） | `POST /api/v1/notifications/render`、`/send` |
+| 送 Teams（`.jbOneSendTeams`） | 整批只送一次（Incoming Webhook 是頻道）：所有收件人都看得到 Project 才用完整內容，否則用受限內容；卡片列出通知對象 | `connectionId`（teams_webhook 連線） | 同上 |
+| 呼叫外部連線（`.jbOneExternalCall`） | 平台解出憑證、代為發出 HTTP 請求，回 `{status_code, ok, content_type, body, truncated}`。只支援 http 連線，資料庫類型回「不支援」 | `connectionId`、`method`、`path`、`query`（JSON）、`body`（JSON）、`projectId`（預設 `={{ $json.project_id }}`） | `POST /api/v1/integrations/connections/{id}/invoke` |
+| 回報執行結果（`.jbOneReportRun`） | 回報執行紀錄（自動帶 `$execution.id`），items 原樣往下傳 | `status`、`error`、`secret`、`flowId`＝`__JB_ONE_FLOW_ID__`、`eventId` | `POST /api/v1/automation/runs/report`（webhook 簽章，不是內部簽章） |
+
+呼叫平台的節點都有 `baseUrl`（預設 `http://api:8000`）與 `internalSecret`（`__JB_ONE_INTERNAL_SECRET__`）。內部簽章：
+`X-JB-Internal-Timestamp`、`X-JB-Internal-Signature = hex(HMAC_SHA256(INTERNAL_SERVICE_SECRET, "{timestamp}.{METHOD}.{path}.{sha256(body)}"))`
+（細節見 `docs/API_SPEC.md`〈通知與平台節點〉）。節點只用 Node 內建 `crypto` 與 n8n 傳入的 `this.helpers.httpRequest`，
+執行期零相依（`n8n-workflow` 只用型別）。
+
+### 安裝（compose）
+
+`docker compose up` 的順序：`n8n-db-init` → `n8n-nodes-build` → `n8n-import` → `n8n`。
+
+- `n8n-nodes-build`（n8n 同一個 image、uid 1000）執行 `build-nodes.sh`：把唯讀掛載的 `nodes/` 複製到暫存目錄 →
+  `npm ci` → `npm run build` → 把 `package.json` 與 `dist/` 放到 n8n-data volume 的
+  `/home/node/.n8n/nodes/node_modules/n8n-nodes-jb-one`。冪等，每次 up 重新 build；**需要連 npm registry**。
+- 為什麼不是 `N8N_CUSTOM_EXTENSIONS`：n8n 1.123 從自訂目錄載入的節點型別一律是 `CUSTOM.<name>`（已對照 n8n 原始碼的
+  `CustomDirectoryLoader`），和平台白名單的 `n8n-nodes-jb-one.<name>` 對不上；社群節點目錄（`~/.n8n/nodes/node_modules`）
+  才會用 `package.json` 的 name 當前綴。`N8N_COMMUNITY_PACKAGES_ENABLED` 必須維持預設 true。
+- 離線環境：在有網路的機器 `cd integrations/n8n/nodes && npm ci && npm run build`，再把 `package.json`、`dist/` 複製進
+  volume 的同一個路徑，並把 `n8n-nodes-build` 從 compose 拿掉（或改成只複製）。
+
+開發：
+
+```bash
+cd integrations/n8n/nodes
+npm ci && npm run lint && npm run build && npm test   # Jest：簽章固定向量、驗章與去重、各節點送出的請求格式
+```
+
+### 示範流程：文件確認 → 通知 Project Owner
+
+`workflows/jb-one-spec-confirmed-notify.json`：平台事件觸發（`specification.confirmed`）→ 收件人解析
+（`role: project:owner`、只要 Email）→ 送 Email → 回報執行結果。
+
+1. 在「自動化中心 › API 整合」建一條 **smtp** 連線，允許的 Project 勾選要示範的 Project，記下連線 ID。
+2. seed 寫進平台（草稿，`source=manual`；同名已存在不覆寫）：
+   ```bash
+   docker compose run --rm -e SEED_DEMO_FLOW_PROJECT_ID=<project_id> \
+     -e SEED_DEMO_FLOW_SMTP_CONNECTION_ID=<smtp 連線 ID> api python /srv/database/seeds/seed.py
+   ```
+   沒給 SMTP 連線 ID 時定義裡留 `__JB_ONE_SMTP_CONNECTION_ID__`，要在流程詳情「儲存新版本」填入。
+3. IT Admin 在自動化中心打開這條流程 →「啟用」（推送到 n8n，需要 `N8N_API_KEY`、`INTERNAL_SERVICE_SECRET`）。
+4. 在該 Project 確認一份規格文件 → owner 收到信 → 流程詳情出現一筆成功的執行紀錄。
+
+已知限制：收件人解析沒有任何收件人（例如 owner 關掉了 Email）時，後面的節點不會執行，也就不會回報執行結果
+（執行紀錄停在排隊中）；需要的話把「回報執行結果」另外接在觸發節點後面。
+
+### 投遞告警
+
+設定 `AUTOMATION_ALERT_CONNECTION_ID`（smtp 或 teams_webhook 連線的 ID）後，事件投遞連續失敗寫稽核
+`automation.delivery_failed` 的同時，`event-dispatcher` 寄 Email（每人一封）或送 Teams（一則）給所有具
+`automation.manage` 的使用者（System Admin、IT Admin）。系統告警不看通知偏好、不受連線的允許 Project 清單限制；
+需要 `INTEGRATIONS_ENCRYPTION_KEY`（compose 已經轉進 `event-dispatcher`）。
+
+### 測試環境改寄
+
+`.env` 設 `NOTIFICATIONS_REDIRECT_TO=qa@example.com`（可多個，逗號分隔）時，所有不在 `NOTIFICATIONS_ALLOWLIST` 的收件人
+改寄到測試信箱，信件頂部標示「【測試環境改寄】原收件人：…」；只設 `NOTIFICATIONS_ALLOWLIST`（email 或 `@網域`）時，
+白名單外的人不寄。寄送結果都在 `notification_deliveries`。
+
+### owner 驗證（真 n8n／SMTP／Teams）
+
+```bash
+docker compose up -d
+docker compose logs n8n-nodes-build        # 「已安裝 n8n-nodes-jb-one 到 …」
+docker compose logs n8n | grep -i "n8n-nodes-jb-one\|error"
+```
+
+1. 經平台打開 n8n 編輯器，新增節點搜尋「jb」或「平台」，應看到六個節點（平台事件觸發、收件人解析、送 Email、送 Teams、
+   呼叫外部連線、回報執行結果），型別是 `n8n-nodes-jb-one.*`。
+2. 照上面「示範流程」跑一次：確認信件內容（Project 名稱、事件、重點欄位、開啟連結）、`notification_deliveries` 有一筆 sent、
+   流程執行紀錄成功。重送同一個事件（把 outbox 那筆改回 pending）不會再寄一次（觸發節點去重）。
+3. 建一條 teams_webhook 連線（測試頻道），把示範流程的「送 Email」換成「送 Teams」存新版本並重新啟用，確認頻道收到
+   Adaptive Card、「開啟」按鈕可用。
+4. 用「呼叫外部連線」接一個測試用 HTTP API，確認 n8n 執行紀錄裡看不到 API key、對方收到 Authorization header。
+5. 告警：設定 `AUTOMATION_ALERT_CONNECTION_ID` 後 `docker compose stop n8n`、確認幾份文件，達門檻後 IT Admin 收到告警信／Teams。
+6. 測試環境改寄：設 `NOTIFICATIONS_REDIRECT_TO` 後重做步驟 2，信寄到測試信箱且頂部標示原收件人。
+
+需要在真環境確認的疑點（單元測試是用假的 n8n context）：Webhook 的 `rawBody` 是否一定是 Buffer（取不到會用
+`JSON.stringify(body)` 重算，平台的序列化規則讓兩者相同）；`getWorkflowStaticData('node')` 在 webhook 回應前寫入、
+n8n 何時存檔；`this.helpers.httpRequest` 送字串 body 時是否原樣送出（簽章依賴原始 bytes）；節點 icon 是否正確顯示。
+
 ## compose 的 n8n 服務
 
 | 項目 | 設定 | 理由 |
@@ -201,6 +303,7 @@ return $input.all();
 | 編輯器路徑 | `N8N_PATH=/api/v1/automation/n8n/`、`N8N_EDITOR_BASE_URL` | 平台反向代理掛在這個路徑；代理會去掉前綴再轉給 n8n |
 | 推播 | `N8N_PUSH_BACKEND=sse` | 平台代理不支援 WebSocket |
 | 對外連線 | 關閉遙測、版本通知、範本庫、個人化問卷 | On-Premise，不連 n8n 官方服務 |
+| 平台節點 | `n8n-nodes-build` 裝在 n8n-data 的 `nodes/node_modules/n8n-nodes-jb-one`（社群節點目錄） | 節點型別前綴要是 `n8n-nodes-jb-one`（白名單）；`N8N_CUSTOM_EXTENSIONS` 會變成 `CUSTOM.*` |
 | healthcheck | `GET /healthz/readiness`（含資料庫） | |
 | 執行紀錄 | 保留 14 天（`EXECUTIONS_DATA_MAX_AGE=336`） | |
 

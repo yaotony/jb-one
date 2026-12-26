@@ -72,7 +72,7 @@ from app.services import automation_flows as flows
 from app.services.audit import AuditRecorder, get_audit_recorder, system_entry
 from app.services.automation_schedule import next_fire, normalize_cron
 from app.services.event_delivery import SIGNATURE_HEADER, TIMESTAMP_HEADER, verify_signature
-from app.services.events import EVENT_TYPES, SCHEDULE_TICK, emit_event
+from app.services.events import EVENT_LABELS, EVENT_TYPES, SCHEDULE_TICK, emit_event
 from app.services.n8n_api import N8nApi, N8nApiError, N8nWorkflowMissing
 from app.services.n8n_proxy import n8n_client
 from app.services.project_scope import build_scope, membership_roles, visible_projects
@@ -87,12 +87,6 @@ AuditDep = Annotated[AuditRecorder, Depends(get_audit_recorder)]
 
 RESOURCE = "automation_flow"
 PAGE_SIZE_MAX = 100
-EVENT_LABELS = {
-    "specification.confirmed": "規格文件確認",
-    "agent_task.completed": "AI 任務完成",
-    "agent_task.failed": "AI 任務失敗",
-    SCHEDULE_TICK: "排程",
-}
 _TERMINAL = frozenset({"succeeded", "failed"})
 _ERROR_STORE_LENGTH = 2000
 _AUDIT_ERROR_LENGTH = 500
@@ -682,7 +676,13 @@ async def activate_flow(
         if settings.n8n_webhook_secret is not None
         else None
     )
-    body = flows.build_n8n_workflow(flow, version, project, webhook_secret=secret)
+    body = flows.build_n8n_workflow(
+        flow,
+        version,
+        project,
+        webhook_secret=secret,
+        internal_secret=settings.internal_service_secret_value,
+    )
     api = _n8n_api(request, api_key)
     try:
         if flow.n8n_workflow_id is not None:

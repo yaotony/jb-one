@@ -11,7 +11,9 @@ from app.core.config import (
     AutomationSettings,
     ConfigurationError,
     DatabaseSettings,
+    IntegrationsSettings,
     KnowledgeSettings,
+    NotificationSettings,
 )
 
 
@@ -99,10 +101,20 @@ def load_worker_settings() -> WorkerSettings:
         raise ConfigurationError("worker 設定缺少或格式錯誤：" + ", ".join(names)) from None
 
 
-class DispatcherSettings(DatabaseSettings, AutomationSettings):
-    """事件投遞程序（`jb_one_worker.dispatcher`，#69）：只需要資料庫與 n8n 設定，不需要 Redis。"""
+class DispatcherSettings(
+    DatabaseSettings, AutomationSettings, IntegrationsSettings, NotificationSettings
+):
+    """事件投遞程序（`jb_one_worker.dispatcher`，#69）：資料庫與 n8n 設定，不需要 Redis。
+
+    投遞告警寄 Email／Teams（#63）時另外用到外部連線的加密金鑰（`INTEGRATIONS_ENCRYPTION_KEY`）、
+    `AUTOMATION_ALERT_CONNECTION_ID` 與通知設定；沒設定告警連線就只寫稽核。
+    """
 
     log_level: str = "INFO"
+    frontend_url: str = Field(
+        default="http://localhost:3000",
+        description="告警信「開啟」連結的後備網址（WEB_BASE_URL 優先）",
+    )
     dispatcher_heartbeat_path: str = Field(
         default="/tmp/jb-one-event-dispatcher.heartbeat",  # noqa: S108 - container 的 tmpfs
         description="每一輪更新的心跳檔（compose healthcheck 看它的修改時間）",

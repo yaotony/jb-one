@@ -514,8 +514,12 @@ def test_log_sanitizer_masks_webhook_urls_and_url_passwords() -> None:
     flow = (
         "https://prod-1.japaneast.logic.azure.com:443/workflows/abc/triggers/manual?sig=SeCrEt123"
     )
-    text_in = f"post {teams} then {flow} and postgresql://admin:hunter2pass@db.internal:5432/app"
+    power = (
+        "https://default0123.49.environment.api.powerplatform.com:443/powerautomate/automations/"
+        "direct/cu/31/workflows/abc/triggers/manual/paths/invoke?api-version=1&sig=PpSeCrEt456"
+    )
+    text_in = f"post {teams} then {flow} and {power} and postgresql://admin:hunter2pass@db.internal:5432/app"
     cleaned = scrub_secrets(text_in)
-    for leaked in ("webhookb2", "SeCrEt123", "hunter2pass"):
+    for leaked in ("webhookb2", "SeCrEt123", "PpSeCrEt456", "hunter2pass"):
         assert leaked not in cleaned
     assert "postgresql://admin:[已遮蔽]@db.internal:5432/app" in cleaned
