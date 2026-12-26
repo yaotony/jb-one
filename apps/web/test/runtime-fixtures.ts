@@ -1,4 +1,12 @@
-import type { RuntimeEntity, RuntimeHistoryEntry, RuntimeManifest, RuntimeRecord } from "@jb-one/shared-types";
+import type {
+  RuntimeApprovalInstance,
+  RuntimeApprovalView,
+  RuntimeEntity,
+  RuntimeHistoryEntry,
+  RuntimeManifest,
+  RuntimeRecord,
+  RuntimeStateRef,
+} from "@jb-one/shared-types";
 import { vi } from "vitest";
 
 import { apiOk, jsonResponse } from "@/test/helpers";
@@ -162,6 +170,8 @@ export const historyFixture: RuntimeHistoryEntry[] = [
     to_state: "draft",
     changes: [{ field: "title", from: null, to: "申請新電腦", from_display: null, to_display: null }],
     comment: null,
+    transition: null,
+    step: null,
     created_at: "2026-12-26T03:00:00+00:00",
   },
   {
@@ -175,6 +185,8 @@ export const historyFixture: RuntimeHistoryEntry[] = [
       { field: "estimated_hours", from: "8", to: "12.5", from_display: null, to_display: null },
     ],
     comment: null,
+    transition: null,
+    step: null,
     created_at: "2026-12-26T06:30:00+00:00",
   },
 ];
@@ -209,3 +221,147 @@ export function requestsTo(fetchImpl: ReturnType<typeof vi.fn>, method: string, 
     .map(([url, init]) => ({ url: new URL(url as string), init: (init ?? {}) as RequestInit }))
     .filter(({ url, init }) => (init.method ?? "GET") === method && url.pathname.endsWith(pathSuffix));
 }
+
+// ---- 簽核（#84），格式依 docs/API_SPEC.md ----
+
+export const stateRef = (code: string, name: string, extra: Partial<RuntimeStateRef> = {}): RuntimeStateRef => ({
+  code,
+  name,
+  editable: false,
+  final: false,
+  ...extra,
+});
+
+/** 沒有任何簽核單、也沒有可做的動作。 */
+export const emptyApprovals: RuntimeApprovalView = {
+  record_id: "r-1",
+  entity: "work_request",
+  state: stateRef("draft", "草稿", { editable: true }),
+  transitions: [],
+  approval_actions: [],
+  current_instance_id: null,
+  instances: [],
+};
+
+/** 一張被退回、一張進行中（三關：主管已核准、條件跳過、資訊中心待簽，其中一關有已停用的核准人）。 */
+export const rejectedInstance: RuntimeApprovalInstance = {
+  id: "inst-1",
+  transition: { code: "submit", name: "送出需求" },
+  status: "rejected",
+  from_state: stateRef("draft", "草稿", { editable: true }),
+  target_state: stateRef("closed", "已結案", { final: true }),
+  reject_to: stateRef("draft", "草稿", { editable: true }),
+  requested_by: { id: "u-1", name: "lee", active: true },
+  created_at: "2026-12-25T01:00:00+00:00",
+  completed_at: "2026-12-25T02:00:00+00:00",
+  current_step: null,
+  steps: [
+    {
+      code: "manager",
+      name: "部門主管核准",
+      state: "pending_manager",
+      seq: 0,
+      mode: "any",
+      status: "rejected",
+      skipped_reason: null,
+      activated_at: "2026-12-25T01:00:00+00:00",
+      groups: [
+        {
+          index: 0,
+          type: "department_manager",
+          status: "rejected",
+          approvers: [
+            {
+              user: { id: "u-9", name: "陳主管", active: true },
+              status: "rejected",
+              comment: "工時估太少",
+              acted_at: "2026-12-25T02:00:00+00:00",
+            },
+          ],
+        },
+      ],
+    },
+  ],
+};
+
+export const activeInstance: RuntimeApprovalInstance = {
+  id: "inst-2",
+  transition: { code: "submit", name: "送出需求" },
+  status: "in_progress",
+  from_state: stateRef("draft", "草稿", { editable: true }),
+  target_state: stateRef("closed", "已結案", { final: true }),
+  reject_to: stateRef("draft", "草稿", { editable: true }),
+  requested_by: { id: "u-1", name: "lee", active: true },
+  created_at: "2026-12-26T01:00:00+00:00",
+  completed_at: null,
+  current_step: "it_center",
+  steps: [
+    {
+      code: "manager",
+      name: "部門主管核准",
+      state: "pending_manager",
+      seq: 0,
+      mode: "any",
+      status: "approved",
+      skipped_reason: null,
+      activated_at: "2026-12-26T01:00:00+00:00",
+      groups: [
+        {
+          index: 0,
+          type: "department_manager",
+          status: "approved",
+          approvers: [
+            {
+              user: { id: "u-9", name: "陳主管", active: true },
+              status: "approved",
+              comment: "同意",
+              acted_at: "2026-12-26T02:00:00+00:00",
+            },
+          ],
+        },
+      ],
+    },
+    {
+      code: "director",
+      name: "高階主管核准",
+      state: "pending_director",
+      seq: 1,
+      mode: "all",
+      status: "skipped",
+      skipped_reason: "condition",
+      activated_at: null,
+      groups: [],
+    },
+    {
+      code: "it_center",
+      name: "資訊中心審核",
+      state: "pending_it",
+      seq: 2,
+      mode: "all",
+      status: "pending",
+      skipped_reason: null,
+      activated_at: "2026-12-26T02:00:00+00:00",
+      groups: [
+        {
+          index: 0,
+          type: "role",
+          status: "pending",
+          approvers: [
+            { user: { id: "u-5", name: "林資訊", active: true }, status: "pending", comment: null, acted_at: null },
+            { user: { id: "u-6", name: "張離職", active: false }, status: "pending", comment: null, acted_at: null },
+          ],
+        },
+      ],
+    },
+  ],
+};
+
+export const approvalChainView: RuntimeApprovalView = {
+  record_id: "r-1",
+  entity: "work_request",
+  state: stateRef("pending_it", "待資訊中心審核"),
+  transitions: [],
+  approval_actions: [],
+  current_instance_id: "inst-2",
+  instances: [activeInstance, rejectedInstance],
+};

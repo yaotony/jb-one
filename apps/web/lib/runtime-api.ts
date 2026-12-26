@@ -1,4 +1,7 @@
 import type {
+  RuntimeApprovalDecision,
+  RuntimeApprovalView,
+  RuntimeDashboardData,
   RuntimeDeleteResult,
   RuntimeDirectoryDepartment,
   RuntimeDirectoryUser,
@@ -8,6 +11,7 @@ import type {
   RuntimeManifest,
   RuntimeRecord,
   RuntimeRecordValue,
+  RuntimeTransitionResult,
 } from "@jb-one/shared-types";
 
 import { authFetch, type ApiClientOptions, type ApiResult } from "./api-client";
@@ -181,6 +185,63 @@ export function listDirectoryDepartments(
 ): Promise<ApiResult<RuntimeDirectoryDepartment[]>> {
   return authFetch<RuntimeDirectoryDepartment[]>(
     `${appPath(code)}/directory/departments?env=test`,
+    {},
+    runtimeOptions(options),
+  );
+}
+
+function recordPath(code: string, entity: string, id: string): string {
+  return `${recordsPath(code, entity)}/${encodeURIComponent(id)}`;
+}
+
+/** 明細頁的簽核鏈：目前狀態、我能做的動作、每張簽核單（#84）。 */
+export function getApprovals(
+  code: string,
+  entity: string,
+  id: string,
+  options?: ApiClientOptions,
+): Promise<ApiResult<RuntimeApprovalView>> {
+  return authFetch<RuntimeApprovalView>(`${recordPath(code, entity, id)}/approvals?env=test`, {}, runtimeOptions(options));
+}
+
+export function runTransition(
+  code: string,
+  entity: string,
+  id: string,
+  transition: string,
+  body: { comment?: string | null; values?: RecordBody },
+  options?: ApiClientOptions,
+): Promise<ApiResult<RuntimeTransitionResult>> {
+  return authFetch<RuntimeTransitionResult>(
+    `${recordPath(code, entity, id)}/transitions/${encodeURIComponent(transition)}?env=test`,
+    jsonBody("POST", body),
+    runtimeOptions(options),
+  );
+}
+
+/** 核准或退回目前這一關；退回的 `comment` 必填（後端也會擋）。 */
+export function decideApproval(
+  code: string,
+  entity: string,
+  id: string,
+  decision: RuntimeApprovalDecision,
+  body: { comment?: string | null },
+  options?: ApiClientOptions,
+): Promise<ApiResult<RuntimeTransitionResult>> {
+  return authFetch<RuntimeTransitionResult>(
+    `${recordPath(code, entity, id)}/approval/${decision}?env=test`,
+    jsonBody("POST", body),
+    runtimeOptions(options),
+  );
+}
+
+export function getDashboardData(
+  code: string,
+  dashboard: string,
+  options?: ApiClientOptions,
+): Promise<ApiResult<RuntimeDashboardData>> {
+  return authFetch<RuntimeDashboardData>(
+    `${appPath(code)}/dashboards/${encodeURIComponent(dashboard)}?env=test`,
     {},
     runtimeOptions(options),
   );

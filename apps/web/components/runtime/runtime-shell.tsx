@@ -13,7 +13,9 @@ import { describeFailure } from "@/lib/projects-api";
 import { getManifest } from "@/lib/runtime-api";
 import { cn } from "@/lib/utils";
 
+import { resolvePageCode } from "./navigation";
 import { PageHeading } from "./page-heading";
+import { RuntimeDashboardPage } from "./runtime-dashboard";
 import { RuntimeDetailPage } from "./runtime-detail";
 import { RuntimeFormPage } from "./runtime-form";
 import { RuntimeListPage } from "./runtime-list";
@@ -125,7 +127,7 @@ function FailureMessage({ result }: { result: Extract<Awaited<ReturnType<typeof 
 
 function RuntimeLayout({
   code,
-  pageCode,
+  pageCode: segment,
   recordId,
   manifest,
   clientOptions,
@@ -136,6 +138,7 @@ function RuntimeLayout({
   manifest: RuntimeManifest;
   clientOptions?: ApiClientOptions;
 }) {
+  const pageCode = resolvePageCode(manifest, segment, recordId);
   const links = flattenLinks(manifest);
   const fallbackPage = manifest.pages[0];
   const current = pageCode
@@ -210,7 +213,7 @@ function NavLink({ code, link, active }: { code: string; link: RuntimeMenuLink; 
   );
 }
 
-/** 依 manifest 的 page type 分派：list／form／detail 各自的元件，其餘維持提示。 */
+/** 依 manifest 的 page type 分派：list／form／detail／dashboard 各自的元件，其餘維持提示。 */
 function PageContent({
   code,
   manifest,
@@ -240,6 +243,9 @@ function PageContent({
         clientOptions={clientOptions}
       />
     );
+  }
+  if (page?.type === "dashboard") {
+    return <RuntimeDashboardPage key={page.code} code={code} manifest={manifest} page={page} title={title} clientOptions={clientOptions} />;
   }
   if (page?.type === "detail") {
     if (!recordId) {

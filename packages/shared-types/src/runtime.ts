@@ -145,13 +145,10 @@ export interface RuntimeHistoryEntry {
   to_state: string | null;
   changes: RuntimeHistoryChange[];
   comment: string | null;
-  /**
-   * `transition`／`submit`／`approve`／`reject` 才有值，其他為 null（#84）。
-   * 後端一律回傳這個鍵；型別寫成選填只是讓 #84 之前的前端 fixture 仍能編譯。
-   */
-  transition?: RuntimeCodeName | null;
-  /** `approve`／`reject` 才有值：是哪一關（#84）；同上，後端一律回傳。 */
-  step?: RuntimeCodeName | null;
+  /** `transition`／`submit`／`approve`／`reject` 才有值，其他為 null（#84）。 */
+  transition: RuntimeCodeName | null;
+  /** `approve`／`reject` 才有值：是哪一關（#84）。 */
+  step: RuntimeCodeName | null;
   created_at: string;
 }
 

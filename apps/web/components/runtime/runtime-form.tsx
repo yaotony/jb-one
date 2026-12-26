@@ -6,46 +6,26 @@ import type {
   RuntimeFieldError,
   RuntimeManifest,
   RuntimeRecord,
-  RuntimeRecordValue,
 } from "@jb-one/shared-types";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import * as React from "react";
 
-import { Checkbox, FailureNotice, Select } from "@/components/admin/form-bits";
+import { FailureNotice } from "@/components/admin/form-bits";
 import { useLoader } from "@/components/admin/use-loader";
 import { Button } from "@/components/ui/button";
-import { Input, Label } from "@/components/ui/field";
+import { Label } from "@/components/ui/field";
 import { ErrorState, LoadingState } from "@/components/ui/state";
 import type { ApiClientOptions, ApiResult } from "@/lib/api-client";
 import { describeFailure } from "@/lib/projects-api";
 import { createRecord, getRecord, updateRecord, type RecordBody } from "@/lib/runtime-api";
 
 import { findEntity, resolveField, type FieldInfo } from "./entity-fields";
+import { FieldControl, fromRecordValue, toBodyValue, type UiValue } from "./field-control";
 import { afterDeleteHref, afterSaveHref } from "./navigation";
 import { PageHeading } from "./page-heading";
-import { DepartmentSelect, ReferencePicker, UserPicker } from "./pickers";
 
-type UiValue = string | boolean;
 type Failure = Extract<ApiResult<unknown>, { ok: false }>;
-
-function pad(n: number): string {
-  return String(n).padStart(2, "0");
-}
-
-/** ISO → datetime-local 的值（瀏覽器所在時區）。 */
-function toLocalInput(iso: string): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return "";
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
-}
-
-function fromRecordValue(field: FieldInfo, value: RuntimeRecordValue | undefined): UiValue {
-  if (field.type === "boolean") return value === true;
-  if (value === null || value === undefined) return "";
-  if (field.type === "datetime") return toLocalInput(String(value));
-  return String(value);
-}
 
 function defaultValue(field: FieldInfo): UiValue {
   const literal = field.default && "literal" in field.default ? field.default.literal : undefined;
@@ -59,26 +39,6 @@ const CONTEXT_HINTS: Record<Dsl.ContextSource, string> = {
   now: "留空時自動帶入目前時間",
   today: "留空時自動帶入今天",
 };
-
-/** 表單值 → 送出的 JSON 值；空字串是 null。datetime 轉成帶 offset 的 ISO。 */
-function toBodyValue(field: FieldInfo, ui: UiValue): RuntimeRecordValue {
-  if (typeof ui === "boolean") return ui;
-  if (ui === "") return null;
-  if (field.type === "integer") {
-    const number = Number(ui);
-    return Number.isFinite(number) ? number : ui;
-  }
-  if (field.type === "datetime") {
-    const date = new Date(ui);
-    return Number.isNaN(date.getTime()) ? ui : date.toISOString();
-  }
-  return ui;
-}
-
-function decimalStep(scale: number | undefined): string {
-  const digits = scale ?? 2;
-  return digits > 0 ? `0.${"0".repeat(digits - 1)}1` : "1";
-}
 
 function isFieldError(value: unknown): value is RuntimeFieldError {
   return (
@@ -268,142 +228,6 @@ function FormBody({
     router.push(afterSaveHref(manifest, code, entity.code, result.data.id));
   }
 
-  function renderControl(field: FieldInfo, props: { id: string; invalid: boolean; describedBy?: string }) {
-    const ui = values[field.code] ?? "";
-    const text = typeof ui === "string" ? ui : "";
-    const common = {
-      id: props.id,
-      "aria-required": field.required || undefined,
-      "aria-invalid": props.invalid || undefined,
-      "aria-describedby": props.describedBy,
-    };
-    switch (field.type) {
-      case "text":
-        return (
-          <textarea
-            {...common}
-            className="field-input"
-            rows={4}
-            maxLength={field.maxLength}
-            value={text}
-            onChange={(event) => setValue(field.code, event.target.value)}
-          />
-        );
-      case "integer":
-        return (
-          <Input
-            {...common}
-            type="number"
-            step={1}
-            value={text}
-            onChange={(event) => setValue(field.code, event.target.value)}
-          />
-        );
-      case "decimal":
-        return (
-          <Input
-            {...common}
-            type="number"
-            step={decimalStep(field.scale)}
-            value={text}
-            onChange={(event) => setValue(field.code, event.target.value)}
-          />
-        );
-      case "date":
-        return (
-          <Input {...common} type="date" value={text} onChange={(event) => setValue(field.code, event.target.value)} />
-        );
-      case "datetime":
-        return (
-          <Input
-            {...common}
-            type="datetime-local"
-            value={text}
-            onChange={(event) => setValue(field.code, event.target.value)}
-          />
-        );
-      case "boolean":
-        return (
-          <Checkbox
-            {...common}
-            label="是"
-            checked={ui === true}
-            onChange={(event) => setValue(field.code, event.target.checked)}
-          />
-        );
-      case "enum":
-        return (
-          <Select {...common} value={text} onChange={(event) => setValue(field.code, event.target.value)}>
-            <option value="">請選擇</option>
-            {(field.options ?? []).map((option) => (
-              <option key={option.value} value={option.value}>
-                {option.label}
-              </option>
-            ))}
-          </Select>
-        );
-      case "user":
-        return (
-          <UserPicker
-            code={code}
-            id={props.id}
-            value={text}
-            label={labels[field.code] ?? ""}
-            invalid={props.invalid}
-            required={field.required}
-            describedBy={props.describedBy}
-            clientOptions={clientOptions}
-            onChange={(value, label) => {
-              setValue(field.code, value);
-              setLabels((current) => ({ ...current, [field.code]: label }));
-            }}
-          />
-        );
-      case "reference":
-        return field.refEntity ? (
-          <ReferencePicker
-            code={code}
-            id={props.id}
-            manifest={manifest}
-            refEntity={field.refEntity}
-            value={text}
-            label={labels[field.code] ?? ""}
-            invalid={props.invalid}
-            required={field.required}
-            describedBy={props.describedBy}
-            clientOptions={clientOptions}
-            onChange={(value, label) => {
-              setValue(field.code, value);
-              setLabels((current) => ({ ...current, [field.code]: label }));
-            }}
-          />
-        ) : null;
-      case "department":
-        return (
-          <DepartmentSelect
-            code={code}
-            id={props.id}
-            value={text}
-            invalid={props.invalid}
-            required={field.required}
-            describedBy={props.describedBy}
-            clientOptions={clientOptions}
-            onChange={(value) => setValue(field.code, value)}
-          />
-        );
-      default:
-        return (
-          <Input
-            {...common}
-            type="text"
-            maxLength={field.maxLength}
-            value={text}
-            onChange={(event) => setValue(field.code, event.target.value)}
-          />
-        );
-    }
-  }
-
   const user = manifest.user;
   return (
     <>
@@ -452,7 +276,21 @@ function FormBody({
                       {field.name}
                       {field.required ? <span aria-hidden="true"> *</span> : null}
                     </Label>
-                    {renderControl(field, { id, invalid: errors.length > 0, describedBy })}
+                    <FieldControl
+                      field={field}
+                      id={id}
+                      value={values[field.code] ?? ""}
+                      label={labels[field.code] ?? ""}
+                      code={code}
+                      manifest={manifest}
+                      invalid={errors.length > 0}
+                      describedBy={describedBy}
+                      clientOptions={clientOptions}
+                      onChange={(next, nextLabel) => {
+                        setValue(field.code, next);
+                        if (nextLabel !== undefined) setLabels((current) => ({ ...current, [field.code]: nextLabel }));
+                      }}
+                    />
                     {contextHint ? (
                       <p id={`${id}-hint`} className="mt-1 text-[12.5px] text-ink-3">
                         {contextHint}
