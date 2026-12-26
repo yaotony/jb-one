@@ -1,0 +1,17 @@
+# Trivy 忽略清單（P5-g #71）。每筆都要寫理由與到期日；到期後 CI 會再次擋下。
+# 平台自己的程式碼與相依套件沒有例外，這裡只放上游 image 內我們動不了的項目。
+vulnerabilities:
+  - id: CVE-2025-68121
+    statement: >-
+      pgvector/pgvector image 內的 usr/local/bin/gosu 以舊版 Go stdlib 編譯（crypto/tls session resumption）。
+      gosu 只在容器啟動時切換使用者、不做任何 TLS 連線，等上游更新 image 再移除這筆。
+    expired_at: 2027-03-31
+misconfigurations:
+  - id: DS-0002
+    paths:
+      - "infrastructure/docker/sandbox-node.Dockerfile"
+      - "infrastructure/docker/sandbox-python.Dockerfile"
+    statement: >-
+      Phase 4 的 Docker Sandbox base image（#51）刻意不建立使用者：模板的 runtime stage 自己建 uid 10001，
+      檢查容器以 --user 10001:10001 執行，所以沒有以 root 跑。要不要在 image 內直接加 USER 由 P5-a（#73）決定。
+    expired_at: 2027-03-31

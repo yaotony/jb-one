@@ -246,6 +246,9 @@ services:
       <<: *api-environment
       # prefork 子程序把指標寫到 tmpfs 的這個目錄，主程序的指標 server 彙總輸出（#45）
       PROMETHEUS_MULTIPROC_DIR: /tmp/prometheus-multiproc
+      # anthropic（預設）| demo：demo 不連模型、固定交出範例文件（本機展示與 E2E，P5-g #71）；
+      # staging／production 設 demo 會拒絕啟動。只有 worker 讀它。
+      AI_PROVIDER: ${AI_PROVIDER:-anthropic}
     volumes:
       # 圖片附件辨識要讀原檔；worker 只讀
       - attachments:/data/attachments:ro

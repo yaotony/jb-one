@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from app.core.config import ConfigurationError
 from app.core.database import create_engine, create_session_factory
 from app.services.llm_calls import SqlCallLogStore
+from jb_one_agents.testing import DemoProvider
 from jb_one_llm import (
     AIGateway,
     GatewayConfigurationError,
@@ -23,18 +24,33 @@ from jb_one_llm import (
     build_gateway,
     load_gateway_settings,
 )
+from jb_one_llm.providers.placeholders import LocalProvider, OpenAIProvider
 from jb_one_worker.settings import WorkerSettings, load_worker_settings
 
 GatewayFactory = Callable[[async_sessionmaker[AsyncSession], Redis], AIGateway]
 
 
 def default_gateway(factory: async_sessionmaker[AsyncSession], redis: Redis) -> AIGateway:
-    """正式組裝：API key 只由 `GatewaySettings` 讀取（ADR-0004），Agent 程式碼拿不到。"""
+    """正式組裝：API key 只由 `GatewaySettings` 讀取（ADR-0004），Agent 程式碼拿不到。
+
+    `AI_PROVIDER=demo`（只允許在非正式環境）時改用 `DemoProvider`：不連模型、每次任務都成功，
+    給 CI 的 E2E 與本機展示用（P5-g #71）。
+    """
     try:
         settings = load_gateway_settings()
     except GatewayConfigurationError as exc:
         raise ConfigurationError(str(exc)) from None
-    return build_gateway(settings, state=RedisStateStore(redis), call_log=SqlCallLogStore(factory))
+    state = RedisStateStore(redis)
+    call_log = SqlCallLogStore(factory)
+    worker_settings = _overrides.settings or load_worker_settings()
+    if worker_settings.ai_provider == "demo":
+        return AIGateway(
+            settings,
+            state=state,
+            call_log=call_log,
+            providers=[DemoProvider(), OpenAIProvider(), LocalProvider()],
+        )
+    return build_gateway(settings, state=state, call_log=call_log)
 
 
 @dataclass

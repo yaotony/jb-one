@@ -102,7 +102,8 @@ def upgrade() -> None:
     op.create_index(op.f("ix_audit_logs_created_at"), "audit_logs", ["created_at"], unique=False)
     op.create_index(op.f("ix_audit_logs_user_id"), "audit_logs", ["user_id"], unique=False)
 
-    op.execute(
+    # nosemgrep：只插入模組常數 _REJECT_FUNCTION，沒有外部輸入（規則 py-sql-string-formatting）
+    op.execute(  # nosemgrep
         f"""
         CREATE FUNCTION {_REJECT_FUNCTION}() RETURNS trigger
         LANGUAGE plpgsql AS $$
@@ -113,14 +114,16 @@ def upgrade() -> None:
         $$
         """
     )
-    op.execute(
+    # nosemgrep：只插入模組常數 _REJECT_FUNCTION，沒有外部輸入（規則 py-sql-string-formatting）
+    op.execute(  # nosemgrep
         f"""
         CREATE TRIGGER audit_logs_no_update_delete
         BEFORE UPDATE OR DELETE ON audit_logs
         FOR EACH ROW EXECUTE FUNCTION {_REJECT_FUNCTION}()
         """
     )
-    op.execute(
+    # nosemgrep：只插入模組常數 _REJECT_FUNCTION，沒有外部輸入（規則 py-sql-string-formatting）
+    op.execute(  # nosemgrep
         f"""
         CREATE TRIGGER audit_logs_no_truncate
         BEFORE TRUNCATE ON audit_logs
@@ -132,7 +135,10 @@ def upgrade() -> None:
 def downgrade() -> None:
     op.execute("DROP TRIGGER IF EXISTS audit_logs_no_truncate ON audit_logs")
     op.execute("DROP TRIGGER IF EXISTS audit_logs_no_update_delete ON audit_logs")
-    op.execute(f"DROP FUNCTION IF EXISTS {_REJECT_FUNCTION}()")
+    # nosemgrep：同上，模組常數
+    op.execute(  # nosemgrep
+        f"DROP FUNCTION IF EXISTS {_REJECT_FUNCTION}()"
+    )
     op.drop_index(op.f("ix_audit_logs_user_id"), table_name="audit_logs")
     op.drop_index(op.f("ix_audit_logs_created_at"), table_name="audit_logs")
     op.drop_index(op.f("ix_audit_logs_action"), table_name="audit_logs")

@@ -39,3 +39,6 @@ next-env.d.ts
 
 # 還原演練報告（make restore-drill，#46）
 restore-drill-reports/
+# Playwright E2E（#P5-g）
+tests/e2e/test-results/
+tests/e2e/playwright-report/
