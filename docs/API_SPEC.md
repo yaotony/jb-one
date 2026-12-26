@@ -1008,6 +1008,72 @@ IT Admin）。`automation.read`（七個內建角色都有）目前沒有端點�
 事件 webhook 不是平台 API：平台的投遞程序主動 POST 到 n8n（`N8N_WEBHOOK_URL`），格式與簽章見
 `integrations/n8n/README.md`。
 
+## 外部連線（`/api/v1/integrations`）
+
+自動化中心 › API 整合（#61）。權限碼 `integrations.manage`（System Admin、IT Admin）；沒權限 403、未登入 401。
+沒有設定 `INTEGRATIONS_ENCRYPTION_KEY`（development／test）時，管理端點回 503 `INTEGRATIONS_NOT_CONFIGURED`
+（權限檢查在前）。**憑證只能寫入、不能讀出**：回應只有 `credentials_set` 與末 4 碼 `credential_hint`。
+
+| Method | Path | 說明 | 權限 |
+|---|---|---|---|
+| GET | `/integrations/connections?type=&status=&project_id=` | 不分頁，依名稱排序，`meta.total` | `integrations.manage` |
+| GET | `/integrations/connections/{id}` | 404 不存在 | 同上 |
+| POST | `/integrations/connections` | 201；名稱不分大小寫唯一（409 `CONFLICT`）；`allowed_project_ids` 有不存在的 Project → 422 並列出 id。稽核 `integration.connection_created` | 同上 |
+| PATCH | `/integrations/connections/{id}` | 全部欄位選填；**送 `type` 回 422**；`config` 整份取代；沒帶 `secret`＝保留原憑證。稽核 `integration.connection_updated` | 同上 |
+| DELETE | `/integrations/connections/{id}` | 硬刪除（允許清單 CASCADE、憑證銷毀），回 `{message}`。稽核 `integration.connection_deleted` | 同上 |
+| POST | `/integrations/connections/{id}/test` | 回 `{ok, message, latency_ms, tested_at}`；**測試失敗也是 200**（`ok=false`）；停用中的連線也可測試；結果寫回 `last_test_*`。稽核 `integration.connection_tested` | 同上 |
+| POST | `/integrations/connections/{id}/resolve` | 內部服務取得明文憑證，見下方「簽章」 | HMAC 簽章（不用登入） |
+
+### 請求與設定
+
+`ConnectionCreate`：`name`（去頭尾空白，1～100 字）、`type`、`config`、`secret`、`allowed_project_ids`（去重）、`status`（`active`｜`disabled`，預設 `active`）。
+`config` 依 `type` 驗證，**所有欄位 `extra="forbid"`**：
+
+| `type` | `config` 欄位 |
+|---|---|
+| `http` | `base_url`（http／https、≤2000 字、不可含帳號密碼與 `#`）、`auth_mode`（`none`｜`api_key_header`｜`bearer`｜`basic`）、`header_name`（`api_key_header` 必填，英數字與 `-`、≤64）、`username`（`basic` 必填）、`verify_tls`（預設 true） |
+| `smtp` | `host`、`port`（預設 587）、`security`（`starttls`｜`ssl`｜`none`，預設 `starttls`）、`username`（選填）、`from_address` |
+| `teams_webhook` | `channel_label`（選填） |
+| `database` | `kind`（`postgresql`｜`mssql`）、`host`、`port`、`database`、`username`、`ssl_mode`（`disable`｜`prefer`｜`require`，預設 `prefer`） |
+
+**secret 規則**：`http` 的 `auth_mode=none` → 不可有 secret；其他認證方式必填。`smtp` 有 `username` → 必填，否則不可有。
+`teams_webhook`（內容必須 `https://` 開頭）、`database` 一律必填。建立時缺必填 → 422（`loc` 為 `["body","secret"]`）；
+不需要卻送 → 422。更新時：沒給 secret＝保留；合併後 config 需要憑證但資料庫沒有 → 422；config 變成不需要憑證 → 清空密文與提示。
+允許清單為空＝**沒有任何 Project 可以使用這條連線**。
+
+回應 `ConnectionItem`：`id、name、type、status、config、credentials_set、credential_hint、allowed_project_ids、last_tested_at、last_test_ok、last_test_message、created_by、updated_by、created_at、updated_at`。
+
+測試連線的行為（SSRF 規則見 `SECURITY.md`）：HTTP 先 HEAD（405／501／連線錯誤改 GET）、不跟隨轉址；
+SMTP 只做 EHLO／STARTTLS／登入／QUIT、不寄信；Teams 送一則「jb-one 測試訊息」；
+PostgreSQL 連線後 `SELECT 1`；MSSQL 回 `ok=false`「尚未支援 MSSQL 連線測試」。訊息不含憑證。
+
+### 內部 resolve 的簽章
+
+標頭（三個都必填）：
+
+| 標頭 | 內容 |
+|---|---|
+| `X-JB-Internal-Timestamp` | unix 秒 |
+| `X-JB-Project-Id` | 這次呼叫代表的 Project（UUID） |
+| `X-JB-Internal-Signature` | 小寫 hex 的 `HMAC_SHA256(INTERNAL_SERVICE_SECRET, "{timestamp}.{connection_id}.{project_id}")`（UUID 小寫、帶連字號） |
+
+```python
+import hashlib, hmac, time, uuid
+
+ts = int(time.time())
+message = f"{ts}.{connection_id}.{project_id}"
+signature = hmac.new(secret.encode(), message.encode(), hashlib.sha256).hexdigest()
+# POST /api/v1/integrations/connections/{connection_id}/resolve
+#   X-JB-Internal-Timestamp: <ts>   X-JB-Project-Id: <project_id>   X-JB-Internal-Signature: <signature>
+```
+
+驗證順序：`INTERNAL_SERVICE_SECRET` 沒設定 → 503 `INTERNAL_SERVICE_NOT_CONFIGURED`；標頭缺漏或格式錯誤、時間差超過 `INTERNAL_SIGNATURE_MAX_SKEW_SECONDS`（預設 300）、
+簽章不符 → **一律 401 `INTERNAL_SIGNATURE_INVALID`「內部服務簽章無效」**（不寫稽核）；同一個簽章第二次使用 → 401（Redis 防重放）；
+加密金鑰沒設定 → 503 `INTEGRATIONS_NOT_CONFIGURED`；連線不存在 → 404；Project 不在允許清單 → 403 `INTEGRATION_PROJECT_NOT_ALLOWED`
+（稽核 `integration.credential_resolve_denied`，`reason=project_not_allowed`）；連線已停用 → 409 `INTEGRATION_DISABLED`（`reason=disabled`）；
+解密失敗 → 503 `INTEGRATIONS_KEY_MISMATCH`。成功回 `{connection_id, name, type, config, credentials: {secret}}`
+（無憑證的連線 `credentials` 為 `{}`），標頭 `Cache-Control: no-store`，稽核 `integration.credential_resolved`（`user_id` 為 NULL）。
+
 ## 錯誤碼
 
 統一格式見上方「統一回應格式」。`code` 一律是下列字串之一；前端依 `code` 判斷，`message` 是給人看的繁體中文。
@@ -1130,6 +1196,19 @@ IT Admin）。`automation.read`（七個內建角色都有）目前沒有端點�
 ### 任務失敗原因（`agent_tasks.error.code`，不是 HTTP 錯誤碼）
 
 `budget_exceeded`、`timeout`、`provider_unavailable`、`provider_error`、`attachment_parse_failed`、`monthly_budget_exceeded`、`agent_error`、`queue_unavailable`、`dsl_invalid`、`deploy_rejected`、`deploy_failed`；對照表見「AI 任務規則」的失敗原因。`detail_code` 可能是 Gateway 錯誤碼，或 `AI_TASK_TIMEOUT`、`AI_QUEUE_UNAVAILABLE`、`AI_ATTACHMENT_UNREADABLE`、`AI_AGENT_ERROR`、`AI_INVALID_OUTPUT`、`AI_NO_REQUIREMENTS`（架構設計找不到需求文件）、`AI_DSL_INVALID`、`AI_NO_PREVIOUS_STAGE`（Metadata 階段找不到前面階段的產出，請重新執行任務）、`AI_OUTPUT_TRUNCATED`、`APP_DEPLOY_REJECTED`、`APP_DEPLOY_FAILED`、`APP_RUNTIME_UNAVAILABLE`、`APP_DEPLOYMENT_IN_PROGRESS`（#86 的 Metadata 階段）。另外 Agent 流程自己丟的代碼：`AI_EMPTY_REQUEST`（對話裡沒有可以分析的需求內容）、`AI_AGENT_NOT_IMPLEMENTED`（階段對應的 Agent 尚未提供）、`AI_CODE_TURNS_EXCEEDED`（程式碼階段的工具迴圈超過輪數上限）、`CODE_BUILD_NOT_PASSED`（建置與檢查階段發現服務的最新建置沒有通過或不是分支 head，例如有人在 Gitea 直接 push）、`AI_TASK_STUCK`（Maintenance Agent 的白名單動作停止「卡住超過逾時」的任務、準備重跑時，舊任務記下的原因）；`AI_GATEWAY_ERROR` 是 Gateway 錯誤的基底代碼。
+
+### 外部連線（#61）
+
+| HTTP | `code` | 情境 |
+|---|---|---|
+| 503 | `INTEGRATIONS_NOT_CONFIGURED` | 沒有設定 `INTEGRATIONS_ENCRYPTION_KEY`（管理端點與 resolve） |
+| 503 | `INTEGRATIONS_KEY_MISMATCH` | resolve 時憑證解不開（加密金鑰與儲存時不符） |
+| 409 | `INTEGRATION_DISABLED` | resolve 一條已停用的連線 |
+| 403 | `INTEGRATION_PROJECT_NOT_ALLOWED` | resolve 時 Project 不在連線的允許清單內 |
+| 401 | `INTERNAL_SIGNATURE_INVALID` | resolve 的簽章無效、過期或重放 |
+| 503 | `INTERNAL_SERVICE_NOT_CONFIGURED` | 沒有設定 `INTERNAL_SERVICE_SECRET` |
+
+名稱重複回通用的 409 `CONFLICT`；允許清單裡的 Project 不存在回 422 `VALIDATION_ERROR` 並列出 id。
 
 ### SSO（302 `?error=`，不是 JSON）
 

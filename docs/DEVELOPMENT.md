@@ -474,10 +474,36 @@ npx markdownlint-cli2                       # 規則與範圍在根目錄的 .ma
 ```bash
 cd apps/api
 DATABASE_URL=postgresql+asyncpg://... uv run alembic -c ../../database/alembic.ini \
-  revision --autogenerate --rev-id 0019 -m "說明"
+  revision --autogenerate --rev-id 0021 -m "說明"
 ```
 
-目前最新是 `0019`（鏈為 `0001`～`0007` → `0009` → `0011`～`0016` → `0010` → `0017` → `0018` → `0019`；`0010` 沿用先前保留的編號；`0008` 未使用（原本保留給 #69，#69 的 event_outbox 最後接在 main 之後編為 `0019`）；Phase 7 的四個 migration 整合時重編為 `0013`～`0016`），下一個用 `0020`，`down_revision` 接 `0019`。檢查產出的內容、把檔名改成英文 slug，更新 `docs/ERD.md`。應用啟動不會執行 migration。
+目前最新是 `0020`（鏈為 `0001`～`0007` → `0009` → `0011`～`0016` → `0010` → `0017` → `0018` → `0019` → `0020`；`0010` 沿用先前保留的編號；`0008` 未使用（原本保留給 #69，#69 的 event_outbox 最後接在 main 之後編為 `0019`）；Phase 7 的四個 migration 整合時重編為 `0013`～`0016`；`0020` 是外部連線 #61），下一個用 `0021`，`down_revision` 接 `0020`。檢查產出的內容、把檔名改成英文 slug，更新 `docs/ERD.md`。應用啟動不會執行 migration。
+
+## 外部連線本機設定與 rekey 指令（#61）
+
+「自動化中心 › API 整合」的憑證用 `INTEGRATIONS_ENCRYPTION_KEY` 加密；本機要使用這個功能，先產生金鑰寫進 `.env`
+（不設定時 API 回 503，頁面提示要設定金鑰）：
+
+```bash
+python -c "import base64,secrets;print(base64.b64encode(secrets.token_bytes(32)).decode())"   # → INTEGRATIONS_ENCRYPTION_KEY
+python -c "import secrets;print(secrets.token_urlsafe(48))"                                      # → INTERNAL_SERVICE_SECRET（n8n 取憑證的簽章金鑰，選填）
+```
+
+`INTEGRATIONS_TEST_TIMEOUT_SECONDS`（預設 5）與 `INTEGRATIONS_BLOCKED_HOSTS`（測試連線禁止的主機名稱）見 `.env.example`。
+開發環境的測試連線連不到 `localhost`、`postgres` 等平台內部服務（SSRF 規則，見 `SECURITY.md`）。
+
+**換金鑰**（完整 SOP 見 `SECURITY.md`「外部連線憑證」）：新金鑰設成 `INTEGRATIONS_ENCRYPTION_KEY`、舊金鑰移到
+`INTEGRATIONS_ENCRYPTION_KEY_PREVIOUS`、重啟後執行：
+
+```bash
+cd apps/api
+uv run python ../../scripts/integrations-rekey.py --dry-run     # 只計數，不寫入
+uv run python ../../scripts/integrations-rekey.py               # 可加 --batch-size 100；可重複執行
+```
+
+腳本讀 `DATABASE_URL`、`INTEGRATIONS_ENCRYPTION_KEY`、`INTEGRATIONS_ENCRYPTION_KEY_PREVIOUS`（環境變數，不讀 `.env` 檔、
+不印出金鑰），輸出 `total= rekeyed= skipped= failed=`，有解不開的列另印 `failed_id=`。
+結束碼：0 全部完成；1 有列解不開（其餘列仍已處理）；2 設定錯誤。
 
 ## CI
 

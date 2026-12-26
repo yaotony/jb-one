@@ -84,4 +84,18 @@ describe("Sidebar 使用 AuthProvider 的權限碼", () => {
     expect(hrefs()).toContain("/agents");
     expect(screen.getByRole("link", { name: /AI Agent 中心/ })).toBeInTheDocument();
   });
+
+  it("自動化中心依 integrations.manage 顯示", () => {
+    auth.status = "authenticated";
+    auth.me = me(["projects.read", "agents.read"]);
+    const { unmount } = render(<Sidebar />);
+    expect(hrefs()).not.toContain("/automation/integrations");
+    expect(screen.queryByRole("link", { name: /自動化中心/ })).not.toBeInTheDocument();
+    unmount();
+
+    auth.me = me(["projects.read", "integrations.manage"]);
+    render(<Sidebar />);
+    expect(hrefs()).toContain("/automation/integrations");
+    expect(screen.getByRole("link", { name: /自動化中心/ })).toBeInTheDocument();
+  });
 });

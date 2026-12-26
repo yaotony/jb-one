@@ -1,6 +1,6 @@
 # 資料庫 ERD
 
-反映 Alembic migration `0001`～`0007`、`0009`～`0019`（`database/migrations/versions/`；套用順序 0001～0007 → 0009 → 0011～0016 → 0010 → 0017 → 0018 → 0019，`0008` 未使用（原本保留給 #69 的 event_outbox，最後接在 main 之後編為 `0019`）；Phase 7 的四個 migration 整合時從 `0008`～`0011` 重編為 `0013`～`0016`）與 ORM（`apps/api/app/models/`）。目前共 **39 張資料表**（不含 Alembic 自己的 `alembic_version`），以 PostgreSQL 實際 `alembic upgrade head` 後的結構核對過。改 schema 一律新增 migration，並同步本文件。
+反映 Alembic migration `0001`～`0007`、`0009`～`0020`（`database/migrations/versions/`；套用順序 0001～0007 → 0009 → 0011～0016 → 0010 → 0017 → 0018 → 0019 → 0020，`0008` 未使用（原本保留給 #69 的 event_outbox，最後接在 main 之後編為 `0019`）；Phase 7 的四個 migration 整合時從 `0008`～`0011` 重編為 `0013`～`0016`）與 ORM（`apps/api/app/models/`）。目前共 **41 張資料表**（不含 Alembic 自己的 `alembic_version`），以 PostgreSQL 實際 `alembic upgrade head` 後的結構核對過。改 schema 一律新增 migration，並同步本文件。
 
 | migration | 新增 |
 |---|---|
@@ -22,6 +22,7 @@
 | `0017` | `llm_calls.metadata`（stage、service 追溯標籤，P4-e #53） |
 | `0018` | `app_secrets`（應用憑證，加密存放）；`deployments.status` 加 `waiting_secrets`（P4-f #54） |
 | `0019` | `event_outbox`、`automation_delivery_state`（事件 → n8n，P6-a #69） |
+| `0020` | `external_connections`、`external_connection_projects`（外部連線，P6-d #61） |
 
 ```mermaid
 erDiagram
@@ -98,6 +99,11 @@ erDiagram
     users |o--o{ remediation_actions : "triggered_by_user_id"
     users |o--o{ ops_settings : "updated_by"
     users |o--o{ ops_reports : "generated_by_user_id"
+    projects |o--o{ event_outbox : "project_id"
+    users |o--o{ event_outbox : "actor_user_id"
+    external_connections ||--o{ external_connection_projects : "connection_id"
+    projects ||--o{ external_connection_projects : "project_id"
+    users |o--o{ external_connections : "created_by／updated_by"
 ```
 
 ## 共通欄位
@@ -110,7 +116,7 @@ erDiagram
 | `created_at` | timestamptz，NOT NULL | 預設 `now()` |
 | `updated_at` | timestamptz，NOT NULL | 預設 `now()`；只有經 ORM／seed 更新時才會改，資料庫沒有 trigger |
 
-**例外**（只有 `id` 與 `created_at`，沒有 `updated_at`）：`refresh_tokens`、`audit_logs`、`messages`、`attachments`、`llm_calls`、`agent_executions`（改用 `started_at`／`completed_at`）。`task_events` 的主鍵是 `bigint` identity（即 SSE 的事件 `id`），不是 uuid。下方各表只列共通欄位以外的欄位。
+**例外**（只有 `id` 與 `created_at`，沒有 `updated_at`）：`external_connection_projects`（只有複合 PK 與 `created_at`）、`refresh_tokens`、`audit_logs`、`messages`、`attachments`、`llm_calls`、`agent_executions`（改用 `started_at`／`completed_at`）。`task_events` 的主鍵是 `bigint` identity（即 SSE 的事件 `id`），不是 uuid。下方各表只列共通欄位以外的欄位。
 
 ## organizations
 
@@ -165,7 +171,7 @@ seed 的內建角色代碼：`system_admin`、`it_admin`、`department_admin`、
 | `code` | varchar(100) | NOT NULL，unique，格式 `<資源>.<動作>` |
 | `description` | text | 可 NULL |
 
-seed 的 **32 個**權限碼（定義在 `apps/api/app/core/permissions.py`）：`users.read`、`users.manage`、`departments.read`、`departments.manage`、`roles.read`、`roles.manage`、`projects.read`、`projects.create`、`projects.manage`、`conversations.read`、`conversations.write`、`audit_logs.read`、`settings.manage`、`system.health.read`，Phase 2 的 `agents.read`、`agents.manage`、`ai.usage.read`、`ai.tasks.manage`，Phase 4 的 `applications.read`、`applications.manage`、`contracts.confirm`、`gitea.admin`（P4-a #47；#40 的 `code_services.read` 併入 `applications.read`，`code_services.manage` 依 #44 改用 `applications.manage`）、`app_secrets.manage`（P4-f #54），以及 Phase 7 的 `ops.backups.read`、`ops.backups.manage`、`ops.incidents.read`、`ops.incidents.manage`、`ops.rules.manage`、`ops.overview.read`、`ops.settings.manage`（#57）、`ops.reports.read`、`ops.reports.manage`（#59）。
+seed 的 **35 個**權限碼（定義在 `apps/api/app/core/permissions.py`）：`users.read`、`users.manage`、`departments.read`、`departments.manage`、`roles.read`、`roles.manage`、`projects.read`、`projects.create`、`projects.manage`、`conversations.read`、`conversations.write`、`audit_logs.read`、`settings.manage`、`system.health.read`，Phase 2 的 `agents.read`、`agents.manage`、`ai.usage.read`、`ai.tasks.manage`，Phase 4 的 `applications.read`、`applications.manage`、`contracts.confirm`、`gitea.admin`（P4-a #47；#40 的 `code_services.read` 併入 `applications.read`，`code_services.manage` 依 #44 改用 `applications.manage`）、`app_secrets.manage`（P4-f #54），Phase 7 的 `ops.backups.read`、`ops.backups.manage`、`ops.incidents.read`、`ops.incidents.manage`、`ops.rules.manage`、`ops.overview.read`、`ops.settings.manage`（#57）、`ops.reports.read`、`ops.reports.manage`（#59），以及 Phase 6 的 `automation.read`、`automation.manage`（#69）、`integrations.manage`（#61）。
 
 ## user_roles
 
@@ -635,6 +641,35 @@ CHECK：`user_id`、`department_id`、`platform_role_code` 恰好一個有值。
 每個投遞通道一筆（第一版只有 `n8n`）：`channel` varchar(50) PK、`consecutive_failures` int（>= 0）、
 `failing_since`、`alerting` bool（已寫 `automation.delivery_failed`、尚未恢復）、`last_error`、
 `last_failure_at`、`last_success_at`、`updated_at`。投遞程序在更新 outbox 的同一個交易裡以列鎖更新。
+
+## external_connections（0020，#61）
+
+外部系統連線（HTTP、SMTP、Teams Webhook、資料庫）。`id` 在 Python 端先產生，因為加密時要綁進 AAD。
+
+| 欄位 | 型別 | 限制 |
+|---|---|---|
+| `name` | varchar(100) | NOT NULL；唯一索引 `uq_external_connections_name_lower` ON `lower(name)`（不分大小寫） |
+| `type` | varchar(30) | NOT NULL，CHECK `http`／`smtp`／`teams_webhook`／`database`，索引 |
+| `config` | jsonb | NOT NULL，預設 `{}`；依類型的非機密設定（不含任何憑證） |
+| `encrypted_credentials` | text | 可 NULL；`v1.<kid>.<base64url>`（AES-256-GCM，AAD 綁連線 id），見 `SECURITY.md` |
+| `credential_hint` | varchar(16) | 可 NULL；只有末 4 碼（`****1234`） |
+| `status` | varchar(20) | NOT NULL，預設 `active`；CHECK `active`／`disabled`，索引 |
+| `last_tested_at` | timestamptz | 可 NULL |
+| `last_test_ok` | boolean | 可 NULL |
+| `last_test_message` | varchar(500) | 可 NULL；已遮罩憑證 |
+| `created_by`、`updated_by` | uuid | 可 NULL，FK → `users.id`（SET NULL） |
+
+降級（`alembic downgrade 0019`）會刪除兩張表，**已加密儲存的憑證會遺失**。刪除連線是硬刪除。
+
+## external_connection_projects（0020，#61）
+
+允許使用某條連線的 Project。**沒有任何一列＝沒有任何 Project 可以使用這條連線。**
+
+| 欄位 | 型別 | 限制 |
+|---|---|---|
+| `connection_id` | uuid | PK（複合），FK → `external_connections.id`（CASCADE） |
+| `project_id` | uuid | PK（複合），FK → `projects.id`（CASCADE），索引 |
+| `created_at` | timestamptz | NOT NULL，預設 `now()`（沒有 `id`、`updated_at`） |
 
 ## n8n schema（#69，不在 migration）
 

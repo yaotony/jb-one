@@ -20,7 +20,15 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.models import AuditLog
 
-_SENSITIVE_KEY_PARTS = ("password", "token", "secret", "authorization", "cookie")
+_SENSITIVE_KEY_PARTS = (
+    "password",
+    "token",
+    "secret",
+    "authorization",
+    "cookie",
+    "credentials",
+    "webhook_url",
+)
 _REDACTED = "[已移除]"
 
 
