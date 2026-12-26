@@ -185,6 +185,10 @@ jobs:
       GITLEAKS_VERSION: "8.30.1"
       GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
       PIP_AUDIT_VERSION: "2.10.1"
+      # P5-g（#71）：Semgrep 與 Trivy 版本鎖定；Trivy 二進位驗 checksum
+      SEMGREP_VERSION: "1.146.0"
+      TRIVY_VERSION: "0.77.0"
+      TRIVY_SHA256: c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
     steps:
       - name: Checkout（完整歷史供 secret scanning）
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -224,3 +228,169 @@ jobs:
         run: |
           uv export --frozen --all-groups --no-emit-project --no-emit-package jb-one-llm --no-emit-package jb-one-codegen --no-emit-package jb-one-sandbox --no-emit-package jb-one-dsl --no-emit-package jb-one-git --no-emit-package jb-one-agents --no-emit-package jb-one-worker --format requirements-txt -o /tmp/requirements.txt
           uvx "pip-audit==${PIP_AUDIT_VERSION}" --strict --require-hashes --disable-pip --ignore-vuln CVE-2026-137940 -r /tmp/requirements.txt
+
+      - name: Set up pnpm（版本取自根 package.json 的 packageManager）
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+
+      - name: Dependency scanning（pnpm audit，production 相依，High 以上失敗）
+        run: pnpm audit --prod --audit-level=high
+
+      - name: Semgrep（規則在 .semgrep/rules.yml；不用 registry 規則包、不送 metrics）
+        run: |
+          uvx --from "semgrep==${SEMGREP_VERSION}" semgrep scan \
+            --config .semgrep/rules.yml --metrics=off --error \
+            --exclude node_modules --exclude .venv --exclude .next .
+
+      - name: Install Trivy（驗 checksum）
+        run: |
+          curl -fsSL -o /tmp/trivy.tar.gz \
+            "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          echo "${TRIVY_SHA256}  /tmp/trivy.tar.gz" | sha256sum --check --strict
+          tar -xzf /tmp/trivy.tar.gz -C /tmp trivy
+          sudo install -m 0755 /tmp/trivy /usr/local/bin/trivy
+          trivy --version
+
+      - name: Trivy（lockfile 弱點與 Dockerfile 設定錯誤，High 以上失敗）
+        run: |
+          trivy fs --scanners vuln,misconfig --severity HIGH,CRITICAL --exit-code 1 \
+            --ignorefile .trivyignore.yaml --skip-dirs "**/node_modules,**/.venv,**/.next" .
+
+      - name: Trivy（基底 image 與 compose image；CRITICAL 失敗，High 只列出）
+        run: ./scripts/scan-images.sh
+
+  e2e:
+    # P5-g（#71）：跨服務 Playwright E2E。api、worker、web 直接在 runner 上啟動（和 backend job 一樣用 service container），
+    # 不 build image；worker 用 AI_PROVIDER=demo 不連真模型；沒有任何 secret。
+    name: e2e
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+
+    services:
+      postgres:
+        image: pgvector/pgvector:0.8.7-pg18-trixie
+        env:
+          POSTGRES_DB: jb_one_e2e
+          POSTGRES_USER: jb_one_e2e
+          # CI 專用的拋棄式資料庫密碼，不是 secret
+          POSTGRES_PASSWORD: ci-only-not-secret
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U jb_one_e2e -d jb_one_e2e"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+      redis:
+        image: redis:8.12.2-trixie
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+
+    env:
+      DATABASE_URL: postgresql+asyncpg://jb_one_e2e:ci-only-not-secret@127.0.0.1:5432/jb_one_e2e
+      REDIS_URL: redis://127.0.0.1:6379/0
+      APP_ENV: test
+      # test 環境未設定時會隨機產生，但 api 只有一個程序所以不影響；固定值讓重跑時行為一致。不是 secret。
+      JWT_SECRET: ci-only-jwt-secret-not-a-real-secret-0123456789
+      AUTH_COOKIE_SECURE: "false"
+      CORS_ORIGINS: http://127.0.0.1:3000,http://localhost:3000
+      FRONTEND_URL: http://127.0.0.1:3000
+      ATTACHMENT_ROOT: /tmp/jb-one-attachments
+      AI_PROVIDER: demo
+      ANTHROPIC_API_KEY: ""
+      AI_WORKER_CONCURRENCY: "1"
+      # seed 建立的 System Admin；E2E 用同一組登入（不是 secret，只存在於這個拋棄式資料庫）
+      SEED_ADMIN_EMAIL: e2e-admin@example.com
+      SEED_ADMIN_PASSWORD: E2e-admin-password-1
+      E2E_ADMIN_EMAIL: e2e-admin@example.com
+      E2E_ADMIN_PASSWORD: E2e-admin-password-1
+      E2E_BASE_URL: http://127.0.0.1:3000
+      E2E_API_URL: http://127.0.0.1:8000
+      NEXT_PUBLIC_API_URL: http://127.0.0.1:8000
+      NEXT_TELEMETRY_DISABLED: "1"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up pnpm（版本取自根 package.json 的 packageManager）
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: ${{ env.PYTHON_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: apps/api/uv.lock
+
+      - name: Install dependencies
+        run: |
+          pnpm install --frozen-lockfile
+          (cd apps/api && uv sync --frozen)
+          pnpm --filter @jb-one/e2e exec playwright install --with-deps chromium
+
+      - name: Migrate 與 seed（建立 E2E 的 System Admin）
+        working-directory: apps/api
+        run: |
+          uv run --frozen alembic -c ../../database/alembic.ini upgrade head
+          uv run --frozen python ../../database/seeds/seed.py
+
+      - name: Build web
+        run: pnpm --filter @jb-one/web build
+
+      - name: Start api、worker、web（背景）
+        run: |
+          mkdir -p "$ATTACHMENT_ROOT" /tmp/jb-one-logs
+          (cd apps/api && nohup uv run --frozen uvicorn app.main:create_app --factory --host 127.0.0.1 --port 8000 \
+            > /tmp/jb-one-logs/api.log 2>&1 &)
+          (cd apps/api && nohup uv run --frozen celery -A jb_one_worker.celery_app worker --loglevel=INFO \
+            --queues=agents --concurrency=1 > /tmp/jb-one-logs/worker.log 2>&1 &)
+          (nohup pnpm --filter @jb-one/web start > /tmp/jb-one-logs/web.log 2>&1 &)
+          for i in $(seq 1 60); do
+            curl -fsS http://127.0.0.1:8000/health/ready >/dev/null 2>&1 && api=1 || api=0
+            curl -fsS -o /dev/null http://127.0.0.1:3000/login 2>/dev/null && web=1 || web=0
+            if [ "$api" = 1 ] && [ "$web" = 1 ]; then echo "api 與 web 已就緒（${i} 秒）"; exit 0; fi
+            sleep 1
+          done
+          echo "::error::api 或 web 在 60 秒內沒有就緒"
+          tail -n 50 /tmp/jb-one-logs/*.log
+          exit 1
+
+      - name: Playwright E2E
+        run: pnpm --filter @jb-one/e2e e2e
+
+      - name: 服務日誌（失敗時）
+        if: failure()
+        run: tail -n 200 /tmp/jb-one-logs/*.log
+
+      - name: 上傳 Playwright 報告與 trace（失敗時）
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: playwright-report
+          path: |
+            tests/e2e/playwright-report
+            tests/e2e/test-results
+          retention-days: 7
+          if-no-files-found: ignore

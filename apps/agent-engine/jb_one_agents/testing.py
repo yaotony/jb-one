@@ -21,6 +21,7 @@ from jb_one_agents.agents.base import (
     DocumentType,
     ProjectContext,
 )
+from jb_one_agents.agents.requirement import SUBMIT_TOOL_NAME
 from jb_one_llm import (
     AIGateway,
     GatewayRequest,
@@ -29,6 +30,7 @@ from jb_one_llm import (
     RequestMetadata,
     StreamDone,
 )
+from jb_one_llm.testing import FakeProvider, FakeStep
 
 
 @dataclass
@@ -180,3 +182,34 @@ def sample_requirements(**overrides: Any) -> dict[str, Any]:
     }
     value.update(overrides)
     return value
+
+
+class DemoProvider(FakeProvider):
+    """展示用 Provider（CI 的 E2E 與本機 demo；worker 設 `AI_PROVIDER=demo`，P5-g #71）。
+
+    不連任何模型：請求裡有 `submit_requirements` 工具就交出 `sample_requirements()` 的五份文件，
+    否則回一段固定的摘要文字。每次任務都會成功，用來驗證工作區 → 任務 → SSE → 文件的整條路。
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+
+    async def _run(
+        self,
+        request: GatewayRequest,
+        timeout: float,  # noqa: ASYNC109  # 與 FakeProvider 介面一致
+    ) -> FakeStep:
+        names = {tool.name for tool in request.tools}
+        if SUBMIT_TOOL_NAME in names:
+            step = FakeStep.reply(
+                "",
+                tool_calls=[("toolu_demo_submit", SUBMIT_TOOL_NAME, sample_requirements())],
+                input_tokens=1200,
+                output_tokens=3400,
+            )
+        else:
+            step = FakeStep.reply(
+                "專案摘要（demo）：設備借用與歸還", input_tokens=300, output_tokens=120
+            )
+        self.script = [step]
+        return await super()._run(request, timeout)

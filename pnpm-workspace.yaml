@@ -1,6 +1,7 @@
 packages:
   - apps/web
   - packages/shared-types
+  - tests/e2e
 
 # 只允許這些套件執行 install script（其餘一律不執行）
 onlyBuiltDependencies:

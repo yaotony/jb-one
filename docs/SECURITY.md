@@ -145,6 +145,11 @@ AI 寫的程式碼只在用過即丟的 Sandbox 容器裡建置與執行（#40�
   - 暴露面：只有「已登入且有 `conversations.write` 的專案成員」上傳的圖片（PNG／JPEG／WebP，通過副檔名、MIME、檔頭核對，≤20 MB）會進 Pillow 產縮圖；api 容器非 root、唯讀檔案系統、`cap_drop: ALL`。
   - 追蹤：列在 `PHASE_2_REPORT.md` 的已知問題（還沒有對應的 GitHub issue，建議 owner 開單追蹤）；每個 Phase 結束或 pillow 發布新版時重新檢查。2026-12-25 實測：不加排除時 pip-audit 只回報這一項，加了 `--ignore-vuln` 後通過（`No known vulnerabilities found, 1 ignored`）。
   - **解除條件**：pillow 發布含修正的版本 → `uv lock --upgrade-package pillow`、確認測試通過、移除 `--ignore-vuln` 與這段說明。若評估後暴露面不可接受，改為暫時停用圖片縮圖。
+- `pnpm audit --prod` 掃前端 production 相依套件（High 以上失敗）。
+- Semgrep 掃平台原始碼（規則放在 `.semgrep/rules.yml`，不用 registry 規則包，版本鎖在 ci.yml；誤判用 `nosemgrep` 並寫理由）。
+- Trivy：`trivy fs` 掃 `uv.lock`、`pnpm-lock.yaml` 的弱點與 Dockerfile 設定錯誤（High 以上失敗）；`scripts/scan-images.sh` 掃 Dockerfile 基底 image 與 compose 的 postgres／redis image（CRITICAL 且上游已修正者失敗，High 只列出）。忽略清單 `.trivyignore.yaml` 每筆有理由與到期日。
+- Playwright E2E（`tests/e2e`，CI 的 `e2e` job）跑登入、建 Project、工作區送需求、列表頁；不連真模型（worker `AI_PROVIDER=demo`）、不用 secret。
+- worker 的 `AI_PROVIDER=demo` 在 `APP_ENV` 為 staging／production 時拒絕啟動，避免正式環境跑到假模型。
 
 ## 尚未實作或已知風險
 
@@ -169,7 +174,7 @@ AI 寫的程式碼只在用過即丟的 Sandbox 容器裡建置與執行（#40�
 | worker 掛掉時 running 任務會卡住 | 取消旗標不會被處理，任務停在 running／queued | 由 IT Admin「人工接管」（`ai.tasks.manage`）收尾；之後可加逾時回收 |
 | Nginx access log 會記 SSE ticket | ticket 一次性、60 秒，風險低，但仍不該進日誌 | 建立 Nginx 時設定（見上） |
 | image 沒有鎖 digest | tag 可被覆寫 | 部署前 |
-| 沒有掃前端相依套件與 image | 只有 pip-audit；沒有 `pnpm audit`、Trivy、Semgrep | Phase 5 或更早 |
+| 上游 image 的 HIGH 弱點只列出不擋 | debian／alpine 基底 image 長期有未修補的 HIGH 套件；只擋 CRITICAL | 部署前改用鎖 digest 並定期升版 |
 | 範例密碼可用於正式環境 | 後端不會拒絕 `change-me` 開頭的密碼 | 部署前 |
 | Redis 密碼出現在行程參數與 container 環境變數 | 能進 container 或 `docker inspect` 的人看得到 | 可改用設定檔或 Secret Manager |
 | 沒有 Idempotency Key | 規格書 6.11 | 之後 |
