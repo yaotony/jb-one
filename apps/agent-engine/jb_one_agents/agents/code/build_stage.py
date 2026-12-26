@@ -3,7 +3,8 @@
 A06／A07 已經在自己的階段裡把每個服務建置到通過（含自動修正迴圈）；這個階段是**平台邏輯、不呼叫
 模型**：確認合約的每個服務都有開啟中的 PR，而且最近一次建置 passed、建置的 commit 就是 feature
 branch 目前的 head（中間沒有人另外 push）。全部符合 → `code_status="awaiting_merge"`
-（「建置通過、待合併」）；合併、產生 `app_versions` 與部署由 P4-f（#54）接手。
+（「建置通過、待合併」）；合併、產生 `app_versions` 與部署由下一個階段（`deploy_stage`，P4-f #54）
+接手，合併前會再用 `verify_services` 檢查一次（兩個階段之間可能有人 push）。
 
 有服務不符合時丟 `AgentError("CODE_BUILD_NOT_PASSED")`（例如有人在 Gitea 直接 push 了新 commit）：
 重新執行會讓 A06／A07 對新的 head 重跑檢查。
@@ -14,18 +15,22 @@ from __future__ import annotations
 from typing import Any
 
 from jb_one_agents.agents.base import AgentError, AgentResult
-from jb_one_agents.agents.code.ports import CodeRuntime
+from jb_one_agents.agents.code.ports import CodeContext, CodeRuntime
 from jb_one_agents.agents.code.workspace import branch_head
 from jb_one_agents.tools.code import feature_branch
+from jb_one_git import GitClient
 
 AWAITING_MERGE = "awaiting_merge"
 STEP_LABELS: tuple[tuple[str, str], ...] = (("verify", "確認每個服務的建置結果"),)
 
 
-async def run_build_stage(runtime: CodeRuntime) -> AgentResult:
-    await runtime.log("step", step="verify", status="started")
-    context = await runtime.load_code_context()
-    git = await runtime.git_client()
+async def verify_services(
+    runtime: CodeRuntime, context: CodeContext, git: GitClient
+) -> list[dict[str, Any]]:
+    """合併閘門（P4-f #54 與本階段共用）：每個服務都有 PR、最近一次建置 passed、
+    建置的 commit 就是 feature branch 目前的 head。全部符合回傳 PR 清單，否則丟
+    `AgentError("CODE_BUILD_NOT_PASSED")`。
+    """
     pull_requests: list[dict[str, Any]] = []
     problems: list[str] = []
     for service in context.contract.services:
@@ -58,11 +63,22 @@ async def run_build_stage(runtime: CodeRuntime) -> AgentResult:
                 }
             )
     if problems:
-        await runtime.log("step", step="verify", status="failed", problems=problems)
         raise AgentError(
             "CODE_BUILD_NOT_PASSED",
             "有服務的建置還沒通過：" + "；".join(problems) + "。請重新執行",
         )
+    return pull_requests
+
+
+async def run_build_stage(runtime: CodeRuntime) -> AgentResult:
+    await runtime.log("step", step="verify", status="started")
+    context = await runtime.load_code_context()
+    git = await runtime.git_client()
+    try:
+        pull_requests = await verify_services(runtime, context, git)
+    except AgentError as exc:
+        await runtime.log("step", step="verify", status="failed", problems=[exc.message])
+        raise
     await runtime.log("step", step="verify", status="completed", services=len(pull_requests))
     return AgentResult(
         summary=f"{len(pull_requests)} 個服務建置通過，等待合併",

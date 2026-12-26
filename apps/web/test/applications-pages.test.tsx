@@ -272,7 +272,7 @@ describe("應用明細 /applications/[id]", () => {
     );
     expect(within(rows[0]!).getByText("已部署")).toHaveAttribute("data-tone", "ok");
     expect(within(rows[1]!).getByText("已取代")).toHaveAttribute("data-tone", "gray");
-    expect(within(rows[1]!).getAllByText("—").length).toBe(3);
+    expect(within(rows[1]!).getAllByText("—").length).toBe(4);
 
     await u.click(within(rows[0]!).getByRole("button", { name: "檢視 DSL" }));
     const pre = await screen.findByLabelText("DSL 原文");

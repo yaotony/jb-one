@@ -8,6 +8,7 @@ from app.api.v1 import (
     ai_task_admin,
     ai_task_controls,
     ai_tasks,
+    app_releases,
     applications,
     audit_logs,
     auth,
@@ -16,6 +17,7 @@ from app.api.v1 import (
     conversations,
     dashboard,
     departments,
+    me,
     notifications,
     ops_alerts,
     ops_backups,
@@ -36,6 +38,7 @@ router = APIRouter(prefix="/api/v1")
 router.include_router(auth.router)
 router.include_router(sso.router)
 router.include_router(dashboard.router)
+router.include_router(me.router)
 router.include_router(projects.router)
 router.include_router(conversations.router)
 router.include_router(users.router)
@@ -49,6 +52,7 @@ router.include_router(ai_task_controls.router)
 router.include_router(project_documents.router)
 router.include_router(agents.router)
 router.include_router(applications.router)
+router.include_router(app_releases.router)
 router.include_router(code_services.router)
 router.include_router(service_proxy.router)
 router.include_router(ops_backups.router)

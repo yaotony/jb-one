@@ -41,6 +41,10 @@ ATTACHMENT_PARSE_FAILED = "attachment_parse_failed"
 MONTHLY_BUDGET_EXCEEDED = "monthly_budget_exceeded"
 AGENT_ERROR = "agent_error"
 QUEUE_UNAVAILABLE = "queue_unavailable"
+# Metadata 生成（#86）
+DSL_INVALID = "dsl_invalid"
+DEPLOY_REJECTED = "deploy_rejected"
+DEPLOY_FAILED = "deploy_failed"
 
 FAILURE_REASONS: dict[str, FailureReason] = {
     BUDGET_EXCEEDED: FailureReason(
@@ -74,6 +78,20 @@ FAILURE_REASONS: dict[str, FailureReason] = {
     QUEUE_UNAVAILABLE: FailureReason(
         "背景工作佇列無法使用",
         "任務沒有開始執行，請稍後按「重新執行」；持續發生請聯絡資訊中心。",
+    ),
+    DSL_INVALID: FailureReason(
+        "應用定義沒有通過驗證",
+        "AI 多次修正仍不合格。請把需求描述得更具體（實體欄位、角色、流程），或拆小範圍後按"
+        "「重新執行」；訊息列出了出錯的位置。",
+    ),
+    DEPLOY_REJECTED: FailureReason(
+        "有破壞性的資料結構變更",
+        "測試環境只允許新增欄位或資料表。請在對話說明改成「新增欄位、保留舊欄位」後重新生成，"
+        "或到應用頁重設測試資料。",
+    ),
+    DEPLOY_FAILED: FailureReason(
+        "部署到測試環境失敗",
+        "通常是暫時性的，請稍後按「重新執行」；持續發生請聯絡資訊中心。",
     ),
 }
 

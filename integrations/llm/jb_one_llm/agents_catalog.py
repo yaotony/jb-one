@@ -6,12 +6,13 @@
   token_budget、timeout_seconds、max_retries、status 是 IT Admin 可調的執行設定，不覆寫。
   例外：implemented=False 的 Agent 一律維持 disabled（未實作的 Agent 不可啟用）；
   從未實作變成已實作（例如 #52 的 A03、#53 的 A05～A07）時改成該 Agent 的預設狀態
-  （`default_status`：A03、A05～A07 是 enabled，會自動動手的 A12 仍是 disabled），並把執行設定換成
-  這裡的預設值：原本的 disabled 是被強制的、未實作的 Agent 也不能調整設定，所以舊值都不是
-  IT Admin 的選擇（之後 IT Admin 停用或調整的設定不會再被覆寫）。
+  （`default_status`：A03～A08 已實作者是 enabled，會自動動手的 A12 仍是 disabled），
+  並把執行設定換成這裡的預設值：原本的 disabled 是被強制的、未實作的 Agent 也不能調整設定，
+  所以舊值都不是 IT Admin 的選擇（之後 IT Admin 停用或調整的設定不會再被覆寫）。
 
 `max_retries` 的意思依 Agent 而定：A01 是整個任務「重新執行」的上限；A03 是服務合約重交上限
-（＋1）；A05～A07（#53）是程式碼服務檢查失敗後的**自動修正輪數上限**（預設 3）。
+（＋1）；A03／A05 在 Metadata 階段（#86）同時是 DSL 片段的重交上限（＋1），A04、A08 也一樣；
+A05～A07（#53）是程式碼服務檢查失敗後的**自動修正輪數上限**（預設 3）。
 
 prompt、工具與 LangGraph 流程會在 `apps/agent-engine` 各 Agent 的模組裡定義（#27 起）；
 這份清單只放 seed 需要的識別與預設執行設定，agent-engine 之後可以改成從這裡讀。
@@ -68,7 +69,17 @@ AGENTS: tuple[AgentDefinition, ...] = (
         implemented=True,
         model_name="claude-opus-5-5",
     ),
-    AgentDefinition("A04", "UI Agent", "ui", "介面設計", implemented=False),
+    # A04（#86）：UI 生成（頁面與儀表板 DSL 片段）；一次交整份頁面，預算與逾時比預設大
+    AgentDefinition(
+        "A04",
+        "UI Agent",
+        "ui",
+        "介面設計",
+        implemented=True,
+        token_budget=300_000,
+        timeout_seconds=900,
+        max_retries=2,
+    ),
     # A05～A07（#53）：max_retries＝檢查失敗後的自動修正輪數上限。寫程式是多輪工具迴圈，
     # 一個階段要處理合約裡全部同種類的服務（含修正），預算與逾時比合約階段大
     AgentDefinition(
@@ -101,7 +112,7 @@ AGENTS: tuple[AgentDefinition, ...] = (
         timeout_seconds=1_800,
         max_retries=3,
     ),
-    AgentDefinition("A08", "Workflow Agent", "workflow", "流程自動化", implemented=False),
+    AgentDefinition("A08", "Workflow Agent", "workflow", "流程自動化", implemented=True),
     AgentDefinition("A09", "QA Agent", "qa", "自動測試", implemented=False),
     AgentDefinition("A10", "Security Agent", "security", "資安檢查", implemented=False),
     AgentDefinition("A11", "DevOps Agent", "devops", "建置及部署", implemented=False),

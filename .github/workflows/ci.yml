@@ -27,6 +27,7 @@ jobs:
     env:
       # build 時寫進前端的位址；CI 只驗證能 build，不會連線
       NEXT_PUBLIC_API_URL: http://127.0.0.1:8000
+      NEXT_PUBLIC_RUNTIME_URL: http://127.0.0.1:8001
       NEXT_TELEMETRY_DISABLED: "1"
 
     steps:
@@ -120,14 +121,14 @@ jobs:
 
       - name: Ruff check
         run: |
-          uv run --frozen ruff check . ../../database ../../integrations/llm ../../integrations/git ../../packages/application-dsl ../generator/code ../runtime/sandbox ../agent-engine ../worker
-          uv run --frozen ruff format --check . ../../database ../../integrations/llm ../../integrations/git ../../packages/application-dsl ../generator/code ../runtime/sandbox ../agent-engine ../worker
+          uv run --frozen ruff check . ../../database ../../integrations/llm ../../integrations/git ../../packages/application-dsl ../generator/code ../runtime/sandbox ../runtime/jb_one_runtime ../runtime/tests ../agent-engine ../worker
+          uv run --frozen ruff format --check . ../../database ../../integrations/llm ../../integrations/git ../../packages/application-dsl ../generator/code ../runtime/sandbox ../runtime/jb_one_runtime ../runtime/tests ../agent-engine ../worker
 
       - name: Mypy
         run: |
           uv run --frozen mypy .
           uv run --frozen mypy ../../database/seeds ../../database/migrations/env.py ../../database/migrations/versions
-          uv run --frozen mypy ../../integrations/llm ../../integrations/git ../../packages/application-dsl ../generator/code ../runtime/sandbox ../agent-engine ../worker
+          uv run --frozen mypy ../../integrations/llm ../../integrations/git ../../packages/application-dsl ../generator/code ../runtime/sandbox ../runtime/jb_one_runtime ../runtime/tests ../agent-engine ../worker
 
       - name: Alembic upgrade head（乾淨資料庫）
         run: uv run --frozen alembic -c ../../database/alembic.ini upgrade head
@@ -139,7 +140,7 @@ jobs:
         working-directory: .
         run: ./scripts/verify-seed-idempotent.sh
 
-      - name: Pytest（含 PostgreSQL／Redis 整合測試；testpaths 含 agent-engine、worker、application-dsl、generator/code、runtime/sandbox）
+      - name: Pytest（含 PostgreSQL／Redis 整合測試；testpaths 含 agent-engine、worker、application-dsl、generator/code、runtime、runtime/sandbox）
         run: uv run --frozen pytest -q -rs
 
   # 程式碼服務模板（P4-b #49）：把渲染出的 api／page 服務真的裝起來跑 ruff／mypy／pytest 與 eslint／tsc／vitest
@@ -229,7 +230,7 @@ jobs:
       - name: Dependency scanning（pip-audit，依 uv.lock）
         working-directory: apps/api
         run: |
-          uv export --frozen --all-groups --no-emit-project --no-emit-package jb-one-llm --no-emit-package jb-one-codegen --no-emit-package jb-one-sandbox --no-emit-package jb-one-dsl --no-emit-package jb-one-git --no-emit-package jb-one-agents --no-emit-package jb-one-worker --format requirements-txt -o /tmp/requirements.txt
+          uv export --frozen --all-groups --no-emit-project --no-emit-package jb-one-llm --no-emit-package jb-one-codegen --no-emit-package jb-one-sandbox --no-emit-package jb-one-runtime --no-emit-package jb-one-dsl --no-emit-package jb-one-git --no-emit-package jb-one-agents --no-emit-package jb-one-worker --format requirements-txt -o /tmp/requirements.txt
           uvx "pip-audit==${PIP_AUDIT_VERSION}" --strict --require-hashes --disable-pip --ignore-vuln CVE-2026-137940 -r /tmp/requirements.txt
 
       - name: Set up pnpm（版本取自根 package.json 的 packageManager）
@@ -321,6 +322,7 @@ jobs:
       E2E_BASE_URL: http://127.0.0.1:3000
       E2E_API_URL: http://127.0.0.1:8000
       NEXT_PUBLIC_API_URL: http://127.0.0.1:8000
+      NEXT_PUBLIC_RUNTIME_URL: http://127.0.0.1:8001
       NEXT_TELEMETRY_DISABLED: "1"
 
     steps:

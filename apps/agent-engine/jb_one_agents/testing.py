@@ -7,6 +7,12 @@ runtime = InMemoryAgentRuntime(gateway, messages=[ConversationMessage("user", "�
 result = await run_requirement_agent(runtime)
 runtime.documents, runtime.posted, runtime.logs
 
+四個 DSL Agent（#86）：`sample_fragments()` 是從 `jb_one_dsl.mvp_example()` 拆出的四個階段提交內容
+（組起來通過 `validate`），`InMemoryAgentRuntime.generation_inputs` 設定它們的輸入
+（`sample_generation_inputs(stage)` 一次備好），`sample_submit_step(stage)` 是假 Provider 的
+提交腳本；
+`app_release` 用 `InMemoryAppReleaseRuntime`（dry-run、部署結果可設定）。
+
 Maintenance Agent（A12）用 `InMemoryMaintenanceRuntime`：日誌、指標、任務、部署與白名單動作的
 結果都可以設定（`action_outcomes`），`reports`／`executed` 記錄 Agent 寫了什麼、要求執行了什麼。
 """
@@ -20,14 +26,24 @@ from datetime import UTC, datetime
 from typing import Any
 
 from jb_one_agents.agents.architect.contract import SUBMIT_CONTRACT_TOOL_NAME
+from jb_one_agents.agents.architect.dsl import SUBMIT_APP_SKELETON_TOOL_NAME
 from jb_one_agents.agents.base import (
     REQUIREMENT_DOCUMENTS,
     AttachmentInput,
+    ContextDocument,
     ContractInputs,
     ConversationMessage,
     DocumentRef,
     DocumentType,
+    GenerationInputs,
     ProjectContext,
+)
+from jb_one_agents.agents.database.dsl import SUBMIT_DATA_MODEL_TOOL_NAME
+from jb_one_agents.agents.generation.fragments import derive_skeleton
+from jb_one_agents.agents.generation.release import (
+    AppReleaseInputs,
+    DeployOutcome,
+    DryRunOutcome,
 )
 from jb_one_agents.agents.maintenance.base import (
     ActionInfo,
@@ -40,6 +56,9 @@ from jb_one_agents.agents.maintenance.base import (
     TaskRecord,
 )
 from jb_one_agents.agents.requirement import SUBMIT_TOOL_NAME
+from jb_one_agents.agents.ui import SUBMIT_PAGES_TOOL_NAME
+from jb_one_agents.agents.workflow import SUBMIT_APPROVALS_TOOL_NAME
+from jb_one_dsl import mvp_example
 from jb_one_llm import (
     AIGateway,
     BudgetExceededError,
@@ -85,6 +104,8 @@ class InMemoryAgentRuntime:
     # #52：服務合約
     contract_inputs: ContractInputs = field(default_factory=ContractInputs)
     retries: int = 2
+    # #86：DSL Agent 的輸入（沒設定時用 `default_generation_inputs()`）
+    generation_inputs: GenerationInputs | None = None
 
     stage: str | None = None
 
@@ -153,6 +174,9 @@ class InMemoryAgentRuntime:
 
     async def load_contract_inputs(self) -> ContractInputs:
         return self.contract_inputs
+
+    async def load_generation_inputs(self) -> GenerationInputs:
+        return self.generation_inputs or default_generation_inputs()
 
     async def write_document(
         self,
@@ -478,12 +502,193 @@ class InMemoryMaintenanceRuntime:
         )
 
 
+# ---- Metadata 階段（#86）----
+
+# 提交工具 → 階段 key
+_FRAGMENT_TOOLS: dict[str, str] = {
+    SUBMIT_APP_SKELETON_TOOL_NAME: "app_skeleton",
+    SUBMIT_DATA_MODEL_TOOL_NAME: "data_model",
+    SUBMIT_PAGES_TOOL_NAME: "ui",
+    SUBMIT_APPROVALS_TOOL_NAME: "workflow",
+}
+_STAGE_TOOLS = {stage: tool for tool, stage in _FRAGMENT_TOOLS.items()}
+SAMPLE_GENERATION_STAGES: tuple[str, ...] = ("app_skeleton", "data_model", "ui", "workflow")
+
+
+def sample_fragments(app_code: str = "demo_app") -> dict[str, dict[str, Any]]:
+    """四個 DSL 階段的合格提交內容（stage → `submit_xxx` 的輸入，含 `summary`）。
+
+    從 `jb_one_dsl.mvp_example()` 拆出：skeleton 由範例推導（選單群組→模組、approvals 的 states→
+    approval_states、permissions 最寬的 scope→row_scopes）。四段 `assemble_dsl()` 後通過
+    `validate()`（A2、B 與 compose 煙霧測試共用的假資料）。`app_code` 只用在摘要文字
+    （片段沒有 app code，組裝時才填）。每次呼叫都回新的 dict，可以自由修改。
+    """
+    dsl = mvp_example()
+    name = dsl["app"]["name"]
+    return {
+        "app_skeleton": {
+            "app": {"name": name, "description": dsl["app"]["description"]},
+            "roles": dsl["roles"],
+            "menu": dsl["menu"],
+            "skeleton": derive_skeleton(dsl),
+            "summary": f"規劃「{name}」（{app_code}）：1 個實體、3 個角色、4 個頁面與選單",
+        },
+        "data_model": {
+            "entities": dsl["entities"],
+            "permissions": dsl["permissions"],
+            "summary": "需求單實體 11 個欄位，申請人看本人、主管看本部門、資訊部看全部",
+        },
+        "ui": {
+            "pages": dsl["pages"],
+            "dashboards": dsl["dashboards"],
+            "summary": "需求單列表、提出需求表單、需求單明細與需求總覽儀表板",
+        },
+        "workflow": {
+            "approvals": dsl["approvals"],
+            "summary": "需求單流程：主管核准（工時超過 40 小時再由資訊部評估）→ 指派 → 處理 → 結案",
+        },
+    }
+
+
+def _without_summary(fragment: Mapping[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in fragment.items() if k != "summary"}
+
+
+def sample_stored_fragments(
+    app_code: str = "demo_app", *, upto: str | None = None
+) -> dict[str, dict[str, Any]]:
+    """子任務 `result.dsl_fragment` 的樣子（不含 summary）；只有 `upto` 之前的階段。"""
+    stored: dict[str, dict[str, Any]] = {}
+    for stage, fragment in sample_fragments(app_code).items():
+        if stage == upto:
+            break
+        stored[stage] = _without_summary(fragment)
+    return stored
+
+
+def default_generation_inputs() -> GenerationInputs:
+    return sample_generation_inputs(None)
+
+
+def sample_generation_inputs(
+    stage: str | None,
+    app_code: str = "demo_app",
+    *,
+    previous_dsl: dict[str, Any] | None = None,
+    previous_version: int | None = None,
+) -> GenerationInputs:
+    """DSL Agent 的輸入：已確認的需求文件，加上 `stage` 之前各階段的片段（`stage=None`＝沒有）。"""
+    documents = (
+        ContextDocument(
+            uuid.uuid4(),
+            "prd",
+            1,
+            "confirmed",
+            content="# IT 工作需求管理系統 PRD\n\n員工提出資訊需求，主管核准後由資訊部處理並結案。",
+        ),
+        ContextDocument(
+            uuid.uuid4(),
+            "business_rules",
+            1,
+            "confirmed",
+            content="- 預估工時超過 40 小時需資訊部評估",
+        ),
+    )
+    return GenerationInputs(
+        app_code=app_code,
+        app_name="IT 工作需求管理系統",
+        project_summary="IT 工作需求管理：提出、核准、指派、處理、結案",
+        documents=documents,
+        structured={"summary": "需求單流程", "modules": [{"code": "request", "name": "需求管理"}]},
+        fragments={} if stage is None else sample_stored_fragments(app_code, upto=stage),
+        previous_dsl=previous_dsl,
+        previous_version=previous_version,
+    )
+
+
+def sample_submit_step(
+    stage: str, fragment: Mapping[str, Any] | None = None, *, call_id: str | None = None
+) -> FakeStep:
+    """假 Provider 的一步：呼叫階段的提交工具（預設交出 `sample_fragments()` 的內容）。"""
+    tool = _STAGE_TOOLS[stage]
+    payload = dict(fragment) if fragment is not None else sample_fragments()[stage]
+    return FakeStep.reply(
+        "",
+        tool_calls=[(call_id or f"toolu_{stage}", tool, payload)],
+        input_tokens=2500,
+        output_tokens=1500,
+    )
+
+
+@dataclass
+class InMemoryAppReleaseRuntime(InMemoryAgentRuntime):
+    """`app_release` 階段的記憶體版 `AppReleaseRuntime`；dry-run、部署結果可設定。
+
+    `versions`／`rejected`／`deployed` 記錄 Agent 做了什麼。
+    """
+
+    agent_code: str = "A11"
+    release_inputs: AppReleaseInputs | None = None
+    dry_run_outcome: DryRunOutcome = field(default_factory=lambda: DryRunOutcome("planned"))
+    deploy_outcome: DeployOutcome | None = None
+    base_version: int = 0
+    versions: list[dict[str, Any]] = field(default_factory=list)
+    rejected: list[uuid.UUID] = field(default_factory=list)
+    deployed: list[uuid.UUID] = field(default_factory=list)
+
+    async def load_release_inputs(self) -> AppReleaseInputs:
+        if self.release_inputs is not None:
+            return self.release_inputs
+        fragments = sample_stored_fragments()
+        return AppReleaseInputs(
+            application_id=uuid.uuid4(),
+            app_code="demo_app",
+            first_generation=True,
+            fragments=fragments,
+            summaries={
+                stage: str(fragment["summary"]) for stage, fragment in sample_fragments().items()
+            },
+            previous_dsl=None,
+            source_specification_id=None,
+            documents_version=1,
+        )
+
+    async def create_version(
+        self, dsl: dict[str, Any], *, change_summary: str, app_name: str | None
+    ) -> tuple[uuid.UUID, int]:
+        version_id = uuid.uuid4()
+        version = self.base_version + len(self.versions) + 1
+        self.versions.append(
+            {
+                "id": version_id,
+                "version": version,
+                "dsl": dsl,
+                "change_summary": change_summary,
+                "app_name": app_name,
+            }
+        )
+        return version_id, version
+
+    async def dry_run(self, app_version_id: uuid.UUID) -> DryRunOutcome:
+        return self.dry_run_outcome
+
+    async def reject_version(self, app_version_id: uuid.UUID) -> None:
+        self.rejected.append(app_version_id)
+
+    async def deploy(self, app_version_id: uuid.UUID) -> DeployOutcome:
+        self.deployed.append(app_version_id)
+        return self.deploy_outcome or DeployOutcome(uuid.uuid4(), "succeeded")
+
+
 class DemoProvider(FakeProvider):
     """展示用 Provider（CI 的 E2E 與本機 demo；worker 設 `AI_PROVIDER=demo`，P5-g #71）。
 
     不連任何模型：請求裡有 `submit_requirements` 工具就交出 `sample_requirements()` 的五份文件，
     有 `submit_service_contract` 工具就交出 `sample_contract()`（沒有程式碼服務，之後程式碼階段
-    跳過），否則回一段固定的摘要文字。每次任務都會成功，用來驗證工作區 → 任務 → SSE → 文件的整條路。
+    跳過），有四個 DSL 提交工具（`submit_app_skeleton`、`submit_data_model`、`submit_pages`、
+    `submit_approvals`，#86）之一就交出 `sample_fragments()` 的對應內容，否則回一段固定的
+    摘要文字。每次任務都會成功，用來驗證工作區 → 任務 → SSE → 文件的
+    整條路。
     """
 
     def __init__(self) -> None:
@@ -495,7 +700,21 @@ class DemoProvider(FakeProvider):
         timeout: float,  # noqa: ASYNC109  # 與 FakeProvider 介面一致
     ) -> FakeStep:
         names = {tool.name for tool in request.tools}
-        if SUBMIT_CONTRACT_TOOL_NAME in names:
+        dsl_tool = next((n for n in names if n in _FRAGMENT_TOOLS), None)
+        if dsl_tool is not None:
+            step = FakeStep.reply(
+                "",
+                tool_calls=[
+                    (
+                        f"toolu_demo_{dsl_tool}",
+                        dsl_tool,
+                        sample_fragments()[_FRAGMENT_TOOLS[dsl_tool]],
+                    )
+                ],
+                input_tokens=2500,
+                output_tokens=1500,
+            )
+        elif SUBMIT_CONTRACT_TOOL_NAME in names:
             step = FakeStep.reply(
                 "",
                 tool_calls=[("toolu_demo_contract", SUBMIT_CONTRACT_TOOL_NAME, sample_contract())],
