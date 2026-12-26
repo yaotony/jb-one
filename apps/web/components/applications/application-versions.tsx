@@ -1,6 +1,6 @@
 "use client";
 
-import type { AppVersionDetail, AppVersionSummary } from "@jb-one/shared-types";
+import type { AppVersionDetail, AppVersionSummary, Application } from "@jb-one/shared-types";
 import Link from "next/link";
 import * as React from "react";
 
@@ -8,12 +8,14 @@ import { Table, Td, Th, Tr } from "@/components/admin/table";
 import { useLoader } from "@/components/admin/use-loader";
 import { formatDateTime } from "@/components/admin/users-admin";
 import { Button } from "@/components/ui/button";
+import { Pill } from "@/components/ui/pill";
 import { EmptyState, ErrorState, LoadingState } from "@/components/ui/state";
 import type { ApiResult } from "@/lib/api-client";
 import { getAppVersion, listAppVersions } from "@/lib/applications-api";
 import { describeFailure } from "@/lib/projects-api";
 
 import { DASH, VersionPill } from "./application-status";
+import { DeployConfirm, DeployStatus, useDeploy } from "./application-deploy";
 import { Pager } from "./pager";
 
 const PAGE_SIZE = 20;
@@ -29,12 +31,44 @@ async function loadVersions(id: string, page: number): Promise<ApiResult<{ items
   return { ...result, data: { items: result.data, total: Number(result.meta.total ?? result.data.length) } };
 }
 
-/** 版本分頁：版本列表；「檢視 DSL」在表格下方唯讀顯示 DSL 原文，可複製。 */
-export function ApplicationVersions({ applicationId }: { applicationId: string }) {
+/**
+ * 版本分頁：版本列表；「檢視 DSL」在表格下方唯讀顯示 DSL 原文，可複製。
+ * `can_manage` 的人可以把版本部署到測試環境（或切回舊版）：按鈕 → 頁內確認 → 輪詢部署結果。
+ */
+export function ApplicationVersions({
+  application,
+  onDeployed,
+  pollIntervalMs,
+}: {
+  application: Application;
+  onDeployed?: () => void;
+  pollIntervalMs?: number;
+}) {
+  const applicationId = application.id;
   const [page, setPage] = React.useState(1);
   const versions = useLoader(() => loadVersions(applicationId, page), [applicationId, page]);
   const [dsl, setDsl] = React.useState<DslState | null>(null);
   const [copyNotice, setCopyNotice] = React.useState<string | null>(null);
+  const [confirming, setConfirming] = React.useState<AppVersionSummary | null>(null);
+  const reloadVersions = versions.reload;
+  const deploy = useDeploy({
+    applicationId,
+    pollIntervalMs,
+    onDeployed: () => {
+      reloadVersions();
+      onDeployed?.();
+    },
+  });
+
+  const currentVersion = application.test_version;
+  const isRollback = (version: AppVersionSummary) => currentVersion !== null && version.version < currentVersion;
+
+  function confirmDeploy() {
+    if (!confirming) return;
+    const target = confirming;
+    setConfirming(null);
+    void deploy.start(target.id, target.version);
+  }
 
   async function viewDsl(versionId: string) {
     setCopyNotice(null);
@@ -96,15 +130,42 @@ export function ApplicationVersions({ applicationId }: { applicationId: string }
               <Td>{version.change_summary ?? <span className="text-ink-3">{DASH}</span>}</Td>
               <Td className="data whitespace-nowrap">{formatDateTime(version.created_at)}</Td>
               <Td className="text-right">
-                <Button variant="text" onClick={() => void viewDsl(version.id)}>
-                  檢視 DSL
-                </Button>
+                <div className="flex items-center justify-end gap-1">
+                  {version.id === application.test_version_id ? (
+                    <Pill tone="info">目前測試版本</Pill>
+                  ) : application.can_manage && version.status !== "rejected" ? (
+                    <Button
+                      variant="secondary"
+                      disabled={deploy.busy}
+                      aria-label={`${isRollback(version) ? "切回這一版" : "部署到測試環境"} v${version.version}`}
+                      onClick={() => {
+                        deploy.dismiss();
+                        setConfirming(version);
+                      }}
+                    >
+                      {isRollback(version) ? "切回這一版" : "部署到測試環境"}
+                    </Button>
+                  ) : null}
+                  <Button variant="text" onClick={() => void viewDsl(version.id)}>
+                    檢視 DSL
+                  </Button>
+                </div>
               </Td>
             </Tr>
           ))}
         </tbody>
       </Table>
       <Pager page={page} pageSize={PAGE_SIZE} total={total} onPage={setPage} />
+
+      {confirming ? (
+        <DeployConfirm
+          version={confirming.version}
+          rollback={isRollback(confirming)}
+          onConfirm={confirmDeploy}
+          onCancel={() => setConfirming(null)}
+        />
+      ) : null}
+      {deploy.state ? <DeployStatus state={deploy.state} onDismiss={deploy.dismiss} /> : null}
 
       {dsl ? (
         <section aria-label="DSL 檢視" className="mt-4 border border-rule bg-paper p-3 rounded-[var(--radius)]">

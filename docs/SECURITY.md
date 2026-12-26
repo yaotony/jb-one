@@ -205,14 +205,43 @@ Metadata Runtime（#82）不用平台擁有者帳號連線，而是用兩個受�
 | `audit_logs`、`llm_calls` | 全部 | — | — |
 | 其他平台表 | 全部 | — | — |
 | 寫入任何平台表 | 是 | 否 | 否 |
-| `CREATE SCHEMA`（資料庫層級 `CREATE`） | 是 | 否 | **是**（之後建 `app_<code>_test` schema） |
-| `CREATEROLE` | 是（superuser） | 否 | **是**（之後建應用角色） |
+| `CREATE SCHEMA`（資料庫層級 `CREATE`） | 是 | 否 | **是**（部署時建 `app_<code>_test` schema，#82） |
+| `CREATEROLE` | 是（superuser） | 否 | **是**（部署時建應用角色，#82） |
 | 屬性 | **superuser（已知風險）** | LOGIN、NOINHERIT，其餘皆無 | LOGIN、NOINHERIT、CREATEROLE，其餘皆無 |
 
 - **平台擁有者帳號**：目前 api、worker、migrate 共用 `POSTGRES_USER`（postgres image 建立的 superuser）。這是已知風險（見下方風險表），拆分 api／worker 專用的受限帳號留待之後。
-- **`runtime`／`runtime_admin` 不被 GRANT 給任何人**（包含平台擁有者、api、worker）。注意：api、worker 目前用的是 superuser，superuser 本來就能 `SET ROLE` 或 `ALTER ROLE` 任何角色，所以這層隔離要等拆出 api／worker 專用的受限帳號後才成立（見風險表）。兩者都是 NOINHERIT，之後 #82 把各應用的 NOLOGIN 角色 GRANT 給 `runtime` 時，只能靠 `SET ROLE` 取得，不會自動繼承全部應用的權限。
-- **密碼只給 migrate 服務**（以及之後的 runtime 服務）：`RUNTIME_DB_PASSWORD`、`RUNTIME_ADMIN_DB_PASSWORD` 只在 compose 的 `migrate` 服務環境變數裡，api、worker 沒有；設定類別 `RuntimeRoleSettings` 也不在 api 的 `Settings`。格式限制英數與 `-_`（8～128 字元），staging／production 必填且至少 16 字元；一般執行時 alembic 的輸出不含密碼；但 `alembic upgrade --sql`（offline 模式）會把 `ALTER ROLE ... PASSWORD` 明文印出，PostgreSQL 若設 `log_statement=ddl` 也會記進伺服器日誌，正式環境不要用 offline 模式產 SQL（改送 SCRAM 雜湊留待之後）。改密碼後重跑 `make migrate`（`ALTER ROLE` 冪等）。
-- 驗證：`tests/test_runtime_db_roles.py` 以這兩個角色實際連線，確認可讀與被拒的範圍、屬性與沒有 membership。
+- **`runtime`／`runtime_admin` 不被 GRANT 給任何人**（包含平台擁有者、api、worker）。注意：api、worker 目前用的是 superuser，superuser 本來就能 `SET ROLE` 或 `ALTER ROLE` 任何角色，所以這層隔離要等拆出 api／worker 專用的受限帳號後才成立（見風險表）。兩者都是 NOINHERIT，#82 把各應用的 NOLOGIN 角色 GRANT 給 `runtime` 與 `runtime_admin` 時（`WITH SET TRUE, INHERIT FALSE`），只能靠 `SET ROLE` 取得，不會自動繼承全部應用的權限。
+- **密碼只給 migrate 服務與 runtime 服務**：`RUNTIME_DB_PASSWORD`、`RUNTIME_ADMIN_DB_PASSWORD` 只在 compose 的 `migrate`、`runtime` 服務環境變數裡，api、worker 沒有（`scripts/check-compose.sh` 第 9 項守住）；設定類別 `RuntimeRoleSettings` 也不在 api 的 `Settings`。格式限制英數與 `-_`（8～128 字元），staging／production 必填且至少 16 字元；一般執行時 alembic 的輸出不含密碼；但 `alembic upgrade --sql`（offline 模式）會把 `ALTER ROLE ... PASSWORD` 明文印出，PostgreSQL 若設 `log_statement=ddl` 也會記進伺服器日誌，正式環境不要用 offline 模式產 SQL（改送 SCRAM 雜湊留待之後）。改密碼後重跑 `make migrate`（`ALTER ROLE` 冪等）。
+- 驗證：`tests/test_runtime_db_roles.py` 以這兩個角色實際連線，確認可讀與被拒的範圍、屬性與沒有 membership。#82 之後應用角色的成員資格另見下方〈Metadata Runtime 的資料隔離〉。
+
+### Metadata Runtime 的資料隔離與內部介面（#82，ADR-0016）
+
+**Token 信任**：runtime 不做登入，只驗證 api 簽發的 access token（`JWT_SECRET`、`JWT_ALGORITHM`、`JWT_ISSUER` 要與 api 相同；`exp`／`iat`／`sub`／`iss` 必填、`type == access`）。`JWT_SECRET` 在 runtime **一律必填**（沒有隨機預設值，至少 32 字元）。runtime **不信任 token 裡的 `roles`**：使用者是否存在且啟用中、應用角色一律每次請求查資料庫（`runtime` 角色，在 `SET ROLE` 之前），所以停用帳號或收回指派立即生效（access token 15 分鐘的有效期內也一樣）。
+
+**應用角色與 schema 的矩陣**（`R`＝SELECT、`W`＝寫入、`—`＝沒有權限）：
+
+| 對象 | `runtime`（未 SET ROLE） | `runtime_admin` | `app_<code>_test`（NOLOGIN、NOINHERIT） | 平台擁有者／其他登入角色 |
+|---|---|---|---|---|
+| 平台表（`applications`、`app_versions` 等，見上表） | R（欄位層級限制同上表） | — | — | 全部（平台擁有者）／— |
+| 該應用的 schema `app_<code>_test` 與表 | — | 部署時 `SET LOCAL ROLE` 成應用角色，用它的身分執行 DDL 與寫 `schema_meta`（交易結束即還原） | **擁有者**：DDL 與全部資料 | — |
+| 其他應用的 schema | — | — | — | — |
+| `public` schema 的平台表 | 依上表 | — | —（`SET ROLE` 後 `runtime` 的平台表權限一併不可用） | — |
+| 角色成員資格 | 是每個應用角色的成員（`SET TRUE`、`INHERIT FALSE`） | 同左 | — | **沒有**任何應用角色的成員資格（測試驗證 `pg_auth_members`） |
+
+- **`SET LOCAL ROLE` ＋ `RESET ROLE` ＋ checkin 雙重保證**：`app_role_connection` 開交易後 `SET LOCAL ROLE`、`SET LOCAL search_path`；離開時（含例外）一定 `RESET ROLE` 才把連線還給連線池。另外在連線池的 `checkin` 事件再 `RESET ROLE` 一次，失敗就丟棄該連線。測試（`test_runtime_isolation.py`）用 `pool_size=1` 的 engine 驗證：例外之後同一條連線查 `current_user` 是 `runtime`。
+- **應用 schema 不對 `public` 開放**：`has_schema_privilege('public', schema, 'USAGE')` 為 false；`runtime` 沒有 `SET ROLE` 就讀不到；非 superuser 的探測角色（模擬之後 api 的受限帳號）讀不到。
+- **Phase 3 的取捨（owner 決定）**：測試環境的 `app_<code>_test` **同時是表的擁有者與請求角色**（部署的 DDL 與處理請求用同一個角色）。風險：請求處理程式碼（之後 #83 的 CRUD）若有 SQL 注入，攻擊者能對該應用 schema 執行 DDL（`DROP TABLE` 等），而不只是改資料。緩解：影響範圍只限那一個應用的 schema（其他應用與平台表碰不到）、測試環境資料可重設、所有識別字都先 regex 驗證再加雙引號、值一律參數化。正式環境（Phase 5）預計拆成擁有者角色與只有 DML 權限的請求角色。
+- **api 目前是 superuser 的限制（owner 決定）**：api、worker 仍用 `POSTGRES_USER`（image 建立的 superuser），superuser 本來就讀得到所有 schema，所以「api 連線角色讀不到應用表」無法直接驗收。替代驗收：新建**非 superuser** 的探測角色（模擬之後 api 的受限帳號）`SELECT` 應用表被拒、`has_schema_privilege('public', ...)` 為 false、平台帳號在 `pg_auth_members` 沒有應用角色的成員資格。拆出 api／worker 的受限帳號後，這層隔離才對 api 真正成立（見下方風險表）。
+
+**內部介面與密鑰**：
+
+- `/runtime/internal/*`（部署、重設測試資料）只給 api、worker 在 compose 內部網路呼叫，用共享密鑰 `RUNTIME_INTERNAL_SECRET`（至少 32 字元，`hmac.compare_digest` 比對）。沒帶、不符、runtime 沒設定密鑰一律 401，**使用者的登入 token 也是 401**。staging／production 必填；開發環境沒設定時內部介面一律 401（啟動記 warning）。
+- **正式環境 runtime 綁 `127.0.0.1:8001`，由反向代理對外；反向代理必須擋下 `/runtime/internal/*`**（只轉送 `/runtime/health/*` 與 `/runtime/apps/*`）。密鑰是第二道防線，第一道是這條網路隔離。`docker-compose.prod.yml` 的註解也寫了這點。
+- 密鑰只在 api、worker、runtime 三個服務的環境變數；sandbox-worker 沒有。worker 與 api 呼叫 runtime 時日誌只記例外類別名稱，不記 URL 或密鑰；部署日誌與稽核不含密鑰。
+- runtime 的資料庫錯誤只回「部署時資料庫發生錯誤，變更已全部取消」（500），詳細內容只寫伺服器日誌。部署用 advisory lock、`statement_timeout`（`RUNTIME_DEPLOY_STATEMENT_TIMEOUT_SECONDS`，預設 60）、`lock_timeout`（10 秒）。
+- 重設測試資料要在 body 輸入應用代碼確認（`confirm_code`），成功與失敗都寫稽核 `application.test_data_reset`；有部署進行中時拒絕。
+- runtime 的設定錯誤訊息只列環境變數名稱與規則，不含值；production 關閉 `/docs`、`/openapi.json`；CORS 不開 `allow_credentials`（runtime 只用 Authorization header）。
+- 隔離驗證：`apps/runtime/tests/test_runtime_boundaries.py`（`jb_one_runtime` 不 import `app.*`）、`apps/api/tests/test_runtime_isolation.py`、`test_runtime_manifest_api.py`。
 
 ### CI 與供應鏈
 
@@ -244,7 +273,9 @@ Metadata Runtime（#82）不用平台擁有者帳號連線，而是用兩個受�
 | `/health` 公開版本與環境名稱 | 未認證即可讀 | Nginx 層限制或移除欄位 |
 | 沒有 HTTPS 與反向代理 | Nginx 尚未建立 | 部署前 |
 | 反向代理後的來源 IP | api 的 Dockerfile 以 `--proxy-headers` 啟動，但 uvicorn 預設只信任 `127.0.0.1` 的 `X-Forwarded-For`；Nginx 在另一個 container 時，rate limit 與稽核的 IP 會是 Nginx 的位址 | 建立 Nginx 時設定 `--forwarded-allow-ips`（限 Nginx 位址，不用 `*`）並驗證稽核 IP |
-| 平台用 PostgreSQL 超級使用者連線 | api、worker、migrate 使用 `POSTGRES_USER`（image 建立的是超級使用者），違反規格書 5.4「不得使用最高權限帳號」。migration 0010 已建立 `runtime`、`runtime_admin`（見上方資料庫角色矩陣），但那是給 Metadata Runtime 用的，api、worker 自己的連線帳號還沒拆 | 之後為 api、worker 建立專用的受限帳號（migrate 另用 owner 帳號） |
+| 測試環境的應用角色同時是表的擁有者與請求角色 | owner 決定（Phase 3）：請求處理若有 SQL 注入，攻擊者能對該應用 schema 做 DDL；影響範圍限於單一應用 schema，見〈Metadata Runtime 的資料隔離與內部介面〉 | Phase 5 拆成擁有者與只有 DML 權限的請求角色 |
+| runtime 內部介面靠反向代理隔離 | `/runtime/internal/*` 只靠共享密鑰與「不經反向代理對外」兩層；反向代理設定錯誤才會暴露，暴露時仍需要密鑰 | 建立 Nginx 時明確擋下 `/runtime/internal/*` 並加測試 |
+| 平台用 PostgreSQL 超級使用者連線 | api、worker、migrate 使用 `POSTGRES_USER`（image 建立的是超級使用者），違反規格書 5.4「不得使用最高權限帳號」。migration 0010 已建立 `runtime`、`runtime_admin`（見上方資料庫角色矩陣），但那是給 Metadata Runtime 用的，api、worker 自己的連線帳號還沒拆；因此 #82「api 連線角色讀不到應用表」只能用替代驗收（見上） | 之後為 api、worker 建立專用的受限帳號（migrate 另用 owner 帳號） |
 | API key 在 api 與 worker 的環境變數 | 能進 container 或 `docker inspect` 的人看得到（`ANTHROPIC_API_KEY`、`GITEA_ADMIN_TOKEN`、`SECRETS_ENCRYPTION_KEY` 都是） | 改用 Secret Manager 或唯讀掛載的 secret 檔；至少限制誰能登入主機 |
 | `SECRETS_ENCRYPTION_KEY` 沒有輪替機制 | 換金鑰後既有 Agent token 解不開；金鑰外洩時要換金鑰並重建所有 token | 之後改用 `MultiFernet` 支援新舊金鑰並存；目前換金鑰後逐一呼叫 `POST /applications/{id}/repo/provision` 重新產生（現行程式對已 ready 的應用不會重建，需要先把 `app_repositories.status` 改回 `failed`） |
 | sandbox-worker 掛 Docker socket | 能控制主機 Docker 等於接近主機 root；sandbox-worker 被攻破（例如 Celery 反序列化、相依套件漏洞）就能在主機開任意容器。目前靠：獨立容器、最小憑證、非 root＋socket 群組、只吃 JSON 序列化的 Celery 任務、Redis 需要密碼 | 之後評估 Docker socket proxy（只開放 containers／images／networks／build 需要的 API）、rootless Docker 或 gVisor 等 runtime；正式環境建議 Sandbox 用獨立主機 |

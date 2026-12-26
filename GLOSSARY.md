@@ -102,6 +102,14 @@ Application DSL 的 `roles` 宣告的角色，例如申請人、資訊部人員�
 
 Metadata Runtime 為每個應用、每個環境建立的 PostgreSQL schema（測試環境叫 `app_<code>_test`），裡面放實體資料表、簽核紀錄、異動紀錄與 outbox。只有該應用專屬的 DB Role 能存取。由 runtime 依 DSL 管理，不屬於 Alembic migration。見 ADR-0001、ADR-0016。
 
+## 實體登錄表（physical）
+
+應用 schema 的 `schema_meta.physical` 欄位，記錄該 schema 裡**實際存在**的資料表、欄位（型別、SQL 型別、關聯實體）與從 DSL 產生的索引。部署時 planner 拿它和目標 DSL 比對，決定要做哪些 DDL；DSL 拿掉的欄位仍留在裡面（資料表欄位不會被 DROP，ADR-0015）。不是 Alembic 的東西，也不是 DSL 的一部分。
+
+## 內部介面
+
+Metadata Runtime 的 `/runtime/internal/*` 端點（部署、重設測試資料），只給平台後端（worker、api）在內部網路用共享密鑰 `RUNTIME_INTERNAL_SECRET` 呼叫，使用者的登入 token 不能用。正式環境的反向代理必須擋下它。和給瀏覽器用的 `/runtime/apps/*` 是兩回事。見 ADR-0016、`docs/SECURITY.md`。
+
 ## 測試環境
 
 讓專案成員試用某個應用版本的執行環境。對 Metadata 應用來說，測試環境就是一個應用 schema 加上 `applications.test_version_id` 指標，沒有 build，也沒有 image。部署到測試環境只做加法的資料結構變更（ADR-0015），畫面上要有明顯的「測試環境」標示。部署到測試環境不叫發布。

@@ -18,8 +18,8 @@
 
 ```bash
 cp .env.example .env   # 改密碼：POSTGRES_PASSWORD、REDIS_PASSWORD（DATABASE_URL、REDIS_URL 裡同一組）、RUNTIME_DB_PASSWORD、RUNTIME_ADMIN_DB_PASSWORD
-make up                # docker compose up -d --build：postgres、redis、api、worker、sandbox-worker、ops-worker、web、gitea、registry（COMPOSE_PROFILES=monitoring 時連監控元件）
-make migrate           # alembic upgrade head（用 migrate 服務；只有它拿得到 RUNTIME_* 密碼）
+make up                # docker compose up -d --build：postgres、redis、api、runtime、worker、sandbox-worker、ops-worker、web、gitea、registry（COMPOSE_PROFILES=monitoring 時連監控元件）
+make migrate           # alembic upgrade head（用 migrate 服務；設定 runtime、runtime_admin 角色的密碼；之後 `docker compose restart runtime`）
 make seed              # 冪等 seed（含 12 個 Agent；有設定 SEED_ADMIN_* 時建立初始 System Admin）
 curl -s http://127.0.0.1:8000/health/ready
 ```
@@ -27,7 +27,8 @@ curl -s http://127.0.0.1:8000/health/ready
 | 服務 | 主機位址 | 說明 |
 |---|---|---|
 | api | `127.0.0.1:8000` | FastAPI |
-| worker | 無 | Celery worker（queue `agents`），執行 AI 任務；沒有對外 port |
+| runtime | `127.0.0.1:8001` | Metadata Runtime（#82）：應用的 manifest、部署與重設測試資料；`/docs` 在開發環境開啟 |
+| worker | 無 | Celery worker（queue `agents`），執行 AI 任務與應用部署（#82）；沒有對外 port |
 | ops-worker | 無 | Celery worker（queue `ops`）＋內嵌 beat：每日資料庫備份（#46）、偵測任務卡住與熔斷、產生告警規則檔（#48），見 `docs/OPERATIONS.md`；只能一個實例 |
 | web | `127.0.0.1:3000` | Next.js |
 | postgres | `127.0.0.1:5432` | 只在開發 override 綁本機 |
@@ -69,7 +70,28 @@ migration 0010 建立資料庫角色 `runtime`、`runtime_admin`（權限見 `do
 |---|---|
 | `RUNTIME_DB_PASSWORD`、`RUNTIME_ADMIN_DB_PASSWORD` | 只能英數與 `-_`（8～128 字元）；staging／production 必填且至少 16 字元；development 可以留空（migration 只會警告「沒有密碼的角色無法用密碼登入」，不會清掉既有密碼） |
 
-**只有 `migrate` 服務拿得到這兩個變數**（api、worker 都沒有），所以 `make migrate` 改成 `docker compose run --rm migrate`（compose profile `tools`，不隨 `make up` 啟動；開發時掛載原始碼，與 api 同一個 image）。改密碼後重跑 `make migrate` 即可。不用 docker 時，`make migrate-local` 直接讀目前 shell 的環境變數。
+**只有 `migrate` 與 `runtime` 服務拿得到這兩個變數**（api、worker 都沒有；runtime 用它們連資料庫），所以 `make migrate` 改成 `docker compose run --rm migrate`（compose profile `tools`，不隨 `make up` 啟動；開發時掛載原始碼，與 api 同一個 image）。改密碼後重跑 `make migrate` 即可。不用 docker 時，`make migrate-local` 直接讀目前 shell 的環境變數。
+
+### 啟動 Metadata Runtime（#82）
+
+runtime 是獨立的 FastAPI 服務（compose 服務 `runtime`，開發時 `127.0.0.1:8001`，hot reload）。第一次：
+
+1. `.env` 設好 `RUNTIME_DB_PASSWORD`、`RUNTIME_ADMIN_DB_PASSWORD`（英數與 `-_`），`make migrate` 把密碼套到 `runtime`、`runtime_admin` 角色（改密碼後重跑並 `docker compose restart runtime`）。
+2. `RUNTIME_INTERNAL_SECRET`（api、worker、runtime 共用）與 `JWT_SECRET`（api、runtime 相同）：開發 override 已給固定的開發用預設值，不用設定；要自己設時三個服務必須同一個值。
+3. 確認 `curl -s http://127.0.0.1:8001/runtime/health/ready` 回 200（`database` 檢查會確認 runtime 角色不是 superuser）。
+
+不用 docker 跑：在 `apps/api` 以 `RUNTIME_DATABASE_URL`、`RUNTIME_ADMIN_DATABASE_URL`、`REDIS_URL`、`JWT_SECRET`、`RUNTIME_INTERNAL_SECRET` 環境變數執行 `uv run --frozen uvicorn jb_one_runtime.main:create_app --factory --port 8001`；worker 要看得到 `RUNTIME_INTERNAL_URL`（預設 `http://runtime:8001`，本機改 `http://127.0.0.1:8001`）與 `RUNTIME_INTERNAL_SECRET`。
+
+**從範例 DSL 到開啟測試環境**：
+
+```bash
+make import-example-dsl PROJECT_ID=<project uuid>   # 建立應用版本 v1（見下方）
+# 瀏覽器：應用程式中心 → 這個應用 → 「版本」分頁 → v1 的「部署到測試環境」→ 確認
+#   部署由 worker 執行，狀態面板每 2 秒輪詢 GET /api/v1/deployments/{id}，成功後應用狀態變 testing
+# 應用明細頂部「開啟測試環境」→ http://127.0.0.1:3000/apps/<應用代碼>（頁面向 runtime 取 manifest）
+```
+
+進入測試環境需要應用角色：範例 DSL 的 `applicant` 是預設角色（所有啟用中的使用者都有）；`it_staff`、`manager` 要在應用明細的「應用角色」指派。要看部署做了什麼：`GET /api/v1/deployments/{id}` 的 `plan`（`operations` 是實際執行的 DDL）與 `log`；有破壞性變更時部署失敗、日誌列出欄位，可改用新的欄位代碼，或先「重設測試資料」再部署。
 
 ### 匯入範例 DSL（P3-b #81）
 
@@ -142,7 +164,7 @@ worker 沒有 hot reload；改了 `apps/worker` 或 `apps/agent-engine` 要重�
 
 ## 環境變數
 
-完整清單與說明在 `.env.example`；後端的必填與預設值見 `apps/api/README.md`，Gateway 的見 `integrations/llm/README.md`，worker 的見 `apps/worker/README.md`。新增變數要同步更新 `.env.example` 與 `docker-compose.yml`（api 與 worker 共用同一組 `environment` anchor）。前端的 `NEXT_PUBLIC_API_URL` 在 build 時寫死。
+完整清單與說明在 `.env.example`；後端的必填與預設值見 `apps/api/README.md`，Gateway 的見 `integrations/llm/README.md`，worker 的見 `apps/worker/README.md`。新增變數要同步更新 `.env.example` 與 `docker-compose.yml`（api 與 worker 共用同一組 `environment` anchor；runtime 有自己的 `environment`，不共用）。前端的 `NEXT_PUBLIC_API_URL`、`NEXT_PUBLIC_RUNTIME_URL` 在 build 時寫死。runtime 的變數說明見 `apps/runtime/README.md`。
 
 ## 測試與檢查
 
@@ -158,14 +180,15 @@ Python 的檢查都從 `apps/api` 執行（共用同一個 uv 環境），`make 
 | Gitea client | `integrations/git` | `../../integrations/git` | 同上 | `tests/test_git_client.py`、`tests/test_applications*.py`（在 api 的 tests 裡） |
 | agent-engine | `apps/agent-engine` | `../agent-engine` | 同上 | `../agent-engine/tests` |
 | worker | `apps/worker` | `../worker` | 同上 | `../worker/tests` |
-| codegen | `apps/generator/code` | `../generator/code` | `mypy ../../integrations/llm ../../integrations/git ../../packages/application-dsl ../generator/code ../runtime/sandbox ../agent-engine ../worker` | `../generator/code/tests`（快速測試）；`make test-templates`（工具鏈） |
+| codegen | `apps/generator/code` | `../generator/code` | `mypy ../../integrations/llm ../../integrations/git ../../packages/application-dsl ../generator/code ../runtime/sandbox ../runtime/jb_one_runtime ../runtime/tests ../agent-engine ../worker` | `../generator/code/tests`（快速測試）；`make test-templates`（工具鏈） |
 | sandbox | `apps/runtime/sandbox` | `../runtime/sandbox` | 同上 | `../runtime/sandbox/tests`；Docker 真實流程用 `scripts/code-service-smoke.py` |
+| runtime | `apps/runtime` | `../runtime/jb_one_runtime ../runtime/tests` | 同上 | `../runtime/tests`（planner、manifest、設定、token、內部介面驗證與模組邊界，不需要資料庫）；整合測試（部署、隔離、manifest、worker）在 api 的 `tests/test_runtime_*.py`、`test_deploy*.py`、`test_deployments_api.py`、`test_test_data_reset.py`，需要 PostgreSQL 與 Redis |
 
-（上表 mypy 欄的「同上」就是這一條：`mypy ../../integrations/llm ../../integrations/git ../../packages/application-dsl ../generator/code ../runtime/sandbox ../agent-engine ../worker`。）
+（上表 mypy 欄的「同上」就是這一條：`mypy ../../integrations/llm ../../integrations/git ../../packages/application-dsl ../generator/code ../runtime/sandbox ../runtime/jb_one_runtime ../runtime/tests ../agent-engine ../worker`。）
 
 ```bash
 make lint    # 上表的 ruff check、ruff format --check、三組 mypy
-make test    # pytest（api tests ＋ agent-engine tests ＋ worker tests，設定在 apps/api/pyproject.toml 的 testpaths）
+make test    # pytest（api tests ＋ agent-engine、worker、runtime tests 等，設定在 apps/api/pyproject.toml 的 testpaths）
 make format  # ruff format＋ruff check --fix（同樣的範圍）
 ```
 
@@ -193,6 +216,7 @@ make test-templates   # api：uv sync、ruff check、ruff format --check、mypy�
 - 後端透過 HTTP client 測對外行為；前端每個頁面至少有渲染測試。
 - `make lint`／`make test` 也涵蓋 `packages/application-dsl`（Application DSL 套件）；它的 TypeScript 對齊測試在 `pnpm test`（`packages/shared-types`）。改 DSL Schema 的規則見 `docs/APPLICATION_DSL.md`。
 - seed 冪等：`make seed-verify`。
+- runtime 的整合測試用 `tests/runtime_helpers.py` 的 `runtime_db` fixture：每個測試開始前用 superuser 重設 `runtime`、`runtime_admin` 的密碼（環境有 `RUNTIME_DB_PASSWORD`／`RUNTIME_ADMIN_DB_PASSWORD` 就用那個值，角色是 cluster 共用，`test_runtime_db_roles.py` 會把密碼改成隨機值），結束時刪掉測試建立的應用 schema 與角色；測試用的資料庫帳號必須是 superuser（compose 與 CI 的 `POSTGRES_USER` 都是）。
 
 ### 假 Provider（不連真模型）
 

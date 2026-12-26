@@ -169,6 +169,11 @@ services:
       # ---- 程式碼服務建置日誌（P4-c #51；sandbox-worker 寫、api 唯讀）----
       BUILD_LOG_ROOT: /data/build-logs
       BUILD_LOG_TAIL_BYTES: ${BUILD_LOG_TAIL_BYTES:-524288}
+      # ---- Metadata Runtime（#82）：api 呼叫 runtime 的內部介面（重設測試資料）、worker 呼叫它部署 ----
+      # RUNTIME_INTERNAL_SECRET（內部介面的共享密鑰）由 override／prod 各自給；runtime 資料庫角色的密碼不在這裡
+      RUNTIME_INTERNAL_URL: ${RUNTIME_INTERNAL_URL:-http://runtime:8001}
+      RUNTIME_REQUEST_TIMEOUT_SECONDS: ${RUNTIME_REQUEST_TIMEOUT_SECONDS:-30}
+      RUNTIME_DEPLOY_TIMEOUT_SECONDS: ${RUNTIME_DEPLOY_TIMEOUT_SECONDS:-120}
       # ---- Prometheus 指標端點（#45）：來源網段＋bearer token 都要符合；token 未設定時一律 403 ----
       # （開發 override 給固定的開發 token，prod 必填；Prometheus 以 config `metrics_token` 讀同一個值）
       METRICS_TOKEN: ${METRICS_TOKEN:-}
@@ -226,6 +231,60 @@ services:
       retries: 3
       start_period: 20s
     # 非 root（image 內 uid 10001）、不掛 Docker socket、不使用 privileged
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+    restart: unless-stopped
+
+  runtime:
+    # Metadata Runtime（#82）：依 Application DSL 提供應用 manifest，並（經內部介面）執行部署與重設測試資料。
+    # 與 api 同一個 image、不同 command。**不使用 *api-environment**：資料庫只用 `runtime`／`runtime_admin`
+    # 兩個受限角色（密碼由 `make migrate` 設定），沒有 DATABASE_URL、平台的任何秘密或 AI／Gitea 憑證。
+    # JWT_SECRET 與 RUNTIME_INTERNAL_SECRET 由 override／prod 各自給（JWT_SECRET 要與 api 相同）。
+    image: ${API_IMAGE:-jb-one-api}:${API_IMAGE_TAG:-dev}
+    command:
+      - uvicorn
+      - jb_one_runtime.main:create_app
+      - --factory
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8001"
+      - --proxy-headers
+      - --no-server-header
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      APP_VERSION: ${APP_VERSION:-0.1.0}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      HEALTH_CHECK_TIMEOUT_SECONDS: ${HEALTH_CHECK_TIMEOUT_SECONDS:-2}
+      RUNTIME_DATABASE_URL: postgresql+asyncpg://runtime:${RUNTIME_DB_PASSWORD:-}@postgres:5432/${POSTGRES_DB}
+      RUNTIME_ADMIN_DATABASE_URL: postgresql+asyncpg://runtime_admin:${RUNTIME_ADMIN_DB_PASSWORD:-}@postgres:5432/${POSTGRES_DB}
+      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
+      JWT_ALGORITHM: ${JWT_ALGORITHM:-HS256}
+      JWT_ISSUER: ${JWT_ISSUER:-jb-one}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
+      RUNTIME_DATABASE_POOL_SIZE: ${RUNTIME_DATABASE_POOL_SIZE:-10}
+      RUNTIME_APP_CACHE_TTL_SECONDS: ${RUNTIME_APP_CACHE_TTL_SECONDS:-300}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8001/runtime/health/live', timeout=2).status == 200 else 1)"
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 20s
     read_only: true
     tmpfs:
       - /tmp

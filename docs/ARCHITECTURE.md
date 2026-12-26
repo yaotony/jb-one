@@ -23,6 +23,12 @@ flowchart LR
     A -->|"Celery（queue sandbox）"| R
     K -->|"程式碼階段：Agent token 讀寫 feature branch、開 PR（#53）"| G
     K -->|"程式碼階段：建置排入 sandbox 佇列（#53）"| R
+    B -->|"manifest（Bearer）127.0.0.1:8001"| RT["runtime（Metadata Runtime）"]
+    RT -->|"runtime／runtime_admin 角色"| P
+    RT -->|"訂閱 app-invalidated"| R
+    A -->|"重設測試資料（內部密鑰）"| RT
+    K -->|"部署（內部密鑰）"| RT
+    K -->|"PUBLISH app-invalidated"| R
     R -->|"取建置"| SW["sandbox-worker（Celery）"]
     SW -->|"Agent token：讀程式碼、狀態檢查"| G
     SW -->|"code_service_builds、task_events"| P
@@ -31,6 +37,8 @@ flowchart LR
 ```
 
 P4-a（#47）先把 Phase 4 的基礎放進來：`gitea`、`registry` 兩個 compose 服務，`integrations/git` 的 Gitea client，以及 `applications` 等資料表與唯讀 API。`registry` 目前只用來放 Sandbox 的 base image（`make sandbox-images-push`），服務 image 的推拉在 P4-g 的合併與部署。
+
+#82 加入 **Metadata Runtime**（`apps/runtime/jb_one_runtime`）：獨立的 FastAPI 服務（compose 服務 `runtime`、port 8001，與 api 同一個 image），只用 `runtime`／`runtime_admin` 兩個受限的資料庫角色。它提供應用的 manifest（使用者看得到的選單、頁面、實體與權限）、並經內部介面為 worker 執行部署（建立 `app_<code>_test` schema 與資料表）、為 api 重設測試資料。見下方「Metadata Runtime 與部署」。
 
 P4-c（#51）加入程式碼服務的建置與品質檢查：`code_services`／`code_service_builds` 資料表與 API、`apps/runtime/sandbox`（`jb_one_sandbox`）的 Sandbox runner，以及獨立的 `sandbox-worker`（只聽 `sandbox` 佇列、唯一掛 Docker socket 的容器）。流程：api 建 `queued` 的建置並排入佇列 → sandbox-worker 取併發名額 → 用該應用 repo 的 Agent token 取出服務目錄 → Docker 建 image → 檢查容器跑 Ruff／mypy／pytest 或 ESLint／tsc／vitest，worker 程序內跑秘密掃描與 Dockerfile 檢查 → 結果寫 `checks`、推 `build.*` 事件、回報 Gitea 狀態檢查。見 [CODE_SERVICES.md](CODE_SERVICES.md)「建置與品質檢查」、[SECURITY.md](SECURITY.md)「Docker Sandbox 與 sandbox-worker」。
 
@@ -46,6 +54,8 @@ P4-e（#53）加入程式碼階段：服務合約確認後，`worker` 依序執�
 | api | `apps/api` | FastAPI 應用工廠 `app.main:create_app`；`/api/v1` 的全部端點見 `API_SPEC.md`；建立任務並交給 Celery，負責權限、SSE 推播、稽核 |
 | worker | `apps/worker`（`jb_one_worker`） | Celery worker，queue `agents`。`TaskRunner` 逐階段執行任務、寫 `task_events` 並推播；`DbAgentRuntime` 是 agent-engine 要求的 `AgentRuntime` 的資料庫實作；`concurrency` 管全平台同時執行名額 |
 | sandbox-worker | 同上（`jb_one_worker.builds`、`build_tasks`、`build_runtime`），compose 服務 `sandbox-worker` | 同一個 image、只聽 queue `sandbox`：`BuildRunner` 執行建置狀態機、寫 `code_service_builds` 與 `build.*` 事件、回報 Gitea 狀態檢查；`SANDBOX_MAX_CONCURRENT_BUILDS` 全平台併發上限（Redis，同 #29 的做法）。設定 `BuildWorkerSettings` 刻意不含 Gitea 管理 token 等平台秘密 |
+| runtime | `apps/runtime`（`jb_one_runtime`），compose 服務 `runtime` | Metadata Runtime：`GET /runtime/apps/{code}/manifest`、健康檢查、內部介面（部署、重設測試資料）。`settings`／`db`（兩個 engine、`app_role_connection`）／`identity`（應用角色解析）／`cache`／`manifest`／`ddl/`（型別對應、固定表、planner、deployer、reset）。**不 import `app.*`**（`test_runtime_boundaries.py` 守住）。見 [apps/runtime/README.md](../apps/runtime/README.md) |
+| deploy 任務 | `apps/worker`（`jb_one_worker.deploys`、`deploy_tasks`、`deploy_runtime`） | 任務 `jb_one.run_app_deployment`，走預設 `agents` 佇列（一般 worker 只消費它，不另開 worker）：呼叫 runtime 內部介面、更新 `deployments`／`applications`／`app_versions`、寫稽核、publish 快取失效通知。`DeployWorkerSettings` 只有 `RUNTIME_INTERNAL_SECRET` 等，不含 runtime 角色的密碼 |
 | sandbox | `apps/runtime/sandbox`（`jb_one_sandbox`） | Sandbox runner 介面（`build`、`run_checks`、`start_preview`、`stop_preview`、`release`）、Docker 實作 `DockerSandboxRunner`（docker SDK）、假實作 `testing.FakeSandbox`、秘密掃描與 Dockerfile 檢查（`static_checks`）。base image 在 `infrastructure/docker` |
 | agent-engine | `apps/agent-engine`（`jb_one_agents`） | A01 Orchestrator 的階段與狀態機（純邏輯，`orchestrator/`）、A02 Requirement Agent（`agents/requirement/`）、A03 Architect Agent 的服務合約子圖（`agents/architect/contract/`，#52；同一個 `agents/architect/` 模組之後由 #86 加 `dsl/` 子圖），各有 prompt、工具、LangGraph 圖；不碰資料庫，只依賴 `AgentRuntime` 介面 |
 | AI Gateway | `integrations/llm`（`jb_one_llm`） | 唯一能呼叫模型的出口：遮罩、預算、熔斷、重試、`llm_calls`、成本；Provider：Anthropic 已實作，OpenAI 與本地模型只有骨架（ADR-0014） |
@@ -70,6 +80,9 @@ flowchart TB
     API --> GITC["integrations/git"]
     API --> CG["apps/generator/code（jb_one_codegen）"]
     API --> DSL["packages/application-dsl（jb_one_dsl）"]
+    API --> RTP["apps/runtime（jb_one_runtime）"]
+    WK --> RTP
+    RTP --> DSL
     WK --> AE
     WK --> LLM
     AE --> LLM
@@ -78,6 +91,7 @@ flowchart TB
 
 - `jb_one_codegen` 與 `jb_one_dsl` 互不相依：DSL 對照 manifest 的 `check_service_references` 只讀 manifest 的 `name`／`kind`（鴨子型別）。
 - **程式碼服務代理（P4-b #49）暫放在 api**（`/api/v1/apps/{app_code}/svc/...`，`services/service_proxy.py`）：驗證專案成員、依測試部署的 `plan.services` 找位址、用應用專屬金鑰簽章後轉送。Phase 3 runtime（#82）出現後搬到 runtime。見 [CODE_SERVICES.md](CODE_SERVICES.md)。
+- `jb_one_runtime` 是獨立服務，**不 import `app.*`**：只信任 api 簽的 access token 與自己的資料庫角色；設定、日誌、錯誤格式各複製最小一份。api 與 worker 以 path dependency 安裝它，只用它的 `contracts`（內部介面的資料模型與常數）。
 - agent-engine 對 api、worker 一無所知，純邏輯、可用記憶體版 runtime 與假 Provider 測試。
 - worker 不在 `pyproject` 宣告對 api 的相依（避免循環），靠同一個 image 與環境在執行時 import `app.models`、`app.services`。
 - api、worker 共用同一個 image，compose 只換 command；環境變數用 YAML anchor 共用。
@@ -187,7 +201,7 @@ middleware/   Request ID 與存取日誌
 
 ### 尚未建立的目錄
 
-`apps/generator` 只有 `code/`（程式碼服務模板，P4-b）；Metadata 生成還沒有。`apps/runtime` 只有 `sandbox/`（P4-c），Metadata Runtime 還沒有。`integrations/{entra-id,n8n,storage}`（Entra ID 的 SSO 實作在 `apps/api/app/services/sso.py`，不在這個目錄）、`packages/{ui-components,api-client,config}`、`infrastructure/*`（`docker/` 的 Sandbox base image 除外）目前只有 README。前端的 API client 在 `apps/web/lib/api-client.ts`，不在 `packages/api-client`。
+`apps/generator` 只有 `code/`（程式碼服務模板，P4-b）；Metadata 生成還沒有。`apps/runtime` 有 `jb_one_runtime`（Metadata Runtime 的 manifest、部署與重設，#82）與 `sandbox/`（P4-c）；資料 CRUD、簽核引擎、Dashboard 查詢與程式碼服務代理搬遷由 #83 之後的 runtime 票接手。`integrations/{entra-id,n8n,storage}`（Entra ID 的 SSO 實作在 `apps/api/app/services/sso.py`，不在這個目錄）、`packages/{ui-components,api-client,config}`、`infrastructure/*`（`docker/` 的 Sandbox base image 除外）目前只有 README。前端的 API client 在 `apps/web/lib/api-client.ts`，不在 `packages/api-client`。
 
 ## 監控層（#45，Phase 7 P7-a）
 
@@ -257,6 +271,56 @@ flowchart LR
 | 通知 | `app/services/notifications.py`：`NotificationChannel` 介面，目前只有平台內通知（`notifications` 表），Phase 6 加 Teams／Email |
 | 外部系統 | Prometheus、Alertmanager、備份狀態查詢是介面（`app/services/ops_clients.py`），有假實作（`ops_testing.py`）；查不到時系統監控彙總降級，不影響平台 |
 
+## Metadata Runtime 與部署（#82）
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor U as 使用者
+    participant W as web
+    participant A as api
+    participant R as Redis
+    participant K as worker
+    participant T as runtime
+    participant D as PostgreSQL
+
+    U->>W: 應用明細按「部署到測試環境」
+    W->>A: POST /applications/{id}/deployments
+    A->>D: 建立 queued 的 deployments（鎖住 applications、擋重複部署）
+    A->>R: Celery 任務 jb_one.run_app_deployment（agents 佇列）
+    A-->>W: 202 DeploymentData
+    R->>K: 取任務 run_deployment
+    K->>D: deployment → running
+    K->>T: POST /runtime/internal/deployments（Bearer 內部密鑰）
+    T->>D: runtime 讀 app_versions；runtime_admin 開交易取 advisory lock
+    T->>D: planner 比對 schema_meta 與目標 DSL（資料檢查在應用角色底下）
+    alt 沒有破壞性變更
+        T->>D: 建立角色與 schema（首次）、執行 DDL、寫 schema_meta、commit
+        T-->>K: applied（operations、retained）
+        K->>D: deployment succeeded、applications.test_version_id、版本 deployed、稽核
+        K->>R: PUBLISH app-invalidated
+        R->>T: 失效 AppCache
+    else 有破壞性變更
+        T-->>K: rejected（destructive 清單；整個交易 rollback）
+        K->>D: deployment failed（日誌列出欄位）、稽核
+    end
+    loop 每 2 秒
+        W->>A: GET /deployments/{id}
+        A-->>W: status、plan、log
+    end
+    U->>W: 開啟測試環境 /apps/{code}
+    W->>T: GET /runtime/apps/{code}/manifest?env=test（Bearer access token）
+    T->>D: runtime 角色解析使用者的應用角色
+    T-->>W: 只含這位使用者看得到的選單、頁面、實體
+```
+
+- **兩個資料庫角色，兩個連線池**：`runtime`（讀平台身分資料與版本，之後處理應用請求時 `SET ROLE` 成應用角色）與 `runtime_admin`（只用在部署：建立角色與 schema）。runtime 的 `/runtime/health/ready` 會確認 `runtime` 角色不是 superuser。
+- **部署是 `runtime_admin` 的一個交易**：advisory lock（每個應用一把）讓同一個應用一次只有一個部署；任何資料庫錯誤整個 rollback；`statement_timeout`、`lock_timeout` 都有上限。首次部署建立 NOLOGIN 的應用角色與 schema，表的擁有者就是應用角色；固定表 `schema_meta`、`approval_instances`、`approval_steps`、`record_history`、`outbox` 一併建立。
+- **planner**（`ddl/planner.py`）比對目前 DSL、`physical` 登錄表與目標 DSL：加法一律允許，破壞性變更只在資料表有資料時擋，切回舊版時移除的欄位與實體一律保留（ADR-0015）。`dry_run` 只回計畫、不改任何東西。
+- **manifest** 由 `manifest.build_manifest` 產生（純函式）：依使用者的應用角色過濾選單與頁面、彙總實體權限、列出可用的簽核 transition。應用角色來源：直接指派、部門指派（可含下層）、平台角色指派、DSL 的 `default` 角色（所有啟用中的使用者）。
+- **快取**：`AppCache`（應用代碼 → 測試版本，TTL `RUNTIME_APP_CACHE_TTL_SECONDS`）與 `DslCache`（版本 id → 解析好的 DSL，LRU 64）；部署完成由 worker publish `jb-one:runtime:app-invalidated`，runtime 的背景訂閱立刻讓快取失效，訂閱（重新）連線成功後一律清空。
+- **內部介面** `/runtime/internal/*` 只給 api、worker 在 compose 內部網路呼叫，以共享密鑰 `RUNTIME_INTERNAL_SECRET` 驗證；正式環境的反向代理必須擋下它（[SECURITY.md](SECURITY.md)）。
+
 ## 二、目標架構（已決定，尚未全部實作）
 
 ```mermaid
@@ -273,7 +337,7 @@ flowchart TB
     RT -.引用.-> CS["程式碼服務 container"]
 ```
 
-上圖中 API、Redis／Celery、agent-engine、AI Gateway、雲端模型已在 Phase 2 實作；Gitea 服務、Gitea client 與「建立 Application 時建應用 repo」在 P4-a（#47）實作，但 agent-engine 還沒有 repo 工具；程式碼服務的模板（P4-b）與 Sandbox 建置、品質檢查（P4-c）已實作，合併、部署與 runtime 代理尚未；Metadata Runtime、各應用 schema、n8n 尚未。
+上圖中 API、Redis／Celery、agent-engine、AI Gateway、雲端模型已在 Phase 2 實作；Gitea 服務、Gitea client 與「建立 Application 時建應用 repo」在 P4-a（#47）實作，但 agent-engine 還沒有 repo 工具；程式碼服務的模板（P4-b）與 Sandbox 建置、品質檢查（P4-c）已實作，合併、部署與 runtime 代理尚未；Metadata Runtime 的 manifest、部署與重設測試資料、各應用 schema 的建立在 #82 實作；資料 CRUD、簽核引擎、Dashboard 與 n8n 尚未。
 
 | 決策 | 內容 | 影響 |
 |---|---|---|
@@ -299,4 +363,4 @@ flowchart TB
 
 On-Premise 放平台、資料庫、Redis、Gitea、Sandbox、應用執行環境、n8n 與日誌；雲端只提供模型 API。雲端服務不得直接連內部資料庫（規格書 4.1）。
 
-正式環境 compose：`docker-compose.yml` ＋ `docker-compose.prod.yml`（api、worker、sandbox-worker 用同一個固定版本 image；gitea、registry、Sandbox base image 也是固定版本）。Nginx 反向代理與 HTTPS 尚未建立。
+正式環境 compose：`docker-compose.yml` ＋ `docker-compose.prod.yml`（api、runtime、worker、sandbox-worker 用同一個固定版本 image；gitea、registry、Sandbox base image 也是固定版本）。Nginx 反向代理與 HTTPS 尚未建立。

@@ -1,0 +1,143 @@
+"""`GET /runtime/apps/{code}/manifest?env=test`：使用者在某個應用的畫面描述。
+
+內容包含選單、頁面、實體與權限。
+
+處理順序：
+1. 驗證 Bearer access token（api 簽發的 JWT）→ 401。
+2. 取得應用與它的測試版本（`AppCache`，沒命中用 runtime 角色查）
+   → 404 `APP_NOT_FOUND`／`APP_NOT_DEPLOYED`。
+3. 解析使用者的應用角色（一定在 `SET ROLE` 之前）：使用者不存在或停用 → 401；沒有任何角色 →
+   403 `APP_ACCESS_DENIED`。
+4. `build_manifest` 只回這位使用者看得到的內容。
+"""
+
+from __future__ import annotations
+
+import uuid
+from typing import Annotated, Any, Literal
+
+from fastapi import APIRouter, Query, Request
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncEngine
+
+from jb_one_dsl import ApplicationDsl, load_dsl
+from jb_one_runtime.cache import AppCache, AppEntry, DslCache
+from jb_one_runtime.errors import ErrorCode, RuntimeAppError
+from jb_one_runtime.identity import resolve_app_roles
+from jb_one_runtime.manifest import build_manifest
+from jb_one_runtime.responses import ErrorResponse, SuccessResponse
+from jb_one_runtime.security import InvalidAccessTokenError, decode_access_token
+from jb_one_runtime.settings import RuntimeSettings
+
+router = APIRouter(prefix="/runtime/apps", tags=["apps"])
+
+_APP_SQL = text(
+    """
+    SELECT a.id, a.code, a.name, a.test_version_id, v.version, v.dsl, v.dsl_version
+    FROM applications a LEFT JOIN app_versions v ON v.id = a.test_version_id
+    WHERE a.code = :code
+    """
+)
+_DSL_SQL = text("SELECT dsl FROM app_versions WHERE id = :vid")
+
+
+def _unauthorized(message: str) -> RuntimeAppError:
+    return RuntimeAppError(
+        401, ErrorCode.UNAUTHORIZED, message, headers={"WWW-Authenticate": "Bearer"}
+    )
+
+
+def authenticate(request: Request) -> uuid.UUID:
+    """從 `Authorization: Bearer` 取出並驗證 access token，回傳使用者 id。"""
+    header = request.headers.get("Authorization", "")
+    scheme, _, token = header.partition(" ")
+    if scheme.lower() != "bearer" or not token.strip():
+        raise _unauthorized("請先登入")
+    settings: RuntimeSettings = request.app.state.settings
+    try:
+        return decode_access_token(
+            token.strip(),
+            secret=settings.jwt_secret_value,
+            algorithm=settings.jwt_algorithm,
+            issuer=settings.jwt_issuer,
+        )
+    except InvalidAccessTokenError:
+        raise _unauthorized("登入已失效，請重新登入") from None
+
+
+async def load_application(request: Request, code: str) -> tuple[AppEntry, ApplicationDsl]:
+    """取得應用與測試版本的 DSL；快取沒命中時用 runtime 角色查資料庫。"""
+    app_cache: AppCache = request.app.state.app_cache
+    dsl_cache: DslCache = request.app.state.dsl_cache
+    engine: AsyncEngine = request.app.state.runtime_engine
+
+    entry = app_cache.get(code)
+    if entry is not None:
+        dsl = dsl_cache.get(entry.test_version_id)
+        if dsl is None:
+            async with engine.connect() as conn:
+                raw = await conn.scalar(_DSL_SQL, {"vid": entry.test_version_id})
+            dsl = load_dsl(raw)
+            dsl_cache.set(entry.test_version_id, dsl)
+        return entry, dsl
+
+    async with engine.connect() as conn:
+        row = (await conn.execute(_APP_SQL, {"code": code})).first()
+    if row is None:
+        raise RuntimeAppError(404, ErrorCode.APP_NOT_FOUND, "找不到這個應用")
+    if row.test_version_id is None:
+        raise RuntimeAppError(404, ErrorCode.APP_NOT_DEPLOYED, "這個應用還沒有部署到測試環境")
+    dsl = dsl_cache.get(row.test_version_id)
+    if dsl is None:
+        dsl = load_dsl(row.dsl)
+        dsl_cache.set(row.test_version_id, dsl)
+    entry = AppEntry(
+        application_id=row.id,
+        code=row.code,
+        name=row.name,
+        description=dsl.app.description,
+        test_version_id=row.test_version_id,
+        version=row.version,
+        dsl_version=row.dsl_version,
+    )
+    app_cache.set(entry)
+    return entry, dsl
+
+
+@router.get(
+    "/{code}/manifest",
+    response_model=SuccessResponse[dict[str, Any]],
+    responses={
+        401: {"model": ErrorResponse},
+        403: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        422: {"model": ErrorResponse},
+    },
+)
+async def get_manifest(
+    code: str,
+    request: Request,
+    env: Annotated[Literal["test"], Query()] = "test",
+) -> SuccessResponse[dict[str, Any]]:
+    user_id = authenticate(request)
+    entry, dsl = await load_application(request, code)
+    engine: AsyncEngine = request.app.state.runtime_engine
+    async with engine.connect() as conn:
+        roles = await resolve_app_roles(
+            conn, application_id=entry.application_id, user_id=user_id, dsl=dsl
+        )
+    if roles is None:
+        raise _unauthorized("登入已失效，請重新登入")
+    if not roles:
+        raise RuntimeAppError(403, ErrorCode.APP_ACCESS_DENIED, "你沒有這個應用的使用權限")
+    manifest = build_manifest(
+        code=entry.code,
+        name=entry.name,
+        version_id=entry.test_version_id,
+        version=entry.version,
+        dsl_version=entry.dsl_version,
+        dsl=dsl,
+        user_id=user_id,
+        roles=roles,
+    )
+    return SuccessResponse(data=manifest)

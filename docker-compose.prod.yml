@@ -4,7 +4,8 @@
 # - 所有 image 使用固定版本，禁止 latest
 # - api、web image 必須由 CI 建置並以版本 tag 發布，API_IMAGE／API_IMAGE_TAG、WEB_IMAGE／WEB_IMAGE_TAG 必填
 #   （worker 與 api 用同一個 image；api image build 時帶 --build-arg ENGINE_VERSION=<git commit>）
-#   （web image 建置時要帶 --build-arg NEXT_PUBLIC_API_URL=<瀏覽器連得到的 API 位址>，
+#   （web image 建置時要帶 --build-arg NEXT_PUBLIC_API_URL=<瀏覽器連得到的 API 位址> 與
+#   --build-arg NEXT_PUBLIC_RUNTIME_URL=<瀏覽器連得到的 runtime 位址，#82>，
 #   要開 SSO 另帶 --build-arg NEXT_PUBLIC_SSO_ENABLED=true；NEXT_PUBLIC_* 在 build 時寫進前端，run 時改無效）
 # - SSO 可以不開：SSO_ENABLED／ENTRA_*／SSO_REDIRECT_URI 由 .env 讀取（基底 compose 已轉進 api），不強制
 # - api 必須設定 JWT_SECRET、CORS_ORIGINS、FRONTEND_URL（寫在 .env）
@@ -20,7 +21,11 @@
 # - 異常紀錄（#48）：OPS_ALERT_WEBHOOK_TOKEN 必填（Alertmanager 呼叫平台告警 webhook 的共享密鑰）；
 #   Prometheus、Alertmanager、Loki 不對主機開 port。/metrics 不可經反向代理對外公開
 # - `make migrate`（migrate 服務）必須設定 RUNTIME_DB_PASSWORD、RUNTIME_ADMIN_DB_PASSWORD
-#   （runtime 資料庫角色密碼，至少 16 字元英數與 -_）；api、worker 不會拿到這兩個值
+#   （runtime 資料庫角色密碼，至少 16 字元英數與 -_）；runtime 服務也用這兩個值連線，api、worker 不會拿到
+# - Metadata Runtime（#82）：與 api 同一個固定版本 image；必須設定 JWT_SECRET（與 api 相同）、CORS_ORIGINS 與
+#   RUNTIME_INTERNAL_SECRET（內部介面共享密鑰，至少 32 字元，api、worker、runtime 要同一個值）。
+#   runtime 只綁 127.0.0.1:8001，由反向代理對外：**反向代理必須擋下 `/runtime/internal/*`**
+#   （部署與重設測試資料只給 api、worker 在 compose 內部網路呼叫，不可經公網轉送），見 docs/SECURITY.md
 
 services:
   postgres:
@@ -49,8 +54,25 @@ services:
       SERVICE_SIGNING_SECRET: ${SERVICE_SIGNING_SECRET:?請設定 SERVICE_SIGNING_SECRET（至少 32 字元）}
       METRICS_TOKEN: ${METRICS_TOKEN:?請設定 METRICS_TOKEN（Prometheus 抓指標用，至少 16 字元）}
       OPS_ALERT_WEBHOOK_TOKEN: ${OPS_ALERT_WEBHOOK_TOKEN:?請設定 OPS_ALERT_WEBHOOK_TOKEN（告警 webhook 共享密鑰，至少 16 字元）}
+      RUNTIME_INTERNAL_SECRET: ${RUNTIME_INTERNAL_SECRET:?請設定 RUNTIME_INTERNAL_SECRET（runtime 內部介面共享密鑰，至少 32 字元）}
     ports:
       - "127.0.0.1:${API_HOST_PORT:-8000}:8000"
+
+  runtime:
+    # Metadata Runtime（#82）：與 api 同一個固定版本 image；只綁 127.0.0.1:8001，由反向代理對外，
+    # 反向代理不可轉送 /runtime/internal/*
+    image: ${API_IMAGE:?請設定 API_IMAGE}:${API_IMAGE_TAG:?請設定 API_IMAGE_TAG（固定版本，不可用 latest）}
+    pull_policy: missing
+    environment:
+      APP_ENV: production
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      RUNTIME_DATABASE_URL: postgresql+asyncpg://runtime:${RUNTIME_DB_PASSWORD:?請設定 RUNTIME_DB_PASSWORD（runtime 資料庫角色密碼，至少 16 字元英數）}@postgres:5432/${POSTGRES_DB}
+      RUNTIME_ADMIN_DATABASE_URL: postgresql+asyncpg://runtime_admin:${RUNTIME_ADMIN_DB_PASSWORD:?請設定 RUNTIME_ADMIN_DB_PASSWORD（runtime_admin 資料庫角色密碼，至少 16 字元英數）}@postgres:5432/${POSTGRES_DB}
+      JWT_SECRET: ${JWT_SECRET:?請設定 JWT_SECRET（與 api 相同，至少 32 字元）}
+      CORS_ORIGINS: ${CORS_ORIGINS:?請設定 CORS_ORIGINS（前端 origin，逗號分隔）}
+      RUNTIME_INTERNAL_SECRET: ${RUNTIME_INTERNAL_SECRET:?請設定 RUNTIME_INTERNAL_SECRET（runtime 內部介面共享密鑰，至少 32 字元）}
+    ports:
+      - "127.0.0.1:${RUNTIME_HOST_PORT:-8001}:8001"
 
   worker:
     # 與 api 同一個固定版本 image（ENGINE_VERSION 在 CI build 時寫入）
@@ -63,6 +85,7 @@ services:
       SECRETS_ENCRYPTION_KEY: ${SECRETS_ENCRYPTION_KEY:?請設定 SECRETS_ENCRYPTION_KEY（至少 32 字元）}
       SERVICE_SIGNING_SECRET: ${SERVICE_SIGNING_SECRET:?請設定 SERVICE_SIGNING_SECRET（至少 32 字元）}
       METRICS_TOKEN: ${METRICS_TOKEN:?請設定 METRICS_TOKEN（Prometheus 抓指標用，至少 16 字元）}
+      RUNTIME_INTERNAL_SECRET: ${RUNTIME_INTERNAL_SECRET:?請設定 RUNTIME_INTERNAL_SECRET（runtime 內部介面共享密鑰，至少 32 字元）}
 
   sandbox-worker:
     image: ${API_IMAGE:?請設定 API_IMAGE}:${API_IMAGE_TAG:?請設定 API_IMAGE_TAG（固定版本，不可用 latest）}

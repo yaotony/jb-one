@@ -100,6 +100,97 @@ export interface DeploymentSummary {
   created_at: string;
 }
 
+/** 部署計畫的一個 DDL 操作（apps/runtime `DeployOperation`）。 */
+export interface DeploymentOperation {
+  kind:
+    | "create_role"
+    | "create_schema"
+    | "create_fixed_table"
+    | "create_table"
+    | "add_column"
+    | "widen_column"
+    | "recreate_column"
+    | "create_index"
+    | "drop_index"
+    | (string & {});
+  target: string;
+  sql: string;
+}
+
+/** 擋下部署的破壞性變更（`DestructiveChange`）；資料表有資料才會擋。 */
+export interface DestructiveChange {
+  entity: string;
+  field: string | null;
+  code:
+    | "entity_removed"
+    | "field_removed"
+    | "type_changed"
+    | "length_shortened"
+    | "reference_target_changed"
+    | "required_added"
+    | "unique_added"
+    | "unique_violation"
+    | "enum_option_in_use"
+    | "state_in_use"
+    | (string & {});
+  message: string;
+  suggestion: string;
+}
+
+/** 切回舊版時保留下來的實體或欄位（不算破壞性）。 */
+export interface RetainedItem {
+  entity: string;
+  field: string | null;
+  message: string;
+}
+
+/** `GET /deployments/{id}` 的 `plan`；部署在算出計畫前就失敗時可能是 `{}`，所以欄位都可缺少。 */
+export interface DeploymentPlan {
+  status?: "applied" | "noop" | "planned" | "rejected";
+  operations?: DeploymentOperation[];
+  destructive?: DestructiveChange[];
+  retained?: RetainedItem[];
+  is_rollback?: boolean;
+  from_app_version_id?: string | null;
+}
+
+export interface DeploymentLogEntry {
+  at: string;
+  level: "info" | "warning" | "error" | (string & {});
+  event: string;
+  message: string;
+  fields?: Record<string, unknown> | unknown[];
+}
+
+/** `GET /deployments/{id}`：部署摘要加上計畫與紀錄。 */
+export interface DeploymentDetail extends DeploymentSummary {
+  application_id: string;
+  plan: DeploymentPlan;
+  log: DeploymentLogEntry[];
+}
+
+/** `POST /applications/{id}/deployments` 的請求（回 202 `DeploymentSummary`）。 */
+export interface CreateDeploymentRequest {
+  app_version_id: string;
+  environment?: DeploymentEnvironment;
+}
+
+/** `POST /applications/{id}/test-data/reset` 的請求；`confirm_code` 必須等於應用代碼。 */
+export interface TestDataResetRequest {
+  confirm_code: string;
+}
+
+export interface TestDataResetTable {
+  name: string;
+  rows_deleted: number;
+}
+
+export interface TestDataResetResult {
+  tables: TestDataResetTable[];
+  rows_deleted_total: number;
+  reset_at: string;
+}
+
 /** `GET /applications/{id}/versions`、`/deployments` 的 `meta`。 */
 export interface ApplicationListMeta {
   page: number;

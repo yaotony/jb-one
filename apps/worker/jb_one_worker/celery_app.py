@@ -3,8 +3,9 @@
 - `acks_late`＋`prefetch 1`：長任務一次只拿一個，worker 中途死掉時訊息會重新派送
   （runner 只接手 queued 的任務，不會重複執行已在跑的任務）。
 - `CELERY_TASK_ALWAYS_EAGER=1`：在呼叫端同步執行（測試用）。
-- 佇列：`agents`（Agent 任務，一般 worker）、`sandbox`（程式碼服務建置，
-  只有 sandbox-worker 聽；P4-c #51）、`ops`（備份、異常偵測、維運報告，ops-worker 聽）。
+- 佇列：`agents`（Agent 任務與應用部署 #82，一般 worker；部署任務沒指定佇列，走預設的 `agents`）、
+  `sandbox`（程式碼服務建置，只有 sandbox-worker 聽；P4-c #51）、
+  `ops`（備份、異常偵測、維運報告，ops-worker 聽）。
 - 匯入時連上 `observability` 的 signal：JSON 日誌、request_id 傳遞、Celery 指標、
   指標 server（#45）。
 """
@@ -44,6 +45,7 @@ def create_celery_app() -> Celery:
         include=[
             "jb_one_worker.tasks",
             "jb_one_worker.build_tasks",
+            "jb_one_worker.deploy_tasks",
             "jb_one_worker.backups.tasks",
             "jb_one_worker.ops_monitor.tasks",
             "jb_one_worker.maintenance.tasks",

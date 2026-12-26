@@ -1,0 +1,102 @@
+"""runtime 的 FastAPI 應用程式工廠。
+
+啟動方式：`uvicorn jb_one_runtime.main:create_app --factory --port 8001`。
+engine 與 Redis client 在 `create_app` 建立（不連線），測試可以不跑 lifespan 直接用
+`httpx.ASGITransport`；lifespan 才啟動訂閱 Redis 失效通知的背景任務。
+"""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from redis.asyncio import Redis
+
+from jb_one_runtime.api import apps, health, internal
+from jb_one_runtime.cache import AppCache, DslCache, InvalidationSubscriber
+from jb_one_runtime.db import create_admin_engine, create_runtime_engine
+from jb_one_runtime.errors import register_exception_handlers
+from jb_one_runtime.logging import configure_logging, get_logger
+from jb_one_runtime.request_context import REQUEST_ID_HEADER, RequestContextMiddleware
+from jb_one_runtime.settings import RuntimeSettings, load_runtime_settings
+
+logger = get_logger(__name__)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    settings: RuntimeSettings = app.state.settings
+    logger.info("runtime_startup", environment=settings.app_env, version=settings.app_version)
+    if settings.internal_secret_value is None:
+        logger.warning(
+            "runtime_internal_secret_not_set",
+            reason="RUNTIME_INTERNAL_SECRET 未設定，內部介面（部署、重設測試資料）一律 401",
+        )
+    subscriber = InvalidationSubscriber(settings.redis_url, app.state.app_cache)
+    subscriber.start()
+    try:
+        yield
+    finally:
+        await subscriber.stop()
+        await app.state.redis.aclose()
+        await app.state.runtime_engine.dispose()
+        await app.state.admin_engine.dispose()
+        logger.info("runtime_shutdown")
+
+
+def create_app(settings: RuntimeSettings | None = None) -> FastAPI:
+    settings = settings or load_runtime_settings()
+    configure_logging(settings.log_level)
+
+    is_production = settings.app_env == "production"
+    app = FastAPI(
+        title="AI Enterprise Builder Metadata Runtime",
+        version=settings.app_version,
+        lifespan=lifespan,
+        docs_url=None if is_production else "/docs",
+        redoc_url=None,
+        openapi_url=None if is_production else "/openapi.json",
+    )
+
+    timeout = settings.health_check_timeout_seconds
+    app.state.settings = settings
+    app.state.runtime_engine = create_runtime_engine(
+        settings.runtime_database_url,
+        connect_timeout=timeout,
+        pool_size=settings.runtime_database_pool_size,
+        max_overflow=settings.runtime_database_max_overflow,
+    )
+    app.state.admin_engine = create_admin_engine(
+        settings.runtime_admin_database_url,
+        connect_timeout=timeout,
+        pool_size=settings.runtime_admin_pool_size,
+    )
+    app.state.redis = Redis.from_url(
+        settings.redis_url,
+        decode_responses=True,
+        socket_connect_timeout=timeout,
+        socket_timeout=timeout,
+    )
+    app.state.app_cache = AppCache(settings.runtime_app_cache_ttl_seconds)
+    app.state.dsl_cache = DslCache()
+
+    register_exception_handlers(app)
+    # 後加的 middleware 在外層：RequestContext 包住 CORS，preflight 回應也帶 X-Request-ID。
+    # runtime 只用 Authorization header（沒有 cookie），所以不開 allow_credentials。
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.cors_origin_list,
+        allow_credentials=False,
+        allow_methods=["GET", "POST", "PATCH", "DELETE"],
+        allow_headers=["Authorization", "Content-Type", REQUEST_ID_HEADER],
+        expose_headers=[REQUEST_ID_HEADER],
+        max_age=600,
+    )
+    app.add_middleware(RequestContextMiddleware)
+
+    app.include_router(health.router)
+    app.include_router(apps.router)
+    app.include_router(internal.router)
+    return app
