@@ -9,7 +9,7 @@
 - 密碼與連線字串一律由環境變數注入；`.env` 在 `.gitignore` 與 `.dockerignore`，只提交假值的 `.env.example`。
 - compose 檔沒有預設密碼，缺值就拒絕啟動。
 - 設定錯誤訊息只列變數名稱，不含變數值。
-- CI 有 gitleaks 掃完整 git 歷史（**目前 CI 沒有實際執行**，見下方）。
+- CI 有 gitleaks 掃完整 git 歷史（截至 2026-12-26 CI 已在 GitHub 上實際執行，main 最近一次 push 的六個 job 全數通過；之前因帳單問題沒有啟動的歷史見 `PHASE_2_REPORT.md`）。
 
 ### Container 與網路
 
@@ -93,7 +93,7 @@
 **Agent 的權限邊界。**
 
 - Agent 的 prompt、工具清單、流程在程式碼裡（ADR-0005）；沒有 API 能新增 Agent、改 prompt 或放大工具權限。`PATCH /agents/{id}` 只能改模型（限允許清單）、Token 預算、逾時、重試與啟停，且需 `agents.manage`；每次變更寫稽核。
-- 目前沒有任何工具能讀應用的正式資料（也還沒有應用）。Agent 只讀得到本任務對話的訊息、附件與文件、專案摘要（`DbAgentRuntime` 以任務限縮查詢範圍）。
+- 沒有任何工具能讀應用的正式資料（ADR-0004）。A02／A03 只讀得到本任務對話的訊息、附件與文件、專案摘要（`DbAgentRuntime` 以任務限縮查詢範圍）；A05～A07 只碰應用 repo 的程式碼與 Sandbox 的建置結果（見〈程式碼階段的 Agent 工具邊界〉）；A12 只讀日誌、指標與任務中繼資料。
 - 取消、重新執行、人工接管都檢查發起人或 `ai.tasks.manage`，並寫稽核。
 
 **附件。** 白名單（PDF、docx、xlsx、PNG、JPEG、WebP、txt、md、csv）以副檔名＋宣告 MIME＋檔頭三者核對，單檔上限 `ATTACHMENT_MAX_BYTES`（預設 20 MB）；檔名不用在儲存路徑（`<aa>/<bb>/<uuid>`）；下載一律 `Content-Disposition: attachment`。**沒有病毒掃描**（第一版刻意不做）。
@@ -279,7 +279,7 @@ Metadata Runtime（#82）不用平台擁有者帳號連線，而是用兩個受�
 
 | 風險 | 說明 | 預定處理 |
 |---|---|---|
-| **CI 沒有實際執行** | GitHub 帳號付款失敗或超過花費上限，job 沒有啟動；上述掃描與檢查目前都沒有在跑 | owner 立即處理 |
+| Phase 4 程式碼服務的風險 | 見下方〈Phase 4 程式碼服務風險總表〉（Docker socket、registry 無帳密、force merge、共用網路、服務 DB 帳號等） | 見該節 |
 | pillow CVE-2026-137940 | 無修正版本，已在 CI 排除並記錄（見上） | 等上游修正版 |
 | `/health` 公開版本與環境名稱 | 未認證即可讀 | Nginx 層限制或移除欄位 |
 | 沒有 HTTPS 與反向代理 | Nginx 尚未建立 | 部署前 |
@@ -288,17 +288,6 @@ Metadata Runtime（#82）不用平台擁有者帳號連線，而是用兩個受�
 | runtime 內部介面靠反向代理隔離 | `/runtime/internal/*` 只靠共享密鑰與「不經反向代理對外」兩層；反向代理設定錯誤才會暴露，暴露時仍需要密鑰 | 建立 Nginx 時明確擋下 `/runtime/internal/*` 並加測試 |
 | 平台用 PostgreSQL 超級使用者連線 | api、worker、migrate 使用 `POSTGRES_USER`（image 建立的是超級使用者），違反規格書 5.4「不得使用最高權限帳號」。migration 0010 已建立 `runtime`、`runtime_admin`（見上方資料庫角色矩陣），但那是給 Metadata Runtime 用的，api、worker 自己的連線帳號還沒拆；因此 #82「api 連線角色讀不到應用表」只能用替代驗收（見上） | 之後為 api、worker 建立專用的受限帳號（migrate 另用 owner 帳號） |
 | API key 在 api 與 worker 的環境變數 | 能進 container 或 `docker inspect` 的人看得到（`ANTHROPIC_API_KEY`、`GITEA_ADMIN_TOKEN`、`SECRETS_ENCRYPTION_KEY` 都是） | 改用 Secret Manager 或唯讀掛載的 secret 檔；至少限制誰能登入主機 |
-| `SECRETS_ENCRYPTION_KEY` 沒有輪替機制 | 換金鑰後既有 Agent token 解不開；金鑰外洩時要換金鑰並重建所有 token | 之後改用 `MultiFernet` 支援新舊金鑰並存；目前換金鑰後逐一呼叫 `POST /applications/{id}/repo/provision` 重新產生（現行程式對已 ready 的應用不會重建，需要先把 `app_repositories.status` 改回 `failed`） |
-| sandbox-worker 掛 Docker socket | 能控制主機 Docker 等於接近主機 root；sandbox-worker 被攻破（例如 Celery 反序列化、相依套件漏洞）就能在主機開任意容器。目前靠：獨立容器、最小憑證、非 root＋socket 群組、只吃 JSON 序列化的 Celery 任務、Redis 需要密碼 | 之後評估 Docker socket proxy（只開放 containers／images／networks／build 需要的 API）、rootless Docker 或 gVisor 等 runtime；正式環境建議 Sandbox 用獨立主機 |
-| Sandbox 容器用預設 runtime（runc） | 與主機共用 kernel；有 kernel 漏洞時容器逃逸的可能性比 VM 高 | 同上，評估 gVisor／Kata；至少保持主機 kernel 更新 |
-| Sandbox 的建置用 Docker 傳統 builder | docker SDK 的 build API 走傳統 builder（不是 BuildKit），`# syntax=` 指令被忽略；Docker 之後若移除傳統 builder 要改用 BuildKit（buildx CLI 或 API） | 跟 Docker 版本升級一起檢查；`scripts/code-service-smoke.py` 能驗證 |
-| base image 只鎖 tag、沒鎖 digest | `jb-one/sandbox-*` 在主機本地建立，tag 可被覆寫 | 推到 registry 後改用 digest，或在 sandbox-worker 啟動時核對 digest |
-| registry 沒有帳密 | compose 內部網路的任何服務都能推拉 image；P4-f 起正式環境也綁主機的 `127.0.0.1:REGISTRY_HOST_PORT`（主機 Docker daemon 推送與拉取程式碼服務 image），能登入主機的人也能推拉 | 上線前加 htpasswd 或 token 認證，並讓 sandbox-worker 以帳密推送 |
-| 合併時略過 Gitea 分支保護 | P4-f 的合併帶 `force_merge`（依序合併時後面的 PR 必定落後 main），Gitea 的必要狀態檢查不再擋；平台的合併閘門是唯一條件（合併鎖定閘門檢查過的 commit，所以不會合到檢查之後才 push 的 commit），閘門本身有 bug 就可能合併沒通過檢查的 commit | Phase 5 加 QA／資安閘門時一併評估改成「合併前先 update branch 並重跑檢查」 |
-| 程式碼服務共用一個 internal 網路 | `code-services` 上不同應用的服務 container 彼此連得到（各自用應用專屬簽章金鑰驗章，偽造不了別的應用的身分，但可以打對方的 `/healthz` 等免簽章路徑）；服務也連得到 api 的 8000 與 postgres 的 5432（仍需要帳密） | 改成每個應用一個網路，只把代理與資料庫接上去 |
-| 服務的資料庫帳號 | #82 的 `app_<code>_test` 是 NOLOGIN、沒有密碼，平台沒有發給服務的資料庫帳密；`DATABASE_URL` 只能用 `CODE_SERVICE_DATABASE_URL_TEMPLATE` 由維運另外建立可登入的角色。樣板若共用同一個角色，應用之間的資料隔離就只剩 schema 權限 | 之後由 runtime 為每個應用建立可登入、只有該 schema 權限的服務角色並輪替密碼 |
-| 程式碼服務 image 沒有弱點掃描 | 正式 image 推到 registry 前沒有 trivy 等掃描 | Phase 5 資安閘門 |
-| Gitea 用 SQLite、資料在 volume | 備份要包含 `gitea-data`、`gitea-config` 兩個 volume | 建立備份流程時一併處理（ADR-0006 後果） |
 | 遮罩涵蓋有限 | 不含姓名、地址、護照、生日；圖片像素不遮罩 | 之後評估更多規則或本地模型（ADR-0004 後果）；使用說明要提醒不要上傳含個資的截圖 |
 | 附件沒有病毒掃描 | 只限制類型、檔頭、大小 | 之後評估 |
 | worker 掛掉時 running 任務會卡住 | 取消旗標不會被處理，任務停在 running／queued | 由 IT Admin「人工接管」（`ai.tasks.manage`）收尾；之後可加逾時回收 |
@@ -316,12 +305,57 @@ Metadata Runtime（#82）不用平台擁有者帳號連線，而是用兩個受�
 | A12 查詢結果可能夾帶日誌裡的個資 | 日誌是平台與 Agent 的結構化日誌，進模型前經 Gateway 遮罩；遮罩涵蓋有限（見上） | 同「遮罩涵蓋有限」 |
 | postgres-exporter 用超級使用者連線 | 同「平台用 PostgreSQL 超級使用者連線」 | 改成 `pg_monitor` 唯讀帳號 |
 
+## Phase 4 程式碼服務風險總表
+
+P4-a（#47）～P4-g（#55）各 PR 的風險與取捨合併成這一份（P4-h #58）。「已經做到的」保護見上方各節（Docker Sandbox、Agent 工具邊界、簽章與代理、測試環境 container 與憑證注入、內部 Gitea）。
+
+| 風險 | 說明 | 來源 | 預定處理 |
+|---|---|---|---|
+| `SECRETS_ENCRYPTION_KEY` 沒有輪替機制 | 換金鑰後既有 Agent token 解不開；金鑰外洩時要換金鑰並重建所有 token | P4-a #47 | 之後改用 `MultiFernet` 支援新舊金鑰並存；目前換金鑰後逐一呼叫 `POST /applications/{id}/repo/provision` 重新產生（現行程式對已 ready 的應用不會重建，需要先把 `app_repositories.status` 改回 `failed`） |
+| sandbox-worker 掛 Docker socket | 能控制主機 Docker 等於接近主機 root；sandbox-worker 被攻破（例如 Celery 反序列化、相依套件漏洞）就能在主機開任意容器。目前靠：獨立容器、最小憑證、非 root＋socket 群組、只吃 JSON 序列化的 Celery 任務、Redis 需要密碼 | P4-c #51 | 之後評估 Docker socket proxy（只開放 containers／images／networks／build 需要的 API）、rootless Docker 或 gVisor 等 runtime；正式環境建議 Sandbox 用獨立主機 |
+| Sandbox 容器用預設 runtime（runc） | 與主機共用 kernel；有 kernel 漏洞時容器逃逸的可能性比 VM 高 | P4-c #51 | 同上，評估 gVisor／Kata；至少保持主機 kernel 更新 |
+| Sandbox 的建置用 Docker 傳統 builder | docker SDK 的 build API 走傳統 builder（不是 BuildKit），`# syntax=` 指令被忽略；Docker 之後若移除傳統 builder 要改用 BuildKit（buildx CLI 或 API） | P4-c #51 | 跟 Docker 版本升級一起檢查；`scripts/code-service-smoke.py` 能驗證 |
+| base image 只鎖 tag、沒鎖 digest | `jb-one/sandbox-*` 在主機本地建立，tag 可被覆寫 | P4-c #51 | 推到 registry 後改用 digest，或在 sandbox-worker 啟動時核對 digest |
+| registry 沒有帳密 | compose 內部網路的任何服務都能推拉 image；P4-f 起正式環境也綁主機的 `127.0.0.1:REGISTRY_HOST_PORT`（主機 Docker daemon 推送與拉取程式碼服務 image），能登入主機的人也能推拉 | P4-a #47、P4-c #51、P4-f #54 | 上線前加 htpasswd 或 token 認證，並讓 sandbox-worker 以帳密推送 |
+| 合併時略過 Gitea 分支保護 | P4-f 的合併帶 `force_merge`（依序合併時後面的 PR 必定落後 main），Gitea 的必要狀態檢查不再擋；平台的合併閘門是唯一條件（合併鎖定閘門檢查過的 commit，所以不會合到檢查之後才 push 的 commit），閘門本身有 bug 就可能合併沒通過檢查的 commit | P4-f #54 | Phase 5 加 QA／資安閘門時一併評估改成「合併前先 update branch 並重跑檢查」 |
+| 程式碼服務共用一個 internal 網路 | `code-services` 上不同應用的服務 container 彼此連得到（各自用應用專屬簽章金鑰驗章，偽造不了別的應用的身分，但可以打對方的 `/healthz` 等免簽章路徑）；服務也連得到 api 的 8000 與 postgres 的 5432（仍需要帳密） | P4-f #54 | 改成每個應用一個網路，只把代理與資料庫接上去 |
+| 服務的資料庫帳號 | #82 的 `app_<code>_test` 是 NOLOGIN、沒有密碼，平台沒有發給服務的資料庫帳密；`DATABASE_URL` 只能用 `CODE_SERVICE_DATABASE_URL_TEMPLATE` 由維運另外建立可登入的角色。樣板若共用同一個角色，應用之間的資料隔離就只剩 schema 權限 | P4-f #54 | 之後由 runtime 為每個應用建立可登入、只有該 schema 權限的服務角色並輪替密碼 |
+| 程式碼服務 image 沒有弱點掃描 | 正式 image 推到 registry 前沒有 trivy 等掃描 | P4-f #54 | Phase 5 資安閘門 |
+| Gitea 用 SQLite、資料在 volume | 備份要包含 `gitea-data`、`gitea-config` 兩個 volume | P4-a #47 | 建立備份流程時一併處理（ADR-0006 後果） |
+| agents worker 同時拿得到 Gitea 管理 token 與 Agent token | worker 經 `*api-environment` 拿到 `GITEA_ADMIN_TOKEN`（P4-f 的部署階段要用它合併 PR）；程式碼階段的 Agent 工具只用 Agent token、沒有任何工具接觸管理 token，但 worker 程序本身兩把都有，隔離在程式碼層面、靠 review 把關 | P4-e #53、P4-f #54 | 之後把「合併 PR」拆成只帶管理 token 的獨立 worker，agents worker 只留 Agent token |
+| 簽章不涵蓋 method、path、body，60 秒內可重放 | 刻意的取捨（見〈程式碼服務簽章與代理〉）；前提是服務 container 只能從平台網路連到（P4-f 以 internal 網路保證，但網路是所有應用共用，見上一列） | P4-b #49 | 改簽 method＋path（編碼要正規化），或每個應用一個網路後再評估 |
+| 代理轉回服務的 3xx `Location`、同名 request header 只保留最後一個 | 服務回 3xx 時 `Location` 原樣轉回，可能含內部主機名（`jb-one-svc-…`）；轉送請求 header 時同名 header 只留最後一個（Starlette `Headers.items()` 轉 dict） | P4-b #49 | 代理改寫或擋下 3xx `Location`、保留重複 header |
+| page 服務在瀏覽器裡怎麼嵌入還沒決定 | 代理用 Bearer token 認證，瀏覽器直接開頁面或 iframe 都帶不到 token；決定嵌入方式（短效 token、cookie、iframe）時要重新評估 CSRF 與 token 外洩 | P4-b #49 | runtime 承接代理時決定 |
+| 模板不帶 lockfile，建置結果不可重現 | `uv.lock`／`pnpm-lock.yaml` 不在模板裡（Agent 沒有 shell 產不出），Sandbox 又是離線建置，相依套件版本取決於 base image 的快取；供應鏈攻擊面是 base image 的預熱清單 | P4-b #49、P4-c #51 | Sandbox 產生 lock 後由平台提交回應用 repo |
+| 秘密掃描是規則式 | 只擋已知金鑰樣式與連線字串，不是完整的 secret scanning；建置日誌寫檔前用同一套規則遮罩，但 `hardcoded_credential` 類（名稱＋隨機字串）的值在日誌裡不另外遮罩 | P4-c #51 | 日誌另外遮罩 `hardcoded_credential` 類的值；Phase 5 的資安閘門補強 |
+| Sandbox 的臨時 PostgreSQL 容器沒有 `cap_drop` | 初始化需要 chown 等權限；容器在 `internal: true` 的專用網路、資料在 tmpfs、密碼每次隨機、用完即丟 | P4-c #51 | 評估改用 `--user postgres` 並 drop 掉不需要的 capability |
+| sandbox-worker 中途當掉時的名額與殘留 | 名額有過期時間、殘留容器與網路在下次建置前清掉，但沒有定期回收（Celery beat）與等待佇列的重新派送 | P4-c #51 | 加 beat 定期回收 |
+| 服務部署的同應用鎖不續期 | 等鎖上限 `CODE_SERVICE_LOCK_WAIT_SECONDS`（600 秒），鎖本身有逾時、不續期；極端情況下兩個工作可能同時動同一個應用的 container（世代檢查仍會讓舊的放棄） | P4-f #54 | 改成可續期的鎖 |
+| 服務 API 沒有依 DSL 權限檢查 | 代理只驗證「專案成員」並簽章使用者與部門身分；DSL 的應用角色與 `permissions` 不會套用到服務的端點，服務若不自己檢查身分，任何專案成員都能呼叫它的所有端點 | P4-h #58 核對 | runtime 承接代理後依 DSL 角色放行 |
+| 服務 container 沒有對外網路 | `code-services` 是 internal 網路，服務不能呼叫公司內部其他系統的 API（#40 user story 12）；這是隔離的代價，但也代表要放行外連時必須新設計（例如只放行設定的 base URL 的 egress proxy），不能直接接上對外網路 | P4-h #58 核對 | owner 決定外連的政策 |
+| `gitea.admin` 權限碼沒有任何端點使用 | #47 只定義了權限碼（System Admin、IT Admin），「看 Gitea 設定與備份狀態」的端點與畫面沒有做；權限矩陣測試只驗證角色對應 | P4-a #47、P4-h #58 | 有端點時補端點矩陣 |
+| 預覽（preview）沒有 API | `start_preview`／`stop_preview` 只在 runner 裡（用 `SANDBOX_PREVIEW_NETWORK` 的 internal 網路），`POST /services/{id}/preview` 與前端按鈕沒做；做的時候要確認預覽容器的 TTL 與清理 | P4-c #51 | 之後的票 |
+
+## Phase 4 權限碼
+
+權限碼定義在 `apps/api/app/core/permissions.py`；「專案 owner 成員」的權限不靠權限碼（ADR-0010）。對七個內建角色的有／沒有，與 Phase 4 的 17 個寫入與程式碼服務端點（代理見 `test_service_proxy.py`）的允許、403、404，由 `apps/api/tests/test_phase4_permission_matrix.py` 驗證（期望值寫死在測試裡，改權限對應時兩邊一起改）。
+
+| 權限碼 | 內建角色 | 用在哪裡 |
+|---|---|---|
+| `applications.read` | System Admin、IT Admin、Auditor | 看全部 Application、版本、部署、程式碼服務與建置（#40 的 `code_services.read` 併入這個碼） |
+| `applications.manage` | System Admin、IT Admin | 管理任何 Application：重建 repo、部署、回復、手動建置與重試、同步服務清單、對 PR 留意見、應用角色指派（專案 owner 對自己的 Project 自動有，不需要這個碼；#40 的 `code_services.manage` 併入） |
+| `contracts.confirm` | Project Owner、System Admin、IT Admin | 確認服務合約（`POST /specifications/{id}/confirm` 的合約分支）；非專案 owner 還要「可寫入該專案」，所以平台角色是 Project Owner 但不是這個專案的 owner 時回 403 |
+| `gitea.admin` | System Admin、IT Admin | 檢視 Gitea 設定與備份狀態——**目前沒有端點使用它** |
+| `app_secrets.manage` | System Admin、IT Admin | `PUT /applications/{id}/secrets`（填寫或刪除應用憑證）；`GET` 另外專案 owner 與 `applications.manage` 也可以看（只有名稱與是否已設定） |
+
+**owner 待決**：IT Admin 目前因為「全部扣掉 `users.manage`、`roles.manage`」的規則而擁有 `contracts.confirm`（#40 只寫 Project Owner）。IT Admin 能代替 Owner 確認服務合約、花 Token，是否保留要 owner 決定（見 `PHASE_4_REPORT.md`）。
+
 ## 之後要守的規則（ADR）
 
 - Agent 讀不到任何應用的正式資料；模型呼叫只能經 AI Gateway，送出前遮罩並稽核（ADR-0004；Phase 2 已落實，新增 Agent 與工具時要維持）。
 - Agent 的工具權限定義在程式碼，不能用 API 放大（ADR-0005）。新增任何能讀取資料的工具都要先更新 `AGENT_RULES.md` 並經 review。
 - 第一版只有 Anthropic Provider；新增 Provider 要走同一個 Gateway、同一套遮罩與 `llm_calls`（ADR-0014）。
-- Agent 對 Gitea 的權限限縮到單一應用 repo，不能直接 push `main`（ADR-0006；#47 已落實在 token 與分支保護，之後新增 Agent 的 repo 工具時只能用該應用的 Agent token，不能用管理 token）。
+- Agent 對 Gitea 的權限限縮到單一應用 repo，不能直接 push `main`（ADR-0006；#47 落實在 token 與分支保護，#53 的 repo 工具一律用該應用的 Agent token；合併 PR 是平台的測試環境部署階段用管理 token 做的，Agent 沒有合併工具。新增 Agent 的 repo 工具時不能用管理 token）。
 - 正式環境發布一律人工核准（ADR-0008）。
 - Project 相關 API（含 Agent 任務、日誌、SSE）套用同一套可見性檢查，且要有權限測試（ADR-0010）。
 - SSO 不自動建立帳號（ADR-0013）。
