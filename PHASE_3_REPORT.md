@@ -107,7 +107,7 @@ main 的最近幾次 push：`600f785`（P3-e，本 PR 的基底）六個 job（b
 
 ## 5. #44 user stories 對照
 
-狀態：**完成**＝程式碼與測試（後端整合測試或前端元件測試）都有；**部分**＝缺一塊；**未做**。標 `*` 的完成項目，品質取決於模型，**真模型沒有驗證過**。共 58 條：完成 54、部分 4、未做 0。證據欄的測試名稱是核對當下存在且斷言與該條相符的測試（核對由人工讀程式碼與測試完成，沒有因此重跑；測試結果見第 4 節）。runtime 的整合測試在 `apps/api/tests/test_runtime_*.py`（需要真的 PostgreSQL），`apps/runtime/tests/` 只有純邏輯與邊界測試。
+狀態：**完成**＝程式碼與測試（後端整合測試或前端元件測試）都有；**部分**＝缺一塊；**未做**。標 `*` 的完成項目，品質取決於模型，**真模型沒有驗證過**。共 58 條：完成 55、部分 3、未做 0（#20、#58 的直開缺口由 #132 補上）。證據欄的測試名稱是核對當下存在且斷言與該條相符的測試（核對由人工讀程式碼與測試完成，沒有因此重跑；測試結果見第 4 節）。runtime 的整合測試在 `apps/api/tests/test_runtime_*.py`（需要真的 PostgreSQL），`apps/runtime/tests/` 只有純邏輯與邊界測試。
 
 | # | 摘要 | 狀態 | 說明（證據） |
 |---|---|---|---|
@@ -130,7 +130,7 @@ main 的最近幾次 push：`600f785`（P3-e，本 PR 的基底）六個 job（b
 | 17 | TS 型別與 Python 模型對齊並有測試 | 完成 | `test_dsl_alignment.py`、`shared-types/test/application-dsl.test.ts` |
 | 18 | 首次生成成功自動建 Application（名稱代碼由 Architect 決定，可改名） | 部分 | 不用另外建立這點有做到，但時機與來源不同：Application 在建立 Project 時就建好（#47），`code` 由專案名 slug 加 Project id 前 6 碼產生、DSL 的 `app.code` 必須等於它；首次生成只用 DSL 的 `app.name` 覆蓋名稱，改名走 `PATCH /applications/{id}`。原因是 Phase 4 的 Gitea repo 名稱需要事先確定 code（設計取捨） |
 | 19 | 「全部應用」列出看得到的應用與欄位 | 完成 | `GET /applications`；`test_applications_center.py::test_visibility_matrix`、`applications-pages.test.tsx` |
-| 20 | 「我的應用」只列有角色的應用，可直接開啟 | 部分 | `mine=true` 只列有明確角色指派的應用（`test_mine_lists_only_applications_with_role_assignments`）；但列表列只連到 `/applications/{id}` 明細頁，要再按「開啟測試環境」才進 `/apps/{code}`，不是一步直開（遺漏） |
+| 20 | 「我的應用」只列有角色的應用，可直接開啟 | 完成 | `mine=true` 只列有明確角色指派的應用（`test_mine_lists_only_applications_with_role_assignments`）；已部署的列有「開啟測試環境」直開 `/apps/{code}`（#132，`applications-pages.test.tsx`） |
 | 21 | 明細頁看版本列表與部署紀錄 | 完成 | `application-versions.tsx`、`application-deployments.tsx`；`test_applications.py::test_versions_and_deployments_are_listed_newest_first` |
 | 22 | 測試環境切回前一版 | 完成 | `POST /applications/{id}/environments/test/rollback`；`test_runtime_deploy.py::test_rollback_to_v1_keeps_v2_columns` |
 | 23 | 正式發布入口標示 Phase 5 | 完成 | `POST /applications/{id}/publish` 固定 501（`test_release_deploy.py::test_publish_returns_501_until_phase_5`）、前端按鈕 disabled |
@@ -168,9 +168,9 @@ main 的最近幾次 push：`600f785`（P3-e，本 PR 的基底）六個 job（b
 | 55 | Agent 沒有讀應用 schema 的工具 | 完成 | `test_engine_generation.py::test_generation_stage_tools_are_only_submit_and_dsl_schema`、`test_generation_inputs_have_no_application_rows`；`/runtime/internal/*` 要共享密鑰 |
 | 56 | 畫面明顯「測試環境」標示 | 完成 | `runtime-shell.tsx` 固定條；`runtime-shell.test.tsx` |
 | 57 | 平台 Dashboard 的「等我簽核」「我的應用」 | 完成 | `dashboard.py`（runtime 不可用時整格不顯示，不補 0）；`dashboard-figures.test.tsx` |
-| 58 | Project 明細頁顯示 Application、測試版本與連結 | 完成 | `project-detail.tsx`；連結是「開啟應用」到 `/applications/{id}`，不是直接進 `/apps/{code}`（與 #20 同一個缺口） |
+| 58 | Project 明細頁顯示 Application、測試版本與連結 | 完成 | `project-detail.tsx`；「應用資訊」到 `/applications/{id}`，有測試版本時另有「開啟測試環境」直開 `/apps/{code}`（#132，`project-detail.test.tsx`） |
 
-**部分的 4 條**：#4、#12、#18 是 Phase 4 之後的設計取捨（`skipped` 取代 `not_applicable`、A06／A07 變成程式碼階段 Agent、Application 提早到建立 Project 時建立），#20 是遺漏（「我的應用」與 Project 明細都沒有一步直開 `/apps/{code}` 的連結）。核對沒有發現會讓任何一條失效的實作 bug。
+**部分的 3 條**：#4、#12、#18 是 Phase 4 之後的設計取捨（`skipped` 取代 `not_applicable`、A06／A07 變成程式碼階段 Agent、Application 提早到建立 Project 時建立）。原本遺漏的 #20（沒有一步直開 `/apps/{code}` 的連結）已由 #132 補上。核對沒有發現會讓任何一條失效的實作 bug。
 
 ## 6. 各 PR 的未驗證項目彙整
 
