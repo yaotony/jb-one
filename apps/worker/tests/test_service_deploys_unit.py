@@ -1,0 +1,219 @@
+"""sandbox-worker 的服務 container 部署與清理（P4-f #54）。
+
+不需要 Docker／資料庫：container runtime 用 `FakeContainerRuntime`，Redis 用記憶體版。
+- 啟動成功不移除舊版；舊版在部署成功、測試環境切換後由清理工作移除。
+- 失敗或例外時只移除這次新建的 container。
+- 世代（同應用更新的部署）與期限：舊的工作放棄，不動任何 container。
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from typing import Any
+
+import pytest
+from jb_one_sandbox import ContainerSpec, HealthResult, service_container_name, service_fingerprint
+from jb_one_sandbox.containers import LABEL_APP, LABEL_CODE_SERVICE, LABEL_SERVICE
+from jb_one_sandbox.testing import FakeContainerRuntime
+from pydantic import SecretStr, ValidationError
+
+from app.core.crypto import SecretCipher
+from jb_one_worker.service_deploys import (
+    ServiceCleanupJob,
+    ServiceDeployer,
+    ServiceDeployItem,
+    ServiceDeployJob,
+    ServiceDeployResources,
+    ServiceDeploySettings,
+    generation_key,
+)
+
+KEY = "unit-test-secrets-encryption-key-0123456789"
+CODE = "demo_app"
+REGISTRY = "registry.test:5000"
+PREFIX = "jb-one:service-deploys"
+
+
+class MemoryRedis:
+    """測試用的極簡 Redis（get／set nx ex／delete）。"""
+
+    def __init__(self) -> None:
+        self.data: dict[str, str] = {}
+
+    async def get(self, key: str) -> str | None:
+        return self.data.get(key)
+
+    async def set(self, key: str, value: str, nx: bool = False, ex: int | None = None) -> bool:
+        if nx and key in self.data:
+            return False
+        self.data[key] = value
+        return True
+
+    async def delete(self, key: str) -> int:
+        return int(self.data.pop(key, None) is not None)
+
+
+def _resources(runtime: FakeContainerRuntime, redis: Any = None) -> ServiceDeployResources:
+    settings = ServiceDeploySettings(
+        redis_url="redis://127.0.0.1:1/0",
+        secrets_encryption_key=SecretStr(KEY),
+        code_service_network="svc-net",
+        code_service_registry=REGISTRY,
+    )
+    return ServiceDeployResources(
+        settings=settings, redis=redis, cipher=SecretCipher(KEY), runtime=runtime
+    )
+
+
+def _item(
+    name: str, env: dict[str, str], *, ciphertext: str | None = None, registry: str = REGISTRY
+) -> ServiceDeployItem:
+    digest = "sha256:" + name.encode().hex().ljust(64, "0")[:64]
+    return ServiceDeployItem(
+        name=name,
+        kind="api",
+        container_name=service_container_name(CODE, name, service_fingerprint(digest, env)),
+        image=f"{registry}/apps/{name}@{digest}",
+        image_digest=digest,
+        port=8000,
+        health_path="/healthz",
+        env_ciphertext=ciphertext or SecretCipher(KEY).encrypt(json.dumps(env)),
+    )
+
+
+def _job(
+    *items: ServiceDeployItem, deployment: str = "dep", deadline: float | None = None
+) -> ServiceDeployJob:
+    return ServiceDeployJob(
+        job_id="job",
+        deployment_id=deployment,
+        app_code=CODE,
+        app_version_id="v",
+        deadline=deadline if deadline is not None else time.time() + 60,
+        services=list(items),
+    )
+
+
+async def _seed(runtime: FakeContainerRuntime, name: str, service: str) -> None:
+    await runtime.start(
+        ContainerSpec(
+            name=name,
+            image="old",
+            port=8000,
+            network="svc-net",
+            environment={},
+            labels={LABEL_CODE_SERVICE: "1", LABEL_APP: CODE, LABEL_SERVICE: service},
+        )
+    )
+    runtime.started.clear()
+    runtime.calls.clear()
+
+
+OLD = "jb-one-svc-000000000000000000"
+
+
+async def test_deploy_keeps_old_version_and_cleanup_removes_it_afterwards() -> None:
+    runtime = FakeContainerRuntime()
+    await _seed(runtime, OLD, "report_api")
+    deployer = ServiceDeployer(_resources(runtime))
+    result = await deployer.deploy(_job(_item("report_api", {"PORT": "8000"})))
+    assert result["status"] == "succeeded"
+    [spec] = runtime.started
+    assert runtime.calls == ["start:report_api", f"health:http://{spec.name}:8000/healthz"]
+    assert OLD in runtime.containers  # 部署本身不停舊版
+    assert result["services"]["report_api"]["status"] == "healthy"
+    assert spec.network == "svc-net" and spec.user == "10001:10001" and spec.read_only
+
+    removed = await deployer.cleanup(
+        ServiceCleanupJob(deployment_id="dep", app_code=CODE, keep=[spec.name])
+    )
+    assert removed == [OLD] and set(runtime.containers) == {spec.name}
+
+
+async def test_running_container_with_same_fingerprint_is_reused() -> None:
+    runtime = FakeContainerRuntime()
+    item = _item("report_api", {"PORT": "8000"})
+    await _seed(runtime, item.container_name, "report_api")
+    result = await ServiceDeployer(_resources(runtime)).deploy(_job(item))
+    assert result["status"] == "succeeded" and runtime.started == []
+    assert result["services"]["report_api"]["status"] == "reused"
+
+
+async def test_failure_removes_only_new_containers_and_keeps_old_version() -> None:
+    runtime = FakeContainerRuntime(start_errors={"report_page": "pull 失敗"})
+    await _seed(runtime, OLD, "report_api")
+    api, page, extra = (
+        _item("report_api", {"A": "1"}),
+        _item("report_page", {"B": "2"}),
+        _item("report_extra", {"C": "3"}),
+    )
+    result = await ServiceDeployer(_resources(runtime)).deploy(_job(api, page, extra))
+    assert result["status"] == "failed" and result["error_code"] == "SERVICE_START_FAILED"
+    statuses = {k: v["status"] for k, v in result["services"].items()}
+    assert statuses == {
+        "report_api": "healthy",
+        "report_page": "start_failed",
+        "report_extra": "not_started",
+    }
+    assert api.container_name in runtime.removed and set(runtime.containers) == {OLD}
+
+
+async def test_unexpected_error_still_removes_new_containers() -> None:
+    class Exploding(FakeContainerRuntime):
+        async def check_health(self, url: str, timeout_seconds: float) -> HealthResult:
+            raise RuntimeError("docker 斷線")
+
+    runtime = Exploding()
+    await _seed(runtime, OLD, "report_api")
+    item = _item("report_api", {"A": "1"})
+    with pytest.raises(RuntimeError):
+        await ServiceDeployer(_resources(runtime)).deploy(_job(item))
+    assert set(runtime.containers) == {OLD} and item.container_name in runtime.removed
+
+
+async def test_unhealthy_unreadable_env_and_foreign_image_fail_with_codes() -> None:
+    runtime = FakeContainerRuntime(unhealthy={"report_api": "HTTP 503"})
+    result = await ServiceDeployer(_resources(runtime)).deploy(
+        _job(_item("report_api", {"A": "1"}))
+    )
+    assert result["error_code"] == "SERVICE_HEALTH_CHECK_FAILED"
+    assert "HTTP 503" in result["message"] and not runtime.containers
+
+    broken = _item("report_api", {"A": "2"}, ciphertext="not-a-valid-token")
+    result = await ServiceDeployer(_resources(FakeContainerRuntime())).deploy(_job(broken))
+    assert result["error_code"] == "SERVICE_SECRETS_UNREADABLE"
+
+    foreign = _item("report_api", {"A": "3"}, registry="docker.io")
+    clean = FakeContainerRuntime()
+    result = await ServiceDeployer(_resources(clean)).deploy(_job(foreign))
+    assert result["error_code"] == "SERVICE_IMAGE_REJECTED" and clean.started == []
+
+    # image 一定要以 digest 鎖定，而且與 image_digest 一致
+    with pytest.raises(ValidationError):
+        ServiceDeployItem(**{**foreign.model_dump(), "image": f"{REGISTRY}/apps/x:latest"})
+
+
+async def test_stale_jobs_do_nothing_when_superseded_or_expired() -> None:
+    runtime = FakeContainerRuntime()
+    await _seed(runtime, OLD, "report_api")
+    redis = MemoryRedis()
+    deployer = ServiceDeployer(_resources(runtime, redis))
+
+    # 逾時：部署步驟已經不等了
+    expired = await deployer.deploy(_job(_item("report_api", {"A": "1"}), deadline=time.time() - 1))
+    assert expired["error_code"] == "SERVICE_DEPLOY_EXPIRED" and runtime.started == []
+
+    # 世代：同應用已經派出更新的部署（例如自動退回）→ 舊工作不啟動、舊清理不移除
+    await redis.set(generation_key(PREFIX, CODE), "newer")
+    stale = await deployer.deploy(_job(_item("report_api", {"A": "1"}), deployment="old"))
+    assert stale["error_code"] == "SERVICE_DEPLOY_SUPERSEDED" and runtime.started == []
+    assert (
+        await deployer.cleanup(ServiceCleanupJob(deployment_id="old", app_code=CODE, keep=[])) == []
+    )
+    assert OLD in runtime.containers
+
+    # 最新的那一筆照常；鎖在結束後釋放
+    fresh = await deployer.deploy(_job(_item("report_api", {"A": "1"}), deployment="newer"))
+    assert fresh["status"] == "succeeded"
+    assert not [k for k in redis.data if ":lock:" in k]

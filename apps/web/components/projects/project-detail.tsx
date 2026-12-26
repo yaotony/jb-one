@@ -287,9 +287,16 @@ export function ProjectDetail({
             <Copy paper="white" aria-labelledby="project-application-title">
               <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
                 <h2 id="project-application-title">應用</h2>
-                <Link href={`/applications/${encodeURIComponent(application.id)}`} className="text-ink-2 underline">
-                  開啟應用
-                </Link>
+                <div className="flex flex-wrap items-center gap-3">
+                  <Link href={`/applications/${encodeURIComponent(application.id)}`} className="text-ink-2 underline">
+                    應用資訊
+                  </Link>
+                  {application.test_version_id ? (
+                    <Link href={`/apps/${encodeURIComponent(application.code)}`} className="text-ink-2 underline">
+                      開啟測試環境
+                    </Link>
+                  ) : null}
+                </div>
               </div>
               <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2">
                 <dt className="text-ink-3">名稱</dt>

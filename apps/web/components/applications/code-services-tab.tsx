@@ -9,6 +9,7 @@ import { Input, Label } from "@/components/ui/field";
 import { EmptyState, ErrorState, LoadingState } from "@/components/ui/state";
 import { listBuilds, listServices, triggerBuild } from "@/lib/code-services-api";
 import { describeFailure, type AuthedClientOptions } from "@/lib/projects-api";
+import { ServiceStatePill, TestDeploySection, proxyPath, useTestDeployInfo } from "./service-deploy-status";
 import { BuildDetail } from "./build-detail";
 import {
   BuildStatusPill,
@@ -31,8 +32,14 @@ export function CodeServicesTab({
   clientOptions,
   initialServiceId = null,
   initialBuildId = null,
+  applicationCode,
+  onOpenSecrets,
 }: {
   applicationId: string;
+  /** 應用代碼：用來組出預覽（代理）路徑；沒給就不顯示預覽欄 */
+  applicationCode?: string;
+  /** 等待憑證時「前往憑證設定」；沒給就不顯示連結 */
+  onOpenSecrets?: () => void;
   clientOptions?: AuthedClientOptions;
   /** 從工作區右欄的建置連結進來時，直接選到這個服務與建置 */
   initialServiceId?: string | null;
@@ -48,6 +55,7 @@ export function CodeServicesTab({
   const [branch, setBranch] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [triggerError, setTriggerError] = useState<string | null>(null);
+  const deployState = useTestDeployInfo(applicationId, clientOptions);
 
   useEffect(() => {
     let cancelled = false;
@@ -153,6 +161,7 @@ export function CodeServicesTab({
 
   return (
     <div className="space-y-5">
+      <TestDeploySection state={deployState} onOpenSecrets={onOpenSecrets} />
       <Copy paper="white" aria-labelledby="services-title">
         <h2 id="services-title" className="mb-3">
           程式碼服務 <span className="data text-ink-3">{services.data.length}</span>
@@ -165,7 +174,9 @@ export function CodeServicesTab({
                 <th scope="col" className="py-1.5 pr-3 font-medium">種類</th>
                 <th scope="col" className="py-1.5 pr-3 font-medium">用途</th>
                 <th scope="col" className="py-1.5 pr-3 font-medium">最新建置</th>
-                <th scope="col" className="py-1.5 font-medium">分支@commit</th>
+                <th scope="col" className="py-1.5 pr-3 font-medium">分支@commit</th>
+                <th scope="col" className="py-1.5 pr-3 font-medium">測試環境狀態</th>
+                {applicationCode ? <th scope="col" className="py-1.5 font-medium">預覽路徑</th> : null}
               </tr>
             </thead>
             <tbody>
@@ -190,16 +201,39 @@ export function CodeServicesTab({
                       <span className="text-ink-3">尚未建置</span>
                     )}
                   </td>
-                  <td className="data py-2">
+                  <td className="data py-2 pr-3">
                     {service.current_build
                       ? `${service.current_build.git_branch}@${shortCommit(service.current_build.git_commit)}`
                       : "—"}
                   </td>
+                  <td className="py-2 pr-3">
+                    {deployState.phase === "ready" && deployState.info.services[service.name] ? (
+                      <ServiceStatePill status={deployState.info.services[service.name]!.status} />
+                    ) : (
+                      <span className="text-ink-3">尚未部署</span>
+                    )}
+                  </td>
+                  {applicationCode ? (
+                    <td className="data py-2">
+                      {deployState.phase === "ready" && deployState.info.services[service.name] ? (
+                        <code title="服務在內部網路，瀏覽器不能直連；經平台代理並帶登入權杖呼叫">
+                          {proxyPath(applicationCode, service.name)}
+                        </code>
+                      ) : (
+                        <span className="text-ink-3">—</span>
+                      )}
+                    </td>
+                  ) : null}
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
+        {applicationCode ? (
+          <p className="mt-2 text-ink-3">
+            預覽路徑是平台代理：服務在內部網路，沒有對外網址；後端目前沒有提供預覽網址端點，這裡顯示代理路徑，呼叫時要帶登入權杖。
+          </p>
+        ) : null}
       </Copy>
 
       {selected ? (

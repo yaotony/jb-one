@@ -1,5 +1,12 @@
 """Orchestrator（A01）：任務樹與階段排程。"""
 
+from jb_one_agents.orchestrator.generation import (
+    CONTINUE_INPUT_KEY,
+    DOCUMENTS_WAITING_REASON,
+    documents_gate_pending,
+    has_metadata_stages,
+    is_continued,
+)
 from jb_one_agents.orchestrator.planner import (
     GENERATE_TASK_TYPE,
     INACTIVE_STATUSES,
@@ -18,7 +25,10 @@ from jb_one_agents.orchestrator.planner import (
 from jb_one_agents.orchestrator.stages import (
     CODE_STAGE_KEYS,
     DEFERRED_STAGES,
+    GENERATION_STAGE_KEYS,
+    METADATA_STAGE_KEYS,
     ORCHESTRATOR_CODE,
+    RELEASE_STAGE_KEY,
     STAGES,
     STAGES_BY_KEY,
     StageDefinition,
@@ -26,10 +36,15 @@ from jb_one_agents.orchestrator.stages import (
 
 __all__ = [
     "CODE_STAGE_KEYS",
+    "CONTINUE_INPUT_KEY",
     "DEFERRED_STAGES",
+    "DOCUMENTS_WAITING_REASON",
     "GENERATE_TASK_TYPE",
+    "GENERATION_STAGE_KEYS",
     "INACTIVE_STATUSES",
+    "METADATA_STAGE_KEYS",
     "ORCHESTRATOR_CODE",
+    "RELEASE_STAGE_KEY",
     "STAGES",
     "STAGES_BY_KEY",
     "TASK_STATUSES",
@@ -42,6 +57,9 @@ __all__ = [
     "TaskStatus",
     "aggregate_status",
     "check_transition",
+    "documents_gate_pending",
+    "has_metadata_stages",
+    "is_continued",
     "next_runnable",
     "plan_generation",
 ]

@@ -2,6 +2,7 @@ import type {
   AddProjectMemberRequest,
   CreateProjectRequest,
   DashboardSummary,
+  MeInbox,
   Project,
   ProjectMember,
   ProjectStatus,
@@ -81,6 +82,11 @@ export function removeMember(id: string, userId: string, options?: AuthedClientO
 
 export function getDashboardSummary(options?: AuthedClientOptions) {
   return authedFetch<DashboardSummary>("/api/v1/dashboard/summary", {}, options);
+}
+
+/** 我的待簽：跨所有應用等我處理的簽核（#84）。 */
+export function getMeInbox(limit = 50, options?: AuthedClientOptions) {
+  return authedFetch<MeInbox>(`/api/v1/me/inbox?limit=${limit}`, {}, options);
 }
 
 /** 把失敗結果轉成給使用者看的一句話（含怎麼辦）。 */

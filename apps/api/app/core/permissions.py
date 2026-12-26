@@ -43,6 +43,8 @@ PERMISSIONS: dict[str, str] = {
     "applications.manage": "管理任何 Application（重建應用 repo、部署、切版本、應用角色指派）",
     "contracts.confirm": "確認程式碼服務合約",
     "gitea.admin": "檢視 Gitea 設定與備份狀態",
+    # P4-f #54：程式碼服務的應用憑證（例如外部 API key）由 IT Admin 填寫，加密存放、不回明文
+    "app_secrets.manage": "設定應用憑證（程式碼服務需要的外部 API key 等）",
     # ---- 維運中心（Phase 7）----
     "ops.backups.read": "檢視資料庫備份紀錄",
     "ops.backups.manage": "手動觸發資料庫備份",
@@ -96,7 +98,7 @@ AUDITOR = "auditor"
 #   ops.backups.read、ops.incidents.read、ops.overview.read、ops.reports.read，沒有
 #   agents.manage、ops.backups.manage、ops.incidents.manage、ops.rules.manage、
 #   ops.settings.manage、ops.reports.manage）。
-# - applications.read／applications.manage／gitea.admin：System Admin、IT Admin
+# - applications.read／applications.manage／gitea.admin／app_secrets.manage：System Admin、IT Admin
 #   （依上面的「全部扣掉」規則）；
 #   Auditor 有 applications.read。Project Owner 對自己 Project 的 Application 自動有管理權，
 #   不靠權限碼（ADR-0010 的 owner 成員）。

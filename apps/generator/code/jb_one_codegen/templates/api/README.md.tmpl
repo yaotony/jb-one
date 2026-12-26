@@ -20,7 +20,7 @@
 - 身分一律用 `IdentityDep`（驗章後的 identity），**不要**自己讀 `X-JB-One-*` header。
 - 錯誤回應格式：`{"success": false, "error": {"code": "...", "message": "..."}}`。
 - 不要把 secret 寫進程式碼或測試；需要的 secret 宣告在合約的 `required_secrets`，由部署注入。
-- 實作端點後，把 `tests/test_openapi.py` 裡對應端點的 501 測試改成真正的行為測試。
+- 實作端點後，另外新增行為測試（例如 `tests/test_<功能>.py`）；`tests/test_openapi.py` 是平台負責的檔案，不要修改。
 - 套件名稱固定叫 `service`（不要叫 `app`）。
 
 ## 本機檢查
