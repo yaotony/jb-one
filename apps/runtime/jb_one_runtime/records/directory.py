@@ -76,6 +76,24 @@ async def user_names(conn: AsyncConnection, ids: Collection[uuid.UUID]) -> dict[
     return {row.id: row.username for row in await conn.execute(stmt)}
 
 
+@dataclass(frozen=True)
+class UserBrief:
+    name: str
+    active: bool
+
+
+async def user_briefs(
+    conn: AsyncConnection, ids: Collection[uuid.UUID]
+) -> dict[uuid.UUID, UserBrief]:
+    """批次查使用者名稱與是否啟用（簽核鏈要標示已停用的核准人）。"""
+    if not ids:
+        return {}
+    stmt = sa.select(USERS.c.id, USERS.c.username, USERS.c.status).where(USERS.c.id.in_(set(ids)))
+    return {
+        row.id: UserBrief(row.username, row.status == "active") for row in await conn.execute(stmt)
+    }
+
+
 async def department_names(
     conn: AsyncConnection, ids: Collection[uuid.UUID]
 ) -> dict[uuid.UUID, str]:

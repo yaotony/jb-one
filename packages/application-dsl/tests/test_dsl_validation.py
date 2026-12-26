@@ -310,6 +310,32 @@ VIOLATIONS: list[tuple[str, Mutation, str, str]] = [
         "ref.invalid_field_type",
     ),
     (
+        "widget 分組欄位不存在（#84）",
+        lambda d: d["dashboards"][0]["widgets"][0].__setitem__("group_by", "status"),
+        "$.dashboards[0].widgets[0].group_by",
+        "ref.unknown_field",
+    ),
+    (
+        "widget 加總欄位不存在（#84）",
+        lambda d: d["dashboards"][0]["widgets"].append(
+            {
+                "code": "sum_cost",
+                "type": "sum",
+                "title": "加總",
+                "entity": "work_request",
+                "field": "cost",
+            }
+        ),
+        "$.dashboards[0].widgets[3].field",
+        "ref.unknown_field",
+    ),
+    (
+        "widget 引用不存在的實體（#84）",
+        lambda d: d["dashboards"][0]["widgets"][2].__setitem__("entity", "ticket"),
+        "$.dashboards[0].widgets[2].entity",
+        "ref.unknown_entity",
+    ),
+    (
         "enum 預設值不在選項內",
         lambda d: d["entities"][0]["fields"][2]["default"].__setitem__("literal", "critical"),
         "$.entities[0].fields[2].default.literal",
@@ -745,6 +771,8 @@ def test_validate_sections_checks_structure_only() -> None:
     assert issues and issues[0].path.startswith("$.roles[0]")
     with pytest.raises(KeyError):
         validate_sections({"nope": []})
+
+
 # ---- pattern 的 ReDoS 防護 ----
 
 

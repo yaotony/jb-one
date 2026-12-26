@@ -31,6 +31,7 @@ class DeployOperation(BaseModel):
         "create_role",
         "create_schema",
         "create_fixed_table",
+        "upgrade_fixed_table",
         "create_table",
         "add_column",
         "widen_column",

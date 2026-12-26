@@ -16,6 +16,7 @@ from app.api.v1 import (
     conversations,
     dashboard,
     departments,
+    me,
     notifications,
     ops_alerts,
     ops_backups,
@@ -36,6 +37,7 @@ router = APIRouter(prefix="/api/v1")
 router.include_router(auth.router)
 router.include_router(sso.router)
 router.include_router(dashboard.router)
+router.include_router(me.router)
 router.include_router(projects.router)
 router.include_router(conversations.router)
 router.include_router(users.router)

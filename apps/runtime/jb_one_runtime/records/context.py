@@ -4,6 +4,11 @@
 2. `load_application` → 404 `APP_NOT_FOUND`／`APP_NOT_DEPLOYED`。
 3. 用 `runtime_engine.connect()`（**還沒進入應用角色**）解析應用角色（None → 401、空 → 403
    `APP_ACCESS_DENIED`）、讀使用者的部門與名稱；只有範圍用到 `department_tree` 時才查下層部門。
+
+`allow_no_roles=True`（明細、異動紀錄、簽核鏈、核准／退回）：沒有任何應用角色的使用者也建立
+context（`role_codes` 是空的），因為核准人（部門主管、指定使用者、記錄上的 user 欄位）不一定有
+應用角色。這些端點要自己確認他是這筆記錄的核准人，不是就回 403 `APP_ACCESS_DENIED`（見
+`app_access_denied`）。
 """
 
 from __future__ import annotations
@@ -37,6 +42,14 @@ class RequestContext:
     def app_code(self) -> str:
         return self.entry.code
 
+    @property
+    def has_roles(self) -> bool:
+        return bool(self.role_codes)
+
+
+def app_access_denied() -> RuntimeAppError:
+    return RuntimeAppError(403, ErrorCode.APP_ACCESS_DENIED, "你沒有這個應用的使用權限")
+
 
 def unauthorized() -> RuntimeAppError:
     return RuntimeAppError(
@@ -47,7 +60,9 @@ def unauthorized() -> RuntimeAppError:
     )
 
 
-async def load_request_context(request: Request, code: str) -> RequestContext:
+async def load_request_context(
+    request: Request, code: str, *, allow_no_roles: bool = False
+) -> RequestContext:
     user_id = authenticate(request)
     entry, dsl = await load_application(request, code)
     engine: AsyncEngine = request.app.state.runtime_engine
@@ -57,8 +72,8 @@ async def load_request_context(request: Request, code: str) -> RequestContext:
         )
         if roles is None:
             raise unauthorized()
-        if not roles:
-            raise RuntimeAppError(403, ErrorCode.APP_ACCESS_DENIED, "你沒有這個應用的使用權限")
+        if not roles and not allow_no_roles:
+            raise app_access_denied()
         role_codes = frozenset(role.code for role in roles)
         profile = await directory.user_profile(conn, user_id)
         if profile is None:

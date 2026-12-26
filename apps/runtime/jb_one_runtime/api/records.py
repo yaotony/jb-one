@@ -64,7 +64,8 @@ async def create_record(
 async def get_record(
     code: str, entity: str, record_id: str, request: Request, env: Env = "test"
 ) -> SuccessResponse[dict[str, Any]]:
-    ctx = await load_request_context(request, code)
+    # 核准人即使沒有應用角色，也看得到被指派簽核的記錄（#84）
+    ctx = await load_request_context(request, code, allow_no_roles=True)
     return SuccessResponse(data=await service.get_record(ctx, entity, record_id))
 
 
@@ -97,5 +98,5 @@ async def delete_record(
 async def get_history(
     code: str, entity: str, record_id: str, request: Request, env: Env = "test"
 ) -> SuccessResponse[list[dict[str, Any]]]:
-    ctx = await load_request_context(request, code)
+    ctx = await load_request_context(request, code, allow_no_roles=True)
     return SuccessResponse(data=await service.record_history(ctx, entity, record_id))

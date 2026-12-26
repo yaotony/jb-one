@@ -8,11 +8,13 @@
 from __future__ import annotations
 
 import hmac
-from typing import Any
+import uuid
+from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from jb_one_runtime.approvals import inbox
 from jb_one_runtime.contracts import DeployRequest, DeployResult, ResetResult
 from jb_one_runtime.ddl.deployer import deploy
 from jb_one_runtime.ddl.reset import reset_test_data
@@ -90,3 +92,23 @@ async def reset_test_data_endpoint(code: str, request: Request) -> SuccessRespon
     result = await reset_test_data(engine, code)
     logger.info("runtime_test_data_reset", code=code, rows_deleted_total=result.rows_deleted_total)
     return SuccessResponse(data=result)
+
+
+@router.get(
+    "/users/{user_id}/inbox",
+    response_model=SuccessResponse[dict[str, Any]],
+    responses={**_ERRORS, 422: {"model": ErrorResponse}},
+)
+async def user_inbox(
+    user_id: uuid.UUID,
+    request: Request,
+    limit: Annotated[int, Query(ge=0, le=inbox.MAX_LIMIT)] = inbox.DEFAULT_LIMIT,
+) -> SuccessResponse[dict[str, Any]]:
+    """使用者在所有已部署應用的待簽數與清單（api 的 `GET /api/v1/me/inbox` 與 Dashboard 數字用）。
+
+    `limit=0` 只算數字、不組清單。api 自己不連應用 schema，一律經這裡取得。
+    """
+    summary = await inbox.user_summary(
+        request.app.state.runtime_engine, request.app.state.dsl_cache, user_id, limit
+    )
+    return SuccessResponse(data=summary.as_dict(user_id))

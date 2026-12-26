@@ -127,6 +127,8 @@ def history_table(app_code: str) -> sa.TableClause:
         sa.column("changes", postgresql.JSONB),
         sa.column("comment", sa.Text),
         sa.column("created_at", sa.DateTime(timezone=True)),
+        sa.column("transition", sa.String),
+        sa.column("step_code", sa.String),
         schema=app_role_name(app_code),
     )
 
