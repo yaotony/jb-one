@@ -9,8 +9,10 @@ from collections.abc import AsyncIterator
 from typing import Any
 
 import pytest
+from sqlalchemy import update
 
 from app.core.permissions import DEPARTMENT_ADMIN, IT_ADMIN
+from app.models import Department, User
 from app.services.event_delivery import sign as webhook_sign
 from app.services.internal_auth import sign_request
 from tests.conftest import ClientFactory
@@ -126,10 +128,48 @@ async def test_applicant_is_event_actor(world: NotifyWorld) -> None:
     assert recipient["channels"] == ["email", "teams"]
 
 
-async def test_department_manager_walks_up_the_tree(world: NotifyWorld) -> None:
-    # 申請人（owner）在下層部門 C，C 沒有 Department Admin → 找到上層 P 的
+async def _set_manager(world: NotifyWorld, department_id: uuid.UUID, user_id: uuid.UUID) -> None:
+    async with world.factory() as session:
+        await session.execute(
+            update(Department).where(Department.id == department_id).values(manager_user_id=user_id)
+        )
+        await session.commit()
+
+
+async def test_department_manager_uses_manager_user_id(world: NotifyWorld) -> None:
+    manager = await create_user_in(world.database_url, world.child_department)
+    await _set_manager(world, world.child_department, manager.id)
     data = await _resolve(world, [{"type": "department_manager"}])
-    assert _ids(data) == [str(world.dept_admin.id)]
+    assert _ids(data) == [str(manager.id)]
+    assert data["fallbacks"] == []
+
+
+@pytest.mark.parametrize("child_manager", ["none", "disabled", "applicant"])
+async def test_department_manager_walks_up_the_tree(world: NotifyWorld, child_manager: str) -> None:
+    parent_manager = await create_user_in(world.database_url, world.parent_department)
+    await _set_manager(world, world.parent_department, parent_manager.id)
+    if child_manager == "applicant":
+        await _set_manager(world, world.child_department, world.owner.id)
+    elif child_manager == "disabled":
+        disabled = await create_user_in(world.database_url, world.child_department)
+        await _set_manager(world, world.child_department, disabled.id)
+        async with world.factory() as session:
+            await session.execute(
+                update(User).where(User.id == disabled.id).values(status="disabled")
+            )
+            await session.commit()
+
+    data = await _resolve(world, [{"type": "department_manager"}])
+    assert _ids(data) == [str(parent_manager.id)]
+    assert data["fallbacks"] == []
+
+
+async def test_department_manager_falls_back_to_department_admin(world: NotifyWorld) -> None:
+    # 整條部門鏈都沒有主管：C 沒有 Department Admin → 上層 P 的
+    rules = [{"type": "applicant"}, {"type": "department_manager"}]
+    data = await _resolve(world, rules)
+    assert _ids(data) == [str(world.owner.id), str(world.dept_admin.id)]
+    assert data["fallbacks"] == [{"rule_index": 1, "reason": "no_department_manager"}]
 
     # C 有了自己的 Department Admin 就用 C 的
     child_admin = await create_user_in(world.database_url, world.child_department, DEPARTMENT_ADMIN)
@@ -275,10 +315,6 @@ async def test_payload_is_filtered_by_project_visibility(world: NotifyWorld) -> 
 
 
 async def test_inactive_user_is_skipped(world: NotifyWorld) -> None:
-    from sqlalchemy import update
-
-    from app.models import User
-
     extra = await sign_in(
         world.client, await create_user_in(world.database_url, world.child_department)
     )

@@ -78,9 +78,17 @@ class SkippedRecipient(BaseModel):
     reason: str
 
 
+class ResolveFallback(BaseModel):
+    """某條規則走了退路（`department_manager` 找不到主管，改用 Department Admin）。"""
+
+    rule_index: int
+    reason: Literal["no_department_manager"]
+
+
 class RecipientResolveResult(BaseModel):
     recipients: list[ResolvedRecipient]
     skipped: list[SkippedRecipient]
+    fallbacks: list[ResolveFallback]
 
 
 # ---- 渲染與寄送 ----

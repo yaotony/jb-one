@@ -313,7 +313,7 @@ _避免使用_：參考資料、出處（和附件、規格文件混淆）。
 
 ## 資料分級
 
-知識文件的機敏程度：`public`、`internal`、`confidential`。設定 `KNOWLEDGE_CLOUD_BLOCKED_CLASSIFICATIONS` 可指定哪些分級不送雲端：這些文件不產生向量、不可被 AI 使用（`ai_usable = false`）。見 ADR-0004、0015。
+知識文件的機敏程度：`public`、`internal`、`confidential`。設定 `KNOWLEDGE_CLOUD_BLOCKED_CLASSIFICATIONS` 可指定哪些分級不送雲端：這些文件不產生向量、不可被 AI 使用（`ai_usable = false`）。見 ADR-0004、0018。
 
 ## Embedding
 

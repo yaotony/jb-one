@@ -3,8 +3,9 @@
 n8n 的「收件人解析」節點以內部簽章呼叫 `POST /automation/recipients/resolve`。規則：
 
 - `applicant`：事件的 `actor_user_id`（觸發事件的人）。
-- `department_manager`：申請人所屬部門的 Department Admin（排除申請人本人）；該部門沒有就往上層
-  部門找。平台沒有「部門主管」欄位，Department Admin 是唯一的部門管理者概念（ADR-0010）。
+- `department_manager`：申請人所屬部門的 `departments.manager_user_id`（ADR-0017）；沒有主管、
+  主管停用或主管就是申請人時，沿 `parent_id` 往上找（同簽核的 `approvals/resolver.py`）。整條都
+  找不到才退回 Department Admin（同樣由下往上、排除申請人），並在結果的 `fallbacks` 標示。
 - `role`：`project:owner`／`project:member` ＝ 這個 Project 的 owner 成員
   （含 `projects.owner_id`）／一般成員；平台角色代碼（例：`it_admin`）＝ 這個 Project 的成員中
   具該角色者，**一個都沒有時退回全平台具該角色的人**（例如 IT Admin 通常不是專案成員）。
@@ -39,6 +40,7 @@ from app.schemas.notifications import (
     RecipientResolveResult,
     RecipientRule,
     ResolvedRecipient,
+    ResolveFallback,
     SkippedRecipient,
 )
 from app.services.department_tree import department_subtree_ids
@@ -48,7 +50,8 @@ from app.services.project_scope import MEMBER, OWNER
 PROJECT_ROLE_PREFIX = "project:"
 PROJECT_ROLES = {f"{PROJECT_ROLE_PREFIX}{OWNER}": OWNER, f"{PROJECT_ROLE_PREFIX}{MEMBER}": MEMBER}
 _SEES_ALL_ROLES = frozenset({SYSTEM_ADMIN, IT_ADMIN, AUDITOR})
-_MAX_DEPARTMENT_DEPTH = 32
+# 同簽核解析的上限（防資料有環）
+_MAX_DEPARTMENT_DEPTH = 50
 CURRENT_APPROVER_MESSAGE = "「目前簽核人」由簽核引擎提供，Phase 3 起才能使用"
 
 
@@ -163,43 +166,81 @@ class RecipientResolver:
             ids.insert(0, project.owner_id)
         return ids
 
-    async def _department_managers(self, applicant_id: uuid.UUID | None) -> list[uuid.UUID]:
+    async def _department_chain(
+        self, department_id: uuid.UUID
+    ) -> list[tuple[uuid.UUID, uuid.UUID | None]]:
+        """由自己往上的（部門 id, 啟用中的主管 id 或 None）。"""
+        chain: list[tuple[uuid.UUID, uuid.UUID | None]] = []
+        seen: set[uuid.UUID] = set()
+        current: uuid.UUID | None = department_id
+        while current is not None and current not in seen and len(seen) < _MAX_DEPARTMENT_DEPTH:
+            seen.add(current)
+            result = await self._session.execute(
+                select(Department.parent_id, User.id)
+                .outerjoin(
+                    User, (User.id == Department.manager_user_id) & (User.status == "active")
+                )
+                .where(Department.id == current)
+            )
+            row = result.first()
+            if row is None:
+                break
+            parent_id, manager_id = row
+            chain.append((current, manager_id))
+            current = parent_id
+        return chain
+
+    async def _department_admins(
+        self, department_id: uuid.UUID, applicant_id: uuid.UUID
+    ) -> list[uuid.UUID]:
+        rows = await self._session.scalars(
+            select(User.id)
+            .join(UserRole, UserRole.user_id == User.id)
+            .join(Role, Role.id == UserRole.role_id)
+            .where(
+                Role.code == DEPARTMENT_ADMIN,
+                User.department_id == department_id,
+                User.status == "active",
+                User.id != applicant_id,
+            )
+            .order_by(User.employee_no)
+        )
+        return list(rows.all())
+
+    async def _department_managers(
+        self, applicant_id: uuid.UUID | None
+    ) -> tuple[list[uuid.UUID], bool]:
+        """回傳（收件人, 是否退回 Department Admin）。"""
         if applicant_id is None:
-            return []
+            return [], False
         applicant = await self._session.get(User, applicant_id)
         if applicant is None:
-            return []
-        department_id: uuid.UUID | None = applicant.department_id
-        for _ in range(_MAX_DEPARTMENT_DEPTH):
-            if department_id is None:
-                return []
-            rows = await self._session.scalars(
-                select(User.id)
-                .join(UserRole, UserRole.user_id == User.id)
-                .join(Role, Role.id == UserRole.role_id)
-                .where(
-                    Role.code == DEPARTMENT_ADMIN,
-                    User.department_id == department_id,
-                    User.status == "active",
-                    User.id != applicant_id,
-                )
-                .order_by(User.employee_no)
-            )
-            managers = list(rows.all())
-            if managers:
-                return managers
-            department_id = await self._session.scalar(
-                select(Department.parent_id).where(Department.id == department_id)
-            )
-        return []
+            return [], False
+        chain = await self._department_chain(applicant.department_id)
+        for _, manager_id in chain:
+            if manager_id is not None and manager_id != applicant_id:
+                return [manager_id], False
+        for department_id, _ in chain:
+            admins = await self._department_admins(department_id, applicant_id)
+            if admins:
+                return admins, True
+        return [], True
 
     async def _resolve_rule(
-        self, index: int, rule: RecipientRule, project: Project, event: EventEnvelope
+        self,
+        index: int,
+        rule: RecipientRule,
+        project: Project,
+        event: EventEnvelope,
+        fallbacks: list[ResolveFallback],
     ) -> list[uuid.UUID]:
         if rule.type == "applicant":
             return [] if event.actor_user_id is None else [event.actor_user_id]
         if rule.type == "department_manager":
-            return await self._department_managers(event.actor_user_id)
+            managers, used_fallback = await self._department_managers(event.actor_user_id)
+            if used_fallback:
+                fallbacks.append(ResolveFallback(rule_index=index, reason="no_department_manager"))
+            return managers
         if rule.type == "users":
             if not rule.user_ids:
                 raise _invalid(["rules", index, "user_ids"], "指定使用者規則需要 user_ids")
@@ -228,8 +269,9 @@ class RecipientResolver:
             raise AppError(404, ErrorCode.NOT_FOUND, "找不到這個專案")
 
         ordered: list[uuid.UUID] = []
+        fallbacks: list[ResolveFallback] = []
         for index, rule in enumerate(request.rules):
-            for user_id in await self._resolve_rule(index, rule, project, event):
+            for user_id in await self._resolve_rule(index, rule, project, event, fallbacks):
                 if user_id not in ordered:
                     ordered.append(user_id)
 
@@ -267,4 +309,4 @@ class RecipientResolver:
                     payload=full_payload if sees else limited_payload(event, project.name),
                 )
             )
-        return RecipientResolveResult(recipients=recipients, skipped=skipped)
+        return RecipientResolveResult(recipients=recipients, skipped=skipped, fallbacks=fallbacks)
