@@ -77,6 +77,21 @@ curl -s http://127.0.0.1:8000/health/ready
 
 Gitea 的資料（repo 與 SQLite）在 volume `gitea-data`、設定在 `gitea-config`，`make down` 不會刪；兩個都要納入備份。測試一律用 `jb_one_git.testing.FakeGitClient`，不需要 Gitea。
 
+### 程式碼服務建置：sandbox-worker 與 Sandbox base image（P4-c #51）
+
+`make up` 會一起啟動 `sandbox-worker`（只聽 Celery 佇列 `sandbox`、掛主機 Docker socket）。第一次要先在**主機的 Docker** 建好兩個 base image（建置與檢查都離線，套件來自這兩個 image 的快取）：
+
+```bash
+make sandbox-images          # jb-one/sandbox-python:3.13.18-1、jb-one/sandbox-node:24.24-1（需要連網，約 3～5 分鐘）
+make sandbox-images-push     # 選用：推到內部 registry（127.0.0.1:5001）
+```
+
+- Linux 主機要把 `.env` 的 `DOCKER_SOCKET_GID` 設成 `stat -c %g /var/run/docker.sock` 的值（Docker Desktop 通常是 `0`，預設就是）；sandbox-worker 以 uid 10001 執行，靠這個群組存取 socket。日誌出現「連不上 Docker daemon」就是這裡沒設對。
+- 建置前應用 repo 要建好（上一節），而且要有服務清單：`POST /api/v1/applications/{id}/services/sync {"branch": "<分支>"}` 讀該分支的 `jb-one.manifest.json`。之後在畫面「應用程式中心 → 程式碼服務」（`/projects/{id}/application`）選服務、輸入分支按「開始建置」，或 `POST /api/v1/services/{id}/builds {"branch": "..."}`。
+- 沒有啟動 sandbox-worker 時，建置會一直停在 `queued`。同時建置數上限 `SANDBOX_MAX_CONCURRENT_BUILDS`（預設 2），超過的排隊。
+- 建置日誌在 volume `build-logs`（`<service_id>/<build_id>.log`），`GET /api/v1/builds/{id}/log` 讀得到。
+- 服務要用 base image 快取裡沒有的套件時建置會失敗；改 `infrastructure/docker/sandbox-*/` 的相依清單並把 tag 加一（同步 `.env` 的 `SANDBOX_*_IMAGE`）。細節見 [CODE_SERVICES.md](CODE_SERVICES.md)「建置與品質檢查」。
+
 ### 不用 docker 跑應用
 
 PostgreSQL（含 pgvector）與 Redis 仍需另外提供。**worker 要連真的 Redis**（Celery 用到 Lua 腳本；測試用的 fakeredis 伺服器撐不起真正的 worker，只能配 eager 模式，見下方）。
@@ -113,9 +128,10 @@ Python 的檢查都從 `apps/api` 執行（共用同一個 uv 環境），`make 
 | Gitea client | `integrations/git` | `../../integrations/git` | 同上 | `tests/test_git_client.py`、`tests/test_applications*.py`（在 api 的 tests 裡） |
 | agent-engine | `apps/agent-engine` | `../agent-engine` | 同上 | `../agent-engine/tests` |
 | worker | `apps/worker` | `../worker` | 同上 | `../worker/tests` |
-| codegen | `apps/generator/code` | `../generator/code` | `mypy ../../integrations/llm ../../integrations/git ../../packages/application-dsl ../generator/code ../agent-engine ../worker` | `../generator/code/tests`（快速測試）；`make test-templates`（工具鏈） |
+| codegen | `apps/generator/code` | `../generator/code` | `mypy ../../integrations/llm ../../integrations/git ../../packages/application-dsl ../generator/code ../runtime/sandbox ../agent-engine ../worker` | `../generator/code/tests`（快速測試）；`make test-templates`（工具鏈） |
+| sandbox | `apps/runtime/sandbox` | `../runtime/sandbox` | 同上 | `../runtime/sandbox/tests`；Docker 真實流程用 `scripts/code-service-smoke.py` |
 
-（上表 mypy 欄的「同上」就是這一條：`mypy ../../integrations/llm ../../integrations/git ../../packages/application-dsl ../generator/code ../agent-engine ../worker`。）
+（上表 mypy 欄的「同上」就是這一條：`mypy ../../integrations/llm ../../integrations/git ../../packages/application-dsl ../generator/code ../runtime/sandbox ../agent-engine ../worker`。）
 
 ```bash
 make lint    # 上表的 ruff check、ruff format --check、三組 mypy
@@ -213,6 +229,27 @@ pg_ctl -D "$SCRATCH/pg" stop
 
 限制：fakeredis 伺服器不支援 `evalsha`，所以撐不起真正的 Celery worker（任務測試一律用 eager 模式，不受影響）；`scripts/verify-seed-idempotent.sh` 需要 `psql` 與 `PSQL_URL`（格式 `postgresql://jb_one_test@127.0.0.1:55472/jb_one_test`）。
 
+### code-service-smoke：Docker Sandbox 的真實流程（P4-c #51）
+
+`scripts/code-service-smoke.py` 對**本機 compose 的 Gitea 與主機 Docker** 跑一次真的建置：用平台模板渲染一個服務 → 在 Gitea 建臨時 repo（`smoke_<隨機>`，含 main 分支保護與 Agent token）→ 推到分支 → 用 `DockerSandboxRunner`（與 sandbox-worker 同一份程式，只用 Agent token）建 image、跑全部檢查 → 回報 Gitea 狀態檢查 → 印出每項結果。**CI 不跑**，owner 驗收時手動執行；必須設 `JB_ONE_CODE_SERVICE_SMOKE=1`，沒設就直接結束。
+
+```bash
+make up && make sandbox-images          # Gitea 與 base image；GITEA_ADMIN_TOKEN 見「Gitea 首次設定」
+cd apps/api
+JB_ONE_CODE_SERVICE_SMOKE=1 GITEA_URL=http://127.0.0.1:3001 GITEA_ADMIN_TOKEN=<管理 token> \
+  uv run --frozen python ../../scripts/code-service-smoke.py --kind api      # 或 --kind page
+# 只驗證 Docker 那一段（不連 Gitea，用記憶體假 repo）
+JB_ONE_CODE_SERVICE_SMOKE=1 uv run --frozen python ../../scripts/code-service-smoke.py --fake-git
+```
+
+| 選項 | 說明 |
+|---|---|
+| `--kind api`／`page` | 服務種類（預設 api） |
+| `--fake-git` | 不連 Gitea，用 `FakeGitClient` |
+| `--verbose` | 即時印出建置日誌 |
+
+結束碼：0 全部通過、1 有檢查失敗、2 環境不完整（沒設旗標、缺 Gitea 設定、Docker 或 base image 不可用）。Sandbox 設定（`SANDBOX_*`）照環境變數讀，預設值同 `.env.example`。臨時 repo 留在 Gitea，不需要時到網頁刪除。
+
 ### ai-smoke：用真模型手動驗證
 
 `scripts/ai-smoke.py` 對「已啟動的本機 api＋worker」走一次「幫我建一套設備管理系統」並印出文件路徑、Token 與成本。**CI 不跑；真實模式會呼叫 Anthropic、花錢**，由 owner 或有授權的人手動執行。
@@ -249,7 +286,7 @@ DATABASE_URL=postgresql+asyncpg://... uv run alembic -c ../../database/alembic.i
   revision --autogenerate --rev-id 0008 -m "說明"
 ```
 
-目前最新是 `0007`，下一個用 `0008`。檢查產出的內容、把檔名改成英文 slug，更新 `docs/ERD.md`。應用啟動不會執行 migration。
+目前最新是 `0011`（`0008` 保留給 #69、`0010` 保留給 #81），下一個用 `0012`。檢查產出的內容、把檔名改成英文 slug，更新 `docs/ERD.md`。應用啟動不會執行 migration。
 
 ## CI
 
@@ -258,11 +295,11 @@ DATABASE_URL=postgresql+asyncpg://... uv run alembic -c ../../database/alembic.i
 | job | 內容 |
 |---|---|
 | frontend | install、lint、typecheck、test、build |
-| backend | ruff（api、database、integrations/llm、integrations/git、application-dsl、generator/code、agent-engine、worker）、mypy（三組）、`alembic upgrade head`、`alembic check`、seed 兩次比對、pytest（含真實 PostgreSQL／Redis；testpaths 含 agent-engine、worker、application-dsl、generator/code） |
+| backend | ruff（api、database、integrations/llm、integrations/git、application-dsl、generator/code、runtime/sandbox、agent-engine、worker）、mypy（三組）、`alembic upgrade head`、`alembic check`、seed 兩次比對、pytest（含真實 PostgreSQL／Redis；testpaths 含 agent-engine、worker、application-dsl、generator/code、runtime/sandbox） |
 | templates | `make test-templates`：把渲染出的 api／page 程式碼服務真的裝起來跑 ruff／mypy／pytest 與 eslint／tsc／vitest（P4-b #49） |
 | infrastructure | `scripts/check-compose.sh`、gitleaks、pip-audit（排除 pillow 的 CVE-2026-137940，理由與解除條件見 `SECURITY.md`） |
 
-CI 不會 build Docker image，也不會啟動 compose，更不會跑 `scripts/ai-smoke.py`。
+CI 不會 build Docker image，也不會啟動 compose，更不會跑 `scripts/ai-smoke.py` 與 `scripts/code-service-smoke.py`。
 
 > 截至 2026-12-25，三個 job 都因 GitHub 帳單問題沒有啟動，見 `PHASE_0_REPORT.md`、`PHASE_2_REPORT.md`。
 

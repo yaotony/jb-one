@@ -11,6 +11,7 @@ from app.api.v1 import (
     applications,
     audit_logs,
     auth,
+    code_services,
     conversations,
     dashboard,
     departments,
@@ -39,4 +40,5 @@ router.include_router(ai_task_controls.router)
 router.include_router(project_documents.router)
 router.include_router(agents.router)
 router.include_router(applications.router)
+router.include_router(code_services.router)
 router.include_router(service_proxy.router)

@@ -157,8 +157,9 @@ class TaskEvent(Base):
     )
 
     id: Mapped[int] = mapped_column(BigInteger, Identity(always=False), primary_key=True)
-    task_id: Mapped[uuid.UUID] = mapped_column(
-        ForeignKey("agent_tasks.id", ondelete="CASCADE"), nullable=False
+    # 建置事件（build.*，P4-c #51）不一定屬於某個 AI 任務（手動建置），所以可以是 NULL
+    task_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("agent_tasks.id", ondelete="CASCADE"), nullable=True
     )
     project_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("projects.id", ondelete="CASCADE"), nullable=False

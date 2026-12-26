@@ -14,6 +14,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api import health
 from app.api.v1 import router as v1_router
+from app.core.build_settings import BuildLogSettings, load_build_log_settings
 from app.core.config import ConfigurationError, Settings, load_settings
 from app.core.crypto import SecretCipher
 from app.core.database import create_engine, create_session_factory
@@ -64,6 +65,7 @@ def create_app(
     settings: Settings | None = None,
     gateway_settings: GatewaySettings | None = None,
     gitea_settings: GiteaSettings | None = None,
+    build_settings: BuildLogSettings | None = None,
 ) -> FastAPI:
     settings = settings or load_settings()
     if gateway_settings is None:
@@ -115,6 +117,9 @@ def create_app(
     app.state.git_client = build_git_client(gitea_settings)
     # 加密平台內秘密（應用 repo 的 Agent token），金鑰來自 SECRETS_ENCRYPTION_KEY
     app.state.secret_cipher = SecretCipher(settings.secrets_encryption_key_value)
+
+    # 程式碼服務建置日誌（P4-c #51）：sandbox-worker 寫、api 只讀（compose volume `build-logs`）
+    app.state.build_settings = build_settings or load_build_log_settings()
 
     # 程式碼服務代理（#49）的 httpx transport；None 表示真的連線，測試注入 httpx.MockTransport
     app.state.service_proxy_transport = None

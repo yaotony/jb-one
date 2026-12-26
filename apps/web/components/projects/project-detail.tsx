@@ -181,9 +181,12 @@ export function ProjectDetail({
   return (
     <>
       <PageHeader title={project.name} />
-      <div className="-mt-2 mb-5">
+      <div className="-mt-2 mb-5 flex flex-wrap gap-2">
         <Button asChild>
           <Link href={`/projects/${encodeURIComponent(project.id)}/workspace`}>開啟 AI 開發工作區</Link>
+        </Button>
+        <Button variant="secondary" asChild>
+          <Link href={`/projects/${encodeURIComponent(project.id)}/application`}>應用程式中心</Link>
         </Button>
       </div>
       {actionError ? <ErrorState title="操作失敗" className="mb-4">{actionError}</ErrorState> : null}

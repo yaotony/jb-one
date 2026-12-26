@@ -1,6 +1,6 @@
 # 資料庫 ERD
 
-反映 Alembic migration `0001`～`0007`、`0009`（`database/migrations/versions/`；`0008` 保留給 #69 的 event_outbox）與 ORM（`apps/api/app/models/`）。目前共 **26 張資料表**（不含 Alembic 自己的 `alembic_version`），以 PostgreSQL 15 實際 `alembic upgrade head` 後的結構核對過。改 schema 一律新增 migration，並同步本文件。
+反映 Alembic migration `0001`～`0007`、`0009`、`0011`（`database/migrations/versions/`；`0008` 保留給 #69 的 event_outbox，`0010` 保留給 #81）與 ORM（`apps/api/app/models/`）。目前共 **28 張資料表**（不含 Alembic 自己的 `alembic_version`），以 PostgreSQL 15 實際 `alembic upgrade head` 後的結構核對過。改 schema 一律新增 migration，並同步本文件。
 
 | migration | 新增 |
 |---|---|
@@ -12,6 +12,7 @@
 | `0006` | `agent_tasks`、`agent_executions`、`task_events`、`specifications`；`messages.task_id`、`llm_calls.task_id` 補 FK |
 | `0007` | `project_context`；`specifications` 加 `superseded` 狀態、`supersedes_id`、`confirmed_at`、`confirmed_by` 與「同專案同類型只有一份已確認」的唯一索引 |
 | `0009` | `applications`、`app_versions`、`deployments`、`app_role_assignments`、`app_repositories`；`departments.manager_user_id`；既有 Project 回填 Application（P4-a #47，欄位依 Phase 3 #44） |
+| `0011` | `code_services`、`code_service_builds`；`task_events.task_id` 改為可 NULL（建置事件，P4-c #51） |
 
 ```mermaid
 erDiagram
@@ -65,6 +66,11 @@ erDiagram
     departments |o--o{ app_role_assignments : "department_id"
     roles |o--o{ app_role_assignments : "platform_role_code"
     applications ||--|| app_repositories : "application_id"
+    applications ||--o{ code_services : "application_id"
+    code_services ||--o{ code_service_builds : "service_id"
+    code_service_builds |o--o| code_services : "current_build_id"
+    agent_tasks |o--o{ code_service_builds : "task_id"
+    users |o--o{ code_service_builds : "triggered_by"
 ```
 
 ## 共通欄位
@@ -316,7 +322,7 @@ Orchestrator 的任務樹：父任務（`agent_code` A01、`task_type` generate�
 
 ## task_events（0006）
 
-SSE 的來源（事件先寫這張表、commit 後才經 Redis 推播）；沒有 `updated_at`、主鍵不是 uuid：`id` bigint identity（SSE event id）、`task_id`（FK CASCADE）、`project_id`（FK CASCADE）、`event_type`（`task.status`、`stage.started`、`stage.completed`、`stage.failed`、`message.created`、`document.created`、`usage.updated`；`heartbeat` 不寫入）、`payload` jsonb、`created_at`。索引 `(project_id, id)`、`(task_id, id)`。
+SSE 的來源（事件先寫這張表、commit 後才經 Redis 推播）；沒有 `updated_at`、主鍵不是 uuid：`id` bigint identity（SSE event id）、`task_id`（FK CASCADE；0011 起可 NULL：手動建置的 `build.*` 事件不屬於任何 AI 任務）、`project_id`（FK CASCADE）、`event_type`（`task.status`、`stage.started`、`stage.completed`、`stage.failed`、`message.created`、`document.created`、`usage.updated`、`build.started`、`build.check`、`build.completed`、`build.failed`；`heartbeat` 不寫入）、`payload` jsonb、`created_at`。索引 `(project_id, id)`、`(task_id, id)`。
 
 ## specifications（0006）
 
@@ -410,11 +416,49 @@ CHECK：`user_id`、`department_id`、`platform_role_code` 恰好一個有值。
 | `token_ciphertext` | text | 可 NULL；Agent token 的 Fernet 密文（金鑰 `SECRETS_ENCRYPTION_KEY`），只有 worker 解密 |
 | `token_created_at` | timestamptz | 可 NULL |
 
+## code_services（0011）
+
+程式碼服務（ADR-0002，P4-c #51）：一個服務＝應用 repo 的一個子目錄（`name`）＝一個 container。由 `POST /applications/{id}/services/sync` 讀 `jb-one.manifest.json` 建立，P4-f 的 Agent 之後也會呼叫同一個 service 函式（`upsert_service`）。
+
+| 欄位 | 型別 | 限制 |
+|---|---|---|
+| `application_id` | uuid | NOT NULL，FK → `applications.id`（CASCADE）；`(application_id, name)` unique |
+| `name` | varchar(32) | NOT NULL，CHECK `^[a-z][a-z0-9_]{1,31}$`（與 `jb_one_codegen` 的服務名稱規則相同） |
+| `kind` | varchar(10) | NOT NULL，只能是 `api`／`page` |
+| `purpose` | text | 可 NULL |
+| `status` | varchar(20) | NOT NULL，預設 `active`，只能是 `active`／`archived` |
+| `current_build_id` | uuid | 可 NULL，FK → `code_service_builds.id`（SET NULL；循環 FK 最後才加）；最近一次觸發的建置 |
+
+## code_service_builds（0011）
+
+一次建置與品質檢查。狀態機 `queued → building → checking → passed | failed`（`queued`、`building` 也可以直接 `failed`）。
+
+| 欄位 | 型別 | 限制 |
+|---|---|---|
+| `service_id` | uuid | NOT NULL，FK → `code_services.id`（CASCADE）；索引 `(service_id, created_at)` |
+| `trigger` | varchar(20) | NOT NULL，只能是 `agent`／`manual`／`merge` |
+| `git_branch` | varchar(255) | NOT NULL |
+| `git_commit` | varchar(64) | NOT NULL；手動建置在觸發時解析分支的 head |
+| `pr_number` | int | 可 NULL，> 0；Agent 開 PR 後的建置才有 |
+| `status` | varchar(20) | NOT NULL，預設 `queued`，只能是 `queued`／`building`／`checking`／`passed`／`failed`；索引 `(status, created_at)` |
+| `checks` | jsonb | NOT NULL，預設 `[]`；每項檢查 `{name, label, status, summary, details[], duration_ms}`（`build`、`secret_scan`、`dockerfile_user`、`ruff`／`mypy`／`pytest` 或 `eslint`／`tsc`／`vitest`） |
+| `image_digest` | varchar(128) | 可 NULL；image 建出來就有（檢查失敗也保留） |
+| `duration_ms` | int | 可 NULL，>= 0 |
+| `log_path` | varchar(500) | 可 NULL；相對於 `BUILD_LOG_ROOT` 的路徑 `<service_id>/<build_id>.log` |
+| `attempt` | int | NOT NULL，預設 1，> 0；第幾次修正（重試＋1） |
+| `task_id` | uuid | 可 NULL，FK → `agent_tasks.id`（SET NULL），索引；觸發的 AI 任務 |
+| `error_code`、`error_message` | varchar(50)、text | 可 NULL；`CHECKS_FAILED`、`SANDBOX_BUILD_FAILED`、`SANDBOX_UNAVAILABLE`、`SANDBOX_SOURCE_INVALID`、`REPO_NOT_READY`、`QUEUE_UNAVAILABLE`、`STALE_BUILD`、`INTERNAL_ERROR` |
+| `triggered_by` | uuid | 可 NULL，FK → `users.id`（SET NULL），索引 |
+| `retry_of` | uuid | 可 NULL，FK → `code_service_builds.id`（SET NULL） |
+| `started_at`、`finished_at` | timestamptz | 可 NULL |
+
+與 #40 的差異：`duration` 落成 `duration_ms`；另加 `error_code`／`error_message`、`triggered_by`、`retry_of`、`started_at`／`finished_at`。`merged` 狀態留給 P4-g（合併時再擴充 CHECK）。`app_versions.services` 與 `deployments` 這張票不動。
+
 ## 與規格書 5.1、5.2 的差異
 
 - 連結表（`user_roles`、`role_permissions`）另有自己的 `id` 與時間欄位。
 - 規格書 5.1 列的 `created_by`、`deleted_at`：只有部分表有 `created_by`（`conversations`、`attachments`、`agent_tasks`），沒有任何表有 `deleted_at`；Project 與對話用 `status = archived` 封存，不實體刪除。
-- `status` 只有 `organizations`、`users`、`projects`、`conversations`、`agents`、`agent_tasks`、`agent_executions`、`specifications`、`applications`、`app_versions`、`deployments`、`app_repositories` 有。
+- `status` 只有 `organizations`、`users`、`projects`、`conversations`、`agents`、`agent_tasks`、`agent_executions`、`specifications`、`applications`、`app_versions`、`deployments`、`app_repositories`、`code_services`、`code_service_builds` 有。
 - 規格書 5.2 E 的 `data_models`、`pages`、`api_definitions`、`workflows` 不建表，都在 `app_versions.dsl` 裡（ADR-0001）；`applications` 沒有 `generation_mode`、`app_type`（ADR-0002）；`app_environments` 不建，改看 `deployments` 與 `applications.test_version_id`（#44）。
 - `projects` 多了 `department_id`（ADR-0010 的部門可見範圍需要）。
 - `agents` 沒有 `system_prompt`、`tool_permissions`（ADR-0005），多 `implemented`，`model_provider` 只允許 `anthropic`（ADR-0014）。
@@ -423,6 +467,6 @@ CHECK：`user_id`、`department_id`、`platform_role_code` 恰好一個有值。
 
 ## 尚未建立
 
-需求（requirements）、程式碼服務與建置（`code_services`、`code_service_builds`，Phase 4 #40）、測試與正式部署、知識庫（`knowledge_*`，Phase 6）等表。
+需求（requirements）、測試與正式部署、知識庫（`knowledge_*`，Phase 6）等表。
 
 平台資料表目前建在 PostgreSQL 預設的 `public` schema；各應用獨立 schema 與 DB Role（規格書 5.4、ADR-0001）尚未實作，平台自己仍用 PostgreSQL 超級使用者連線（見 `SECURITY.md`）。

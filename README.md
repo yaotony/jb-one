@@ -19,8 +19,8 @@ packages/         shared-types（前後端共用型別）、application-dsl（Ap
                   ui-components、api-client、config 目前只有 README
 database/         Alembic migration、seed、PostgreSQL 初始化 SQL
 integrations/     llm（AI Gateway，已實作）；Entra ID、n8n、Git、Storage（之後的 Phase）
-infrastructure/   docker、nginx、monitoring、ci-cd、deployment 說明
-scripts/          CI 與維運腳本、ai-smoke.py（手動驗證 AI 流程，CI 不跑）
+infrastructure/   docker（Sandbox base image）、nginx、monitoring、ci-cd、deployment 說明
+scripts/          CI 與維運腳本、ai-smoke.py（手動驗證 AI 流程）、code-service-smoke.py（手動驗證 Docker Sandbox 建置），兩者 CI 都不跑
 tests/            跨服務測試（之後）
 docs/             ADR、agent 設定與開發文件
 ```
@@ -36,7 +36,7 @@ docs/             ADR、agent 設定與開發文件
 
 ```bash
 cp .env.example .env      # 修改 change-me 密碼（DATABASE_URL、REDIS_URL 裡的也要一起改）
-make up                   # docker compose up -d --build：postgres、redis、api、worker、web
+make up                   # docker compose up -d --build：postgres、redis、api、worker、sandbox-worker、web、gitea、registry
 make migrate              # 建立資料表（應用啟動不會自動 migrate）
 make seed                 # 建立 organization、預設部門、7 個角色、權限碼、12 個 Agent（可重複執行）
 curl -s http://127.0.0.1:8000/health/ready
@@ -78,6 +78,26 @@ uv run --frozen python ../../scripts/ai-smoke.py
 ```
 
 `ai-smoke.py` 不會被 CI 執行；選項與結束碼見 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md#ai-smoke用真模型手動驗證)。Phase 2 還有哪些沒在真環境驗證過（真模型品質、docker 實跑、瀏覽器畫面、真 Entra）見 [PHASE_2_REPORT.md](PHASE_2_REPORT.md)。
+
+## 程式碼服務建置（P4-c，Docker Sandbox）
+
+在「應用程式中心 → 程式碼服務」（`/projects/{id}/application`）可以看到服務、建置、每項檢查結果、日誌與 diff，Project owner 可以指定分支手動建置與重試。建置由獨立的 `sandbox-worker`（唯一掛 Docker socket 的容器）在用過即丟的容器執行：
+
+```bash
+make sandbox-images       # 第一次：在主機 Docker 建 Sandbox 的 python／node base image（需要連網）
+# Linux 主機另在 .env 設 DOCKER_SOCKET_GID=$(stat -c %g /var/run/docker.sock)
+```
+
+真實流程的手動驗證（CI 不跑，必須設環境旗標）：
+
+```bash
+cd apps/api
+JB_ONE_CODE_SERVICE_SMOKE=1 GITEA_URL=http://127.0.0.1:3001 GITEA_ADMIN_TOKEN=<管理 token> \
+  uv run --frozen python ../../scripts/code-service-smoke.py --kind api
+JB_ONE_CODE_SERVICE_SMOKE=1 uv run --frozen python ../../scripts/code-service-smoke.py --fake-git   # 不連 Gitea
+```
+
+選項與結束碼見 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md#code-service-smokedocker-sandbox-的真實流程p4-c-51)；檢查項目與 base image 見 [docs/CODE_SERVICES.md](docs/CODE_SERVICES.md)，隔離與憑證範圍見 [docs/SECURITY.md](docs/SECURITY.md)。
 
 ## 登入流程
 

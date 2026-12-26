@@ -13,12 +13,12 @@
 
 ### Container 與網路
 
-- api、worker、web 以非 root（uid 10001）執行，`cap_drop: ALL`；api 與 worker 另外是唯讀檔案系統（附件寫在 volume `attachments`，worker 以唯讀掛載）。
-- 所有服務 `no-new-privileges`；沒有 `privileged`、沒有掛 Docker socket。
+- api、worker、sandbox-worker、web 以非 root（uid 10001）執行，`cap_drop: ALL`；api、worker、sandbox-worker 另外是唯讀檔案系統（附件寫在 volume `attachments`，worker 以唯讀掛載；建置日誌寫在 volume `build-logs`，api 以唯讀掛載）。
+- 所有服務 `no-new-privileges`；沒有 `privileged`。**只有 sandbox-worker 掛 Docker socket**（見下方「Docker Sandbox 與 sandbox-worker」），api、worker、web 都不掛。
 - worker 沒有對外 port。PostgreSQL、Redis 在基底與正式組合不發布 port；開發 override 的 port 只綁 `127.0.0.1`。
 - Redis 需要密碼。
 - image 用固定版本 tag，不用 `latest`。
-- `scripts/check-compose.sh` 檢查上述的 port、tag、privileged 與 Docker socket 規則。
+- `scripts/check-compose.sh` 檢查上述的 port、tag、privileged 與 Docker socket 規則（只允許 sandbox-worker 掛 socket，並檢查它沒有平台秘密、沒有 port、read_only、`cap_drop: ALL`、`no-new-privileges`、只聽 `sandbox` 佇列）。
 
 ### API
 
@@ -120,11 +120,26 @@
 - **模板 Dockerfile 以非 root 執行**：api 與 page 模板的最後一個 stage 都建立 uid 10001 的 `app` 使用者並 `USER app`（codegen 的快速測試檢查最後一個 stage 的 `USER` 不是 root）；api 模板的程式碼與 venv 維持 root 擁有、app 只讀。模板不帶 lockfile，建置結果可能隨相依套件版本變動（見 CODE_SERVICES.md）。
 - 服務自己的設定：`JB_ONE_SIGNING_KEY` 沒設定（或短於 32 字元）服務啟動失敗；page 服務設定不完整時 `proxy.ts` 回 500、不放行；api 服務不提供 websocket（未驗章的連線一律拒絕）。
 
+### Docker Sandbox 與 sandbox-worker（P4-c #51）
+
+AI 寫的程式碼只在用過即丟的 Sandbox 容器裡建置與執行（#40「Docker Sandbox」、ADR-0006）。
+
+- **sandbox-worker 獨立成容器**：能用 Docker socket 等於能控制主機 Docker（實質上接近主機 root），所以和 api、一般 worker 分開，只有它掛 socket；以非 root（uid 10001）＋`group_add` socket 的群組（`DOCKER_SOCKET_GID`）存取，不用 `privileged`；`read_only`、`cap_drop: ALL`、`no-new-privileges`、沒有對外 port；Celery 只聽 `sandbox` 佇列（一般 worker 只聽 `agents`，拿不到建置任務）。
+- **憑證範圍**：只有 `DATABASE_URL`（寫建置狀態）、`REDIS_URL`、`SECRETS_ENCRYPTION_KEY`（解密 Agent token）、`GITEA_URL`。**沒有** `GITEA_ADMIN_TOKEN`、`JWT_SECRET`、`SERVICE_SIGNING_SECRET`、`ANTHROPIC_API_KEY`：compose 不傳（不用 api 的環境變數 anchor），設定類別 `BuildWorkerSettings` 也沒有對應欄位（`apps/worker/tests/test_build_worker_unit.py` 驗證），`check-compose.sh` 再擋一次。讀程式碼與回報狀態檢查一律用**該應用 repo 的 Agent token**（只限那個 repo，見上一節），所以就算 sandbox-worker 被攻破，也碰不到其他應用的 repo 或 Gitea 管理權限。DB 帳號目前仍是平台共用帳號（見風險表）。
+- **建置**：服務目錄經 Gitea API 取出（只收 UTF-8 文字檔、最多 `SANDBOX_MAX_SOURCE_FILES` 個、`SANDBOX_MAX_SOURCE_BYTES`，路徑不能跳出服務目錄），以 build arg 換成平台預製的 base image（`infrastructure/docker`，固定 tag，`pull=False`），`network_mode=SANDBOX_BUILD_NETWORK`（預設 `none`：套件只能來自 base image 的離線快取，AI 寫的 Dockerfile 抓不到外部網路），記憶體上限同檢查容器，總時限 `SANDBOX_BUILD_TIMEOUT_SECONDS`。
+- **檢查容器**：base image＋來源碼複本（`put_archive`，不掛主機目錄），以 `--user 10001:10001` 執行，`network_mode=none`，`mem_limit`＝`memswap_limit`（不給 swap）、`nano_cpus`、`pids_limit`、`cap_drop: ALL`、`no-new-privileges`、`/tmp` 是 tmpfs，逾時 `SANDBOX_CHECK_TIMEOUT_SECONDS` 就 kill。
+- **測試用資料庫**：只有需要時（api 服務有 migration 或 `tests/synthetic_data.py`）建 `internal: true` 的專用 bridge 網路（沒有對外路由），臨時啟動 PostgreSQL（資料在 tmpfs、密碼每次隨機、只在這次建置有效），測試容器只接這個網路；資料由服務自己的合成資料腳本產生，**沒有任何正式資料或平台資料庫連線**（ADR-0004）。
+- **清理**：檢查容器、資料庫容器（連同匿名 volume）、專用網路在 `finally` 移除；image 與暫存來源碼在建置結束時移除（`release`）；每次建置前清掉超過時限仍殘留、帶 `jb-one.sandbox` 標籤的容器與網路（worker 中途當掉的遺留）。
+- **秘密掃描**（`jb_one_sandbox.static_checks`，worker 程序內執行）：私鑰、AWS／GitHub／Anthropic／OpenAI／Slack／Google 金鑰樣式、含密碼的連線字串（佔位字串不算）、`password`／`api_key`／`token` 等名稱被指定為像隨機字串的字面值（測試目錄不套用這一條；逐行比對、略過超過 4 KB 的行，避免 ReDoS）。命中就整次建置 `failed`；回報只有「檔案:行號 規則（前 4 碼***）」。建置日誌寫檔前也用同一套規則遮掉秘密；平台自己的模板經測試確認不會誤判。
+- **Dockerfile 非 root**：最後一個 stage 必須有 `USER`，而且不是 `root`／`0`（變數會依 `ARG`／`ENV` 預設值解析，解析不出來視為失敗）。
+- **併發上限**：`SANDBOX_MAX_CONCURRENT_BUILDS`（全平台，Redis sorted set，名額有過期時間防 worker 當掉），超過的建置維持 `queued` 依建立時間排隊，主機不會被塞爆。
+- **Gitea 狀態檢查**：結果以 `GITEA_REQUIRED_STATUS_CONTEXT` 回報到 commit；main 分支保護要求它是 success 才能合併（#47），所以檢查沒過的 PR 合併不了。
+
 ### CI 與供應鏈
 
 - 第三方 GitHub Actions 鎖完整 commit SHA；workflow 權限只有 `contents: read`；不用任何 secret。
 - 相依套件鎖在 `uv.lock`、`pnpm-lock.yaml`；pnpm 只允許 `sharp`、`unrs-resolver` 執行 install script。
-- pip-audit 掃 Python 相依套件（`uv export` 後掃，排除本地套件 `jb-one-llm`、`jb-one-git`、`jb-one-codegen`、`jb-one-dsl`、`jb-one-agents`、`jb-one-worker`）。
+- pip-audit 掃 Python 相依套件（`uv export` 後掃，排除本地套件 `jb-one-llm`、`jb-one-git`、`jb-one-codegen`、`jb-one-sandbox`、`jb-one-dsl`、`jb-one-agents`、`jb-one-worker`）。
 - **pip-audit 例外：pillow 的 CVE-2026-137940**（`.github/workflows/ci.yml` 以 `--ignore-vuln CVE-2026-137940` 排除，workflow 註解有同樣的說明）：
   - 原因：`pillow 13.0.0`（附件縮圖用）有這個 CVE，截至 2026-12-25 **沒有已發布的修正版本**，不排除的話 infrastructure job 會永遠紅燈，其他真正的新漏洞反而被忽略。
   - 暴露面：只有「已登入且有 `conversations.write` 的專案成員」上傳的圖片（PNG／JPEG／WebP，通過副檔名、MIME、檔頭核對，≤20 MB）會進 Pillow 產縮圖；api 容器非 root、唯讀檔案系統、`cap_drop: ALL`。
@@ -143,6 +158,10 @@
 | 平台用 PostgreSQL 超級使用者連線 | api 與 worker 使用 `POSTGRES_USER`（image 建立的是超級使用者），違反規格書 5.4「不得使用最高權限帳號」 | Phase 3 建立應用 schema 時一併建立受限 DB Role |
 | API key 在 api 與 worker 的環境變數 | 能進 container 或 `docker inspect` 的人看得到（`ANTHROPIC_API_KEY`、`GITEA_ADMIN_TOKEN`、`SECRETS_ENCRYPTION_KEY` 都是） | 改用 Secret Manager 或唯讀掛載的 secret 檔；至少限制誰能登入主機 |
 | `SECRETS_ENCRYPTION_KEY` 沒有輪替機制 | 換金鑰後既有 Agent token 解不開；金鑰外洩時要換金鑰並重建所有 token | 之後改用 `MultiFernet` 支援新舊金鑰並存；目前換金鑰後逐一呼叫 `POST /applications/{id}/repo/provision` 重新產生（現行程式對已 ready 的應用不會重建，需要先把 `app_repositories.status` 改回 `failed`） |
+| sandbox-worker 掛 Docker socket | 能控制主機 Docker 等於接近主機 root；sandbox-worker 被攻破（例如 Celery 反序列化、相依套件漏洞）就能在主機開任意容器。目前靠：獨立容器、最小憑證、非 root＋socket 群組、只吃 JSON 序列化的 Celery 任務、Redis 需要密碼 | 之後評估 Docker socket proxy（只開放 containers／images／networks／build 需要的 API）、rootless Docker 或 gVisor 等 runtime；正式環境建議 Sandbox 用獨立主機 |
+| Sandbox 容器用預設 runtime（runc） | 與主機共用 kernel；有 kernel 漏洞時容器逃逸的可能性比 VM 高 | 同上，評估 gVisor／Kata；至少保持主機 kernel 更新 |
+| Sandbox 的建置用 Docker 傳統 builder | docker SDK 的 build API 走傳統 builder（不是 BuildKit），`# syntax=` 指令被忽略；Docker 之後若移除傳統 builder 要改用 BuildKit（buildx CLI 或 API） | 跟 Docker 版本升級一起檢查；`scripts/code-service-smoke.py` 能驗證 |
+| base image 只鎖 tag、沒鎖 digest | `jb-one/sandbox-*` 在主機本地建立，tag 可被覆寫 | 推到 registry 後改用 digest，或在 sandbox-worker 啟動時核對 digest |
 | registry 沒有帳密 | compose 內部網路的任何服務都能推拉 image；正式環境不對主機開 port | Phase 4 的 build／部署上線前加 htpasswd 或 token 認證 |
 | Gitea 用 SQLite、資料在 volume | 備份要包含 `gitea-data`、`gitea-config` 兩個 volume | 建立備份流程時一併處理（ADR-0006 後果） |
 | 遮罩涵蓋有限 | 不含姓名、地址、護照、生日；圖片像素不遮罩 | 之後評估更多規則或本地模型（ADR-0004 後果）；使用說明要提醒不要上傳含個資的截圖 |

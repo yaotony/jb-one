@@ -80,6 +80,8 @@ class FakeRepo:
     collaborators: dict[str, str] = field(default_factory=dict)
     tokens: list[RepoToken] = field(default_factory=list)
     commits: list[str] = field(default_factory=list)
+    # commit sha → 當時的檔案快照（get_tree／read_file／resolve_ref 可用 sha 當 ref，與 Gitea 一致）
+    snapshots: dict[str, dict[str, str]] = field(default_factory=dict)
 
 
 @dataclass
@@ -142,10 +144,22 @@ class FakeGitClient:
             raise GitNotFoundError(f"找不到分支：{ref}", status_code=404)
         return branch
 
+    @staticmethod
+    def _files_at(found: FakeRepo, ref: str) -> dict[str, str]:
+        """ref 是分支名稱或 commit sha（與 Gitea 的 get_tree／raw 一樣兩種都收）。"""
+        branch = found.branches.get(ref)
+        if branch is not None:
+            return branch.files
+        snapshot = found.snapshots.get(ref)
+        if snapshot is None:
+            raise GitNotFoundError(f"找不到分支或 commit：{ref}", status_code=404)
+        return snapshot
+
     def _commit(self, found: FakeRepo, branch: FakeBranch, message: str) -> str:
         sha = _sha(found.info.full_name, branch.head, message, repr(sorted(branch.files.items())))
         branch.head = sha
         found.commits.append(sha)
+        found.snapshots[sha] = dict(branch.files)
         return sha
 
     # ---- GitClient ----
@@ -175,10 +189,10 @@ class FakeGitClient:
 
     async def get_tree(self, repo: str, ref: str = "main") -> list[TreeEntry]:
         self._enter("get_tree")
-        branch = self._branch(self._get(repo), ref)
+        files = self._files_at(self._get(repo), ref)
         directories: set[str] = set()
         entries: list[TreeEntry] = []
-        for path, content in sorted(branch.files.items()):
+        for path, content in sorted(files.items()):
             parts = path.split("/")
             for depth in range(1, len(parts)):
                 directories.add("/".join(parts[:depth]))
@@ -188,10 +202,20 @@ class FakeGitClient:
 
     async def read_file(self, repo: str, path: str, ref: str = "main") -> str:
         self._enter("read_file")
-        branch = self._branch(self._get(repo), ref)
-        if path not in branch.files:
+        files = self._files_at(self._get(repo), ref)
+        if path not in files:
             raise GitNotFoundError(f"找不到檔案：{path}", status_code=404)
-        return branch.files[path]
+        return files[path]
+
+    async def resolve_ref(self, repo: str, ref: str) -> str:
+        self._enter("resolve_ref")
+        found = self._get(repo)
+        branch = found.branches.get(ref)
+        if branch is not None:
+            return branch.head
+        if ref in found.snapshots:
+            return ref
+        raise GitNotFoundError(f"找不到分支或 commit：{ref}", status_code=404)
 
     async def commit_files(
         self,

@@ -1,0 +1,42 @@
+[project]
+name = "jb-one-sandbox"
+version = "0.1.0"
+description = "Docker Sandbox runner（P4-c #51）：在用過即丟的容器建置程式碼服務並跑品質檢查"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "docker>=7.1.0,<8",
+    "jb-one-git",
+    "pydantic>=2.14.4,<3",
+    "pydantic-settings>=2.16.4,<3",
+]
+
+[tool.uv.sources]
+jb-one-git = { path = "../../../integrations/git", editable = true }
+
+[build-system]
+requires = ["hatchling>=1.33.0"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["jb_one_sandbox"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "N", "S", "ASYNC", "RUF", "SIM"]
+# 中文全形標點
+ignore = ["RUF001", "RUF002", "RUF003"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["jb_one_git", "jb_one_sandbox"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S105", "S106"]
+
+[tool.pytest.ini_options]
+# 測試由 apps/api 的環境執行（make test 用 apps/api 的設定）
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "session"
+asyncio_default_test_loop_scope = "session"

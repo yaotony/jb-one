@@ -38,6 +38,8 @@ services:
       - --reload-dir
       - /srv/apps/generator/code/jb_one_codegen
       - --reload-dir
+      - /srv/apps/runtime/sandbox/jb_one_sandbox
+      - --reload-dir
       - /srv/apps/agent-engine/jb_one_agents
       - --reload-dir
       - /srv/apps/worker/jb_one_worker
@@ -62,6 +64,7 @@ services:
       - ./packages/application-dsl/jb_one_dsl:/srv/packages/application-dsl/jb_one_dsl:ro
       - ./integrations/git/jb_one_git:/srv/integrations/git/jb_one_git:ro
       - ./apps/generator/code/jb_one_codegen:/srv/apps/generator/code/jb_one_codegen:ro
+      - ./apps/runtime/sandbox/jb_one_sandbox:/srv/apps/runtime/sandbox/jb_one_sandbox:ro
       - ./apps/agent-engine/jb_one_agents:/srv/apps/agent-engine/jb_one_agents:ro
       - ./apps/worker/jb_one_worker:/srv/apps/worker/jb_one_worker:ro
     ports:
@@ -99,6 +102,33 @@ services:
       - ./apps/generator/code/jb_one_codegen:/srv/apps/generator/code/jb_one_codegen:ro
       - ./apps/agent-engine/jb_one_agents:/srv/apps/agent-engine/jb_one_agents:ro
       - ./apps/worker/jb_one_worker:/srv/apps/worker/jb_one_worker:ro
+
+  sandbox-worker:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+      args:
+        ENGINE_VERSION: ${ENGINE_VERSION:-dev}
+    # 開發：原始碼有變動就重啟（Celery 沒有 hot reload）
+    command:
+      - watchfiles
+      - --filter
+      - python
+      - celery -A jb_one_worker.celery_app worker --loglevel=INFO --queues=sandbox --hostname=sandbox@%h --concurrency=2
+      - /srv/apps/api/app
+      - /srv/apps/worker/jb_one_worker
+      - /srv/apps/runtime/sandbox/jb_one_sandbox
+      - /srv/integrations/git/jb_one_git
+    environment:
+      APP_ENV: development
+      WATCHFILES_FORCE_POLLING: "true"
+      # 與 api 同一把（解密應用 repo 的 Agent token）；只限本機開發
+      SECRETS_ENCRYPTION_KEY: ${SECRETS_ENCRYPTION_KEY:-dev-only-secrets-encryption-key-do-not-use-in-production}
+    volumes:
+      - ./apps/api/app:/srv/apps/api/app:ro
+      - ./apps/worker/jb_one_worker:/srv/apps/worker/jb_one_worker:ro
+      - ./apps/runtime/sandbox/jb_one_sandbox:/srv/apps/runtime/sandbox/jb_one_sandbox:ro
+      - ./integrations/git/jb_one_git:/srv/integrations/git/jb_one_git:ro
 
   gitea:
     # 管理介面：http://127.0.0.1:3001（首次設定管理 token 見 docs/DEVELOPMENT.md）
