@@ -5,8 +5,9 @@
 - 已存在：只更新 name、agent_type、implemented（程式碼決定的欄位）；model_provider、model_name、
   token_budget、timeout_seconds、max_retries、status 是 IT Admin 可調的執行設定，不覆寫。
   例外：implemented=False 的 Agent 一律維持 disabled（未實作的 Agent 不可啟用）；
-  從未實作變成已實作（例如 #52 的 A03）時改成 enabled，因為原本的 disabled 是被強制的，
-  不是 IT Admin 的選擇（之後 IT Admin 停用的設定不會再被覆寫）。
+  從未實作變成已實作（例如 #52 的 A03）時改成該 Agent 的預設狀態（`default_status`：A03 是
+  enabled，會自動動手的 A12 仍是 disabled），因為原本的 disabled 是被強制的，不是 IT Admin 的選擇
+  （之後 IT Admin 停用的設定不會再被覆寫）。
 
 prompt、工具與 LangGraph 流程會在 `apps/agent-engine` 各 Agent 的模組裡定義（#27 起）；
 這份清單只放 seed 需要的識別與預設執行設定，agent-engine 之後可以改成從這裡讀。
@@ -29,10 +30,12 @@ class AgentDefinition:
     token_budget: int = 200_000
     timeout_seconds: int = 600
     max_retries: int = 2
+    # 已實作但預設不啟用（新安裝時由 IT Admin 決定何時打開，例如會自動動手的 A12）
+    enabled_by_default: bool = True
 
     @property
     def default_status(self) -> str:
-        return "enabled" if self.implemented else "disabled"
+        return "enabled" if self.implemented and self.enabled_by_default else "disabled"
 
 
 AGENTS: tuple[AgentDefinition, ...] = (
@@ -69,7 +72,19 @@ AGENTS: tuple[AgentDefinition, ...] = (
     AgentDefinition("A09", "QA Agent", "qa", "自動測試", implemented=False),
     AgentDefinition("A10", "Security Agent", "security", "資安檢查", implemented=False),
     AgentDefinition("A11", "DevOps Agent", "devops", "建置及部署", implemented=False),
-    AgentDefinition("A12", "Maintenance Agent", "maintenance", "維運及修復", implemented=False),
+    # A12（#57）：異常紀錄的診斷與白名單修復。會自動動手，新安裝預設停用，由 IT Admin 啟用；
+    # 已存在的環境 seed 不改 status（原本未實作時是 disabled，所以一樣要手動啟用）。
+    AgentDefinition(
+        "A12",
+        "Maintenance Agent",
+        "maintenance",
+        "維運及修復",
+        implemented=True,
+        token_budget=60_000,
+        timeout_seconds=300,
+        max_retries=0,
+        enabled_by_default=False,
+    ),
 )
 
 AGENTS_BY_CODE: dict[str, AgentDefinition] = {agent.code: agent for agent in AGENTS}

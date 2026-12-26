@@ -5,7 +5,8 @@
 | `GET /ai/tasks` | `ai.tasks.manage` 或 `agents.read`（後者唯讀，例如 Auditor） |
 | `GET /ai/tasks/{id}/overview` | 同上；任務明細頁的表頭（專案、發起人、目前階段、Token、成本） |
 
-列表只列父任務（一次 AI 生成），範圍是全平台（管理者視角，不受專案可見性限制）；
+列表只列父任務（一次 AI 生成，或一次 A12 異常診斷），範圍是全平台（管理者視角，不受專案可見性
+限制）；A12 的診斷任務沒有專案（`project_id`／`project_name` 為 null），`incident_id` 連回異常紀錄；
 Token、成本由該任務所有階段的 `agent_executions` 彙總。取消／接管沿用 #29 的
 `POST /ai/tasks/{id}/cancel`、`/handover`，日誌用 `GET /ai/tasks/{id}/logs`。
 """
@@ -30,6 +31,8 @@ from app.schemas.common import ErrorCode, ErrorResponse, SuccessResponse
 from app.schemas.tasks import TaskError, TaskListItem, TaskStatus
 from app.services import agent_tasks as tasks
 from app.services.conversation_access import not_found
+from app.services.maintenance import incident_id_of
+from jb_one_agents.agents import DIAGNOSE_TASK_TYPE
 from jb_one_agents.orchestrator import INACTIVE_STATUSES
 
 router = APIRouter(tags=["ai-tasks"])
@@ -104,6 +107,8 @@ def _to_item(
         id=task.id,
         project_id=task.project_id,
         project_name=project_name,
+        incident_id=incident_id_of(task) if task.task_type == DIAGNOSE_TASK_TYPE else None,
+        task_type=task.task_type,
         created_by=task.created_by,
         creator_username=username,
         creator_employee_no=employee_no,
@@ -139,7 +144,7 @@ def _base_select() -> tuple[Any, Any]:
             func.coalesce(usage.c.output_tokens, 0),
             func.coalesce(usage.c.cost_twd, 0),
         )
-        .join(Project, Project.id == AgentTask.project_id)
+        .outerjoin(Project, Project.id == AgentTask.project_id)
         .outerjoin(UserModel, UserModel.id == AgentTask.created_by)
         .outerjoin(usage, usage.c.root_id == AgentTask.id)
         .where(AgentTask.parent_task_id.is_(None))

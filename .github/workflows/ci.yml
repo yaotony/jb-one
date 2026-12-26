@@ -201,6 +201,9 @@ jobs:
           cp .env.example .env
           ./scripts/check-compose.sh
 
+      - name: 監控設定（promtool、amtool、loki -verify-config、儀表板 JSON）
+        run: ./scripts/check-monitoring.sh
+
       - name: Secret scanning（gitleaks）
         run: |
           curl -fsSL -o /tmp/gitleaks.tar.gz \
@@ -394,3 +397,45 @@ jobs:
             tests/e2e/test-results
           retention-days: 7
           if-no-files-found: ignore
+
+  # 還原演練（#46）：唯一真的跑 pg_dump／pg_restore 的 job。以 seed 的最小資料集建平台庫，
+  # ops-worker 備份一次，再用 compose profile restore-drill 的臨時 PostgreSQL 還原並比對資料表數與每表筆數。
+  restore-drill:
+    name: restore-drill
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: 準備 .env（.env.example 的假密碼，CI 拋棄式環境）
+        run: cp .env.example .env
+
+      - name: Build api image（含 PostgreSQL 18 client；ops-worker、restore-drill 共用）
+        run: docker compose build api
+
+      - name: 啟動 PostgreSQL、Redis
+        run: docker compose up -d --wait postgres redis
+
+      - name: Migration 與 seed（最小資料集）
+        run: |
+          docker compose run --rm api alembic -c /srv/database/alembic.ini upgrade head
+          docker compose run --rm api python /srv/database/seeds/seed.py
+
+      - name: 備份一次（真的 pg_dump，寫 backup_runs）
+        run: docker compose run --rm ops-worker python -m jb_one_worker.backups run
+
+      - name: 還原演練（臨時 PostgreSQL 還原、比對、輸出報告）
+        env:
+          RESTORE_DRILL_REPORT_DIR: restore-drill-reports
+        run: ./infrastructure/deployment/restore-drill.sh
+
+      - name: 報告寫進 job summary
+        if: always()
+        run: cat restore-drill-reports/*.md >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
+
+      - name: 收掉 container 與 volume
+        if: always()
+        run: docker compose --profile restore-drill down -v --remove-orphans

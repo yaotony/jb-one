@@ -19,7 +19,8 @@ export class FakeEventSource implements EventSourceLike {
     this.closed = true;
   }
 
-  emit(event: TaskEvent): void {
+  /** 任務事件或維運事件（只要有 `event_type`）。 */
+  emit(event: { event_type: string }): void {
     for (const listener of this.listeners.get(event.event_type) ?? []) {
       listener(new MessageEvent(event.event_type, { data: JSON.stringify(event) }));
     }

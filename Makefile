@@ -9,13 +9,14 @@ UV_RUN := cd $(API_DIR) && uv run --frozen
 .DEFAULT_GOAL := help
 .PHONY: help up down logs ps migrate seed migrate-local seed-local seed-verify \
         install test test-templates test-unit lint format config gitea-admin-token \
-        sandbox-images sandbox-images-push
+        sandbox-images sandbox-images-push monitoring-up monitoring-down monitoring-check \
+        loadtest-up loadtest loadtest-down security-recheck
 
 help: ## 列出所有指令
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-16s %s\n", $$1, $$2}'
 
 # ---- Docker Compose（開發） ----
-up: ## 啟動 PostgreSQL、Redis、API、worker、sandbox-worker、Web、Gitea、registry（開發模式，背景執行；Web 在 http://127.0.0.1:3000）
+up: ## 啟動 PostgreSQL、Redis、API、worker、sandbox-worker、Web、Gitea、registry（開發模式，背景執行；Web 在 http://127.0.0.1:3000）；.env 的 COMPOSE_PROFILES=monitoring 時連監控一起
 	ENGINE_VERSION=$$(git rev-parse HEAD 2>/dev/null || echo dev) $(COMPOSE) up -d --build
 
 down: ## 停止並移除 container（保留資料 volume）
@@ -63,6 +64,43 @@ sandbox-images-push: sandbox-images ## 把兩個 base image 推到內部 registr
 	docker push $(SANDBOX_REGISTRY)/$(SANDBOX_PYTHON_IMAGE)
 	docker push $(SANDBOX_REGISTRY)/$(SANDBOX_NODE_IMAGE)
 
+# ---- 監控（#45；profile monitoring，說明見 infrastructure/monitoring/README.md） ----
+MONITORING_SERVICES := prometheus alertmanager grafana loki promtail postgres-exporter redis-exporter node-exporter
+
+monitoring-up: ## 只啟動／更新監控元件（Grafana 在 http://127.0.0.1:3002）
+	$(COMPOSE) --profile monitoring up -d $(MONITORING_SERVICES)
+
+monitoring-down: ## 只停止監控元件（平台照常運作）
+	$(COMPOSE) --profile monitoring stop $(MONITORING_SERVICES)
+
+monitoring-check: ## promtool／amtool／loki 驗證監控設定、儀表板 JSON 格式（需要 docker）
+	./scripts/check-monitoring.sh
+
+# ---- 壓力測試與上線前資安複檢（#50；說明見 docs/OPERATIONS.md） ----
+LOADTEST_PROJECT ?= jb-one-loadtest
+LOADTEST_PROFILES ?=
+LOADTEST_ADMIN_IDENTIFIER ?= admin
+LOADTEST_ADMIN_PASSWORD ?= LoadTest-Admin-Passw0rd!
+LOADTEST_ADMIN_EMAIL ?= loadtest-admin@example.com
+LOADTEST_COMPOSE = COMPOSE_PROFILES=$(LOADTEST_PROFILES) $(COMPOSE) -p $(LOADTEST_PROJECT) \
+	-f docker-compose.yml -f docker-compose.override.yml -f scripts/loadtest/docker-compose.loadtest.yml
+
+loadtest-up: ## 啟動拋棄式壓測環境（專案 jb-one-loadtest：假 Provider、無 hot reload），migrate 並建立壓測管理員
+	ENGINE_VERSION=$$(git rev-parse HEAD 2>/dev/null || echo dev) $(LOADTEST_COMPOSE) up -d --build --wait
+	$(LOADTEST_COMPOSE) run --rm api alembic -c $(ALEMBIC_INI_CONTAINER) upgrade head
+	$(LOADTEST_COMPOSE) run --rm -e SEED_ADMIN_EMAIL=$(LOADTEST_ADMIN_EMAIL) \
+		-e SEED_ADMIN_PASSWORD='$(LOADTEST_ADMIN_PASSWORD)' api python /srv/database/seeds/seed.py
+
+loadtest: ## 壓力測試（k6）：LOADTEST_VUS、LOADTEST_DURATION 等參數見 docs/OPERATIONS.md；報告在 loadtest-results/
+	LOADTEST_ADMIN_IDENTIFIER='$(LOADTEST_ADMIN_IDENTIFIER)' LOADTEST_ADMIN_PASSWORD='$(LOADTEST_ADMIN_PASSWORD)' \
+	LOADTEST_COMPOSE_PROJECT=$(LOADTEST_PROJECT) ./scripts/loadtest/run.sh
+
+loadtest-down: ## 移除壓測環境的容器與資料 volume（-v）
+	$(LOADTEST_COMPOSE) down -v --remove-orphans
+
+security-recheck: ## 正式上線前資安複檢：權限矩陣、gitleaks、pip-audit、pnpm audit、端點暴露設定（清單見 docs/OPERATIONS.md）
+	./scripts/security-recheck.sh
+
 # ---- 不用 docker，直接在主機執行（需要 DATABASE_URL 等環境變數） ----
 install: ## 安裝後端相依套件（依 uv.lock）
 	cd $(API_DIR) && uv sync --frozen
@@ -95,3 +133,12 @@ lint: ## ruff check、ruff format --check、mypy（api、database、integrations
 format: ## 自動排版
 	$(UV_RUN) ruff format $(PY_PATHS)
 	$(UV_RUN) ruff check --fix $(PY_PATHS)
+
+# ---- 資料庫備份與還原演練（#46，說明見 docs/OPERATIONS.md「備份與還原」） ----
+.PHONY: backup-now restore-drill
+
+backup-now: ## 立即備份一次平台資料庫（在 ops-worker container 同步執行，寫 backup_runs）
+	$(COMPOSE) run --rm ops-worker python -m jb_one_worker.backups run
+
+restore-drill: ## 還原演練：臨時 PostgreSQL 還原最近一次備份、比對資料表與筆數，報告存到 restore-drill-reports/
+	./infrastructure/deployment/restore-drill.sh

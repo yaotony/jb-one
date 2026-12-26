@@ -12,7 +12,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api import health
+from app.api import health, metrics
 from app.api.v1 import router as v1_router
 from app.core.build_settings import BuildLogSettings, load_build_log_settings
 from app.core.config import ConfigurationError, Settings, load_settings
@@ -20,10 +20,13 @@ from app.core.crypto import SecretCipher
 from app.core.database import create_engine, create_session_factory
 from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging, get_logger
+from app.core.metrics import MetricsAccess
+from app.core.ops_config import OpsConfig, load_ops_config
 from app.core.redis import RedisManager
 from app.middleware.request_context import REQUEST_ID_HEADER, RequestContextMiddleware
 from app.services.llm_calls import SqlCallLogStore
 from app.services.oidc import EntraProvider, OidcProvider
+from app.services.ops_clients import build_ops_clients
 from jb_one_git import (
     GitConfigurationError,
     GiteaSettings,
@@ -66,8 +69,10 @@ def create_app(
     gateway_settings: GatewaySettings | None = None,
     gitea_settings: GiteaSettings | None = None,
     build_settings: BuildLogSettings | None = None,
+    ops_config: OpsConfig | None = None,
 ) -> FastAPI:
     settings = settings or load_settings()
+    ops_config = ops_config or load_ops_config()
     if gateway_settings is None:
         try:
             gateway_settings = load_gateway_settings()
@@ -92,7 +97,10 @@ def create_app(
 
     app.state.settings = settings
     app.state.db_engine = create_engine(
-        settings.database_url, connect_timeout=settings.health_check_timeout_seconds
+        settings.database_url,
+        connect_timeout=settings.health_check_timeout_seconds,
+        pool_size=settings.database_pool_size,
+        max_overflow=settings.database_max_overflow,
     )
     app.state.session_factory = create_session_factory(app.state.db_engine)
     app.state.redis = RedisManager(
@@ -123,6 +131,15 @@ def create_app(
 
     # 程式碼服務代理（#49）的 httpx transport；None 表示真的連線，測試注入 httpx.MockTransport
     app.state.service_proxy_transport = None
+    # Prometheus 指標端點的存取規則（來源網段＋bearer token，#45）；不連 Prometheus。
+    app.state.metrics_access = MetricsAccess.from_settings(settings)
+    if not app.state.metrics_access.enabled:
+        logger.info("metrics_endpoint_disabled", reason="METRICS_TOKEN 未設定，/metrics 一律 403")
+
+    # 異常紀錄與告警（#48）：webhook 密鑰、Prometheus／Alertmanager 查詢介面（測試換成
+    # `app.services.ops_testing` 的假實作）；不在啟動時連線，監控元件停掉不影響平台。
+    app.state.ops_config = ops_config
+    app.state.ops_clients = build_ops_clients(ops_config)
 
     register_exception_handlers(app)
     # 後加的 middleware 在外層：RequestContext 包住 CORS，preflight 回應也帶 X-Request-ID。
@@ -139,5 +156,6 @@ def create_app(
     app.add_middleware(RequestContextMiddleware)
 
     app.include_router(health.router)
+    app.include_router(metrics.router)
     app.include_router(v1_router)
     return app

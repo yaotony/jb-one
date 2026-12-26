@@ -14,3 +14,5 @@ SELECT 'user_roles' AS t, ur.id::text, u.email, r.code
 SELECT 'agents' AS t, id::text, code, name, agent_type, model_provider, model_name, token_budget,
        timeout_seconds, max_retries, status, implemented
   FROM agents ORDER BY code;
+SELECT 'alert_rules' AS t, id::text, code, enabled, thresholds::text, severity, silence_windows::text, description
+  FROM alert_rules ORDER BY code;

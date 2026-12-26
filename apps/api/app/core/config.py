@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import secrets
 import uuid
 from typing import Literal, Self
@@ -63,7 +64,71 @@ class AiContextSettings(BaseSettings):
     )
 
 
-class Settings(DatabaseSettings, AiContextSettings):
+# 指標端點預設只接受 loopback 與私有網段（compose 內部網路的 Prometheus 在這些網段裡）。
+DEFAULT_METRICS_ALLOWED_CIDRS = (
+    "127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7"
+)
+METRICS_TOKEN_MIN_LENGTH = 16
+
+IpNetwork = ipaddress.IPv4Network | ipaddress.IPv6Network
+
+
+def _parse_networks(value: str) -> list[IpNetwork]:
+    return [
+        ipaddress.ip_network(part.strip(), strict=False)
+        for part in value.split(",")
+        if part.strip()
+    ]
+
+
+class MetricsSettings(BaseSettings):
+    """Prometheus 指標端點的存取控制（#45）；api 的 `/metrics` 與 worker 的指標 server 共用。
+
+    兩個條件都要成立才回 200：來源 IP 在 `METRICS_ALLOWED_CIDRS` 內，而且帶
+    `Authorization: Bearer <METRICS_TOKEN>`。沒設定 `METRICS_TOKEN` 時一律 403（等於關閉）。
+    """
+
+    model_config = SettingsConfigDict(case_sensitive=False, extra="ignore")
+
+    metrics_token: SecretStr | None = Field(
+        default=None,
+        description="Prometheus 抓取指標用的 bearer token；未設定時指標端點一律 403",
+    )
+    metrics_allowed_cidrs: str = Field(
+        default=DEFAULT_METRICS_ALLOWED_CIDRS,
+        description="允許抓取指標的來源網段，逗號分隔（CIDR）",
+    )
+
+    @field_validator("metrics_token")
+    @classmethod
+    def _metrics_token_length(cls, value: SecretStr | None) -> SecretStr | None:
+        if value is not None and not value.get_secret_value():
+            return None
+        if value is not None and len(value.get_secret_value()) < METRICS_TOKEN_MIN_LENGTH:
+            raise ValueError(f"長度至少 {METRICS_TOKEN_MIN_LENGTH} 字元")
+        return value
+
+    @field_validator("metrics_allowed_cidrs")
+    @classmethod
+    def _validate_metrics_cidrs(cls, value: str) -> str:
+        try:
+            networks = _parse_networks(value)
+        except ValueError:
+            raise ValueError("每一段都要是 CIDR，例如 10.0.0.0/8") from None
+        if not networks:
+            raise ValueError("至少要有一個網段")
+        return value
+
+    @property
+    def metrics_networks(self) -> list[IpNetwork]:
+        return _parse_networks(self.metrics_allowed_cidrs)
+
+    @property
+    def metrics_token_value(self) -> str | None:
+        return None if self.metrics_token is None else self.metrics_token.get_secret_value()
+
+
+class Settings(DatabaseSettings, AiContextSettings, MetricsSettings):
     """後端 API 的完整設定。"""
 
     redis_url: str = Field(description="Redis 連線字串：redis://host:port/db")
@@ -71,6 +136,10 @@ class Settings(DatabaseSettings, AiContextSettings):
     app_version: str = "0.1.0"
     log_level: LogLevel = "INFO"
     health_check_timeout_seconds: float = Field(default=2.0, gt=0, le=30)
+
+    # ---- 資料庫連線池（每個 api 程序；預設即 SQLAlchemy 預設，壓力測試調校用，#50）----
+    database_pool_size: int = Field(default=5, ge=1, le=200, description="常駐連線數")
+    database_max_overflow: int = Field(default=10, ge=0, le=200, description="尖峰時額外連線數")
 
     # ---- CORS（前端與 API 不同 origin 時；逗號分隔，不可用 *）----
     cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"

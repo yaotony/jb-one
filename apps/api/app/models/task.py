@@ -13,6 +13,9 @@
   產出，`content`（Markdown 說明）與 `structured`（合約 JSON）都有，版本號在同對話的合約之間遞增。
   status：draft → confirmed（Owner 確認，同專案同類型只能有一個）→ superseded（確認了別的版本）。
 - `project_context`（#28）：每個專案一筆 AI 專案摘要（任務成功後由 Agent 更新，或手動重新整理）。
+- Maintenance Agent 的診斷任務（#57，task_type=diagnose、agent_code=A12）：單層任務（沒有父任務、
+  子任務），不屬於任何專案或對話（`project_id`、`conversation_id` 都是 NULL），`input.incident_id`
+  指向異常紀錄；不寫 `task_events`（進度寫在 `incident_events`）。
 """
 
 from __future__ import annotations
@@ -82,11 +85,15 @@ class AgentTask(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             name="retry_range",
         ),
         CheckConstraint("implemented OR status = 'not_implemented'", name="unimplemented_status"),
+        # 只有 Maintenance Agent 的診斷任務（#57）不屬於任何專案
+        CheckConstraint(
+            "project_id IS NOT NULL OR task_type = 'diagnose'", name="project_required"
+        ),
         Index("ix_agent_tasks_project_id_created_at", "project_id", "created_at"),
     )
 
-    project_id: Mapped[uuid.UUID] = mapped_column(
-        ForeignKey("projects.id", ondelete="CASCADE"), nullable=False
+    project_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), nullable=True
     )
     conversation_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("conversations.id", ondelete="SET NULL"), nullable=True, index=True

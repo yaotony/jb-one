@@ -77,7 +77,9 @@ class TaskUsage(BaseModel):
 
 class TaskData(BaseModel):
     id: uuid.UUID
-    project_id: uuid.UUID
+    project_id: uuid.UUID | None = Field(
+        description="所屬專案；Maintenance Agent 的診斷任務（task_type=diagnose）為 null"
+    )
     conversation_id: uuid.UUID | None
     parent_task_id: uuid.UUID | None
     agent_code: str
@@ -134,8 +136,12 @@ class TaskListItem(BaseModel):
     """管理者任務列表的一列（父任務；Token、成本由所有階段的 executions 彙總）。"""
 
     id: uuid.UUID
-    project_id: uuid.UUID
-    project_name: str
+    project_id: uuid.UUID | None = Field(description="診斷任務（A12）沒有專案，為 null")
+    project_name: str | None
+    incident_id: uuid.UUID | None = Field(
+        default=None, description="A12 診斷任務對應的異常紀錄（/ops/incidents/{id}）"
+    )
+    task_type: str = "generate"
     created_by: uuid.UUID | None
     creator_username: str | None
     creator_employee_no: str | None

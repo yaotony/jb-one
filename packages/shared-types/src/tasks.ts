@@ -101,7 +101,8 @@ export interface TaskUsage {
 
 export interface AgentTask {
   id: string;
-  project_id: string;
+  /** A12 維運診斷任務沒有專案（null） */
+  project_id: string | null;
   conversation_id: string | null;
   parent_task_id: string | null;
   agent_code: string;
@@ -171,8 +172,13 @@ export interface TaskExecution {
  */
 export interface TaskListItem {
   id: string;
-  project_id: string;
-  project_name: string;
+  /** A12 維運診斷任務沒有專案（null） */
+  project_id: string | null;
+  project_name: string | null;
+  /** A12 診斷任務對應的異常紀錄 */
+  incident_id: string | null;
+  /** generate（AI 生成）或 diagnose（A12 異常診斷） */
+  task_type?: string;
   created_by: string | null;
   creator_username: string | null;
   creator_employee_no: string | null;

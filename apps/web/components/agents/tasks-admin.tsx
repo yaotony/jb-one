@@ -89,7 +89,11 @@ function TaskList() {
   const tasks = useLoader(() => listTasks(query), [applied, sortKey, page]);
 
   const projectList: Project[] = projects.state.status === "ready" ? projects.state.data : [];
-  const agentList = agents.state.status === "ready" ? agents.state.data : [];
+  const loadedAgents = agents.state.status === "ready" ? agents.state.data : [];
+  // A12（Maintenance Agent）的診斷任務也在這裡；Agent 清單沒回 A12 時補一個選項，才能篩得到。
+  const agentList = loadedAgents.some((agent) => agent.code === "A12")
+    ? loadedAgents
+    : [...loadedAgents, { code: "A12", name: "Maintenance Agent" }];
   const hasFilters = Object.values(applied).some(Boolean);
 
   function set<K extends keyof Filters>(key: K, value: Filters[K]) {
@@ -238,9 +242,14 @@ function TaskRow({ task }: { task: TaskListItem }) {
     <Tr data-testid={`task-${task.id}`}>
       <Td>
         <Link href={`/agents/tasks/${task.id}`} className="font-bold underline-offset-2 hover:underline">
-          {task.project_name}
+          {task.project_name ?? "—（維運診斷）"}
         </Link>
         <span className="block text-xs text-ink-3">{task.name}</span>
+        {task.incident_id ? (
+          <Link href={`/ops/incidents/${task.incident_id}`} className="block text-xs text-ink-2 underline-offset-2 hover:underline">
+            異常紀錄
+          </Link>
+        ) : null}
       </Td>
       <Td>
         {task.creator_username ?? <span className="text-ink-3">—</span>}

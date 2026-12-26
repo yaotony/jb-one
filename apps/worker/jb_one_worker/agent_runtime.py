@@ -100,6 +100,7 @@ class TaskSnapshot:
     def of(cls, task: AgentTask) -> TaskSnapshot:
         assert task.parent_task_id is not None  # noqa: S101 - 只有子任務會執行 Agent
         assert task.conversation_id is not None  # noqa: S101
+        assert task.project_id is not None  # noqa: S101 - 對話裡的任務一定有專案
         return cls(
             id=task.id,
             parent_task_id=task.parent_task_id,

@@ -4,7 +4,7 @@
 
 目前進度：**Phase 2 AI 工作區與需求分析**（建立在 Phase 0 工程底座與 Phase 1 身分／權限／專案之上）。員工在 Project 的 AI 工作區用一句話描述需求，Orchestrator 與 Requirement Agent 產出 PRD、SRS、使用者故事、驗收條件、業務規則五份文件與結構化 JSON，進度經 SSE 即時顯示。完成狀況、測試數與尚未驗證的項目見 [PHASE_2_REPORT.md](PHASE_2_REPORT.md)（Phase 0 見 [PHASE_0_REPORT.md](PHASE_0_REPORT.md)）。
 
-文件：[架構](docs/ARCHITECTURE.md)｜[Application DSL](docs/APPLICATION_DSL.md)｜[ERD](docs/ERD.md)｜[API](docs/API_SPEC.md)｜[資安](docs/SECURITY.md)｜[開發指南](docs/DEVELOPMENT.md)｜[Agent 規則](docs/AGENT_RULES.md)｜[Agent 目錄](docs/AGENTS_CATALOG.md)｜[PRD](docs/PRD.md)｜[SRS](docs/SRS.md)
+文件：[架構](docs/ARCHITECTURE.md)｜[Application DSL](docs/APPLICATION_DSL.md)｜[ERD](docs/ERD.md)｜[API](docs/API_SPEC.md)｜[資安](docs/SECURITY.md)｜[開發指南](docs/DEVELOPMENT.md)｜[維運手冊](docs/OPERATIONS.md)｜[Agent 規則](docs/AGENT_RULES.md)｜[Agent 目錄](docs/AGENTS_CATALOG.md)｜[PRD](docs/PRD.md)｜[SRS](docs/SRS.md)
 
 ## 目錄
 

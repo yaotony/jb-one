@@ -18,7 +18,7 @@
 
 ```bash
 cp .env.example .env   # 改密碼：POSTGRES_PASSWORD、REDIS_PASSWORD，以及 DATABASE_URL、REDIS_URL 裡的同一組密碼
-make up                # docker compose up -d --build：postgres、redis、api、worker、web、gitea、registry
+make up                # docker compose up -d --build：postgres、redis、api、worker、sandbox-worker、ops-worker、web、gitea、registry（COMPOSE_PROFILES=monitoring 時連監控元件）
 make migrate           # alembic upgrade head（在 api container）
 make seed              # 冪等 seed（含 12 個 Agent；有設定 SEED_ADMIN_* 時建立初始 System Admin）
 curl -s http://127.0.0.1:8000/health/ready
@@ -28,11 +28,19 @@ curl -s http://127.0.0.1:8000/health/ready
 |---|---|---|
 | api | `127.0.0.1:8000` | FastAPI |
 | worker | 無 | Celery worker（queue `agents`），執行 AI 任務；沒有對外 port |
+| ops-worker | 無 | Celery worker（queue `ops`）＋內嵌 beat：每日資料庫備份（#46）、偵測任務卡住與熔斷、產生告警規則檔（#48），見 `docs/OPERATIONS.md`；只能一個實例 |
 | web | `127.0.0.1:3000` | Next.js |
 | postgres | `127.0.0.1:5432` | 只在開發 override 綁本機 |
 | redis | `127.0.0.1:6379` | 只在開發 override 綁本機 |
 | gitea | `127.0.0.1:3001` | 內部 Gitea（應用 repo）；首次啟動要設定管理 token，見下方 |
 | registry | `127.0.0.1:5001` | 內部 image registry（Phase 4 的 build 才會用到） |
+| Grafana（監控） | `127.0.0.1:3002` | 帳號見 `infrastructure/monitoring/README.md` |
+| Prometheus（監控） | `127.0.0.1:9090` | |
+| Alertmanager（監控） | `127.0.0.1:9093` | |
+
+監控元件屬於 compose profile `monitoring`，`.env` 的 `COMPOSE_PROFILES=monitoring`（`.env.example` 預設值）時 `make up` 會一起啟動；設成空字串就只跑平台。`make monitoring-up`／`monitoring-down` 單獨啟停監控，平台不受影響。
+
+壓力測試與上線前資安複檢：`make loadtest-up`／`loadtest`／`loadtest-down`、`make security-recheck`，說明見 [`OPERATIONS.md`](OPERATIONS.md)。
 
 `make down` 停止服務（保留資料 volume），`make logs`、`make ps` 看狀態，`make config` 驗證 compose 檔，`make help` 列出全部指令。`make up` 會把目前的 git commit 當 `ENGINE_VERSION` 傳給 image，`agent_executions.engine_version` 才記得到是哪一版 prompt 跑的。
 
@@ -108,7 +116,7 @@ pnpm install --frozen-lockfile
 pnpm --filter @jb-one/web dev
 ```
 
-worker 沒有 hot reload；改了 `apps/worker` 或 `apps/agent-engine` 要重啟（compose 開發 override 用 `watchfiles` 自動重啟）。沒有啟動 worker 時，`POST /ai/generate` 會成功受理，但任務會一直停在 `queued`。
+worker 沒有 hot reload；改了 `apps/worker` 或 `apps/agent-engine` 要重啟（compose 開發 override 用 `watchfiles` 自動重啟）。沒有啟動 worker 時，`POST /ai/generate` 會成功受理，但任務會一直停在 `queued`。資料庫備份另外需要 `celery ... worker --beat --queues=ops` 與 PostgreSQL 18 的 `pg_dump`（主機上通常沒有，建議用 compose 的 ops-worker）。
 
 ## 環境變數
 
@@ -283,10 +291,10 @@ uv run --frozen python ../../scripts/ai-smoke.py
 ```bash
 cd apps/api
 DATABASE_URL=postgresql+asyncpg://... uv run alembic -c ../../database/alembic.ini \
-  revision --autogenerate --rev-id 0008 -m "說明"
+  revision --autogenerate --rev-id 0010 -m "說明"
 ```
 
-目前最新是 `0011`（`0008` 保留給 #69、`0010` 保留給 #81），下一個用 `0012`。檢查產出的內容、把檔名改成英文 slug，更新 `docs/ERD.md`。應用啟動不會執行 migration。
+目前最新是 `0016`（`0008` 保留給 #69、`0010` 保留給 #81；Phase 7 的四個 migration 整合時重編為 `0013`～`0016`），下一個用 `0017`。檢查產出的內容、把檔名改成英文 slug，更新 `docs/ERD.md`。應用啟動不會執行 migration。
 
 ## CI
 
@@ -297,9 +305,11 @@ DATABASE_URL=postgresql+asyncpg://... uv run alembic -c ../../database/alembic.i
 | frontend | install、lint、typecheck、test、build |
 | backend | ruff（api、database、integrations/llm、integrations/git、application-dsl、generator/code、runtime/sandbox、agent-engine、worker）、mypy（三組）、`alembic upgrade head`、`alembic check`、seed 兩次比對、pytest（含真實 PostgreSQL／Redis；testpaths 含 agent-engine、worker、application-dsl、generator/code、runtime/sandbox） |
 | templates | `make test-templates`：把渲染出的 api／page 程式碼服務真的裝起來跑 ruff／mypy／pytest 與 eslint／tsc／vitest（P4-b #49） |
-| infrastructure | `scripts/check-compose.sh`、gitleaks、pip-audit（排除 pillow 的 CVE-2026-137940，理由與解除條件見 `SECURITY.md`） |
+| infrastructure | `scripts/check-compose.sh`（含 sandbox-worker 加固、監控服務與解耦、主機 port 不重複檢查）、`scripts/check-monitoring.sh`（promtool、amtool、loki、儀表板 JSON）、gitleaks、pip-audit（排除 pillow 的 CVE-2026-137940，理由與解除條件見 `SECURITY.md`） |
 
-CI 不會 build Docker image，也不會啟動 compose，更不會跑 `scripts/ai-smoke.py` 與 `scripts/code-service-smoke.py`。
+另有獨立的 **restore-drill** job（#46）：build api image、以 compose 啟 PostgreSQL／Redis、migrate＋seed（最小資料集）、ops-worker 真的跑一次 pg_dump，再執行 `infrastructure/deployment/restore-drill.sh`（臨時 PostgreSQL 還原並比對資料表數與每表筆數），報告寫進 job summary。這是必跑流程中唯一會 build Docker image、啟動 compose、執行 pg_dump 的地方；其他 job 都不會，也不會跑 `scripts/ai-smoke.py` 與 `scripts/code-service-smoke.py`。
+
+另有手動觸發的 `.github/workflows/loadtest.yml`（`workflow_dispatch`，不在必跑流程）：壓力測試與資安複檢，會 build image 並啟動 compose，見 [`OPERATIONS.md`](OPERATIONS.md)。
 
 > 截至 2026-12-25，三個 job 都因 GitHub 帳單問題沒有啟動，見 `PHASE_0_REPORT.md`、`PHASE_2_REPORT.md`。
 

@@ -1,6 +1,6 @@
 # 資料庫 ERD
 
-反映 Alembic migration `0001`～`0007`、`0009`、`0011`（`database/migrations/versions/`；`0008` 保留給 #69 的 event_outbox，`0010` 保留給 #81）與 ORM（`apps/api/app/models/`）。目前共 **28 張資料表**（不含 Alembic 自己的 `alembic_version`），以 PostgreSQL 15 實際 `alembic upgrade head` 後的結構核對過。改 schema 一律新增 migration，並同步本文件。
+反映 Alembic migration `0001`～`0007`、`0009`、`0011`～`0016`（`database/migrations/versions/`；`0008` 保留給 #69 的 event_outbox，`0010` 保留給 #81；Phase 7 的四個 migration 整合時從 `0008`～`0011` 重編為 `0013`～`0016`）與 ORM（`apps/api/app/models/`）。目前共 **36 張資料表**（不含 Alembic 自己的 `alembic_version`），以 PostgreSQL 實際 `alembic upgrade head` 後的結構核對過。改 schema 一律新增 migration，並同步本文件。
 
 | migration | 新增 |
 |---|---|
@@ -13,6 +13,11 @@
 | `0007` | `project_context`；`specifications` 加 `superseded` 狀態、`supersedes_id`、`confirmed_at`、`confirmed_by` 與「同專案同類型只有一份已確認」的唯一索引 |
 | `0009` | `applications`、`app_versions`、`deployments`、`app_role_assignments`、`app_repositories`；`departments.manager_user_id`；既有 Project 回填 Application（P4-a #47，欄位依 Phase 3 #44） |
 | `0011` | `code_services`、`code_service_builds`；`task_events.task_id` 改為可 NULL（建置事件，P4-c #51） |
+| `0012` | `specifications.document_type` 加 `service_contract`、`agent_tasks.status` 加 `skipped`（服務合約，P4-d #52） |
+| `0013` | `backup_runs`（資料庫備份紀錄，Phase 7） |
+| `0014` | `incidents`、`incident_events`、`alert_rules`、`notifications`（異常紀錄、告警規則、平台內通知，Phase 7 #48） |
+| `0015` | `remediation_actions`、`ops_settings`；`incidents.diagnosis_task_id`；`agent_tasks.project_id` 改可 NULL（A12 診斷任務，Phase 7 #57） |
+| `0016` | `ops_reports`（維運報告：週報、月報，Phase 7 #59） |
 
 ```mermaid
 erDiagram
@@ -71,6 +76,19 @@ erDiagram
     code_service_builds |o--o| code_services : "current_build_id"
     agent_tasks |o--o{ code_service_builds : "task_id"
     users |o--o{ code_service_builds : "triggered_by"
+    users |o--o{ backup_runs : "requested_by"
+    incidents ||--o{ incident_events : "incident_id"
+    users |o--o{ incidents : "assigned_to"
+    users |o--o{ incident_events : "actor_user_id"
+    agent_tasks |o--o{ incident_events : "task_id"
+    users |o--o{ alert_rules : "updated_by"
+    users ||--o{ notifications : "user_id"
+    agent_tasks |o--o{ incidents : "diagnosis_task_id"
+    incidents ||--o{ remediation_actions : "incident_id"
+    agent_tasks |o--o{ remediation_actions : "task_id"
+    users |o--o{ remediation_actions : "triggered_by_user_id"
+    users |o--o{ ops_settings : "updated_by"
+    users |o--o{ ops_reports : "generated_by_user_id"
 ```
 
 ## 共通欄位
@@ -138,7 +156,7 @@ seed 的內建角色代碼：`system_admin`、`it_admin`、`department_admin`、
 | `code` | varchar(100) | NOT NULL，unique，格式 `<資源>.<動作>` |
 | `description` | text | 可 NULL |
 
-seed 的 **22 個**權限碼（定義在 `apps/api/app/core/permissions.py`）：`users.read`、`users.manage`、`departments.read`、`departments.manage`、`roles.read`、`roles.manage`、`projects.read`、`projects.create`、`projects.manage`、`conversations.read`、`conversations.write`、`audit_logs.read`、`settings.manage`、`system.health.read`，Phase 2 的 `agents.read`、`agents.manage`、`ai.usage.read`、`ai.tasks.manage`，以及 P4-a（#47）的 `applications.read`、`applications.manage`、`contracts.confirm`、`gitea.admin`（#40 的 `code_services.read` 併入 `applications.read`；`code_services.manage` 依 #44 改用 `applications.manage`）。
+seed 的 **31 個**權限碼（定義在 `apps/api/app/core/permissions.py`）：`users.read`、`users.manage`、`departments.read`、`departments.manage`、`roles.read`、`roles.manage`、`projects.read`、`projects.create`、`projects.manage`、`conversations.read`、`conversations.write`、`audit_logs.read`、`settings.manage`、`system.health.read`，Phase 2 的 `agents.read`、`agents.manage`、`ai.usage.read`、`ai.tasks.manage`，P4-a（#47）的 `applications.read`、`applications.manage`、`contracts.confirm`、`gitea.admin`（#40 的 `code_services.read` 併入 `applications.read`；`code_services.manage` 依 #44 改用 `applications.manage`），以及 Phase 7 的 `ops.backups.read`、`ops.backups.manage`、`ops.incidents.read`、`ops.incidents.manage`、`ops.rules.manage`、`ops.overview.read`、`ops.settings.manage`（#57）、`ops.reports.read`、`ops.reports.manage`（#59）。
 
 ## user_roles
 
@@ -295,11 +313,11 @@ AI Gateway 每次 Provider 呼叫（含重試）一筆，成功與失敗都寫�
 
 ## agent_tasks（0006）
 
-Orchestrator 的任務樹：父任務（`agent_code` A01、`task_type` generate、`parent_task_id` NULL）代表整次生成，子任務對應各階段。
+Orchestrator 的任務樹：父任務（`agent_code` A01、`task_type` generate、`parent_task_id` NULL）代表整次生成，子任務對應各階段。A12 Maintenance Agent 的異常診斷（#57）是單層任務：`task_type` diagnose、`agent_code` A12，沒有父任務、子任務、專案與對話，`input`＝`{incident_id, trigger: auto／user, note}`，不寫 `task_events`。
 
 | 欄位 | 型別 | 限制 |
 |---|---|---|
-| `project_id` | uuid | NOT NULL，FK → `projects.id`（CASCADE） |
+| `project_id` | uuid | 可 NULL（0010 起），FK → `projects.id`（CASCADE）；CHECK `ck_agent_tasks_project_required`：`project_id IS NOT NULL OR task_type = 'diagnose'` |
 | `conversation_id` | uuid | 可 NULL，FK → `conversations.id`（SET NULL），索引 |
 | `parent_task_id` | uuid | 可 NULL，FK → `agent_tasks.id`（CASCADE），索引 |
 | `agent_id` | uuid | 可 NULL，FK → `agents.id`（SET NULL），索引 |
@@ -454,12 +472,126 @@ CHECK：`user_id`、`department_id`、`platform_role_code` 恰好一個有值。
 
 與 #40 的差異：`duration` 落成 `duration_ms`；另加 `error_code`／`error_message`、`triggered_by`、`retry_of`、`started_at`／`finished_at`。`merged` 狀態留給 P4-g（合併時再擴充 CHECK）。`app_versions.services` 與 `deployments` 這張票不動。
 
+## backup_runs（0013）
+
+資料庫備份紀錄（#46），每次備份（排程或手動）一筆；寫入者是 ops-worker（`jb_one_worker.backups`），api 只建手動觸發的 queued 紀錄。說明見 `docs/OPERATIONS.md`〈備份與還原〉。
+
+| 欄位 | 型別 | 說明 |
+|---|---|---|
+| `kind` | varchar(20)，預設 `postgres` | 種類，CHECK `postgres`／`gitea`；目前只有 `postgres`（平台庫 pg_dump），`gitea` 為母單 #43 預留 |
+| `status` | varchar(20) | CHECK `queued`／`running`／`succeeded`／`failed` |
+| `trigger` | varchar(20) | CHECK `scheduled`（beat）／`manual`（API 或 `make backup-now`） |
+| `requested_by` | uuid，FK → users（SET NULL） | 手動觸發的人；排程與 `make backup-now` 為 NULL |
+| `size_bytes` | bigint | 備份檔大小（成功才有；CHECK >= 0） |
+| `location` | varchar(1024) | 備份檔在 ops-worker 裡的路徑（成功才有；保留天數到期的檔案會被刪，紀錄保留） |
+| `started_at`、`finished_at` | timestamptz | 可 NULL；`finished_at` 有索引（Dashboard 取最後結束的一筆） |
+| `error` | text | 失敗原因（給人看，最多 2000 字；失敗另寫稽核 `ops.backup.failed`） |
+| `details` | jsonb，預設 `{}` | 成功時的摘要：`tables`（資料表數）、`rows`（總筆數）、`pruned`（這次清除的過期檔名）、清除失敗時 `prune_error` |
+
+另有 `created_at`（索引，列表排序）、`updated_at`。
+
+## incidents（0014）
+
+異常紀錄（#48）：一筆可以追蹤到關閉的異常，來源是 Alertmanager 告警或 worker 偵測到的內部事件。狀態機與合併規則見 `docs/API_SPEC.md`〈異常紀錄與告警〉。
+
+| 欄位 | 型別 | 說明 |
+|---|---|---|
+| `rule_code` | varchar(100)，索引 | 告警規則代碼（沒有對應規則的告警是 alertname） |
+| `target` | varchar(255)，預設 `''` | 目標（服務、佇列、掛載點、任務 id、agent_code…） |
+| `fingerprint` | varchar(255) | `<rule_code>:<target>`（太長時改雜湊）；partial unique index `uq_incidents_open_fingerprint`（WHERE `status` 不是 resolved／false_positive）保證同指紋只有一筆未關閉 |
+| `severity` | varchar(20) | CHECK `critical`／`high`／`medium`／`low` |
+| `status` | varchar(30)，預設 `open` | CHECK `open`／`acknowledged`／`diagnosing`／`auto_fixing`／`waiting_human`／`resolved`／`false_positive` |
+| `source` | varchar(20) | CHECK `alertmanager`／`internal` |
+| `service` | varchar(100)，索引 | 受影響的服務 |
+| `application_id` | uuid，索引 | 受影響的 Application；**暫無 FK**（`applications` 在 Phase 3 建立後補上） |
+| `title`、`summary` | varchar(200)、text | 標題與說明 |
+| `first_seen`、`last_seen` | timestamptz | CHECK `last_seen >= first_seen`；`last_seen` 有索引，另有 `(status, last_seen)` 索引 |
+| `resolved_at` | timestamptz | 關閉時間（resolved 與 false_positive 都寫） |
+| `source_recovered_at` | timestamptz | Alertmanager 回報已恢復的時間（不代表關閉；再次觸發時清掉） |
+| `occurrence_count` | integer，預設 1 | CHECK >= 1；同指紋未關閉時每次新的觸發 +1 |
+| `diagnosis` | jsonb | Maintenance Agent 的診斷報告（#57；格式見 `docs/API_SPEC.md`〈Maintenance Agent 與白名單修復〉） |
+| `diagnosis_task_id` | uuid，FK → agent_tasks（SET NULL），索引 | 最近一次診斷任務（0015） |
+| `assigned_to` | uuid，FK → users（SET NULL），索引 | 負責人 |
+
+另有 `id`、`created_at`、`updated_at`。
+
+## incident_events（0014）
+
+異常的時間軸，也是維運中心 SSE 的來源（先寫這張表、commit 後才經 Redis 推播）；沒有 `updated_at`、主鍵 `id` bigint identity（SSE event id）。`incident_id`（FK CASCADE）、`type`（CHECK `alert`／`diagnosis`／`action`／`verification`／`note`／`status_change`）、`actor`（CHECK `system`／`agent`／`user`）、`actor_user_id`（FK → users，SET NULL）、`payload` jsonb（`kind` 細分：created、merged、recovered、status_change、assigned、note、notified、silenced…）、`task_id`（FK → agent_tasks，SET NULL，索引）、`created_at`。索引 `(incident_id, id)`。
+
+## alert_rules（0014）
+
+平台可調的告警規則參數（#48）。規則集合固定在 `apps/api/app/services/alert_rule_catalog.py`，seed 寫入 12 條預設規則（已存在時只更新 `description`）；Prometheus 規則檔由 ops-worker 依這張表產生。
+
+| 欄位 | 型別 | 說明 |
+|---|---|---|
+| `code` | varchar(100)，unique | 規則代碼 |
+| `enabled` | boolean，預設 true | 停用時 Prometheus 規則從規則檔移除、內部事件不建立異常 |
+| `thresholds` | jsonb，預設 `{}` | 閾值（鍵與範圍由規則目錄決定；缺的鍵用預設值） |
+| `severity` | varchar(20) | CHECK `critical`／`high`／`medium`／`low` |
+| `silence_windows` | jsonb，預設 `[]` | 靜音時段 `[{id, starts_at, ends_at, reason, created_by, created_at, updated_at}]`；結束 30 天以上的在下次寫入時清掉 |
+| `description` | text | 說明（seed 依規則目錄更新） |
+| `updated_by` | uuid，FK → users（SET NULL） | 最後調整的人 |
+
+另有 `id`、`created_at`、`updated_at`。
+
+## notifications（0014）
+
+平台內通知（#48 的最小版本；Teams／Email 在 Phase 6）：`user_id`（FK CASCADE）、`category`（目前只有 `incident`）、`severity`（可 NULL，CHECK 四種嚴重度）、`title` varchar(200)、`body` text、`resource_type`、`resource_id`、`link`（前端路由）、`read_at`、`created_at`；沒有 `updated_at`。索引 `(user_id, created_at)`、partial index `(user_id)` WHERE `read_at IS NULL`（未讀數）。
+
+## remediation_actions（0015）
+
+白名單修復動作（#57）：Agent 自動執行與人工按「執行建議的修復」各一筆，走同一條路徑。
+
+| 欄位 | 型別 | 說明 |
+|---|---|---|
+| `incident_id` | uuid，FK → incidents（CASCADE） | 所屬異常 |
+| `action_code` | varchar(100) | 白名單動作代碼（程式碼固定，`app/services/remediation/registry.py`） |
+| `target` | varchar(255) | 動作目標（父任務 id、佇列名稱、`attachments`）；每小時上限依它計算 |
+| `status` | varchar(30) | CHECK `running`／`succeeded`／`verification_failed`／`failed`／`refused`／`precheck_failed` |
+| `triggered_by` | varchar(10) | CHECK `agent`／`user` |
+| `triggered_by_user_id` | uuid，FK → users（SET NULL） | 人工觸發的人 |
+| `task_id` | uuid，FK → agent_tasks（SET NULL），索引 | Agent 執行時的診斷任務 |
+| `reason` | text | 執行原因（Agent 的理由或人工備註） |
+| `precheck`、`result`、`verification` | jsonb | 動作前驗證、執行摘要、動作後驗證（只放摘要） |
+| `error` | text | 執行失敗的原因 |
+| `started_at`、`finished_at` | timestamptz | `started_at` 預設 now() |
+| `audit_log_id` | uuid | 這次動作的稽核紀錄；**不加 FK**（`audit_logs` 是 append-only，不讓其他表參照） |
+
+索引 `(target, started_at)`（每小時上限）、`(incident_id, started_at)`。
+
+## ops_settings（0015）
+
+維運設定（key-value，#57）：`key` varchar(100) 主鍵、`value` jsonb、`updated_by`（FK → users，SET NULL）、`updated_at`。目前的 key：`auto_remediation_enabled`（bool）、`hourly_limit_default`（int）、`actions`（`{代碼: {enabled, hourly_limit}}`）。沒有那一列時用環境變數的預設值（`OPS_AUTO_REMEDIATION_ENABLED`、`OPS_REMEDIATION_HOURLY_LIMIT`），所以 migration 與 seed 都不寫資料。母單 #43 的觀察期、備份保留天數之後也放這裡。
+
+## ops_reports（0016）
+
+維運報告（#59）：每週一與每月 1 日由 ops-worker 產生，IT Admin 也能手動產生。
+
+| 欄位 | 型別 | 限制 |
+|---|---|---|
+| `id` | uuid | 主鍵 |
+| `period_type` | varchar(20) | CHECK `weekly`／`monthly` |
+| `period_start`、`period_end` | timestamptz | `period_end > period_start`；起含、迄**不含**（`BACKUP_TIMEZONE` 當地午夜） |
+| `title` | varchar(200) | 例如「維運週報 2026-11-02 ～ 2026-11-08」 |
+| `content` | text | Markdown（固定模板渲染；AI 摘要有開才有該段） |
+| `metrics` | jsonb | 所有數字（可用性、異常、MTTR、修復、誤報、Token 與成本、容量、備份、`ai_summary` 狀態） |
+| `generated_at` | timestamptz | 預設 now() |
+| `generated_by` | varchar(20) | CHECK `schedule`／`user` |
+| `generated_by_user_id` | uuid，FK → users（SET NULL） | 手動產生的人；排程為 NULL |
+
+索引 `(period_start)`；部分唯一索引 `(period_type, period_start) WHERE generated_by = 'schedule'`（同一期間的排程報告只有一份，手動產生可重複）。
+
+`ops_settings` 另有 key `report_ai_summary_enabled`（bool）：報告是否加 AI 摘要，沒有那一列時用 `OPS_REPORT_AI_SUMMARY_ENABLED`。
+
 ## 與規格書 5.1、5.2 的差異
 
 - 連結表（`user_roles`、`role_permissions`）另有自己的 `id` 與時間欄位。
 - 規格書 5.1 列的 `created_by`、`deleted_at`：只有部分表有 `created_by`（`conversations`、`attachments`、`agent_tasks`），沒有任何表有 `deleted_at`；Project 與對話用 `status = archived` 封存，不實體刪除。
-- `status` 只有 `organizations`、`users`、`projects`、`conversations`、`agents`、`agent_tasks`、`agent_executions`、`specifications`、`applications`、`app_versions`、`deployments`、`app_repositories`、`code_services`、`code_service_builds` 有。
+- `status` 只有 `organizations`、`users`、`projects`、`conversations`、`agents`、`agent_tasks`、`agent_executions`、`specifications`、`applications`、`app_versions`、`deployments`、`app_repositories`、`code_services`、`code_service_builds`、`backup_runs`、`incidents` 有。
 - 規格書 5.2 E 的 `data_models`、`pages`、`api_definitions`、`workflows` 不建表，都在 `app_versions.dsl` 裡（ADR-0001）；`applications` 沒有 `generation_mode`、`app_type`（ADR-0002）；`app_environments` 不建，改看 `deployments` 與 `applications.test_version_id`（#44）。
+- 母單 #43 的 `incidents` 另加 `rule_code`、`target`（組成指紋）、`title`、`summary`、`source_recovered_at`；`incident_events` 另加 `actor_user_id`；`alert_rules` 另加 `description`、`updated_by`（#48）。
+- 母單 #43 的 `remediation_actions` 另加 `triggered_by`、`triggered_by_user_id`、`task_id`、`reason`、`precheck`、`result`、`error`；`incidents` 加 `diagnosis_task_id`；新增 `ops_settings`（#57）。
 - `projects` 多了 `department_id`（ADR-0010 的部門可見範圍需要）。
 - `agents` 沒有 `system_prompt`、`tool_permissions`（ADR-0005），多 `implemented`，`model_provider` 只允許 `anthropic`（ADR-0014）。
 - 任務表的 `output` 改為 `result`（jsonb）；新增 `task_events`、`llm_calls`、`project_context`（Phase 2 決定）。

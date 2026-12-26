@@ -88,4 +88,19 @@ export interface DashboardSummary {
   ai_budget_pct?: number;
   /** 近 7 日結束的任務（只有 ai.usage.read） */
   ai_tasks_7d?: { succeeded: number; failed: number };
+  /** 最後結束（成功或失敗）的一次資料庫備份（有 ops.backups.read 且有紀錄才有，#46） */
+  last_backup?: LastBackup;
+  /** 未關閉異常數（依嚴重度）；有 ops.incidents.read 才有，0 筆也回（#56） */
+  open_incidents?: { open_total: number; by_severity: Record<"critical" | "high" | "medium" | "low", number> };
+}
+
+/** Dashboard「最近一次備份」。 */
+export interface LastBackup {
+  id: string;
+  kind: "postgres" | "gitea";
+  status: "succeeded" | "failed";
+  started_at: string | null;
+  finished_at: string;
+  /** 備份檔大小（位元組）；失敗時為 null */
+  size_bytes: number | null;
 }

@@ -16,8 +16,11 @@ from app.core.logging import get_logger
 from app.core.permissions import AUDITOR, DEPARTMENT_ADMIN, IT_ADMIN, SYSTEM_ADMIN
 from app.models import AgentTask, Conversation, Project, ProjectMember, User
 from app.schemas.common import SuccessResponse
+from app.schemas.ops import LastBackup
 from app.schemas.project import AiTasks7d, DashboardSummary
 from app.services import agent_tasks as tasks
+from app.services.backups import latest_finished_run
+from app.services.ops_overview import incident_counts
 from app.services.project_scope import ARCHIVED, build_scope, visible_projects
 from jb_one_llm import AIGateway
 
@@ -45,6 +48,8 @@ async def summary(
     - `ai_tasks_running`、`conversations_waiting_me`：有 `conversations.read` 的人。前者是我看得到
       的專案裡排隊或執行中的任務（父任務），後者是我是成員且狀態為 waiting_user 的對話。
     - `ai_cost_month_twd`、`ai_budget_pct`、`ai_tasks_7d`：只有 `ai.usage.read`（管理者）。
+    - `last_backup`：有 `ops.backups.read` 且至少有一筆結束的備份（#46）。
+    - `open_incidents`：有 `ops.incidents.read` 的人，未關閉異常數（依嚴重度，0 筆也回，#56）。
     """
     scope = await build_scope(session, current)
     visible = visible_projects(scope).where(Project.status != ARCHIVED)
@@ -83,6 +88,14 @@ async def summary(
 
     if current.has("ai.usage.read"):
         await _fill_ai_admin_figures(request, session, data)
+
+    if current.has("ops.backups.read"):
+        backup = await latest_finished_run(session)
+        if backup is not None:
+            data.last_backup = LastBackup.model_validate(backup)
+
+    if current.has("ops.incidents.read"):
+        data.open_incidents = await incident_counts(session)
     return SuccessResponse(data=data)
 
 

@@ -1,0 +1,15 @@
+# 儀表板 provisioning（#45）：載入 /var/lib/grafana-dashboards（repo 的 grafana/dashboards）。
+# 在 Grafana 介面修改不會存回檔案；要改儀表板請改 JSON 後重新啟動 grafana。
+apiVersion: 1
+
+providers:
+  - name: jb-one
+    orgId: 1
+    folder: jb-one 平台
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false
+    updateIntervalSeconds: 60
+    options:
+      path: /var/lib/grafana-dashboards
+      foldersFromFilesStructure: false

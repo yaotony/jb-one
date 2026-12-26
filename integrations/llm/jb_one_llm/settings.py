@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from decimal import Decimal
 
-from pydantic import Field, SecretStr, ValidationError, field_validator
+from pydantic import Field, SecretStr, ValidationError, ValidationInfo, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from jb_one_llm.masking import MaskRuleConfigError, rules_from_json
@@ -49,6 +49,19 @@ class GatewaySettings(BaseSettings):
     ai_usage_cache_seconds: int = Field(default=60, ge=1, le=3600)
     ai_redis_key_prefix: str = "jb-one:ai"
     ai_mask_extra_rules_json: str = ""
+
+    # 與 api／worker 共用同一個 APP_ENV；這裡只用來擋掉 production 啟用假 Provider
+    app_env: str = "development"
+    # 壓力測試與本機演練用的假 Provider（#50）：只在非 production 生效，預設關閉
+    ai_fake_provider: bool = False
+    ai_fake_provider_delay_seconds: float = Field(default=1.0, ge=0, le=60)
+
+    @field_validator("ai_fake_provider")
+    @classmethod
+    def _fake_provider_not_in_production(cls, value: bool, info: ValidationInfo) -> bool:
+        if value and str(info.data.get("app_env", "")).strip().lower() == "production":
+            raise ValueError("AI_FAKE_PROVIDER 不可在 production 啟用")
+        return value
 
     @field_validator("anthropic_api_key", mode="before")
     @classmethod

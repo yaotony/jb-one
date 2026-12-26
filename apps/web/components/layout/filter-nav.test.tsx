@@ -16,6 +16,8 @@ const SYSTEM_ADMIN = [
   "users.read", "users.manage", "departments.read", "departments.manage", "roles.read", "roles.manage",
   "projects.read", "projects.create", "projects.manage", "audit_logs.read", "settings.manage", "system.health.read",
   "agents.read", "agents.manage", "ai.usage.read",
+  "ops.overview.read", "ops.incidents.read", "ops.incidents.manage", "ops.rules.manage", "ops.settings.manage",
+  "ops.reports.read", "ops.reports.manage",
 ];
 
 const labels = (codes: readonly string[]) => filterNavByPermissions(NAV_ITEMS, codes).map((item) => item.label);
@@ -93,5 +95,46 @@ describe("activeHref", () => {
     expect(activeHref("/settings/audit", NAV_ITEMS)).toBe("/settings/audit");
     expect(activeHref("/settings/users", NAV_ITEMS)).toBe("/settings");
     expect(activeHref("/", NAV_ITEMS)).toBe("/");
+  });
+});
+
+describe("維運中心選單（P7-d）", () => {
+  const OPS_ADMIN = ["ops.overview.read", "ops.incidents.read", "ops.incidents.manage", "ops.rules.manage"];
+  const OPS_AUDITOR = ["ops.overview.read", "ops.incidents.read"];
+  const OPS_LABELS = ["系統監控", "異常紀錄", "告警規則"];
+
+  it("一般成員看不到維運中心三項", () => {
+    for (const label of OPS_LABELS) expect(labels(GENERAL_USER)).not.toContain(label);
+  });
+
+  it("管理者看到三項；Auditor 只有系統監控與異常紀錄（沒有 ops.rules.manage）", () => {
+    for (const label of OPS_LABELS) expect(labels(OPS_ADMIN)).toContain(label);
+    expect(labels(OPS_AUDITOR)).toEqual(expect.arrayContaining(["系統監控", "異常紀錄"]));
+    expect(labels(OPS_AUDITOR)).not.toContain("告警規則");
+  });
+
+  it("維運報告依 ops.reports.read 顯示（Auditor 有、一般成員沒有）", () => {
+    expect(labels([...OPS_AUDITOR, "ops.reports.read"])).toContain("維運報告");
+    expect(labels(OPS_AUDITOR)).not.toContain("維運報告");
+    expect(labels(GENERAL_USER)).not.toContain("維運報告");
+  });
+
+  it("維運設定只有 ops.settings.manage 看得到", () => {
+    expect(labels([...OPS_ADMIN, "ops.settings.manage"])).toContain("維運設定");
+    expect(labels(OPS_ADMIN)).not.toContain("維運設定");
+    expect(labels(OPS_AUDITOR)).not.toContain("維運設定");
+  });
+
+  it("側欄：有權限時顯示「維運中心」群組標題與三個連結；沒權限時群組標題也不出現", () => {
+    const { unmount } = render(<Sidebar permissionCodes={OPS_ADMIN} />);
+    const nav = screen.getByRole("navigation", { name: "主選單" });
+    expect(within(nav).getByTestId("nav-group")).toHaveTextContent("維運中心");
+    expect(within(nav).getByRole("link", { name: "異常紀錄" })).toHaveAttribute("href", "/ops/incidents");
+    expect(within(nav).getByRole("link", { name: "系統監控" })).toHaveAttribute("href", "/ops/monitoring");
+    expect(within(nav).getByRole("link", { name: "告警規則" })).toHaveAttribute("href", "/ops/rules");
+    unmount();
+
+    render(<Sidebar permissionCodes={GENERAL_USER} />);
+    expect(screen.queryByTestId("nav-group")).not.toBeInTheDocument();
   });
 });

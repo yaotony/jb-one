@@ -15,6 +15,14 @@ from app.api.v1 import (
     conversations,
     dashboard,
     departments,
+    notifications,
+    ops_alerts,
+    ops_backups,
+    ops_incidents,
+    ops_maintenance,
+    ops_overview,
+    ops_reports,
+    ops_rules,
     project_documents,
     projects,
     roles,
@@ -42,3 +50,11 @@ router.include_router(agents.router)
 router.include_router(applications.router)
 router.include_router(code_services.router)
 router.include_router(service_proxy.router)
+router.include_router(ops_backups.router)
+router.include_router(ops_alerts.router)
+router.include_router(ops_incidents.router)
+router.include_router(ops_maintenance.router)
+router.include_router(ops_rules.router)
+router.include_router(ops_overview.router)
+router.include_router(ops_reports.router)
+router.include_router(notifications.router)

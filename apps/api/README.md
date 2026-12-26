@@ -8,6 +8,7 @@ AI Enterprise Builder 平台後端：Python 3.13、FastAPI、Pydantic 2、SQLAlc
 app/
   main.py            create_app() 應用工廠（uvicorn app.main:create_app --factory）
   api/health.py      /health、/health/live、/health/ready
+  api/metrics.py     GET /metrics（Prometheus；來源網段＋bearer token，不在 OpenAPI，#45）
   api/v1/            /api/v1 業務 API（auth.py：登入、refresh、登出、me、改密碼；sso.py：Entra ID SSO）
   api/deps.py        get_current_user、require_permissions（權限檢查 dependency）
   core/config.py     Pydantic Settings，缺必填環境變數時啟動失敗並列出變數名
@@ -18,6 +19,7 @@ app/
   core/redis.py      RedisManager（ping／set／get／delete／expire／ttl）
   core/errors.py     統一錯誤格式
   core/logging.py    JSON 結構化日誌（stdout）
+  core/metrics.py    HTTP 指標、指標端點存取規則（MetricsAccess）、多程序 registry
   middleware/        Request ID 與存取日誌
   models/            ORM model（Alembic 依此比對）
   schemas/           回應 schema
@@ -36,6 +38,8 @@ tests/               pytest（httpx AsyncClient 對 ASGI app 發請求）
 | `APP_VERSION` | 否 | 顯示在 `/health`，預設 `0.1.0` |
 | `LOG_LEVEL` | 否 | 預設 `INFO` |
 | `HEALTH_CHECK_TIMEOUT_SECONDS` | 否 | 每項依賴檢查逾時秒數，預設 2 |
+| `DATABASE_POOL_SIZE` | 否 | 每個 api 程序的常駐資料庫連線數，程式碼預設 5、compose 預設 20（1～200） |
+| `DATABASE_MAX_OVERFLOW` | 否 | 尖峰時額外連線數，程式碼預設 10、compose 預設 20（0～200）；總連線數 ≈ （兩者相加）× api 程序數，不可超過 PostgreSQL `max_connections` |
 | `CORS_ORIGINS` | 否 | 允許的前端 origin，逗號分隔，預設 `http://localhost:3000,http://127.0.0.1:3000`；不可用 `*` |
 | `JWT_SECRET` | staging／production 必填 | access token 簽章金鑰，至少 32 字元；development／test 未設定時每次啟動隨機產生 |
 | `JWT_ALGORITHM` | 否 | `HS256`（預設）／`HS384`／`HS512` |
@@ -67,6 +71,8 @@ tests/               pytest（httpx AsyncClient 對 ASGI app 發請求）
 | `SSO_REDIS_KEY_PREFIX` | 否 | SSO 在 Redis 的 key 前綴，預設 `jb-one:sso` |
 | `SSO_RATE_LIMIT_IP_MAX` | 否 | SSO 端點每個 IP 在視窗內最多次數，預設 30 |
 | `SSO_RATE_LIMIT_WINDOW_SECONDS` | 否 | SSO 計數視窗秒數，預設 900 |
+| `METRICS_TOKEN` | 否 | Prometheus 抓 `/metrics` 用的 bearer token，至少 16 字元；未設定時 `/metrics` 一律 403（prod compose 必填） |
+| `METRICS_ALLOWED_CIDRS` | 否 | 允許抓 `/metrics` 的來源網段（CIDR，逗號分隔），預設 `127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7` |
 | `ANTHROPIC_API_KEY`、`AI_*` 等 | 否 | AI Gateway 設定，由 `integrations/llm` 的 `GatewaySettings` 讀取（不在 `app/core/config.py`）；完整清單與說明見根目錄 `.env.example` 的「AI Gateway」段落 |
 | `GITEA_URL`、`GITEA_ADMIN_TOKEN`、`GITEA_*` | 否 | 內部 Gitea 設定，由 `integrations/git` 的 `GiteaSettings` 讀取；兩者沒設定時建立 Project 不建應用 repo（記為待重試）。見 `integrations/git/README.md`、`.env.example` 的「內部 Gitea」段落 |
 
@@ -142,6 +148,37 @@ Gateway 錯誤由 `core/errors.py` 轉成統一錯誤格式（`AI_BUDGET_EXCEEDE
 
 測試注入假 Provider：`app.state.ai_gateway.set_provider(FakeProvider(...))`（`jb_one_llm.testing`，見 `tests/test_ai_api.py`）。
 
+## 資料庫備份（#46）
+
+| 端點 | 權限碼 |
+|---|---|
+| `GET /api/v1/ops/backups` | `ops.backups.read`（System Admin、IT Admin、Auditor） |
+| `POST /api/v1/ops/backups/run` | `ops.backups.manage`（System Admin、IT Admin） |
+
+手動觸發建 queued 紀錄後交給 ops-worker（`jb_one_worker.backups.tasks.enqueue_backup`）；測試用
+`app.state.enqueue_backup` 換掉（與 AI 任務的 `enqueue_agent_task` 相同做法）。設定 `BACKUP_*` 由
+`app/core/backup_config.py` 讀取，說明見 `docs/OPERATIONS.md`〈備份與還原〉。
+
+## 異常紀錄與告警（#48）
+
+| 端點 | 權限碼 |
+|---|---|
+| `POST /api/v1/ops/alerts/webhook` | 不需登入；`Authorization: Bearer <OPS_ALERT_WEBHOOK_TOKEN>`（Alertmanager 專用） |
+| `GET /api/v1/ops/incidents`、`/{id}`、`/{id}/events`、`POST /api/v1/ops/events/ticket` | `ops.incidents.read` |
+| `GET /api/v1/ops/incidents/events?ticket=`（SSE） | 一次性 ticket（範圍 `ops`） |
+| `POST /api/v1/ops/incidents/{id}/acknowledge`、`escalate`、`resolve`、`false-positive`、`assign`、`notes` | `ops.incidents.manage` |
+| `GET /api/v1/ops/alert-rules`、`GET /api/v1/ops/silences` | `ops.incidents.read` |
+| `PATCH /api/v1/ops/alert-rules/{code}`、`enable`、`disable`、靜音時段新增／修改／刪除 | `ops.rules.manage` |
+| `GET /api/v1/ops/overview` | `ops.overview.read` |
+| `GET /api/v1/notifications`、`POST .../{id}/read`、`.../read-all` | 登入即可（只限自己的通知） |
+
+- 狀態機、建立與合併：`app/services/incidents.py`；內部事件：`app/services/internal_incidents.py`；
+  規則目錄：`app/services/alert_rule_catalog.py`；規則檔產生：`app/services/alert_rules.py`。
+- 外部監控系統（Prometheus、Alertmanager、備份狀態）是介面（`app/services/ops_clients.py`），測試用
+  `app.state.ops_clients = fake_ops_clients(...)`（`app/services/ops_testing.py`）；規則同步用
+  `app.state.enqueue_rules_sync` 換掉；設定 `OPS_*` 由 `app/core/ops_config.py` 讀取（`app.state.ops_config`）。
+- 說明見 `docs/API_SPEC.md`〈異常紀錄與告警〉、`docs/OPERATIONS.md`〈異常紀錄與告警〉。
+
 ## 健康檢查
 
 - `GET /health/live`：不碰任何依賴，永遠 200。
@@ -156,3 +193,12 @@ uv run ruff check . ../../database && uv run mypy . && uv run pytest -q -rs
 ```
 
 需要 PostgreSQL／Redis 的測試標記 `integration`，沒有設定 `DATABASE_URL`／`REDIS_URL` 或連不上時自動 skip；CI 設 `REQUIRE_SERVICES=1`，連不上就失敗。
+
+## 維運報告（#59）
+
+| 端點 | 權限碼 |
+|---|---|
+| `GET /api/v1/ops/reports`、`/{id}`、`/{id}/pdf` | `ops.reports.read`（System Admin、IT Admin、Auditor） |
+| `POST /api/v1/ops/reports/generate` | `ops.reports.manage`（System Admin、IT Admin） |
+
+產生邏輯在 `app/services/ops_reports/`（`metrics.py` 彙整數字、`render.py` Markdown 模板、`ai_summary.py` 經 Gateway 的摘要、`pdf.py` reportlab 轉 PDF、`service.py` 串起來）；排程在 ops-worker（`apps/worker/jb_one_worker/ops_reports`）。測試：`tests/test_ops_reports.py`（固定假資料逐項核對數字）。說明見 `docs/OPERATIONS.md`〈維運報告〉。

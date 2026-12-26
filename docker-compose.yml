@@ -5,8 +5,22 @@
 # PostgreSQL 與 Redis 不對主機發布任何 port，只在 compose 內部網路可連；
 # 開發時需要從主機連線，由 override 綁定 127.0.0.1。
 # 所有密碼由 .env 注入（範本見 .env.example），這裡不寫任何預設密碼。
+#
+# 監控（#45，profile `monitoring`）：prometheus、alertmanager、grafana、loki、promtail、
+# postgres-exporter、redis-exporter、node-exporter。.env.example 預設 COMPOSE_PROFILES=monitoring，
+# 會一起啟動；設成空字串就只跑平台本身。api、worker 不依賴任何監控服務（不 depends_on、啟動時不連線），
+# 監控元件停掉不影響平台。說明見 infrastructure/monitoring/README.md。
 
 name: jb-one
+
+# 所有服務的日誌：json-file 加大小上限；把 compose 的服務／專案標籤寫進每行日誌的 attrs，
+# promtail 據此設定 Loki 的 service 標籤（不需要掛 Docker socket）。
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "20m"
+    max-file: "5"
+    labels: com.docker.compose.service,com.docker.compose.project
 
 services:
   postgres:
@@ -27,6 +41,7 @@ services:
       start_period: 10s
     security_opt:
       - no-new-privileges:true
+    logging: *default-logging
     restart: unless-stopped
 
   redis:
@@ -49,6 +64,7 @@ services:
       start_period: 5s
     security_opt:
       - no-new-privileges:true
+    logging: *default-logging
     restart: unless-stopped
 
   api:
@@ -62,6 +78,9 @@ services:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
       REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
       HEALTH_CHECK_TIMEOUT_SECONDS: ${HEALTH_CHECK_TIMEOUT_SECONDS:-2}
+      # 資料庫連線池（每個 api 程序；compose 預設 20＋20，壓力測試調校結果見 docs/OPERATIONS.md「效能測試」；程式碼預設仍是 5＋10）
+      DATABASE_POOL_SIZE: ${DATABASE_POOL_SIZE:-20}
+      DATABASE_MAX_OVERFLOW: ${DATABASE_MAX_OVERFLOW:-20}
       # ---- CORS 與前端位址（JWT_SECRET 由 override／prod 各自給，prod 強制必填）----
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
       FRONTEND_URL: ${FRONTEND_URL:-http://127.0.0.1:3000}
@@ -112,10 +131,20 @@ services:
       AI_CIRCUIT_OPEN_SECONDS: ${AI_CIRCUIT_OPEN_SECONDS:-60}
       AI_USAGE_CACHE_SECONDS: ${AI_USAGE_CACHE_SECONDS:-60}
       AI_REDIS_KEY_PREFIX: ${AI_REDIS_KEY_PREFIX:-jb-one:ai}
+      # 壓力測試用假 Provider（#50）：只在非 production 生效，APP_ENV=production 時啟用會讓 api／worker 啟動失敗
+      AI_FAKE_PROVIDER: ${AI_FAKE_PROVIDER:-false}
+      AI_FAKE_PROVIDER_DELAY_SECONDS: ${AI_FAKE_PROVIDER_DELAY_SECONDS:-1}
       AI_MASK_EXTRA_RULES_JSON: ${AI_MASK_EXTRA_RULES_JSON:-}
       # ---- 對話附件（存在 volume `attachments`；單檔上限位元組，預設 20 MB）----
       ATTACHMENT_ROOT: /data/attachments
       ATTACHMENT_MAX_BYTES: ${ATTACHMENT_MAX_BYTES:-20971520}
+      # ---- 資料庫備份（#46；只有 ops-worker 真的執行，api 用逾時判斷是否已有備份在跑）----
+      BACKUP_ENABLED: ${BACKUP_ENABLED:-true}
+      BACKUP_DIR: /data/backups
+      BACKUP_SCHEDULE: ${BACKUP_SCHEDULE:-02:30}
+      BACKUP_TIMEZONE: ${BACKUP_TIMEZONE:-Asia/Taipei}
+      BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-14}
+      BACKUP_TIMEOUT_SECONDS: ${BACKUP_TIMEOUT_SECONDS:-3600}
       # ---- AI 任務進度 SSE（一次性 ticket、心跳）----
       SSE_TICKET_TTL_SECONDS: ${SSE_TICKET_TTL_SECONDS:-60}
       SSE_HEARTBEAT_SECONDS: ${SSE_HEARTBEAT_SECONDS:-15}
@@ -140,6 +169,43 @@ services:
       # ---- 程式碼服務建置日誌（P4-c #51；sandbox-worker 寫、api 唯讀）----
       BUILD_LOG_ROOT: /data/build-logs
       BUILD_LOG_TAIL_BYTES: ${BUILD_LOG_TAIL_BYTES:-524288}
+      # ---- Prometheus 指標端點（#45）：來源網段＋bearer token 都要符合；token 未設定時一律 403 ----
+      # （開發 override 給固定的開發 token，prod 必填；Prometheus 以 config `metrics_token` 讀同一個值）
+      METRICS_TOKEN: ${METRICS_TOKEN:-}
+      METRICS_ALLOWED_CIDRS: ${METRICS_ALLOWED_CIDRS:-127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7}
+      # worker 主程序的指標 server（api 不使用）；0＝關閉
+      WORKER_METRICS_PORT: ${WORKER_METRICS_PORT:-9808}
+      # ---- 異常紀錄與告警（#48）----
+      # Alertmanager 呼叫 POST /api/v1/ops/alerts/webhook 的共享密鑰（未設定時 webhook 一律 401；
+      # 開發 override 給固定的開發值，prod 必填）；Alertmanager 以 config `alert_webhook_token` 讀同一個值
+      OPS_ALERT_WEBHOOK_TOKEN: ${OPS_ALERT_WEBHOOK_TOKEN:-}
+      # 系統監控彙總（GET /ops/overview）與規則 reload 用：只在需要時查詢、有逾時，啟動時不連線，
+      # 監控元件沒開時對應欄位顯示「暫時無法取得」，平台照常運作
+      OPS_PROMETHEUS_URL: ${OPS_PROMETHEUS_URL:-http://prometheus:9090}
+      OPS_ALERTMANAGER_URL: ${OPS_ALERTMANAGER_URL:-http://alertmanager:9093}
+      OPS_QUERY_TIMEOUT_SECONDS: ${OPS_QUERY_TIMEOUT_SECONDS:-3}
+      # 系統監控頁的 Grafana 連結（瀏覽器開的網址；空字串＝不顯示連結）
+      OPS_GRAFANA_URL: ${OPS_GRAFANA_URL:-}
+      # ops-worker 產生的 Prometheus rules 檔（volume `prometheus-rules`）與偵測間隔
+      OPS_RULES_FILE: /data/prometheus-rules/jb-one-alert-rules.yml
+      OPS_MONITOR_INTERVAL_SECONDS: ${OPS_MONITOR_INTERVAL_SECONDS:-60}
+      OPS_RULES_SYNC_INTERVAL_SECONDS: ${OPS_RULES_SYNC_INTERVAL_SECONDS:-300}
+      # ---- Maintenance Agent 與白名單修復（#57）----
+      # 唯讀日誌查詢（Loki；監控元件沒開時 Agent 照常診斷，只是少了日誌證據）
+      OPS_LOKI_URL: ${OPS_LOKI_URL:-http://loki:3100}
+      # 自動修復總開關、每小時上限的預設值（維運設定頁改過就以資料庫 ops_settings 為準）
+      OPS_AUTO_REMEDIATION_ENABLED: ${OPS_AUTO_REMEDIATION_ENABLED:-true}
+      OPS_REMEDIATION_HOURLY_LIMIT: ${OPS_REMEDIATION_HOURLY_LIMIT:-2}
+      # medium 以上異常建立後多久內自動排診斷；「清除過期佇列訊息」可處理的佇列；附件暫存檔過期時數
+      OPS_AUTO_DIAGNOSE_WINDOW_SECONDS: ${OPS_AUTO_DIAGNOSE_WINDOW_SECONDS:-3600}
+      OPS_REMEDIATION_QUEUES: ${OPS_REMEDIATION_QUEUES:-agents,ops}
+      OPS_TEMP_ATTACHMENT_MAX_AGE_HOURS: ${OPS_TEMP_ATTACHMENT_MAX_AGE_HOURS:-24}
+      # ---- 維運報告（#59）：ops-worker 每週一與每月 1 日 OPS_REPORT_SCHEDULE（BACKUP_TIMEZONE 的當地時間）
+      # 產生；AI 摘要可關閉（關閉時報告仍完整產生）；PDF 字型留空＝用 PDF 內建繁體中文字型 ----
+      OPS_REPORT_ENABLED: ${OPS_REPORT_ENABLED:-true}
+      OPS_REPORT_SCHEDULE: ${OPS_REPORT_SCHEDULE:-08:00}
+      OPS_REPORT_AI_SUMMARY_ENABLED: ${OPS_REPORT_AI_SUMMARY_ENABLED:-true}
+      OPS_REPORT_PDF_FONT_PATH: ${OPS_REPORT_PDF_FONT_PATH:-}
     volumes:
       # 容器是 read_only，附件只能寫在這個 volume
       - attachments:/data/attachments
@@ -167,6 +233,7 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
+    logging: *default-logging
     restart: unless-stopped
 
   worker:
@@ -183,6 +250,8 @@ services:
       - --concurrency=${AI_WORKER_CONCURRENCY:-4}
     environment:
       <<: *api-environment
+      # prefork 子程序把指標寫到 tmpfs 的這個目錄，主程序的指標 server 彙總輸出（#45）
+      PROMETHEUS_MULTIPROC_DIR: /tmp/prometheus-multiproc
       # anthropic（預設）| demo：demo 不連模型、固定交出範例文件（本機展示與 E2E，P5-g #71）；
       # staging／production 設 demo 會拒絕啟動。只有 worker 讀它。
       AI_PROVIDER: ${AI_PROVIDER:-anthropic}
@@ -209,6 +278,7 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
+    logging: *default-logging
     restart: unless-stopped
 
   sandbox-worker:
@@ -278,6 +348,7 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
+    logging: *default-logging
     restart: unless-stopped
 
   gitea:
@@ -311,6 +382,7 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
+    logging: *default-logging
     restart: unless-stopped
 
   registry:
@@ -334,7 +406,100 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
+    logging: *default-logging
     restart: unless-stopped
+
+  # ======================= 維運：資料庫備份與還原演練（#46） =======================
+  # 說明見 docs/OPERATIONS.md「備份與還原」。
+
+  ops-worker:
+    # Celery worker＋內嵌 beat：只消費 `ops` 佇列（資料庫備份），beat 依 BACKUP_SCHEDULE 每日排程。
+    # 異常紀錄（#48）：beat 定期偵測任務卡住與 Gateway 熔斷、依 alert_rules 產生 Prometheus rules 檔
+    # （volume `prometheus-rules`）並呼叫 Prometheus reload。
+    # beat 內嵌在這個服務，只能跑一個實例（不要 scale，否則會重複排程）。與 api 同 image（含 pg_dump 18）。
+    image: ${API_IMAGE:-jb-one-api}:${API_IMAGE_TAG:-dev}
+    command:
+      - celery
+      - -A
+      - jb_one_worker.celery_app
+      - worker
+      - --beat
+      - --schedule=/tmp/celerybeat-schedule
+      - --loglevel=INFO
+      - --queues=ops
+      - --concurrency=1
+    environment: *api-environment
+    volumes:
+      # 備份檔（pg_dump 與 manifest）；只有這個服務可寫
+      - backups:/data/backups
+      # 告警規則檔（#48）：這個服務寫、Prometheus 唯讀掛載
+      - prometheus-rules:/data/prometheus-rules
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - celery -A jb_one_worker.celery_app inspect ping --timeout 5 -d "celery@$${HOSTNAME}" | grep -q pong
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+    restart: unless-stopped
+
+  restore-db:
+    # 還原演練用的臨時 PostgreSQL（profile restore-drill，平常不啟動）：只在 compose 內部網路、
+    # 不對主機開 port，資料放匿名 volume，演練腳本結束時連同 volume 刪除。
+    image: pgvector/pgvector:0.8.7-pg18-trixie
+    profiles: [restore-drill]
+    environment:
+      POSTGRES_DB: restore_drill
+      POSTGRES_USER: restore
+      # 拋棄式資料庫、不對外，免密碼（不需要在 .env 多一組密碼）
+      POSTGRES_HOST_AUTH_METHOD: trust
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U restore -d restore_drill"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+
+  restore-drill:
+    # 還原演練（profile restore-drill）：把備份 volume 裡最新的備份還原到 restore-db，比對資料表數與
+    # 每表筆數並輸出報告。由 infrastructure/deployment/restore-drill.sh 以 `run --rm` 執行。
+    image: ${API_IMAGE:-jb-one-api}:${API_IMAGE_TAG:-dev}
+    profiles: [restore-drill]
+    command: ["python", "-m", "jb_one_worker.backups", "drill"]
+    environment:
+      BACKUP_DIR: /data/backups
+      BACKUP_TIMEOUT_SECONDS: ${BACKUP_TIMEOUT_SECONDS:-3600}
+      RESTORE_DATABASE_URL: postgresql://restore@restore-db:5432/restore_drill
+    volumes:
+      - backups:/data/backups:ro
+    depends_on:
+      restore-db:
+        condition: service_healthy
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+
 
   web:
     # image 由 override（開發：本機 build）或 prod（固定版本 tag）決定
@@ -357,9 +522,212 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
+    logging: *default-logging
     restart: unless-stopped
 
+  # ======================= 監控（profile monitoring，#45） =======================
+  # 設定檔都在 infrastructure/monitoring/；版本在 prod 檔再固定一次（與 postgres／redis 相同做法）。
+
+  prometheus:
+    image: prom/prometheus:v3.17.0
+    profiles: [monitoring]
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=${PROMETHEUS_RETENTION:-15d}
+      # ops-worker 產生告警規則後以 POST /-/reload 重新載入（#48）
+      - --web.enable-lifecycle
+    volumes:
+      - ./infrastructure/monitoring/prometheus:/etc/prometheus:ro
+      - prometheus-data:/prometheus
+      # ops-worker 依 alert_rules 產生的規則檔（#48，唯讀）
+      - prometheus-rules:/etc/prometheus-generated:ro
+    configs:
+      - source: metrics_token
+        target: /etc/prometheus-auth/metrics_token
+    depends_on:
+      alertmanager:
+        condition: service_started
+      # 讓 ops-worker 先建立 volume `prometheus-rules`（擁有者沿用 image 裡的 uid 10001，它才寫得進去）；
+      # 只是啟動順序，ops-worker 之後停掉不影響 Prometheus
+      ops-worker:
+        condition: service_started
+        required: false
+    # 不設 read_only：compose 以 content 定義的 config 要在啟動時寫進容器，唯讀檔案系統不允許
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+    restart: unless-stopped
+
+  alertmanager:
+    image: prom/alertmanager:v0.35.1
+    profiles: [monitoring]
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+    volumes:
+      - ./infrastructure/monitoring/alertmanager:/etc/alertmanager:ro
+      - alertmanager-data:/alertmanager
+    # 告警 webhook 的共享密鑰（#48）：以檔案讀取，不寫進設定檔
+    configs:
+      - source: alert_webhook_token
+        target: /etc/alertmanager-auth/webhook_token
+    # 不設 read_only：compose 以 content 定義的 config 要在啟動時寫進容器（與 prometheus 相同）
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:13.4.1
+    profiles: [monitoring]
+    environment:
+      # 只給 IT Admin 的獨立帳號（不接平台 SSO）；密碼只在第一次建立資料庫時套用，
+      # 之後要改請用 grafana cli（見 infrastructure/monitoring/README.md）
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-itadmin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-}
+      GF_SERVER_ROOT_URL: ${GRAFANA_ROOT_URL:-http://127.0.0.1:3002}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_USERS_ALLOW_ORG_CREATE: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_AUTH_DISABLE_LOGIN_FORM: "false"
+      GF_SECURITY_DISABLE_GRAVATAR: "true"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      # 內部網路可能連不到外網：不在啟動時下載預裝外掛
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+    volumes:
+      - ./infrastructure/monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./infrastructure/monitoring/grafana/dashboards:/var/lib/grafana-dashboards:ro
+      - grafana-data:/var/lib/grafana
+    depends_on:
+      - prometheus
+      - loki
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+    restart: unless-stopped
+
+  loki:
+    image: grafana/loki:3.7.11
+    profiles: [monitoring]
+    command:
+      - -config.file=/etc/loki/loki.yml
+      - -config.expand-env=true
+    environment:
+      LOKI_RETENTION_PERIOD: ${LOKI_RETENTION_PERIOD:-336h}
+    volumes:
+      - ./infrastructure/monitoring/loki:/etc/loki:ro
+      - loki-data:/loki
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+    restart: unless-stopped
+
+  promtail:
+    # 讀 Docker json-file 日誌檔（唯讀），不掛 Docker socket；以 root 執行才能讀 root 擁有的日誌檔
+    image: grafana/promtail:3.6.11
+    profiles: [monitoring]
+    command:
+      - -config.file=/etc/promtail/promtail.yml
+    volumes:
+      - ./infrastructure/monitoring/promtail:/etc/promtail:ro
+      - ${DOCKER_CONTAINERS_DIR:-/var/lib/docker/containers}:/var/lib/docker/containers:ro
+      - promtail-data:/promtail
+    depends_on:
+      - loki
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+    restart: unless-stopped
+
+  postgres-exporter:
+    image: prometheuscommunity/postgres-exporter:v0.21.1
+    profiles: [monitoring]
+    environment:
+      DATA_SOURCE_URI: postgres:5432/${POSTGRES_DB}?sslmode=disable
+      DATA_SOURCE_USER: ${POSTGRES_USER}
+      DATA_SOURCE_PASS: ${POSTGRES_PASSWORD}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+    restart: unless-stopped
+
+  redis-exporter:
+    image: oliver006/redis_exporter:v1.100.0
+    profiles: [monitoring]
+    environment:
+      REDIS_ADDR: redis://redis:6379
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+    depends_on:
+      redis:
+        condition: service_healthy
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+    restart: unless-stopped
+
+  node-exporter:
+    # 主機的磁碟、記憶體、CPU（容量儀表板）；只讀掛載主機根目錄、/proc、/sys
+    image: prom/node-exporter:v1.13.1
+    profiles: [monitoring]
+    command:
+      - --path.rootfs=/host
+      - --path.procfs=/host/proc
+      - --path.sysfs=/host/sys
+      - --collector.filesystem.mount-points-exclude=^/(dev|proc|sys|run|var/lib/docker/.+)($$|/)
+    volumes:
+      - /:/host:ro
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+    restart: unless-stopped
+
+configs:
+  # Prometheus 抓 api／worker 指標用的 bearer token（與 api、worker 的 METRICS_TOKEN 相同）
+  metrics_token:
+    content: ${METRICS_TOKEN:-}
+  # Alertmanager 呼叫平台告警 webhook 的 bearer token（與 api 的 OPS_ALERT_WEBHOOK_TOKEN 相同，#48）
+  alert_webhook_token:
+    content: ${OPS_ALERT_WEBHOOK_TOKEN:-}
+
 volumes:
+  # 資料庫備份（#46）；正式環境建議改成掛到另一顆磁碟或 NAS（見 docs/OPERATIONS.md）
+  backups:
+  # ops-worker 產生的 Prometheus 告警規則檔（#48）
+  prometheus-rules:
   postgres-data:
   redis-data:
   attachments:
@@ -367,3 +735,8 @@ volumes:
   gitea-config:
   registry-data:
   build-logs:
+  prometheus-data:
+  alertmanager-data:
+  grafana-data:
+  loki-data:
+  promtail-data:

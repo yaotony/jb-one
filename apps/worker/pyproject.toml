@@ -7,6 +7,7 @@ requires-python = ">=3.13,<3.14"
 # 所以不在這裡宣告 jb-one-api（避免循環相依）；由 apps/api 以 path dependency 安裝本套件。
 dependencies = [
     "celery[redis]>=5.7.0,<6",
+    "prometheus-client>=0.27.0,<0.28",
     "jb-one-agents",
     "jb-one-llm",
 ]

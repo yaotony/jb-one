@@ -1,0 +1,25 @@
+# Alertmanager 設定（#45 建立、#48 接上平台）。
+# 所有告警送到平台的告警 webhook（POST /api/v1/ops/alerts/webhook），由平台正規化成異常紀錄
+# （同一條規則＋目標在未關閉前合併）、決定要不要通知（critical／high 建平台內通知；靜音時段只記錄）。
+# - bearer token 由 compose 的 config `alert_webhook_token`（內容＝環境變數 OPS_ALERT_WEBHOOK_TOKEN）
+#   掛到 /etc/alertmanager-auth/webhook_token，不寫在這裡；token 錯或沒設定時平台回 401。
+# - send_resolved：告警恢復時也送，平台只標記「來源已恢復」，不會自動關閉異常紀錄。
+# - 規則本身由 ops-worker 依平台的 alert_rules 表產生（Prometheus 讀 /etc/prometheus-generated）。
+route:
+  receiver: jb-one-platform
+  group_by: ["alertname", "rule_code", "target"]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+
+receivers:
+  - name: jb-one-platform
+    webhook_configs:
+      - url: http://api:8000/api/v1/ops/alerts/webhook
+        send_resolved: true
+        max_alerts: 0
+        timeout: 10s
+        http_config:
+          authorization:
+            type: Bearer
+            credentials_file: /etc/alertmanager-auth/webhook_token

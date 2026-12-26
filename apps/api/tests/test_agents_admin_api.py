@@ -165,10 +165,10 @@ async def test_endpoints_require_login_and_no_create(make_auth_client: ClientFac
 async def test_unimplemented_agent_cannot_be_enabled_or_configured(
     make_auth_client: ClientFactory, migrated_database: str, agent_ids: dict[str, str]
 ) -> None:
-    """A03 已實作（#52）之後，未實作的例子改用 A04～A12。"""
+    """A03（#52）與 A12（#57）已實作，未實作的例子是 A04～A11。"""
     async with make_auth_client() as client:
         admin = await _actor(client, migrated_database, IT_ADMIN)
-        for code in ("A04", "A05", "A06", "A07", "A08", "A09", "A10", "A11", "A12"):
+        for code in ("A04", "A05", "A06", "A07", "A08", "A09", "A10", "A11"):
             agent = agent_ids[code]
             enable = await admin.post(f"{AGENTS}/{agent}/enable", {})
             patch = await admin.patch(f"{AGENTS}/{agent}", {"token_budget": 1000})

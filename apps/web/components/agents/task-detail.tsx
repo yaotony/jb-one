@@ -142,12 +142,22 @@ function Detail({ taskId, permissions, userId }: { taskId: string; permissions: 
       <BackLink />
       <Copy aria-labelledby="task-head-title" data-testid="task-head">
         <div className="mb-2 flex flex-wrap items-start justify-between gap-2">
-          <h2 id="task-head-title">{head.project_name}</h2>
+          <h2 id="task-head-title">{head.project_name ?? "維運診斷"}</h2>
           {taskStatusPill(head.status)}
         </div>
         <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm md:grid-cols-[auto_1fr_auto_1fr]">
           <dt className="text-ink-2">任務編號</dt>
           <dd className="data break-all">{head.id}</dd>
+          {head.incident_id ? (
+            <>
+              <dt className="text-ink-2">異常紀錄</dt>
+              <dd>
+                <Link href={`/ops/incidents/${head.incident_id}`} className="underline-offset-2 hover:underline">
+                  回到異常紀錄
+                </Link>
+              </dd>
+            </>
+          ) : null}
           <dt className="text-ink-2">發起人</dt>
           <dd>
             {head.creator_username ?? "—"}

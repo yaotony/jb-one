@@ -1,0 +1,92 @@
+# 由平台依 alert_rules 表產生（#48）。不要手動修改：IT Admin 調整規則後會被覆寫。
+# 調整閾值、開關請用 PATCH /api/v1/ops/alert-rules/{code}；說明見 docs/OPERATIONS.md。
+groups:
+  - name: "jb-one-alert-rules"
+    rules:
+      - alert: "api_5xx_ratio"
+        expr: "sum(rate(jb_one_http_requests_total{status=~\"5..\"}[5m])) / clamp_min(sum(rate(jb_one_http_requests_total[5m])), 1e-9) * 100 > 2"
+        for: "5m"
+        labels:
+          rule_code: "api_5xx_ratio"
+          severity: "high"
+          target: "api"
+          service: "api"
+        annotations:
+          summary: "平台 API 最近 5 分鐘 5xx 比例超過 2%"
+          description: "平台 API 回應 5xx 的比例超過門檻"
+      - alert: "api_p95_latency"
+        expr: "histogram_quantile(0.95, sum by (le) (rate(jb_one_http_request_duration_seconds_bucket{route!~\"/metrics|.*/events.*\"}[5m]))) * 1000 > 500"
+        for: "5m"
+        labels:
+          rule_code: "api_p95_latency"
+          severity: "medium"
+          target: "api"
+          service: "api"
+        annotations:
+          summary: "平台 API P95 延遲超過 500 ms 持續 5 分鐘"
+          description: "平台 API 的 P95 回應時間超過門檻（規格書 3.2：P95 < 500 ms）"
+      - alert: "cost_anomaly"
+        expr: "sum(increase(jb_one_ai_cost_twd_total[1h])) > 3 * (sum(increase(jb_one_ai_cost_twd_total[1d])) / 24) and sum(increase(jb_one_ai_cost_twd_total[1h])) > 10"
+        labels:
+          rule_code: "cost_anomaly"
+          severity: "medium"
+          target: "ai-gateway"
+          service: "ai-gateway"
+        annotations:
+          summary: "最近一小時 AI 成本超過日均每小時的 3 倍"
+          description: "最近一小時的模型成本超過最近一天每小時平均的倍數（且超過最低金額）"
+      - alert: "db_connections"
+        expr: "sum(pg_stat_activity_count) / clamp_min(max(pg_settings_max_connections), 1) * 100 > 80"
+        for: "5m"
+        labels:
+          rule_code: "db_connections"
+          severity: "high"
+          target: "postgres"
+          service: "postgres"
+        annotations:
+          summary: "PostgreSQL 連線數超過上限的 80%"
+          description: "PostgreSQL 連線數佔 max_connections 的比例超過門檻"
+      - alert: "disk_usage"
+        expr: "(1 - node_filesystem_avail_bytes{fstype!~\"tmpfs|overlay|squashfs|ramfs\"} / node_filesystem_size_bytes{fstype!~\"tmpfs|overlay|squashfs|ramfs\"}) * 100 > 85"
+        for: "5m"
+        labels:
+          rule_code: "disk_usage"
+          severity: "high"
+          target: "{{ $labels.instance }}:{{ $labels.mountpoint }}"
+          service: "host"
+        annotations:
+          summary: "{{ $labels.mountpoint }} 磁碟使用率超過 85%"
+          description: "主機檔案系統使用率超過門檻"
+      - alert: "queue_backlog"
+        expr: "max by (queue) (jb_one_celery_queue_length) > 20"
+        for: "10m"
+        labels:
+          rule_code: "queue_backlog"
+          severity: "medium"
+          target: "{{ $labels.queue }}"
+          service: "worker"
+        annotations:
+          summary: "Celery 佇列 {{ $labels.queue }} 積壓超過 20 則"
+          description: "Celery 佇列等待中的訊息數持續超過上限"
+      - alert: "service_unhealthy"
+        expr: "up{job=~\"api|worker|postgres|redis\"} == 0"
+        for: "1m"
+        labels:
+          rule_code: "service_unhealthy"
+          severity: "critical"
+          target: "{{ $labels.job }}/{{ $labels.instance }}"
+          service: "{{ $labels.job }}"
+        annotations:
+          summary: "{{ $labels.job }}（{{ $labels.instance }}）超過 1 分鐘無法取得健康狀態"
+          description: "平台 API、worker、PostgreSQL、Redis 任一服務持續抓不到指標（健康狀態未知或已停止）"
+      - alert: "slow_query"
+        expr: "max by (datname) (pg_stat_activity_max_tx_duration{state=\"active\"}) > 30"
+        for: "5m"
+        labels:
+          rule_code: "slow_query"
+          severity: "medium"
+          target: "{{ $labels.datname }}"
+          service: "postgres"
+        annotations:
+          summary: "資料庫 {{ $labels.datname }} 有交易執行超過 30 秒"
+          description: "PostgreSQL 有執行中的交易超過時間上限"

@@ -124,8 +124,11 @@ async def test_agent_seed_is_idempotent_and_keeps_admin_settings(scratch_databas
 
     rows = await _fetch(scratch_database, "SELECT * FROM agents ORDER BY code")
     assert [row["code"] for row in rows] == [f"A{n:02d}" for n in range(1, 13)]
-    assert [row["code"] for row in rows if row["implemented"]] == ["A01", "A02", "A03"]
-    assert {row["status"] for row in rows if row["implemented"]} == {"enabled"}
+    assert [row["code"] for row in rows if row["implemented"]] == ["A01", "A02", "A03", "A12"]
+    # A12 Maintenance Agent（#57）已實作但預設停用（會自動動手，由 IT Admin 決定何時打開）
+    status = {row["code"]: row["status"] for row in rows}
+    assert status["A01"] == status["A02"] == status["A03"] == "enabled"
+    assert status["A12"] == "disabled"
     assert {row["status"] for row in rows if not row["implemented"]} == {"disabled"}
 
     # IT Admin 調整 A02 的模型、預算、逾時、重試並停用；有人改壞了名稱
@@ -166,3 +169,19 @@ async def test_seed_enables_agent_that_just_became_implemented(scratch_database:
     _ok([str(SEED_SCRIPT)], scratch_database)
     (a03,) = await _fetch(scratch_database, "SELECT * FROM agents WHERE code = 'A03'")
     assert a03["status"] == "disabled"
+
+
+async def test_seed_keeps_maintenance_agent_disabled_when_it_becomes_implemented(
+    scratch_database: str,
+) -> None:
+    """Phase 7 整合：升級前 A12 是未實作，重跑 seed 後變成 implemented，但維持預設的 disabled
+    （A12 會自動執行修復動作，由 IT Admin 決定何時打開，#57）。"""
+    _ok(alembic_args("upgrade", "head"), scratch_database)
+    _ok([str(SEED_SCRIPT)], scratch_database)
+    await _execute(
+        scratch_database,
+        "UPDATE agents SET implemented = false, status = 'disabled' WHERE code = 'A12'",
+    )
+    _ok([str(SEED_SCRIPT)], scratch_database)
+    (a12,) = await _fetch(scratch_database, "SELECT * FROM agents WHERE code = 'A12'")
+    assert a12["implemented"] is True and a12["status"] == "disabled"

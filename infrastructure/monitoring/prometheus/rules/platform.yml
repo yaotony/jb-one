@@ -1,0 +1,17 @@
+# 固定的告警規則（#45 建立）。平台本身的規則（服務不健康、5xx、P95、佇列、慢查詢、連線數、磁碟、
+# 成本異常…）自 #48 起由 ops-worker 依 alert_rules 表產生到 /etc/prometheus-generated，閾值與開關
+# 在平台調整（PATCH /api/v1/ops/alert-rules/{code}），這裡不再重複定義。
+# 這裡只留監控元件自己的健康檢查：沒有對應的平台規則（rule_code），平台收到後以 alertname 建立異常紀錄，
+# label severity=low。
+groups:
+  - name: jb-one-monitoring
+    rules:
+      - alert: JbOneMonitoringTargetDown
+        expr: up{job=~"node|alertmanager|loki|promtail"} == 0
+        for: 5m
+        labels:
+          severity: low
+          service: monitoring
+        annotations:
+          summary: "監控元件 {{ $labels.job }}（{{ $labels.instance }}）超過 5 分鐘抓不到指標"
+          description: "監控元件停止不影響平台運作，但對應的指標、日誌或告警會中斷"

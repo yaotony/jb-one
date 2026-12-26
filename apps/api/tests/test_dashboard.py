@@ -21,6 +21,7 @@ from app.core.permissions import (
 )
 from app.models import User
 from tests.conftest import ClientFactory
+from tests.incident_helpers import alert, ops_configure, post_alerts, reset_ops, unique_target
 from tests.project_helpers import (
     PROJECTS,
     SUMMARY,
@@ -223,3 +224,31 @@ async def test_ai_admin_figures_only_for_usage_readers(
         assert after["failed"] - before["failed"] == 1
         for actor in (member, dept_admin):
             assert not (_ADMIN_AI_FIELDS & (await _summary(actor)).keys())
+
+
+async def test_open_incidents_only_for_incident_readers(
+    migrated_database: str, make_auth_client: ClientFactory
+) -> None:
+    """未關閉異常數（依嚴重度）：只有 ops.incidents.read；0 筆也回，沒權限整個欄位不出現（#56）。"""
+    db = migrated_database
+    dept = await create_department(db)
+    await reset_ops(db)
+    async with make_auth_client(ops_configure()) as client:
+        member = await sign_in(client, await create_user_in(db, dept, GENERAL_USER))
+        dept_admin = await sign_in(client, await create_user_in(db, dept, DEPARTMENT_ADMIN))
+        admin = await sign_in(client, await create_user_in(db, dept, IT_ADMIN))
+        auditor = await sign_in(client, await create_user_in(db, dept, AUDITOR))
+
+        zero = {"open_total": 0, "by_severity": {"critical": 0, "high": 0, "medium": 0, "low": 0}}
+        for actor in (admin, auditor):
+            assert (await _summary(actor))["open_incidents"] == zero
+
+        response = await post_alerts(client, alert("queue_backlog", target=unique_target("dash")))
+        assert response.status_code == 200, response.text
+        for actor in (admin, auditor):
+            counts = (await _summary(actor))["open_incidents"]
+            assert counts["open_total"] == 1
+            assert sum(counts["by_severity"].values()) == 1
+
+        for actor in (member, dept_admin):
+            assert "open_incidents" not in await _summary(actor)

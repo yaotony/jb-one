@@ -21,6 +21,7 @@ const item = (over: Partial<TaskListItem> = {}): TaskListItem => ({
   id: "t-1",
   project_id: "p-1",
   project_name: "設備管理專案",
+  incident_id: null,
   created_by: "u-1",
   creator_username: "王小明",
   creator_employee_no: "E0001",
@@ -104,6 +105,30 @@ describe("任務管理頁 /agents/tasks", () => {
     expect(screen.getByTestId("task-t-2")).toHaveTextContent("模型逾時");
     expect(screen.getByTestId("task-t-3")).toHaveTextContent("排隊中");
     expect(screen.getByTestId("task-t-3")).toHaveTextContent("第 2 位");
+  });
+
+  it("A12 維運診斷任務：專案為 null 不壞、連回異常紀錄；Agent 篩選可選 A12 並帶進查詢", async () => {
+    const user = userEvent.setup();
+    const { calls } = mockApi(
+      routes(() =>
+        page([
+          item({ id: "t-a12", project_id: null, project_name: null, incident_id: "inc-7", agent_code: "A12", current_agent_code: null, current_stage_name: null, name: "異常診斷" }),
+          item(),
+        ]),
+      ),
+    );
+    render(<TasksPage />);
+    const row = within(await screen.findByTestId("task-t-a12"));
+    expect(row.getByRole("link", { name: "—（維運診斷）" })).toHaveAttribute("href", "/agents/tasks/t-a12");
+    expect(row.getByRole("link", { name: "異常紀錄" })).toHaveAttribute("href", "/ops/incidents/inc-7");
+    expect(within(screen.getByTestId("task-t-1")).queryByRole("link", { name: "異常紀錄" })).not.toBeInTheDocument();
+
+    await user.selectOptions(screen.getByLabelText("Agent"), "A12");
+    await user.click(screen.getByRole("button", { name: "套用篩選" }));
+    await waitFor(() => {
+      const last = calls.filter((c) => c.key === "GET /api/v1/ai/tasks").at(-1)!;
+      expect(last.url.searchParams.get("agent_code")).toBe("A12");
+    });
   });
 
   it("篩選：狀態、專案、Agent、時間區間都帶進查詢，換條件回到第 1 頁；清除還原", async () => {

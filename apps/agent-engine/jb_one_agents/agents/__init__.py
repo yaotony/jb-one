@@ -18,11 +18,21 @@ from jb_one_agents.agents.base import (
     ExistingService,
     ProjectContext,
 )
-from jb_one_agents.agents.registry import AGENT_DEFINITIONS, AgentDefinition, agent_for_stage
+from jb_one_agents.agents.registry import (
+    AGENT_DEFINITIONS,
+    DIAGNOSE_TASK_TYPE,
+    MAINTENANCE_AGENT,
+    AgentDefinition,
+    MaintenanceAgentDefinition,
+    agent_for_stage,
+    agent_tools,
+)
 
 __all__ = [
     "AGENT_DEFINITIONS",
+    "DIAGNOSE_TASK_TYPE",
     "DOCUMENT_FILENAMES",
+    "MAINTENANCE_AGENT",
     "MARKDOWN_DOCUMENTS",
     "REQUIREMENT_DOCUMENTS",
     "SERVICE_CONTRACT",
@@ -38,6 +48,8 @@ __all__ = [
     "DocumentRef",
     "DocumentType",
     "ExistingService",
+    "MaintenanceAgentDefinition",
     "ProjectContext",
     "agent_for_stage",
+    "agent_tools",
 ]
