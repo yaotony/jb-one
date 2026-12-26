@@ -98,6 +98,7 @@ describe("ProjectDetail", () => {
     renderDetail(newWorld());
     await screen.findByRole("heading", { level: 1, name: "請假系統" });
     expect(screen.getByRole("link", { name: "開啟 AI 開發工作區" })).toHaveAttribute("href", "/projects/p-1/workspace");
+    expect(screen.getByRole("link", { name: "應用程式中心" })).toHaveAttribute("href", "/projects/p-1/application");
   });
 
   it("owner 不能被移除；其他成員有移除按鈕", async () => {
