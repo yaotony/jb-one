@@ -1,6 +1,6 @@
 # 資料庫 ERD
 
-反映 Alembic migration `0001`～`0007`、`0009`～`0020`（`database/migrations/versions/`；套用順序 0001～0007 → 0009 → 0011～0016 → 0010 → 0017 → 0018 → 0019 → 0020，`0008` 未使用（原本保留給 #69 的 event_outbox，最後接在 main 之後編為 `0019`）；Phase 7 的四個 migration 整合時從 `0008`～`0011` 重編為 `0013`～`0016`）與 ORM（`apps/api/app/models/`）。目前共 **41 張資料表**（不含 Alembic 自己的 `alembic_version`），以 PostgreSQL 實際 `alembic upgrade head` 後的結構核對過。改 schema 一律新增 migration，並同步本文件。
+反映 Alembic migration `0001`～`0007`、`0009`～`0021`（`database/migrations/versions/`；套用順序 0001～0007 → 0009 → 0011～0016 → 0010 → 0017 → 0018 → 0019 → 0020 → 0021，`0008` 未使用（原本保留給 #69 的 event_outbox，最後接在 main 之後編為 `0019`）；Phase 7 的四個 migration 整合時從 `0008`～`0011` 重編為 `0013`～`0016`）與 ORM（`apps/api/app/models/`）。目前共 **43 張資料表**（不含 Alembic 自己的 `alembic_version`），以 PostgreSQL 實際 `alembic upgrade head` 後的結構核對過。改 schema 一律新增 migration，並同步本文件。
 
 | migration | 新增 |
 |---|---|
@@ -23,6 +23,7 @@
 | `0018` | `app_secrets`（應用憑證，加密存放）；`deployments.status` 加 `waiting_secrets`（P4-f #54） |
 | `0019` | `event_outbox`、`automation_delivery_state`（事件 → n8n，P6-a #69） |
 | `0020` | `external_connections`、`external_connection_projects`（外部連線，P6-d #61） |
+| `0021` | `CREATE EXTENSION vector`；`knowledge_documents`、`knowledge_chunks`；`llm_calls.call_type`（P6-f，#70） |
 
 ```mermaid
 erDiagram
@@ -53,6 +54,9 @@ erDiagram
     agent_tasks ||--o{ task_events : "task_id"
     projects ||--o{ task_events : "project_id"
     agent_tasks |o--o{ messages : "task_id"
+    departments |o--o{ knowledge_documents : "department_id（NULL＝全公司）"
+    users |o--o{ knowledge_documents : "created_by"
+    knowledge_documents ||--o{ knowledge_chunks : "document_id"
     agent_tasks |o--o{ llm_calls : "task_id"
     projects |o--o{ llm_calls : "project_id"
     projects ||--o{ specifications : "project_id"
@@ -116,7 +120,7 @@ erDiagram
 | `created_at` | timestamptz，NOT NULL | 預設 `now()` |
 | `updated_at` | timestamptz，NOT NULL | 預設 `now()`；只有經 ORM／seed 更新時才會改，資料庫沒有 trigger |
 
-**例外**（只有 `id` 與 `created_at`，沒有 `updated_at`）：`external_connection_projects`（只有複合 PK 與 `created_at`）、`refresh_tokens`、`audit_logs`、`messages`、`attachments`、`llm_calls`、`agent_executions`（改用 `started_at`／`completed_at`）。`task_events` 的主鍵是 `bigint` identity（即 SSE 的事件 `id`），不是 uuid。下方各表只列共通欄位以外的欄位。
+**例外**（只有 `id` 與 `created_at`，沒有 `updated_at`）：`external_connection_projects`（只有複合 PK 與 `created_at`）、`refresh_tokens`、`audit_logs`、`messages`、`attachments`、`llm_calls`、`knowledge_chunks`、`agent_executions`（改用 `started_at`／`completed_at`）。`task_events` 的主鍵是 `bigint` identity（即 SSE 的事件 `id`），不是 uuid。下方各表只列共通欄位以外的欄位。
 
 ## organizations
 
@@ -171,7 +175,7 @@ seed 的內建角色代碼：`system_admin`、`it_admin`、`department_admin`、
 | `code` | varchar(100) | NOT NULL，unique，格式 `<資源>.<動作>` |
 | `description` | text | 可 NULL |
 
-seed 的 **35 個**權限碼（定義在 `apps/api/app/core/permissions.py`）：`users.read`、`users.manage`、`departments.read`、`departments.manage`、`roles.read`、`roles.manage`、`projects.read`、`projects.create`、`projects.manage`、`conversations.read`、`conversations.write`、`audit_logs.read`、`settings.manage`、`system.health.read`，Phase 2 的 `agents.read`、`agents.manage`、`ai.usage.read`、`ai.tasks.manage`，Phase 4 的 `applications.read`、`applications.manage`、`contracts.confirm`、`gitea.admin`（P4-a #47；#40 的 `code_services.read` 併入 `applications.read`，`code_services.manage` 依 #44 改用 `applications.manage`）、`app_secrets.manage`（P4-f #54），Phase 7 的 `ops.backups.read`、`ops.backups.manage`、`ops.incidents.read`、`ops.incidents.manage`、`ops.rules.manage`、`ops.overview.read`、`ops.settings.manage`（#57）、`ops.reports.read`、`ops.reports.manage`（#59），以及 Phase 6 的 `automation.read`、`automation.manage`（#69）、`integrations.manage`（#61）。
+seed 的 **37 個**權限碼（定義在 `apps/api/app/core/permissions.py`）：`users.read`、`users.manage`、`departments.read`、`departments.manage`、`roles.read`、`roles.manage`、`projects.read`、`projects.create`、`projects.manage`、`conversations.read`、`conversations.write`、`audit_logs.read`、`settings.manage`、`system.health.read`，Phase 2 的 `agents.read`、`agents.manage`、`ai.usage.read`、`ai.tasks.manage`，Phase 4 的 `applications.read`、`applications.manage`、`contracts.confirm`、`gitea.admin`（P4-a #47；#40 的 `code_services.read` 併入 `applications.read`，`code_services.manage` 依 #44 改用 `applications.manage`）、`app_secrets.manage`（P4-f #54），Phase 7 的 `ops.backups.read`、`ops.backups.manage`、`ops.incidents.read`、`ops.incidents.manage`、`ops.rules.manage`、`ops.overview.read`、`ops.settings.manage`（#57）、`ops.reports.read`、`ops.reports.manage`（#59），以及 Phase 6 的 `automation.read`、`automation.manage`（#69）、`integrations.manage`（#61）、`knowledge.read`、`knowledge.manage`（#70）。
 
 ## user_roles
 
@@ -326,6 +330,7 @@ AI Gateway 每次 Provider 呼叫（含重試）一筆，成功與失敗都寫�
 | `project_id` | uuid | 可 NULL，FK → `projects.id`（SET NULL），索引 |
 | `user_id` | uuid | 可 NULL，FK → `users.id`（SET NULL） |
 | `metadata` | jsonb | NOT NULL，預設 `{}`（0017）：`stage`（任務階段）、`service`（程式碼服務名稱）等追溯標籤，不含 prompt 或回應 |
+| `call_type` | varchar(20) | NOT NULL，預設 `completion`，CHECK 只能是 `completion`／`embedding`（0021）；embedding 呼叫的 `output_tokens` 為 0 |
 
 ## agent_tasks（0006）
 
@@ -677,11 +682,55 @@ compose 的一次性服務 `n8n-db-init`（`integrations/n8n/db-init.sh`）建�
 `n8n` schema，給 n8n 放它自己的表（`DB_POSTGRESDB_SCHEMA=n8n`）。表由 n8n 管理，不在 ORM、migration
 與本文件內；Alembic 只比對 `public`。
 
+## knowledge_documents（0021，#70）
+
+一份公司知識文件（原檔在 `KNOWLEDGE_ROOT`，段落與向量在 `knowledge_chunks`）。
+
+| 欄位 | 型別 | 限制 |
+|---|---|---|
+| `title` | varchar(200) | NOT NULL |
+| `filename` | varchar(255) | NOT NULL，原檔名（只用在顯示，不用在儲存路徑） |
+| `department_id` | uuid | 可 NULL，FK → `departments.id`（RESTRICT）；NULL＝全公司 |
+| `classification` | varchar(20) | NOT NULL，CHECK 只能是 `public`／`internal`／`confidential` |
+| `status` | varchar(20) | NOT NULL，預設 `active`，CHECK 只能是 `active`／`disabled`／`deleted`（`deleted`＝軟刪除） |
+| `version` | int | NOT NULL，預設 1，>= 1；最新上傳的版本 |
+| `indexed_version` | int | 可 NULL；目前可被檢索的段落版本（NULL＝沒有）。新版處理完成前仍是舊版 |
+| `file_path` | varchar(500) | NOT NULL，相對於 `KNOWLEDGE_ROOT`（`<aa>/<bb>/<uuid>`） |
+| `mime_type` | varchar(100) | NOT NULL |
+| `size_bytes` | bigint | NOT NULL，>= 0 |
+| `processing_status` | varchar(20) | NOT NULL，預設 `pending`，CHECK 只能是 `pending`／`processing`／`ready`／`failed` |
+| `processing_error` | text | 可 NULL，給人看的失敗原因 |
+| `processed_at` | timestamptz | 可 NULL |
+| `chunk_count` | int | NOT NULL，預設 0，>= 0 |
+| `hit_count` | int | NOT NULL，預設 0，>= 0；檢索命中次數 |
+| `last_hit_at` | timestamptz | 可 NULL（命中時更新，不改 `updated_at`） |
+| `cloud_allowed` | boolean | NOT NULL，預設 true；建立、分級變更、每次處理時依 `KNOWLEDGE_CLOUD_BLOCKED_CLASSIFICATIONS` 算出的快照；false＝不產生向量、不可被 AI 使用 |
+| `created_by` | uuid | 可 NULL，FK → `users.id`（SET NULL） |
+
+索引 `ix_knowledge_documents_department_id_status`（`department_id`, `status`）。
+
+## knowledge_chunks（0021，#70）
+
+文件的檢索段落（只有 `id` 與 `created_at`，沒有 `updated_at`）。每次處理新版本時整批換掉。
+
+| 欄位 | 型別 | 限制 |
+|---|---|---|
+| `document_id` | uuid | NOT NULL，FK → `knowledge_documents.id`（CASCADE），索引 |
+| `document_version` | int | NOT NULL；段落屬於哪個版本，檢索只取等於 `indexed_version` 的段落 |
+| `ordinal` | int | NOT NULL，>= 0，段落順序 |
+| `content` | text | NOT NULL；**原文（未遮罩）**，只在資料庫內保存，送 embedding 的版本才經 Gateway 遮罩 |
+| `token_estimate` | int | NOT NULL，>= 0 |
+| `embedding` | vector(N) | NOT NULL；N 是 upgrade 當下環境變數 `AI_EMBEDDING_DIMENSIONS`（預設 1024、上限 2000，須與 Gateway 設定一致）；ORM 以不指定維度的 `Vector()` 宣告，migration 以 DDL 建立實際的 `vector(N)` |
+| `metadata` | jsonb | NOT NULL，預設 `{}`；`filename`、`mime_type`（ORM 屬性名 `chunk_metadata`） |
+| `created_at` | timestamptz | NOT NULL |
+
+索引 `ix_knowledge_chunks_document_id`；HNSW 索引 `ix_knowledge_chunks_embedding_hnsw`（`vector_cosine_ops`，cosine 距離排序用）。換模型或維度要新增 migration 改欄位型別，並把全部文件重新處理。
+
 ## 與規格書 5.1、5.2 的差異
 
 - 連結表（`user_roles`、`role_permissions`）另有自己的 `id` 與時間欄位。
 - 規格書 5.1 列的 `created_by`、`deleted_at`：只有部分表有 `created_by`（`conversations`、`attachments`、`agent_tasks`），沒有任何表有 `deleted_at`；Project 與對話用 `status = archived` 封存，不實體刪除。
-- `status` 只有 `organizations`、`users`、`projects`、`conversations`、`agents`、`agent_tasks`、`agent_executions`、`specifications`、`applications`、`app_versions`、`deployments`、`app_repositories`、`code_services`、`code_service_builds`、`backup_runs`、`incidents` 有。
+- `status` 只有 `organizations`、`users`、`projects`、`conversations`、`agents`、`agent_tasks`、`agent_executions`、`specifications`、`applications`、`app_versions`、`deployments`、`app_repositories`、`code_services`、`code_service_builds`、`backup_runs`、`incidents`、`knowledge_documents` 有。
 - 規格書 5.2 E 的 `data_models`、`pages`、`api_definitions`、`workflows` 不建表，都在 `app_versions.dsl` 裡（ADR-0001）；`applications` 沒有 `generation_mode`、`app_type`（ADR-0002）；`app_environments` 不建，改看 `deployments` 與 `applications.test_version_id`（#44）。
 - 母單 #43 的 `incidents` 另加 `rule_code`、`target`（組成指紋）、`title`、`summary`、`source_recovered_at`；`incident_events` 另加 `actor_user_id`；`alert_rules` 另加 `description`、`updated_by`（#48）。
 - 母單 #43 的 `remediation_actions` 另加 `triggered_by`、`triggered_by_user_id`、`task_id`、`reason`、`precheck`、`result`、`error`；`incidents` 加 `diagnosis_task_id`；新增 `ops_settings`（#57）。
@@ -692,7 +741,7 @@ compose 的一次性服務 `n8n-db-init`（`integrations/n8n/db-init.sh`）建�
 
 ## 尚未建立
 
-需求（requirements）、正式環境的部署（`deployments.environment` 目前只有 `test`，Phase 5）、自動化流程定義（P6-b）、知識庫（`knowledge_*`，Phase 6）等表。
+需求（requirements）、正式環境的部署（`deployments.environment` 目前只有 `test`，Phase 5）、自動化流程定義（P6-b）等表。
 
 平台資料表建在 PostgreSQL 預設的 `public` schema；各應用的獨立 schema 與 DB Role（規格書 5.4、ADR-0001）由 Metadata Runtime 在部署時建立（#82，見下方〈應用 schema〉），平台自己仍用 PostgreSQL 超級使用者連線（見 `SECURITY.md`）。
 

@@ -5,6 +5,7 @@
   資料由 `database/seeds/seed.py` 依 `jb_one_llm.agents_catalog` 同步。
 - `llm_calls`：AI Gateway 每次 Provider 呼叫（含重試）一筆；不存 prompt 或回應原文，
   只存遮罩後內容的 SHA-256 與遮罩命中類型／數量。`task_id` 指向 `agent_tasks`（0006 補 FK）。
+  `call_type`（0021 追加）：`completion`／`embedding`。
 """
 
 from __future__ import annotations
@@ -66,6 +67,7 @@ class LlmCall(UUIDPrimaryKeyMixin, Base):
         CheckConstraint(
             "input_tokens >= 0 AND output_tokens >= 0 AND latency_ms >= 0", name="non_negative"
         ),
+        CheckConstraint("call_type IN ('completion', 'embedding')", name="call_type_valid"),
     )
 
     created_at: Mapped[datetime] = mapped_column(
@@ -102,3 +104,5 @@ class LlmCall(UUIDPrimaryKeyMixin, Base):
     call_metadata: Mapped[dict[str, str]] = mapped_column(
         "metadata", JSONB, nullable=False, server_default=text("'{}'::jsonb")
     )
+    # P6-f（#70）：對話呼叫 completion、知識庫向量 embedding（embedding 的 output_tokens 為 0）
+    call_type: Mapped[str] = mapped_column(String(20), nullable=False, server_default="completion")

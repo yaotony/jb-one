@@ -220,6 +220,52 @@ ProviderStreamEvent = TextDelta | ProviderStreamDone
 StreamEvent = TextDelta | StreamDone
 
 
+# ---- Embedding（P6-f，#70；ADR-0018）----
+
+EmbeddingInputType = Literal["document", "query"]
+
+
+class EmbeddingRequest(BaseModel):
+    """Gateway 交給 embedding Provider 的請求：`texts` 已遮罩、`model` 已決定。
+
+    `input_type`：`document`（要存進知識庫的段落）或 `query`（檢索問句）；部分供應商依此調整向量。
+    `dimensions`：期望的向量維度（資料庫 `vector(N)` 的 N），Provider 支援時要求供應商輸出此維度。
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    model: str
+    texts: list[str] = Field(min_length=1)
+    input_type: EmbeddingInputType | None = None
+    dimensions: int = Field(ge=1)
+
+
+class ProviderEmbeddingResponse(BaseModel):
+    """Provider 回給 Gateway 的 embedding 結果；`vectors` 與 `texts` 一一對應、順序相同。"""
+
+    model_config = ConfigDict(frozen=True)
+
+    model: str
+    vectors: list[list[float]]
+    usage: Usage
+
+
+class EmbedResponse(BaseModel):
+    """`AIGateway.embed()` 的回應（含成本與遮罩統計；不含原文）。"""
+
+    model_config = ConfigDict(frozen=True)
+
+    call_id: uuid.UUID
+    provider: str
+    model: str
+    vectors: list[list[float]]
+    usage: Usage
+    latency_ms: int
+    cost_twd: Decimal | None
+    masked_hits: dict[str, int]
+    dimensions: int
+
+
 def tool_calls_of(content: list[Any]) -> list[ToolCall]:
     return [
         ToolCall(id=block.id, name=block.name, input=dict(block.input))

@@ -16,6 +16,7 @@ from typing import Literal, Protocol
 from redis.asyncio import Redis
 
 CallStatus = Literal["succeeded", "failed"]
+CallType = Literal["completion", "embedding"]
 
 
 @dataclass(frozen=True)
@@ -42,6 +43,7 @@ class LlmCallRecord:
     user_id: uuid.UUID | None = None
     # `llm_calls.metadata`：stage、service（#53）
     metadata: dict[str, str] = field(default_factory=dict)
+    call_type: CallType = "completion"
 
 
 @dataclass(frozen=True)

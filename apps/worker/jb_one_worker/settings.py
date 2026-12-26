@@ -11,10 +11,11 @@ from app.core.config import (
     AutomationSettings,
     ConfigurationError,
     DatabaseSettings,
+    KnowledgeSettings,
 )
 
 
-class WorkerSettings(DatabaseSettings, AiContextSettings):
+class WorkerSettings(DatabaseSettings, AiContextSettings, KnowledgeSettings):
     redis_url: str = Field(description="Redis：Celery broker、result backend 與 SSE pub/sub")
     attachment_root: str = "/data/attachments"
     log_level: str = "INFO"

@@ -145,6 +145,18 @@ services:
       INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET:-}
       INTEGRATIONS_TEST_TIMEOUT_SECONDS: ${INTEGRATIONS_TEST_TIMEOUT_SECONDS:-5}
       INTEGRATIONS_BLOCKED_HOSTS: ${INTEGRATIONS_BLOCKED_HOSTS:-localhost,postgres,redis,api,worker,web,n8n}
+      # ---- Embedding（知識庫；ADR-0018，預設值與 integrations/llm/jb_one_llm/settings.py 一致）----
+      # 未設定 key 時知識文件處理與檢索回 503（AI_PROVIDER_NOT_CONFIGURED）。
+      # AI_EMBEDDING_DIMENSIONS 也是 `make migrate`（migrate 服務跑 alembic 0021）建立 vector(N) 的維度來源，
+      # migrate 服務另外傳同一個值（兩邊必須一致）
+      # VOYAGE_BASE_URL（測試或內部 proxy）一般不設，所以不在這裡傳；要用時自行加一行
+      VOYAGE_API_KEY: ${VOYAGE_API_KEY:-}
+      AI_EMBEDDING_PROVIDER: ${AI_EMBEDDING_PROVIDER:-voyage}
+      AI_EMBEDDING_MODEL: ${AI_EMBEDDING_MODEL:-voyage-3.5}
+      AI_EMBEDDING_DIMENSIONS: ${AI_EMBEDDING_DIMENSIONS:-1024}
+      AI_EMBEDDING_MAX_BATCH: ${AI_EMBEDDING_MAX_BATCH:-64}
+      # 空字串 = 用程式內建價格表；格式見 .env.example
+      AI_EMBEDDING_PRICES_JSON: ${AI_EMBEDDING_PRICES_JSON:-}
       # ---- 對話附件（存在 volume `attachments`；單檔上限位元組，預設 20 MB）----
       ATTACHMENT_ROOT: /data/attachments
       ATTACHMENT_MAX_BYTES: ${ATTACHMENT_MAX_BYTES:-20971520}
@@ -155,6 +167,14 @@ services:
       BACKUP_TIMEZONE: ${BACKUP_TIMEZONE:-Asia/Taipei}
       BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-14}
       BACKUP_TIMEOUT_SECONDS: ${BACKUP_TIMEOUT_SECONDS:-3600}
+      # ---- 知識庫（存在 volume `knowledge`；單檔上限位元組，預設 20 MB；#70）----
+      KNOWLEDGE_ROOT: /data/knowledge
+      KNOWLEDGE_MAX_BYTES: ${KNOWLEDGE_MAX_BYTES:-20971520}
+      KNOWLEDGE_CHUNK_TOKENS: ${KNOWLEDGE_CHUNK_TOKENS:-500}
+      KNOWLEDGE_CHUNK_OVERLAP: ${KNOWLEDGE_CHUNK_OVERLAP:-50}
+      # 逗號分隔的資料分級（例：confidential）；空字串＝都送雲端
+      KNOWLEDGE_CLOUD_BLOCKED_CLASSIFICATIONS: ${KNOWLEDGE_CLOUD_BLOCKED_CLASSIFICATIONS:-}
+      KNOWLEDGE_SEARCH_MAX_LIMIT: ${KNOWLEDGE_SEARCH_MAX_LIMIT:-20}
       # ---- AI 任務進度 SSE（一次性 ticket、心跳）----
       SSE_TICKET_TTL_SECONDS: ${SSE_TICKET_TTL_SECONDS:-60}
       SSE_HEARTBEAT_SECONDS: ${SSE_HEARTBEAT_SECONDS:-15}
@@ -240,6 +260,8 @@ services:
       # 容器是 read_only，附件只能寫在這個 volume
       - attachments:/data/attachments
       - build-logs:/data/build-logs:ro
+      # 知識文件原檔同樣只能寫在 volume（api 上傳、換版與刪檔）
+      - knowledge:/data/knowledge
     # code-services（P4-f #54）：程式碼服務代理（/api/v1/apps/{code}/svc/...）連服務 container
     networks:
       - default
@@ -356,6 +378,8 @@ services:
     volumes:
       # 圖片附件辨識要讀原檔；worker 只讀
       - attachments:/data/attachments:ro
+      # 知識文件切段要讀原檔；worker 只讀
+      - knowledge:/data/knowledge:ro
     depends_on:
       postgres:
         condition: service_healthy
@@ -994,6 +1018,8 @@ services:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
       RUNTIME_DB_PASSWORD: ${RUNTIME_DB_PASSWORD:-}
       RUNTIME_ADMIN_DB_PASSWORD: ${RUNTIME_ADMIN_DB_PASSWORD:-}
+      # migration 0021 建立 knowledge_chunks.embedding vector(N) 的維度（#70；須與 api、worker 一致）
+      AI_EMBEDDING_DIMENSIONS: ${AI_EMBEDDING_DIMENSIONS:-1024}
     depends_on:
       postgres:
         condition: service_healthy
@@ -1040,5 +1066,6 @@ volumes:
   grafana-data:
   loki-data:
   promtail-data:
+  knowledge:
   # n8n 的使用者設定目錄（資料本身在 PostgreSQL 的 n8n schema）
   n8n-data:
