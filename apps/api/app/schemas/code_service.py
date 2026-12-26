@@ -112,3 +112,28 @@ class BuildDiffData(BaseModel):
     files_changed: int
     diff: str = Field(description="unified diff")
     truncated: bool
+
+
+class PullRequestCommentRequest(BaseModel):
+    """Owner 對 AI 開的 PR 留意見（#53）：同時留言到 Gitea，並轉成該服務 Agent 的修改指令。"""
+
+    body: str = Field(min_length=1, max_length=4000, description="修改意見（純文字或 Markdown）")
+
+    @field_validator("body")
+    @classmethod
+    def _not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("意見不能是空白")
+        return value.strip()
+
+
+class PullRequestCommentData(BaseModel):
+    service_id: uuid.UUID
+    pr_number: int
+    task_id: uuid.UUID = Field(description="重新排入的 AI 任務（父任務）")
+    stage: str = Field(
+        description="會依意見修改的階段：backend（api 服務）或 frontend（page 服務）"
+    )
+    revision_id: str
+    gitea_comment_id: int
+    task_status: str

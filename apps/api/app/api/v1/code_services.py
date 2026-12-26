@@ -5,7 +5,9 @@
   `GET /builds/{id}`、`GET /builds/{id}/log`、`GET /builds/{id}/diff`。
 - 管理（再加上 Project owner 或 applications.manage）：
   `POST /services/{id}/builds`（手動建置，指定分支）、`POST /builds/{id}/retry`、
-  `POST /applications/{id}/services/sync`（依 manifest 建立服務清單）。
+  `POST /applications/{id}/services/sync`（依 manifest 建立服務清單）、
+  `POST /services/{id}/pull-requests/{number}/comments`（對 AI 開的 PR 留意見，
+  轉成 Agent 的修改指令；#53）。
 
 看不到回 404（不透露服務或建置是否存在），兩個權限碼都沒有回 403，看得到但不能管理回 403。
 建置本身在 sandbox-worker 執行（`jb_one_worker.build_tasks`）；這裡只建 `queued` 的紀錄並排入佇列。
@@ -17,7 +19,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, Path, Query, Request
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -26,7 +28,7 @@ from app.core.build_settings import BuildLogSettings
 from app.core.database import get_session
 from app.core.errors import AppError
 from app.core.logging import get_logger
-from app.models import Application, CodeService, CodeServiceBuild
+from app.models import AgentTask, Application, CodeService, CodeServiceBuild
 from app.models.code_service import TERMINAL_BUILD_STATUSES
 from app.schemas.code_service import (
     BuildData,
@@ -34,6 +36,8 @@ from app.schemas.code_service import (
     BuildLogData,
     BuildSummaryData,
     CodeServiceData,
+    PullRequestCommentData,
+    PullRequestCommentRequest,
     SyncServicesRequest,
     TriggerBuildRequest,
 )
@@ -53,7 +57,9 @@ from app.services.code_services import (
     visible_build,
     visible_service,
 )
+from app.services.contract_confirmation import dispatch_code_stages
 from app.services.project_scope import ARCHIVED
+from app.services.pull_request_comments import request_revision
 from app.services.task_events import publish_events
 from jb_one_git import GitClient, GitError, GitNotFoundError
 
@@ -393,3 +399,67 @@ async def retry_build(
     )
     await _dispatch(request, session, build, found.service)
     return SuccessResponse(data=await _build_response(request, session, current, build.id))
+
+
+# ---- PR 意見（#53）----
+
+
+@router.post(
+    "/services/{service_id}/pull-requests/{pr_number}/comments",
+    status_code=202,
+    response_model=SuccessResponse[PullRequestCommentData],
+    responses=_errors(401, 403, 404, 409, 422, 503),
+)
+async def comment_pull_request(
+    service_id: uuid.UUID,
+    pr_number: Annotated[int, Path(ge=1)],
+    payload: PullRequestCommentRequest,
+    request: Request,
+    current: CurrentUserDep,
+    session: SessionDep,
+    audit: AuditDep,
+) -> SuccessResponse[PullRequestCommentData]:
+    """對 AI 開的 PR 留意見：留言到 Gitea，並把意見交給該服務的 Agent 再修一輪
+    （新 commit、重跑檢查）。
+
+    任務要停在「建置通過、待合併」或失敗（例如需要人處理）；正在執行回 409。回 202，進度看 SSE。
+    """
+    found = await visible_service(session, current, service_id)
+    _require_manage(found.access, "對 PR 留意見")
+    revision = await request_revision(
+        session,
+        found,
+        pr_number,
+        payload.body,
+        author=current.user.username,
+        git=_git(request),
+    )
+    parent_id, stage = revision.parent.id, revision.stage.stage or ""
+    await session.commit()
+    await publish_events(request.app.state.redis.client, revision.events)
+    await audit.record(
+        "code_service.pr_comment",
+        "code_service",
+        found.service.id,
+        {
+            "service": found.service.name,
+            "pr_number": pr_number,
+            "task_id": parent_id,
+            "stage": stage,
+            "revision_id": revision.revision_id,
+            "gitea_comment_id": revision.comment_id,
+        },
+    )
+    await dispatch_code_stages(request, session, parent_id)
+    status = await session.scalar(select(AgentTask.status).where(AgentTask.id == parent_id))
+    return SuccessResponse(
+        data=PullRequestCommentData(
+            service_id=found.service.id,
+            pr_number=pr_number,
+            task_id=parent_id,
+            stage=stage,
+            revision_id=revision.revision_id,
+            gitea_comment_id=revision.comment_id,
+            task_status=str(status),
+        )
+    )

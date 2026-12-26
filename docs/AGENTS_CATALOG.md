@@ -2,7 +2,7 @@
 
 平台的 12 個 Agent（規格書 2.3，代碼 A01～A12）。Agent 的 prompt、工具與流程定義在程式碼（ADR-0005），資料庫 `agents` 表只存執行設定；清單的**唯一來源**是 [`integrations/llm/jb_one_llm/agents_catalog.py`](../integrations/llm/jb_one_llm/agents_catalog.py)，`database/seeds/seed.py` 依它同步 `agents` 表。規則與工具見 [AGENT_RULES.md](AGENT_RULES.md)，API 見 [API_SPEC.md](API_SPEC.md) 的 Agent 管理。
 
-**implemented**：程式碼是否已實作。`false` 的 Agent 會出現在清單與任務樹上，但資料庫 CHECK 與 API 都不允許啟用（啟用、調整回 409）。目前 A01～A03 與 A12 為 `true`（A12 預設停用）。
+**implemented**：程式碼是否已實作。`false` 的 Agent 會出現在清單與任務樹上，但資料庫 CHECK 與 API 都不允許啟用（啟用、調整回 409）。目前 A01～A03、A05～A07（#53）與 A12 為 `true`（A12 預設停用）。
 
 ## 清單
 
@@ -14,20 +14,20 @@
 | A02 | Requirement Agent | 需求分析 | **是** | `claude-sonnet-5-5` | 300,000 | 900 | 2 | 2 |
 | A03 | Architect Agent | 系統架構 | **是** | `claude-opus-5-5` | 200,000 | 600 | 2 | 4（服務合約，#52；見下） |
 | A04 | UI Agent | 介面設計 | 否 | `claude-sonnet-5-5` | 200,000 | 600 | 2 | 3～4（見下） |
-| A05 | Database Agent | 資料庫設計 | 否 | `claude-sonnet-5-5` | 200,000 | 600 | 2 | 3～4（見下） |
-| A06 | Backend Agent | 後端開發 | 否 | `claude-sonnet-5-5` | 200,000 | 600 | 2 | 4 |
-| A07 | Frontend Agent | 前端開發 | 否 | `claude-sonnet-5-5` | 200,000 | 600 | 2 | 4 |
+| A05 | Database Agent | 資料庫設計 | **是** | `claude-sonnet-5-5` | 200,000 | 600 | 3 | 4（程式碼服務的 migration，#53；見下） |
+| A06 | Backend Agent | 後端開發 | **是** | `claude-sonnet-5-5` | 200,000 | 600 | 3 | 4（#53） |
+| A07 | Frontend Agent | 前端開發 | **是** | `claude-sonnet-5-5` | 200,000 | 600 | 3 | 4（#53） |
 | A08 | Workflow Agent | 流程自動化 | 否 | `claude-sonnet-5-5` | 200,000 | 600 | 2 | 6 |
 | A09 | QA Agent | 自動測試 | 否 | `claude-sonnet-5-5` | 200,000 | 600 | 2 | 5 |
 | A10 | Security Agent | 資安檢查 | 否 | `claude-sonnet-5-5` | 200,000 | 600 | 2 | 5 |
 | A11 | DevOps Agent | 建置及部署 | 否 | `claude-sonnet-5-5` | 200,000 | 600 | 2 | 5 |
 | A12 | Maintenance Agent | 維運及修復 | **是**（預設停用） | `claude-sonnet-5-5` | 60,000 | 300 | 0 | 7 |
 
-- 預算＝一次執行可用的 Token（輸入＋輸出）；逾時＝階段逾時；重試＝「重新執行」的上限，**不是**階段自動重試（見 AGENT_RULES.md）。
+- 預算＝一次執行可用的 Token（輸入＋輸出）；逾時＝階段逾時；重試＝「重新執行」的上限，**不是**階段自動重試（見 AGENT_RULES.md）。例外：A03 的重試是服務合約重交上限（＋1）；**A05～A07 的重試是檢查失敗後的自動修正輪數上限**（預設 3，#53）。
 - 模型 provider 一律 `anthropic`（ADR-0014）；模型名稱限 `ANTHROPIC_PRICES_JSON` 的允許清單（預設 `claude-sonnet-5-5`、`claude-opus-5-5`）。
 - **A12 預設停用**：會自動執行修復動作，新安裝與既有環境都由 IT Admin 在 Agent 管理頁啟用（`agents_catalog.py` 的 `enabled_by_default=False`）；停用時異常紀錄照常建立，只是沒有自動診斷。A12 的重試是 0：診斷任務不能「重新執行」，要重新診斷請在異常紀錄按「重新診斷」。
 - **A01 的模型、Token 預算、逾時目前沒有作用**：Orchestrator 是純邏輯、不呼叫模型，父任務的預算與逾時是可執行子任務的加總；只有 A01 的「重試」被用來當整個任務的重新執行上限。
-- **所屬 Phase** 依規格書 v1.0 第九章：Architect、Database、Frontend、Backend 列在 Phase 4，QA、Security 與 DevOps（CI/CD、部署）在 Phase 5，Workflow 在 Phase 6，Maintenance 在 Phase 7。但 ADR-0001／0012 讓 Phase 3 先做 Application DSL 的生成，所以 A04、A05（介面、資料模型的 DSL 版本）很可能在 Phase 3 就要啟用；A03 已在 Phase 4 的 #52 先實作「服務合約」，Application DSL 的骨架（app、menu、roles）由 #86 在同一個 A03 模組加子圖。確切歸屬以各 Phase 規劃時的 issue 為準，這一欄是目前的最佳推定。
+- **所屬 Phase** 依規格書 v1.0 第九章：Architect、Database、Frontend、Backend 列在 Phase 4，QA、Security 與 DevOps（CI/CD、部署）在 Phase 5，Workflow 在 Phase 6，Maintenance 在 Phase 7。但 ADR-0001／0012 讓 Phase 3 先做 Application DSL 的生成，所以 A04、A05（介面、資料模型的 DSL 版本）很可能在 Phase 3 就要啟用（A05 目前實作的是程式碼服務的 migration，#53；DSL 資料模型若要由 A05 產生，另外在同一個模組加子圖）；A03 已在 Phase 4 的 #52 先實作「服務合約」，Application DSL 的骨架（app、menu、roles）由 #86 在同一個 A03 模組加子圖。確切歸屬以各 Phase 規劃時的 issue 為準，這一欄是目前的最佳推定。
 
 ## 已實作
 
@@ -40,7 +40,7 @@
 | 輸入 | 一句話需求、對話、附件 id（由 API 層交給 Orchestrator 規劃） |
 | 輸出 | 任務樹（`agent_tasks`）、狀態與 SSE 事件、`estimated_steps`；不產出文件，不呼叫模型 |
 | 工具 | 無 |
-| 階段 | `requirement`（A02）、`architecture`（A03）、`database`（A05）、`backend`（A06）、`frontend`（A07）、`build`（A11）、`deployment`（A11）共 7 個。`requirement`、`architecture` 由 worker 執行；其餘 5 個是程式碼階段，建立時 `queued`：架構設計的服務合約沒有任何服務時，worker 把它們改成 `skipped`；有服務時等 Project Owner 確認合約，確認後維持 `queued`，由 P4-e（#53）接手執行（這一版 worker 不執行）。`ui`（A04）、`workflow`（A08）、`testing`（A09）、`security`（A10）不在新任務樹上，但保留 key 與名稱給舊任務樹（Phase 2 建立的 `not_implemented` 子任務）顯示；UI 與流程由 #86 接回，測試與安全檢查在 Phase 5。A12 不在任務樹上 |
+| 階段 | `requirement`（A02）、`architecture`（A03）、`database`（A05）、`backend`（A06）、`frontend`（A07）、`build`（A11）、`deployment`（A11）共 7 個。`requirement`、`architecture` 由 worker 執行；其餘 5 個是程式碼階段，建立時 `queued`：架構設計的服務合約沒有任何服務時，worker 把它們改成 `skipped`；有服務時等 Project Owner 確認合約，確認後 worker 依序執行 `database`（A05）、`backend`（A06）、`frontend`（A07）、`build`（建置與檢查，平台邏輯、不呼叫模型；A11 仍未實作），跑到 `deployment`（還沒有 Agent）就停在「建置通過、待合併」（父任務 queued、`result.code_status=awaiting_merge`，#53），由 P4-f（#54）接手。`ui`（A04）、`workflow`（A08）、`testing`（A09）、`security`（A10）不在新任務樹上，但保留 key 與名稱給舊任務樹（Phase 2 建立的 `not_implemented` 子任務）顯示；UI 與流程由 #86 接回，測試與安全檢查在 Phase 5。A12 不在任務樹上 |
 | 併發 | 全平台同時執行上限由 worker 的 `concurrency` 控制（`AI_MAX_CONCURRENT_TASKS`，預設 10） |
 
 ### A02 Requirement Agent
@@ -69,6 +69,19 @@
 | 模型呼叫 | 一次成功的任務 1 次（`generate`）；輸出不合格時重交，每次多 1 次 |
 | 限制 | 重交上限＝`agents.max_retries`＋1（預設 3 次），仍不合格 → `AI_INVALID_OUTPUT`；服務最多 10 個；找不到需求文件 → `AI_NO_REQUIREMENTS`；單次輸出受 Token 預算與 `AI_MAX_TOKENS_PER_CALL` 限制 |
 | 與 #86 並存 | A03 是同一個模組 `agents/architect/`，每個子圖一個子套件、各自註冊成一個階段：`contract/`（#52，階段 `architecture`）與預留的 `dsl/`（#86，Application DSL 的 app、menu、roles，階段 key 由 #86 決定）。兩者共用 Agent 代碼與 `agents` 表的執行設定，但 prompt、工具、輸出 schema 與圖各自獨立，任務樹上是不同的階段子任務 |
+
+### A05 Database Agent、A06 Backend Agent、A07 Frontend Agent（程式碼階段，#53）
+
+| 項目 | 內容 |
+|---|---|
+| 位置 | `apps/agent-engine/jb_one_agents/agents/database/`（A05）、`backend/`（A06）、`frontend/`（A07）各有 `prompt.py`；共用流程在 `agents/code/`（`workspace.py` 模板骨架與 PR、`loop.py` 工具迴圈、`pipeline.py` 修正迴圈、`graph.py` A06／A07 子圖、`build_stage.py` 建置與檢查階段）；工具在 `tools/code.py`；階段 key `database`、`backend`、`frontend`（＋`build`） |
+| 工作 | 合約確認後依序執行。A05：合約宣告 `tables` 的 api 服務 → 開 feature branch（模板骨架＋manifest）、寫 Alembic migration（只在應用 schema）與合成資料腳本。A06：api 服務 → 依合約實作 API、驗證、錯誤處理、pytest 測試 → 開 PR → 建置與檢查 → 失敗時自動修正。A07：page 服務 → 依合約實作頁面、在 server 端呼叫合約指定的 api 服務、vitest 測試 → 開 PR → 建置與檢查 → 自動修正 |
+| 輸入 | 已確認的服務合約（`parse_service_contract`）、應用 repo（模板與現有程式碼，經工具讀）、已確認的 Application DSL（`dsl.read`）、上次的建置結果（修正時）、Owner 的 PR 意見（`input.revisions`） |
+| 輸出 | feature branch `ai/<父任務 id>/<服務>` 上的 commit、每個服務一個 PR（描述含合約摘要）、`code_service_builds`（trigger=agent）、`pr.opened`／`build.*` 事件、對話裡的進度訊息；階段 `result`：`code_database`、`code_backend`、`code_frontend`（每個服務的 PR、建置、attempt、修正輪數）。建置與檢查階段 `result`：`code_status=awaiting_merge`、`pull_requests` |
+| 工具 | A05：`repo.read_tree`、`repo.read_file`、`repo.write_files`（只能寫 `<服務>/migrations/versions/` 與 `<服務>/tests/synthetic_data.py`）、`contract.read`、`dsl.read`。A06／A07：8 個程式碼工具全部（`repo.open_pr`、`sandbox.run_checks` 由流程呼叫，不交給模型）。結構化輸出 `submit_work`。**沒有 shell、資料庫、網路工具**；細節見 AGENT_RULES.md |
+| 流程 | A06／A07 的 LangGraph：`context → service（每個服務一次：prepare → implement／revise → open_pr → checks ⇄ fix）↺ → summary`；A05：`context → migration ↺ → summary`。已通過且沒有新 commit／新意見的服務略過 |
+| 模型呼叫 | 每個服務：實作 1 次以上的工具迴圈（每輪 1 次呼叫，直到 `submit_work`）；每次修正再一個工具迴圈 |
+| 限制 | 自動修正輪數＝`agents.max_retries`（預設 3）；工具迴圈 `CODE_AGENT_MAX_TURNS`（25）；程式碼階段合計 `CODE_GENERATION_TOKEN_BUDGET`（1,000,000）；建置合計 `CODE_BUILD_TOTAL_TIMEOUT_SECONDS`（3,600）。超過輪數 → 對話「需要人處理」、任務 failed、PR 保留不合併 |
 
 ### A12 Maintenance Agent（#57）
 
@@ -100,16 +113,13 @@ API 只能啟用／停用與調每小時上限（`PUT /ops/settings`），不能
 - **稽核**：每次動作結束寫一筆 `ops.remediation.<status>`（觸發者、目標、前置檢查、執行結果、驗證），`remediation_actions.audit_log_id` 指向它；時間軸有 `precheck_*`（動作前驗證）、`action_*`、`verification_*`（動作後驗證）。
 - 母單 #43 列的「重啟不健康的程式碼服務 container」「回復健康檢查失敗的正式發布」「回復測試環境的失敗部署」要等 Phase 5 的部署／回復服務，不在這張票。
 
-## 尚未實作（A04～A11）
+## 尚未實作（A04、A08～A11）
 
 下列「輸入／輸出」是**規劃方向**（依規格書與 ADR 推導），不是已定案的介面；實作時以該 Phase 的 issue 為準。尚未實作的 Agent 在清單與任務樹上只是佔位：不可啟用、不會被排程、沒有 prompt 與工具。
 
 | 代碼 | 規劃的輸入 | 規劃的輸出 | 備註 |
 |---|---|---|---|
 | A04 UI | 需求、架構 | 頁面、表單、列表、選單的設計（DSL 頁面定義或設計稿） | 遵守 `DESIGN.md` |
-| A05 Database | `REQUIREMENTS.json` 的 `entities`、架構 | 資料模型（DSL 的資料模型、schema、migration） | 每個應用獨立 schema 與 DB Role（ADR-0001） |
-| A06 Backend | 架構、資料模型 | 程式碼服務的後端程式碼，提交到應用 repo | ADR-0006（內部 Gitea）；Docker Sandbox build |
-| A07 Frontend | UI 設計、API 契約 | 程式碼服務的前端程式碼 | 同上 |
 | A08 Workflow | `processes`、簽核需求 | 簽核與自動化流程定義 | 簽核在 Metadata Runtime（ADR-0011），n8n 只做周邊 |
 | A09 QA | DSL 或程式碼、驗收條件 | 測試案例、測試報告、錯誤分析 | 只用合成資料（ADR-0004） |
 | A10 Security | DSL 或程式碼、相依套件 | 掃描報告與修正建議 | — |

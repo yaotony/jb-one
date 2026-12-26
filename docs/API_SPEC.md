@@ -283,7 +283,7 @@ A12 的異常診斷任務（#57，沒有專案）：`GET /ai/tasks/{id}`、`/log
 
 ticket 無效／已用過／過期 401；ticket 不是這個專案或使用者已看不到該專案 404。事件 `id` 是 `task_events.id`；沒有事件時每 15 秒送 `event: heartbeat`（不帶 id）。事件型別與 payload 見下表。
 
-一次到底的事件順序：`message.created`（使用者）→ `task.status` queued → running → `stage.started` → `usage.updated`（generate）→ `document.created` ×5 → `message.created`（Agent 摘要）→ `usage.updated`（summary，更新專案摘要）→ `stage.completed`（需求分析）；接著架構設計：`stage.started` → `usage.updated` → `document.created`（`service_contract`）→ `message.created`（Agent 的合約摘要）。合約沒有任何服務：`stage.completed` → 每個程式碼階段各一個 `task.status`（skipped）→ 父任務 `task.status` succeeded。合約有服務：架構設計子任務 `task.status` waiting_user（帶 `waiting_reason=confirm_contract`）→ 父任務 waiting_user，等 Project Owner 確認或在對話給修改意見（見「服務合約確認」）。失敗時改為 `stage.failed` → `task.status` failed，`error.message` 是給使用者看的原因。
+一次到底的事件順序：`message.created`（使用者）→ `task.status` queued → running → `stage.started` → `usage.updated`（generate）→ `document.created` ×5 → `message.created`（Agent 摘要）→ `usage.updated`（summary，更新專案摘要）→ `stage.completed`（需求分析）；接著架構設計：`stage.started` → `usage.updated` → `document.created`（`service_contract`）→ `message.created`（Agent 的合約摘要）。合約沒有任何服務：`stage.completed` → 每個程式碼階段各一個 `task.status`（skipped）→ 父任務 `task.status` succeeded。合約有服務：架構設計子任務 `task.status` waiting_user（帶 `waiting_reason=confirm_contract`）→ 父任務 waiting_user，等 Project Owner 確認或在對話給修改意見（見「服務合約確認」）。確認後進入程式碼階段（#53）：父任務 queued → running → 資料庫設計、後端、前端、建置與檢查各一組 `stage.started` … `stage.completed`；後端／前端階段每個服務一個 `pr.opened`，每次建置一組 `build.*`（失敗時 `build.failed` 之後是修正的 `usage.updated` 與下一組 `build.*`）→ 父任務 `task.status` queued（`result.code_status=awaiting_merge`）＋系統訊息（建置通過、待合併）。失敗時改為 `stage.failed` → `task.status` failed，`error.message` 是給使用者看的原因。
 
 SSE 事件的 wire 格式：`id: <task_events.id>`、`event: <event_type>`、`data: <JSON>`；`data` 是 `{id, task_id, project_id, event_type, payload, created_at}`。連線一開始先送 `retry: 3000`（毫秒）。型別定義：`packages/shared-types/src/tasks.ts`（`TaskEvent`）。
 
@@ -300,9 +300,10 @@ SSE 事件的 wire 格式：`id: <task_events.id>`、`event: <event_type>`、`da
 | `build.check` | 每一項檢查有結果（含 `build` 這一步） | `build`、`check`（`name`、`label`、`status`、`summary`、`details`、`duration_ms`） |
 | `build.completed` | 全部檢查通過 | `build`（`status=passed`、`image_digest`、`duration_ms`） |
 | `build.failed` | 任一項失敗、image 建不起來、Sandbox 不可用或佇列無法使用 | `build`（`status=failed`、`error_code`、`error_message`、`failed_checks`） |
+| `pr.opened` | 程式碼階段的 Agent 在應用 repo 開了 PR（#53；每個服務一次，重新執行沿用同一個 PR 不再推） | `task_id`（後端／前端子任務）、`parent_task_id`、`stage`、`service`、`pr_number`、`pr_url`、`branch` |
 | `heartbeat` | 沒有事件時每 `SSE_HEARTBEAT_SECONDS`（預設 15）秒 | `{event_type, at}`；不帶 `id`，不影響 Last-Event-ID，不寫入 `task_events` |
 
-`task_events.event_type` 是 `heartbeat` 以外的全部；`heartbeat` 只在串流中產生。`build.*` 走同一條 Project 事件流；手動建置不屬於任何 AI 任務，事件的 `task_id` 是 `null`（Agent 觸發的建置帶該任務 id）。一次建置的順序：`build.started` → `build.check` ×N（`build`、`secret_scan`、`dockerfile_user`，再依種類 `ruff`／`mypy`／`pytest` 或 `eslint`／`tsc`／`vitest`）→ `build.completed` 或 `build.failed`。
+`task_events.event_type` 是 `heartbeat` 以外的全部；`heartbeat` 只在串流中產生。`build.*` 走同一條 Project 事件流；手動建置不屬於任何 AI 任務，事件的 `task_id` 是 `null`（Agent 觸發的建置帶後端／前端子任務的 id，`trigger=agent`，#53）。一次建置的順序：`build.started` → `build.check` ×N（`build`、`secret_scan`、`dockerfile_user`，再依種類 `ruff`／`mypy`／`pytest` 或 `eslint`／`tsc`／`vitest`）→ `build.completed` 或 `build.failed`。
 
 ### 維運中心（異常紀錄，#48）
 
@@ -327,10 +328,17 @@ SSE 事件的 wire 格式：`id: <task_events.id>`、`event: <event_type>`、`da
 服務合約確認（#52，沒有新端點）：
 
 - **產出**：需求分析成功後 Architect Agent（A03）產出 `service_contract` 文件，判斷哪些需求由 Application DSL 涵蓋、哪些拆成程式碼服務（格式見 [CODE_SERVICES.md](CODE_SERVICES.md)「服務合約」）。合約沒有任何服務時，5 個程式碼階段（`database`、`backend`、`frontend`、`build`、`deployment`）由 `queued` 改成 `skipped`，父任務照常 succeeded；有服務時架構設計子任務與父任務進入 `waiting_user`，對話狀態也轉 waiting_user。找不到需求文件時階段 failed，`detail_code` 為 `AI_NO_REQUIREMENTS`。
-- **確認**：`POST /specifications/{id}/confirm`（`{id}` 是 `service_contract`）。權限與一般文件不同：專案 owner 成員，或具 `contracts.confirm` 且可寫入該專案的管理者（System Admin、IT Admin）；其他人 403，包含一般成員，以及平台角色是 Project Owner 但不是這個專案 owner 的人。任務正在等的是別版合約 → 409「任務正在等待確認服務合約 vN，請確認最新版」；合約正在依修改意見重產（架構設計子任務 queued／running）→ 409；worker 剛把子任務轉 waiting_user、還沒彙總父任務的瞬間 → 409「任務狀態正在更新，請稍候再確認」。確認後：架構設計子任務 waiting_user → succeeded（`stage.completed`）、父任務 waiting_user → queued（`result.contract_status=confirmed`、`code_stages=queued`）、對話狀態改回 open 並寫一則系統訊息、寫稽核 `contract.confirm`（取代 `specification.confirm`；`details`：`project_id`、`conversation_id`、`version`、`services`（服務數）、`task_id`、`superseded`）。**父任務不會交給 worker**，程式碼階段維持 `queued`，由 P4-e（#53）之後的票接手；就算被排入，下一個階段沒有 Agent 時 worker 也不接手。任務已結束（例如已取消）時只確認文件本身。
-- **合約已確認、等待程式碼生成的父任務不算進行中**：`POST /ai/generate` 的「這段對話已有進行中的任務」409 不算它；同一段對話送出新需求時，它會被取消（系統訊息「任務已取消」，合約文件保留），新任務照常執行。Dashboard 的 `ai_tasks_running` 也不算它。
+- **確認**：`POST /specifications/{id}/confirm`（`{id}` 是 `service_contract`）。權限與一般文件不同：專案 owner 成員，或具 `contracts.confirm` 且可寫入該專案的管理者（System Admin、IT Admin）；其他人 403，包含一般成員，以及平台角色是 Project Owner 但不是這個專案 owner 的人。任務正在等的是別版合約 → 409「任務正在等待確認服務合約 vN，請確認最新版」；合約正在依修改意見重產（架構設計子任務 queued／running）→ 409；worker 剛把子任務轉 waiting_user、還沒彙總父任務的瞬間 → 409「任務狀態正在更新，請稍候再確認」。確認後：架構設計子任務 waiting_user → succeeded（`stage.completed`）、父任務 waiting_user → queued（`result.contract_status=confirmed`、`code_stages=queued`）、對話狀態改回 open 並寫一則系統訊息、寫稽核 `contract.confirm`（取代 `specification.confirm`；`details`：`project_id`、`conversation_id`、`version`、`services`（服務數）、`task_id`、`superseded`）。commit 後**父任務交給 worker** 執行程式碼階段（#53，見下方「程式碼階段」）；佇列無法使用時父任務改 failed（`queue_unavailable`），可以「重新執行」。任務已結束（例如已取消）時只確認文件本身。
+- **建置通過、待合併的父任務不算進行中**（#53；#52 時是「合約已確認」就不算）：`POST /ai/generate` 的「這段對話已有進行中的任務」409 不算它；同一段對話送出新需求時，它會被取消（系統訊息「任務已取消」，合約文件與 PR 保留），新任務照常執行。Dashboard 的 `ai_tasks_running` 也不算它。合約確認後、程式碼階段執行中的父任務算進行中。
 - **修改意見**：Owner 在同一段對話 `POST /conversations/{id}/messages`（可帶 `reply_to_task_id`，值是父任務）：架構設計子任務重新排隊，Agent 以 checkpoint 之後的使用者訊息當修改意見產出新版（v1 保留，新版的 `supersedes_id` 指向上一版），再次進入等待確認。
 - **任務狀態 `skipped`**：只出現在程式碼階段子任務，表示服務合約沒有任何服務而略過；不參與父任務彙總（同 `not_implemented`），也不能再轉成其他狀態。
+
+程式碼階段（#53；流程、工具與修正迴圈見 [CODE_SERVICES.md](CODE_SERVICES.md)「程式碼階段」）：
+
+- **順序**：資料庫設計（A05）→ 後端（A06）→ 前端（A07）→ 建置與檢查（平台邏輯，不呼叫模型）→ 測試環境部署（還沒有 Agent）。會呼叫模型的階段開始前檢查對應 Agent 已啟用，停用 → 階段 failed（`detail_code=AI_AGENT_DISABLED`）。合約裡沒有該種類服務的階段直接 succeeded。
+- **建置通過、待合併**：建置與檢查階段確認每個服務的 PR 都有通過的建置後，父任務 running → **queued**，`result.code_status=awaiting_merge`、`result.pull_requests`（`service`、`kind`、`pr_number`、`pr_url`、`branch`、`build_id`、`attempt`、`commit`）、`result.held_stage=deployment`，對話寫系統訊息。合併、`app_versions`、測試環境部署由 P4-f（#54）接手。
+- **失敗**：自動修正 N 輪（A06／A07 的 `max_retries`，預設 3）仍未通過 → 階段 failed（`agent_error`、`detail_code=CODE_CHECKS_FAILED`），對話有 Agent 訊息「需要人處理」與最後錯誤，PR 保留不合併。平台問題（Sandbox 不可用、佇列、repo 未就緒）`detail_code=CODE_BUILD_PLATFORM_ERROR`，不交給 Agent 修。程式碼階段合計 Token 超過 `CODE_GENERATION_TOKEN_BUDGET` → `budget_exceeded`；建置合計等待超過 `CODE_BUILD_TOTAL_TIMEOUT_SECONDS` → `timeout`（`detail_code=CODE_BUILD_TIMEOUT`）。取消後不再觸發建置、不再呼叫模型（已在 sandbox-worker 執行中的那一次建置會跑完）。
+- **重新執行**：`POST /ai/tasks/{id}/retry` 讓失敗的程式碼階段從上次的狀態接續：已經通過且沒有新 commit 的服務略過；上次修正輪數用完而失敗的服務直接從上次的檢查結果開始新一輪修正（沿用同一個 feature branch 與 PR）。
 
 任務控制：`/ai/tasks/{id}/cancel|retry|handover` 的 `{id}` 可為父任務或子任務，一律作用在整棵任務樹，三者都寫稽核（`ai.task.cancel`／`ai.task.retry`／`ai.task.handover`）。
 
@@ -399,7 +407,7 @@ ADR-0005：Agent 的 prompt、工具與流程在程式碼裡，**沒有 `POST /a
 
 後端 `api/v1/code_services.py`、`services/code_services.py`、`services/code_service_builds.py`，建置在 sandbox-worker 執行（`apps/worker/jb_one_worker/builds.py`），型別 `packages/shared-types/src/code-services.ts`。說明見 [CODE_SERVICES.md](CODE_SERVICES.md)「建置與品質檢查」。
 
-**權限**：讀取沿用 Application 的可見性（Project 成員或 `applications.read`；兩個權限碼都沒有 403、看不到 404，服務或建置不存在也一律 404）。觸發建置、重試、同步服務清單要 `can_manage`（Project owner 或 `applications.manage`），看得到但不能管理 403；已封存的專案或服務 409。#40 的 `code_services.read`／`.manage` 已併入 `applications.read`／`.manage`。
+**權限**：讀取沿用 Application 的可見性（Project 成員或 `applications.read`；兩個權限碼都沒有 403、看不到 404，服務或建置不存在也一律 404）。觸發建置、重試、同步服務清單、對 PR 留意見要 `can_manage`（Project owner 或 `applications.manage`），看得到但不能管理 403；已封存的專案或服務 409。#40 的 `code_services.read`／`.manage` 已併入 `applications.read`／`.manage`。
 
 | Method | Path | 說明 | 失敗 |
 |---|---|---|---|
@@ -411,6 +419,7 @@ ADR-0005：Agent 的 prompt、工具與流程在程式碼裡，**沒有 `POST /a
 | GET | `/builds/{id}` | 建置詳情：摘要欄位＋`service_name`、`application_id`、`checks`（每項 `name`、`label`、`status` passed／failed／skipped、`summary`、`details`、`duration_ms`）、`has_log`、`can_manage` | 401、403、404 |
 | GET | `/builds/{id}/log` | `{build_id, available, content, size, truncated}`：日誌已遮掉秘密；超過 `BUILD_LOG_TAIL_BYTES`（預設 512 KB）只回結尾 | 401、403、404 |
 | GET | `/builds/{id}/diff` | `{source, pr_number, base, head, files_changed, diff, truncated}`：有 PR 時 `source=pull_request`（`GitClient.get_diff`）；沒有 PR 時 `source=branch`，比較這次的 commit 與 main 目前內容（`get_tree`＋`read_file`，unified diff）。最多 300 個檔案、2 MB | 401、403、404、409、503 |
+| POST | `/services/{id}/pull-requests/{number}/comments` | `{body}`（1～4000 字）：對 AI 開的 PR 留意見（#53）。意見先留言到 Gitea 的 PR，再寫進該服務程式碼階段子任務的 `input.revisions`；該階段、建置與檢查階段（以及其他 failed 的程式碼階段）改回 queued、父任務回 queued 並交給 worker：Agent 依意見產生新 commit、重跑建置與檢查（含自動修正），通過後再次停在待合併。任務必須是「建置通過、待合併」或 failed。回 **202** `{service_id, pr_number, task_id, stage, revision_id, gitea_comment_id, task_status}`。稽核 `code_service.pr_comment` | 401、403、404（不是 AI 任務開的 PR）、409（任務正在執行或已結束、專案已封存）、422、503（Gitea 不可用或未設定） |
 | POST | `/builds/{id}/retry` | 重建同一個 commit（`attempt+1`、`retry_of`＝原建置）。`failed`，或超過 2 小時還沒結束的建置（sandbox-worker 中途當掉留下的，先標成 failed `STALE_BUILD`）可以重試，其他 409。回 **202** 新建置。稽核 `code_service.build.retry` | 401、403、404、409、503 |
 
 **狀態機**：`queued → building → checking → passed | failed`（`queued`、`building` 也可以直接 `failed`）。超過 `SANDBOX_MAX_CONCURRENT_BUILDS`（預設 2）時維持 `queued`，名額空出來依建立時間派送。任一檢查失敗整次 `failed`（`error_code=CHECKS_FAILED`、`failed_checks` 列出未通過的檢查）；結果同時以 Gitea 狀態檢查（context `GITEA_REQUIRED_STATUS_CONTEXT`）回報到該 commit：開始 `pending`、通過 `success`、檢查失敗 `failure`、Sandbox 本身不可用 `error`。

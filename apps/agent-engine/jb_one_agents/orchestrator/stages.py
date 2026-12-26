@@ -1,6 +1,6 @@
 """任務樹的階段定義（Orchestrator 依此建立子任務）。
 
-Phase 4（#52）的階段表：
+Phase 4（#52、#53）的階段表：
 
     需求分析（A02）→ 架構設計（A03）→ 資料庫設計（A05）→ 後端（A06）→ 前端（A07）
     → 建置與檢查（A11）→ 測試環境部署（A11）
@@ -9,8 +9,11 @@ Phase 4（#52）的階段表：
 
 - `agent`：已實作、worker 會執行（需求分析、架構設計）。建立時 `queued`。
 - `code`：程式碼階段。建立時 `queued`（資料庫的 `implemented`＝true），架構設計產出的服務合約
-  沒有任何服務時由 worker 改成 `skipped`；有服務時合約確認後維持 `queued`，由 P4-e（#53）之後
-  的票接手執行。這一版 worker 不會執行它們。
+  沒有任何服務時由 worker 改成 `skipped`；有服務時合約確認後由 worker 依序執行（#53）：
+  資料庫設計（A05）→ 後端（A06）→ 前端（A07）→ 建置與檢查（平台邏輯）；測試環境部署還沒有
+  Agent，worker 停在「建置通過、待合併」（父任務 queued、`result.code_status="awaiting_merge"`），
+  由 P4-f（#54）接手。建立任務時不要求這些 Agent 已啟用（多數需求不需要程式碼服務），
+  worker 執行到該階段時才檢查。
 - 不在階段表上的佔位（`DEFERRED_STAGES`）：UI 生成、流程、測試、安全檢查。新任務樹不再建立，
   但保留 key 與名稱，舊任務樹（Phase 2 建立的 `not_implemented` 子任務）照樣能顯示；
   UI／流程由 Phase 3（#86）接回，測試／安全檢查在 Phase 5。
@@ -42,7 +45,10 @@ class StageDefinition:
 
     @property
     def runnable(self) -> bool:
-        """worker 這一版會執行的階段（Agent 已實作）。"""
+        """建立任務時就要執行的階段：要求對應 Agent 已啟用，預算與逾時也只加總這些。
+
+        程式碼階段（`code`）由服務合約決定要不要執行，不算在內（見模組說明）。
+        """
         return self.kind == "agent"
 
 

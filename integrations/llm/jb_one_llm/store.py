@@ -40,6 +40,8 @@ class LlmCallRecord:
     agent_code: str | None = None
     project_id: uuid.UUID | None = None
     user_id: uuid.UUID | None = None
+    # `llm_calls.metadata`：stage、service（#53）
+    metadata: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)

@@ -19,6 +19,7 @@
 | `0015` | `remediation_actions`、`ops_settings`；`incidents.diagnosis_task_id`；`agent_tasks.project_id` 改可 NULL（A12 診斷任務，Phase 7 #57） |
 | `0016` | `ops_reports`（維運報告：週報、月報，Phase 7 #59） |
 | `0010` | 資料庫角色 `runtime`、`runtime_admin`（cluster 層級，不是資料表；P3-b #81，見下方「資料庫角色」） |
+| `0017` | `llm_calls.metadata`（stage、service 追溯標籤，P4-e #53） |
 
 ```mermaid
 erDiagram
@@ -311,6 +312,7 @@ AI Gateway 每次 Provider 呼叫（含重試）一筆，成功與失敗都寫�
 | `agent_code` | varchar(50) | 可 NULL，索引（`system.test` 是模型管理頁的測試連線） |
 | `project_id` | uuid | 可 NULL，FK → `projects.id`（SET NULL），索引 |
 | `user_id` | uuid | 可 NULL，FK → `users.id`（SET NULL） |
+| `metadata` | jsonb | NOT NULL，預設 `{}`（0017）：`stage`（任務階段）、`service`（程式碼服務名稱）等追溯標籤，不含 prompt 或回應 |
 
 ## agent_tasks（0006）
 

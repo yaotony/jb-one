@@ -357,6 +357,7 @@ class AIGateway:
             agent_code=metadata.agent_code,
             project_id=metadata.project_id,
             user_id=metadata.user_id,
+            metadata=metadata.call_metadata(),
         )
         gateway_metrics.record_call(
             provider=record.provider,

@@ -18,9 +18,15 @@
 服務合約（#52）：架構設計（A03）回傳 `data.code_stages="skipped"`（合約沒有服務）時，程式碼階段
 （`CODE_STAGE_KEYS`）由 queued 改成 skipped、推 `task.status`，父任務照常彙總成 succeeded；
 合約有服務時 A03 回傳 `waiting_user`（`waiting_reason=confirm_contract`），之後由 api 的
-`POST /specifications/{id}/confirm`（Project Owner）讓任務離開 waiting_user（見
-`app.services.contract_confirmation`），worker 不參與；之後就算父任務被排入（例如 Celery 重送），
-下一個階段沒有 Agent 時 worker 也不接手（回傳 held，不改任何狀態）。
+`POST /specifications/{id}/confirm`（Project Owner）讓任務離開 waiting_user 並重新排入
+（見 `app.services.contract_confirmation`）。
+
+程式碼階段（#53）：資料庫設計（A05）→ 後端（A06）→ 前端（A07）→ 建置與檢查，用
+`DbCodeRuntime`（應用 repo、建置）。會呼叫模型的階段開始前檢查對應 Agent 已啟用（建立任務時不檢查，
+多數需求不需要程式碼服務）；階段逾時＝Agent 的 `timeout_seconds`＋建置總時限（開始時寫回子任務）。
+跑到還沒有 Agent 的階段（測試環境部署，P4-f #54）就停下：父任務 `running → queued`、
+`result.code_status="awaiting_merge"`（「建置通過、待合併」），對話寫一則系統訊息；之後就算父任務
+被排入（例如 Celery 重送），下一個階段沒有 Agent 時 worker 也不接手（回傳 held，不改任何狀態）。
 
 任務控制（#29）：
 - 同時執行上限：開始前向 Redis 取名額（`concurrency.acquire_slot`）；滿了任務留在 queued、
@@ -60,6 +66,7 @@ from app.services.task_failures import (
 )
 from jb_one_agents import engine_version
 from jb_one_agents.agents import AgentError, AgentResult, agent_for_stage
+from jb_one_agents.agents.code import AWAITING_MERGE
 from jb_one_agents.orchestrator import (
     CODE_STAGE_KEYS,
     TERMINAL_STATUSES,
@@ -75,6 +82,7 @@ from jb_one_worker.agent_runtime import (
     TaskSnapshot,
     log_entry,
 )
+from jb_one_worker.code_runtime import DbCodeRuntime
 from jb_one_worker.concurrency import acquire_slot, release_and_dispatch
 from jb_one_worker.ops_monitor.monitor import after_stage_failure
 from jb_one_worker.runtime import WorkerResources, open_resources
@@ -84,7 +92,12 @@ logger = get_logger(__name__)
 _AGENT_REASONS = {
     MONTHLY_BUDGET_CODE: MONTHLY_BUDGET_EXCEEDED,
     ATTACHMENT_UNREADABLE: ATTACHMENT_PARSE_FAILED,
+    "CODE_BUILD_TIMEOUT": TIMEOUT,
 }
+AWAITING_MERGE_MESSAGE = (
+    "程式碼服務全部通過建置與品質檢查（{count} 個 PR），目前是「建置通過、待合併」；"
+    "合併、產生版本與部署到測試環境會在後續版本接手。需要調整的話，可以在程式碼服務頁對 PR 留意見。"
+)
 
 
 async def run_task(task_id: uuid.UUID) -> str:
@@ -126,7 +139,8 @@ class TaskRunner:
                 # 下一個階段還沒有 Agent（合約確認後等 P4-e 的程式碼階段，#52）：不接手、不改狀態
                 logger.info("agent_task_held", task_id=str(task_id), stage=upcoming.stage)
                 return "held"
-            if not await acquire_slot(self._res, parent.id, parent.timeout_seconds):
+            children = await tasks.load_children(session, parent.id)
+            if not await acquire_slot(self._res, parent.id, self._slot_ttl(parent, children)):
                 if parent.status == "waiting_user":
                     # 回覆了釐清但沒有執行名額：父任務改回排隊，名額空出時照 FIFO 接續（#28）
                     tasks.transition(parent, "queued")
@@ -152,12 +166,25 @@ class TaskRunner:
                         break
                     child = next_runnable(await tasks.load_children(session, task_id))
                     child_id = None if child is None else child.id
+                    if child is not None and agent_for_stage(child.stage or "") is None:
+                        # 下一個階段還沒有 Agent（測試環境部署，#54）：停在這裡，由 _finish 處理
+                        child_id = None
                 if child_id is None:
                     break
                 await self._run_stage(child_id)
             return await self._finish(task_id)
         finally:
             await release_and_dispatch(self._res, task_id)
+
+    def _slot_ttl(self, parent: AgentTask, children: list[AgentTask]) -> int:
+        """名額過期時間：父任務逾時（只含建立時就執行的階段）＋還沒跑完的程式碼階段的逾時與建置總時限。"""
+        pending = [
+            c.timeout_seconds
+            for c in children
+            if c.stage in CODE_STAGE_KEYS and c.status in ("queued", "running")
+        ]
+        extra = sum(pending) + self._res.settings.code_build_total_timeout_seconds if pending else 0
+        return parent.timeout_seconds + extra
 
     async def _cancel_requested(self, session: AsyncSession, task_id: uuid.UUID) -> bool:
         parent = await session.get(AgentTask, task_id)
@@ -185,6 +212,13 @@ class TaskRunner:
                 return parent.status
             children = await tasks.load_children(session, task_id)
             final = aggregate_status([c.status for c in children])
+            held = next_runnable(children)
+            if (
+                final == "running"
+                and held is not None
+                and agent_for_stage(held.stage or "") is None
+            ):
+                return await self._hold(session, parent, children, held)
             if final == parent.status:
                 return parent.status
             failed = next((c for c in children if c.status == "failed" and c.error), None)
@@ -211,9 +245,39 @@ class TaskRunner:
             await self._commit(session, [event])
             return final
 
+    async def _hold(
+        self,
+        session: AsyncSession,
+        parent: AgentTask,
+        children: list[AgentTask],
+        held: AgentTask,
+    ) -> str:
+        """程式碼階段做完、下一個階段還沒有 Agent（#53）：父任務 running → queued，停在待合併。"""
+        result: dict[str, Any] = {
+            "stages": {c.stage: c.status for c in children if c.implemented},
+        }
+        for c in children:
+            if c.status == "succeeded" and c.result:
+                result.update({k: v for k, v in c.result.items() if k != "error"})
+        result["held_stage"] = held.stage
+        tasks.transition(parent, "queued", result=result)
+        events = [
+            await self._emit(session, parent, "task.status", tasks.task_status_payload(parent))
+        ]
+        if result.get("code_status") == AWAITING_MERGE:
+            count = len(result.get("pull_requests") or [])
+            events.append(
+                await controls.post_system_message(
+                    session, parent, AWAITING_MERGE_MESSAGE.format(count=count)
+                )
+            )
+        await self._commit(session, events)
+        logger.info("agent_task_held", task_id=str(parent.id), stage=held.stage)
+        return "queued"
+
     async def _start_stage(
         self, child_id: uuid.UUID
-    ) -> tuple[TaskSnapshot, uuid.UUID, str | None, int] | None:
+    ) -> tuple[TaskSnapshot, uuid.UUID, str | None, int, bool] | None:
         async with self._res.session_factory() as session:
             child = await session.get(AgentTask, child_id, with_for_update=True)
             if child is None or child.status != "queued":
@@ -237,6 +301,11 @@ class TaskRunner:
             )
             tasks.transition(child, "running")
             definition = agent_for_stage(child.stage or "")
+            if definition is not None and definition.code_stage:
+                # 程式碼階段要等建置：階段逾時＝Agent 的逾時＋建置總時限（#53）。寫回子任務，
+                # 卡住偵測（#48）與畫面看到的都是實際上限；以 Agent 設定為準，重跑不會累加
+                base = agent.timeout_seconds if agent is not None else child.timeout_seconds
+                child.timeout_seconds = base + self._res.settings.code_build_total_timeout_seconds
             execution = AgentExecution(
                 task_id=child.id,
                 attempt=int(previous_attempt or 0) + 1,
@@ -258,8 +327,9 @@ class TaskRunner:
             event = await self._emit(session, child, "stage.started", payload)
             snapshot = TaskSnapshot.of(child)
             execution_id = execution.id
+            agent_enabled = agent is not None and agent.status == "enabled"
             await self._commit(session, [event])
-            return snapshot, execution_id, model_name, int(used or 0)
+            return snapshot, execution_id, model_name, int(used or 0), agent_enabled
 
     async def _run_stage(self, child_id: uuid.UUID) -> None:
         started = await self._start_stage(child_id)
@@ -281,24 +351,40 @@ class TaskRunner:
         execution_id: uuid.UUID,
         model_name: str | None,
         used: int,
+        agent_enabled: bool,
     ) -> str:
         definition = agent_for_stage(snapshot.stage)
         async with self._res.session_factory() as session:
             timeout = await session.scalar(
                 select(AgentTask.timeout_seconds).where(AgentTask.id == child_id)
             )
-        runtime = DbAgentRuntime(
-            self._res,
-            snapshot,
-            execution_id=execution_id,
-            model_name=model_name,
-            used_tokens=used,
-        )
+        runtime: DbAgentRuntime
+        if definition is not None and definition.code_stage:
+            # 階段逾時已在 _start_stage 加上建置總時限
+            runtime = await DbCodeRuntime.create(
+                self._res,
+                snapshot,
+                execution_id=execution_id,
+                model_name=model_name,
+                used_tokens=used,
+            )
+        else:
+            runtime = DbAgentRuntime(
+                self._res,
+                snapshot,
+                execution_id=execution_id,
+                model_name=model_name,
+                used_tokens=used,
+            )
         result: AgentResult | None = None
         error: dict[str, Any] | None = None
         try:
             if definition is None:
                 raise AgentError("AI_AGENT_NOT_IMPLEMENTED", f"{snapshot.name}尚未提供")
+            if definition.code_stage and definition.uses_model and not agent_enabled:
+                raise AgentError(
+                    "AI_AGENT_DISABLED", f"{snapshot.name} Agent 目前停用，請聯絡資訊中心"
+                )
             result = await asyncio.wait_for(definition.run(runtime), timeout=timeout)
         except TaskCancelledError:
             await runtime.log("status", status="cancel_requested", stage=snapshot.stage)
@@ -326,6 +412,9 @@ class TaskRunner:
                 f"{snapshot.name}發生未預期的錯誤",
                 detail_code="AI_AGENT_ERROR",
             )
+        finally:
+            if isinstance(runtime, DbCodeRuntime):
+                await runtime.aclose()
         await self._finish_stage(child_id, execution_id, result, error)
         if error is not None:
             # 同一個 Agent 連續失敗、Gateway 熔斷 → 建立異常紀錄（#48）；失敗只記日誌

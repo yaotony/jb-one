@@ -255,6 +255,11 @@ services:
       # anthropic（預設）| demo：demo 不連模型、固定交出範例文件（本機展示與 E2E，P5-g #71）；
       # staging／production 設 demo 會拒絕啟動。只有 worker 讀它。
       AI_PROVIDER: ${AI_PROVIDER:-anthropic}
+      # 程式碼階段（P4-e #53）：Token 總預算、建置總時限、輪詢間隔、工具迴圈上限
+      CODE_GENERATION_TOKEN_BUDGET: ${CODE_GENERATION_TOKEN_BUDGET:-1000000}
+      CODE_BUILD_TOTAL_TIMEOUT_SECONDS: ${CODE_BUILD_TOTAL_TIMEOUT_SECONDS:-3600}
+      CODE_BUILD_POLL_SECONDS: ${CODE_BUILD_POLL_SECONDS:-3}
+      CODE_AGENT_MAX_TURNS: ${CODE_AGENT_MAX_TURNS:-25}
     volumes:
       # 圖片附件辨識要讀原檔；worker 只讀
       - attachments:/data/attachments:ro

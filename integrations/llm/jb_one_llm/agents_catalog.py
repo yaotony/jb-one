@@ -5,9 +5,13 @@
 - 已存在：只更新 name、agent_type、implemented（程式碼決定的欄位）；model_provider、model_name、
   token_budget、timeout_seconds、max_retries、status 是 IT Admin 可調的執行設定，不覆寫。
   例外：implemented=False 的 Agent 一律維持 disabled（未實作的 Agent 不可啟用）；
-  從未實作變成已實作（例如 #52 的 A03）時改成該 Agent 的預設狀態（`default_status`：A03 是
-  enabled，會自動動手的 A12 仍是 disabled），因為原本的 disabled 是被強制的，不是 IT Admin 的選擇
-  （之後 IT Admin 停用的設定不會再被覆寫）。
+  從未實作變成已實作（例如 #52 的 A03、#53 的 A05～A07）時改成該 Agent 的預設狀態
+  （`default_status`：A03、A05～A07 是 enabled，會自動動手的 A12 仍是 disabled），並把執行設定換成
+  這裡的預設值：原本的 disabled 是被強制的、未實作的 Agent 也不能調整設定，所以舊值都不是
+  IT Admin 的選擇（之後 IT Admin 停用或調整的設定不會再被覆寫）。
+
+`max_retries` 的意思依 Agent 而定：A01 是整個任務「重新執行」的上限；A03 是服務合約重交上限
+（＋1）；A05～A07（#53）是程式碼服務檢查失敗後的**自動修正輪數上限**（預設 3）。
 
 prompt、工具與 LangGraph 流程會在 `apps/agent-engine` 各 Agent 的模組裡定義（#27 起）；
 這份清單只放 seed 需要的識別與預設執行設定，agent-engine 之後可以改成從這裡讀。
@@ -65,9 +69,14 @@ AGENTS: tuple[AgentDefinition, ...] = (
         model_name="claude-opus-5-5",
     ),
     AgentDefinition("A04", "UI Agent", "ui", "介面設計", implemented=False),
-    AgentDefinition("A05", "Database Agent", "database", "資料庫設計", implemented=False),
-    AgentDefinition("A06", "Backend Agent", "backend", "後端開發", implemented=False),
-    AgentDefinition("A07", "Frontend Agent", "frontend", "前端開發", implemented=False),
+    # A05～A07（#53）：max_retries＝檢查失敗後的自動修正輪數上限
+    AgentDefinition(
+        "A05", "Database Agent", "database", "資料庫設計", implemented=True, max_retries=3
+    ),
+    AgentDefinition("A06", "Backend Agent", "backend", "後端開發", implemented=True, max_retries=3),
+    AgentDefinition(
+        "A07", "Frontend Agent", "frontend", "前端開發", implemented=True, max_retries=3
+    ),
     AgentDefinition("A08", "Workflow Agent", "workflow", "流程自動化", implemented=False),
     AgentDefinition("A09", "QA Agent", "qa", "自動測試", implemented=False),
     AgentDefinition("A10", "Security Agent", "security", "資安檢查", implemented=False),
