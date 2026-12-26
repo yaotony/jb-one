@@ -68,7 +68,7 @@ P4-e（#53）加入程式碼階段：服務合約確認後，`worker` 依序執�
 | shared-types | `packages/shared-types` | 前後端共用型別（含 SSE 事件型別），對齊 `apps/api/app/schemas/` |
 | codegen | `apps/generator/code`（`jb_one_codegen`） | 程式碼服務模板（api＝FastAPI、page＝Next.js）、`jb-one.manifest.json` 的建置與驗證、代理簽章協定 v1（`signing.py` 只用標準函式庫，渲染 api 模板時原封不動複製進服務）、應用專屬衍生金鑰。api 以 path dependency 安裝。見 [CODE_SERVICES.md](CODE_SERVICES.md) |
 | application-dsl | `packages/application-dsl` | Python 套件 `jb_one_dsl`：Application DSL 的 JSON Schema（`dsl_version` 1.0）、Pydantic 模型、`validate()`／`load_dsl()`、MVP 範例 DSL；api 與 agent-engine 以 path dependency 安裝。TypeScript 型別在 `packages/shared-types`。見 [APPLICATION_DSL.md](APPLICATION_DSL.md) |
-| database | `database/` | Alembic migration `0001`～`0007`、`0009`～`0021`（鏈：0009 → 0011～0016 → 0010 → 0017 → 0018 → 0019 → 0020 → 0021；`0019`～`0021` 是 Phase 6 的事件 outbox、外部連線、知識庫）、冪等 seed（含 12 個 Agent）、`vector` 擴充初始化 |
+| database | `database/` | Alembic migration `0001`～`0007`、`0009`～`0022`（鏈：0009 → 0011～0016 → 0010 → 0017 → 0018 → 0019 → 0020 → 0021 → 0022；`0019`～`0022` 是 Phase 6 的事件 outbox、外部連線、知識庫、自動化流程）、冪等 seed（含 12 個 Agent）、`vector` 擴充初始化 |
 | postgres、redis | `docker-compose.yml` | 只在 compose 內部網路；開發 override 才綁 `127.0.0.1` |
 | gitea | `docker-compose.yml`（`gitea/gitea:28.5.0-rootless`） | 內部 Gitea（ADR-0006），每個 Application 一個私有 repo（org `jb-one-apps`）。SQLite，資料在 volume `gitea-data`、設定在 `gitea-config`；不開註冊、未登入看不到內容、沒有 SSH、不用 Gitea Actions。開發綁 `127.0.0.1:3001` |
 | registry | `docker-compose.yml`（`registry:3.1.5`） | 內部 image registry（`registry:5000`），資料在 volume `registry-data`；正式環境不對主機開 port，開發綁 `127.0.0.1:5001` |
@@ -517,6 +517,47 @@ flowchart LR
 **檢索（同步）**：`search_knowledge`（`services/knowledge_search.py`）先把查詢句經 `embed()` 轉向量（同樣遮罩、記 `llm_calls` 與 `user_id`），再在**一條 SQL** 裡以 cosine 距離排序並過濾：文件啟用中、`cloud_allowed`、分級未被封鎖、段落版本等於 `indexed_version`、部門為全公司或在使用者部門含下層（System Admin、IT Admin 不限）。命中的文件累加 `hit_count`、更新 `last_hit_at`。停用、刪除（軟刪除並清向量）與改分級在下一次查詢就生效。Agent 代使用者檢索走同一個函式與範圍（#64 接上）。
 
 規則與風險見 `SECURITY.md`，端點見 `API_SPEC.md` 的知識庫，選型理由見 ADR-0018。
+## 自動化流程：排程與執行回報（已實作，#62）
+
+自動化流程（`automation_flows`）的定義存在平台、版本化；啟用時平台把目前版本推送到 n8n
+（`app/services/n8n_api.py`，n8n REST API＋`N8N_API_KEY`）。n8n 只負責執行，流程清單、版本、狀態、
+排程與執行紀錄以平台為準。
+
+```mermaid
+flowchart LR
+    BIZ["業務交易"] -->|"emit_event（同一個交易）"| OB[("event_outbox")]
+    OB -.->|"廣播（target_flow_id NULL）"| W1["n8n /webhook/jb-one-events"]
+    OB -.->|"副本（target_flow_id＝流程）"| W2["n8n /webhook/jb-one-flows/{flow_id}"]
+    SCH["event-dispatcher 排程迴圈<br/>每 30 秒 run_due_schedules"] -->|"schedule.tick（只有副本）"| OB
+    W2 --> FLOW["流程執行"] -->|"POST /automation/runs/report<br/>HMAC 簽章"| RUNS[("automation_flow_runs")]
+```
+
+- **分送**：`emit_event` 先寫一筆廣播事件（`target_flow_id` NULL，照舊送 `jb-one-events`），在同一個交易查
+  同 Project、同觸發型別、`active` 的流程，每條各寫一筆副本（payload 多 `flow_id`、`source_event_id`）。
+  每條流程有自己的 webhook path：啟用時平台把定義裡唯一的觸發節點改寫成 `jb-one-flows/{flow_id}`，
+  投遞程序把副本送到 `{N8N_INTERNAL_URL}/webhook/jb-one-flows/{flow_id}`。簽章、退避、at-least-once 與
+  廣播事件相同。投遞程序認領時若副本的流程已不是 active，直接改 failed（「流程未啟用，未投遞」）。
+- **排程**：放在 `event-dispatcher` 的迴圈（不跑 Celery beat），每 `AUTOMATION_SCHEDULE_INTERVAL_SECONDS`
+  呼叫 `run_due_schedules`：撈 `status='active' AND next_run_at <= now` 的流程，每條一個交易
+  `UPDATE … SET next_run_at=:new WHERE id=:id AND status='active' AND next_run_at=:old`（樂觀鎖，多個投遞
+  程序同時跑也只有一個更新得到），更新到的才寫 `schedule.tick` 副本。`:new` 是「現在之後」的下一次，
+  **錯過不補發**（停機一小時，恢復後每條只發一次）。cron 以 `AUTOMATION_SCHEDULE_TIMEZONE`（預設
+  Asia/Taipei）解讀，資料庫存 UTC。
+- **停用平台優先**：停用時平台先把狀態改 disabled、清 `next_run_at`、把這條流程未送出的副本改 failed，
+  commit 後才盡力呼叫 n8n deactivate；n8n 失敗不影響平台停用（回 `meta.n8n_synced=false`）。平台不會再送
+  事件給它，n8n 那邊的 workflow 就算還開著也收不到平台事件。啟用則相反：n8n 推送與 activate 都成功才改
+  active，失敗 502 狀態不變。在 n8n 介面直接停用 workflow **不會**同步回平台。
+- **執行回報**：n8n 流程結束（或失敗）時用 Code 節點簽章 POST `/api/v1/automation/runs/report`；平台依
+  `(flow_id, n8n_execution_id)` upsert 執行紀錄，failed 寫稽核。重跑發一筆新的副本事件（新事件 ID）並建立
+  queued 執行紀錄。
+
+| 元件 | 位置 |
+|---|---|
+| 定義驗證、推送組裝、權限、停用 | `apps/api/app/services/automation_flows.py` |
+| n8n REST API | `apps/api/app/services/n8n_api.py` |
+| 排程 | `apps/api/app/services/automation_schedule.py`、`apps/worker/jb_one_worker/dispatcher.py` |
+| API | `apps/api/app/api/v1/automation_flows.py` |
+| 前端 | `apps/web/app/automation/`、`apps/web/components/automation/`（側欄「自動化中心」） |
 
 ## 部署原則
 

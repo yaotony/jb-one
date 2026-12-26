@@ -9,6 +9,7 @@ import re
 import secrets
 import uuid
 from typing import Literal, Self
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import Field, SecretStr, ValidationError, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -179,6 +180,16 @@ class AutomationSettings(BaseSettings):
         le=86_400,
         description="或連續失敗持續幾秒（兩個條件先到先算）",
     )
+    # ---- 自動化流程（P6-b，#62）----
+    automation_schedule_interval_seconds: float = Field(
+        default=30.0, gt=0, le=300, description="投遞程序多久檢查一次到期的平台排程"
+    )
+    automation_schedule_timezone: str = Field(
+        default="Asia/Taipei", description="cron 以哪個時區解讀（IANA 名稱）"
+    )
+    n8n_api_timeout_seconds: float = Field(
+        default=15.0, gt=0, le=120, description="平台呼叫 n8n REST API 的逾時秒數"
+    )
 
     @field_validator("n8n_webhook_url", "n8n_webhook_secret", "n8n_api_key", mode="before")
     @classmethod
@@ -207,6 +218,15 @@ class AutomationSettings(BaseSettings):
             raise ValueError("只能用英數字與 - _")
         return value
 
+    @field_validator("automation_schedule_timezone")
+    @classmethod
+    def _valid_timezone(cls, value: str) -> str:
+        try:
+            ZoneInfo(value)
+        except (ZoneInfoNotFoundError, ValueError):
+            raise ValueError("不是有效的 IANA 時區名稱（例：Asia/Taipei）") from None
+        return value
+
     @model_validator(mode="after")
     def _require_secret_with_url(self) -> Self:
         if self.n8n_webhook_url is not None and self.n8n_webhook_secret is None:
@@ -221,6 +241,10 @@ class AutomationSettings(BaseSettings):
     def n8n_webhook_secret_value(self) -> str:
         assert self.n8n_webhook_secret is not None  # noqa: S101 - 呼叫端先檢查 delivery_enabled
         return self.n8n_webhook_secret.get_secret_value()
+
+    @property
+    def n8n_api_key_value(self) -> str | None:
+        return None if self.n8n_api_key is None else self.n8n_api_key.get_secret_value()
 
 
 INTEGRATIONS_KEY_BYTES = 32

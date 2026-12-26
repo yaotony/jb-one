@@ -246,7 +246,8 @@ services:
       N8N_WEBHOOK_URL: ${N8N_WEBHOOK_URL-http://n8n:5678/webhook/jb-one-events}
       N8N_WEBHOOK_SECRET: ${N8N_WEBHOOK_SECRET:?請在 .env 設定 N8N_WEBHOOK_SECRET（至少 32 字元）}
       N8N_INTERNAL_URL: ${N8N_INTERNAL_URL:-http://n8n:5678}
-      # 平台呼叫 n8n REST API 用（在 n8n 介面 Settings › n8n API 建立後填入；P6-b 起使用）
+      # 平台呼叫 n8n REST API 用（在 n8n 介面 Settings › n8n API 建立後填入）：
+      # 未設定時啟用流程回 503，停用只在平台生效（#62）
       N8N_API_KEY: ${N8N_API_KEY:-}
       AUTOMATION_DELIVERY_INTERVAL_SECONDS: ${AUTOMATION_DELIVERY_INTERVAL_SECONDS:-5}
       AUTOMATION_DELIVERY_BATCH_SIZE: ${AUTOMATION_DELIVERY_BATCH_SIZE:-50}
@@ -256,6 +257,12 @@ services:
       AUTOMATION_ALERT_FAILURE_THRESHOLD: ${AUTOMATION_ALERT_FAILURE_THRESHOLD:-5}
       AUTOMATION_ALERT_AFTER_SECONDS: ${AUTOMATION_ALERT_AFTER_SECONDS:-300}
       N8N_PROXY_SESSION_TTL_SECONDS: ${N8N_PROXY_SESSION_TTL_SECONDS:-3600}
+      # ---- 自動化流程（#62）----
+      # 平台排程：event-dispatcher 每幾秒檢查一次到期的 cron；cron 以哪個時區解讀
+      AUTOMATION_SCHEDULE_INTERVAL_SECONDS: ${AUTOMATION_SCHEDULE_INTERVAL_SECONDS:-30}
+      AUTOMATION_SCHEDULE_TIMEZONE: ${AUTOMATION_SCHEDULE_TIMEZONE:-Asia/Taipei}
+      # 啟用／停用流程時呼叫 n8n REST API 的逾時秒數
+      N8N_API_TIMEOUT_SECONDS: ${N8N_API_TIMEOUT_SECONDS:-15}
     volumes:
       # 容器是 read_only，附件只能寫在這個 volume
       - attachments:/data/attachments
@@ -640,6 +647,7 @@ services:
 
   event-dispatcher:
     # 事件投遞程序（#69）：把 event_outbox 的事件簽章後 POST 到 n8n（at-least-once、退避、告警）。
+    # 也負責平台排程（每 30 秒檢查到期的 cron，#62；不另外跑 Celery beat）。
     # 與 api 同一個 image；獨立程序，不跟 Agent 任務搶 Celery worker 的名額。只需要 PostgreSQL。
     image: ${API_IMAGE:-jb-one-api}:${API_IMAGE_TAG:-dev}
     command:

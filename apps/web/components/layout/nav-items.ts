@@ -8,12 +8,12 @@ import {
   Home,
   LayoutDashboard,
   LogIn,
-  Plug,
   ScrollText,
   Settings,
   SlidersHorizontal,
   Activity,
   Wrench,
+  Workflow,
   type LucideIcon,
 } from "lucide-react";
 
@@ -25,6 +25,8 @@ export interface NavItem {
   permission?: string;
   /** 群組名稱；同一群組的相鄰項目在側欄前面顯示一個小標題（手機橫列不顯示）。 */
   group?: string;
+  /** 點亮用的路徑前綴；沒寫就用 `href`。自動化中心的三個分頁都在 `/automation/` 下，所以用它。 */
+  matchPrefix?: string;
 }
 
 /** 側欄選單：Phase 0 只放這幾項（規格書 7.1 其餘項目之後的 Phase 才出現）。 */
@@ -43,8 +45,8 @@ export const NAV_ITEMS: readonly NavItem[] = [
   { href: "/ops/reports", label: "維運報告", icon: FileText, permission: "ops.reports.read", group: "維運中心" },
   { href: "/ops/rules", label: "告警規則", icon: SlidersHorizontal, permission: "ops.rules.manage", group: "維運中心" },
   { href: "/ops/settings", label: "維運設定", icon: Wrench, permission: "ops.settings.manage", group: "維運中心" },
-  // 自動化中心（#61）：目前只有 API 整合，P6-b 會把這裡改成 `/automation`（分頁：流程、API 整合…）。
-  { href: "/automation/integrations", label: "自動化中心", icon: Plug, permission: "integrations.manage" },
+  // 自動化中心（#61／#62）：工作流程、排程管理、API 整合三個分頁（automation-center-tabs）；API 整合分頁只對 integrations.manage 顯示。
+  { href: "/automation/flows", label: "自動化中心", icon: Workflow, permission: "automation.read", matchPrefix: "/automation" },
   { href: "/settings", label: "設定", icon: Settings, permission: "settings.manage" },
   // Auditor、Department Admin 沒有 settings.manage，所以操作稽核獨立列一項，依 audit_logs.read 顯示。
   { href: "/settings/audit", label: "操作稽核", icon: ScrollText, permission: "audit_logs.read" },
@@ -59,7 +61,7 @@ export function isActive(pathname: string, href: string): boolean {
 /** 目前頁對應的選單項目：符合的項目中取最長的 href（`/settings/audit` 不同時點亮 `/settings`）。 */
 export function activeHref(pathname: string, items: readonly NavItem[]): string | undefined {
   return items
-    .filter((item) => isActive(pathname, item.href))
+    .filter((item) => isActive(pathname, item.matchPrefix ?? item.href))
     .reduce<string | undefined>(
       (best, item) => (best === undefined || item.href.length > best.length ? item.href : best),
       undefined,

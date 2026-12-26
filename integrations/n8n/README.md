@@ -34,7 +34,9 @@
 | `agent_task.completed` | AI 生成任務（父任務）成功：整次生成跑完（需求文件確認、continue 之後的 Metadata 階段與部署，#86）；停在確認文件閘門時不發 | 發起任務的人 | `task`（id、name、task_type、agent_code、status、conversation_id、retry_count、started_at、completed_at、stages）、`error`＝null、`project` |
 | `agent_task.failed` | AI 生成任務失敗（含送出或 continue 時佇列無法使用、等待憑證的部署被新部署取代） | 發起任務的人 | 同上；`error`＝{code, stage, detail_code}（只有代碼，沒有訊息全文） |
 
-Phase 3 的簽核事件（`approval.*`）與 `record.*`、`schedule.tick` 之後沿用同一條管線（P6-a2 起）。
+| `schedule.tick` | 平台排程到期（#62）；**只送給該流程**，沒有廣播 | NULL | `flow_id`、`flow_name`、`scheduled_for`（應觸發的時間，ISO 8601）、`project`（id、name）；重跑時多 `rerun_of_run_id` |
+
+Phase 3 的簽核事件（`approval.*`）與 `record.*` 之後沿用同一條管線（P6-a2 起）。
 
 **payload 只放摘要**：不含文件內容、對話與需求原文、模型輸出、錯誤訊息全文、應用的正式資料。
 流程需要細節時要經平台 API 取得並受權限控管（ADR-0004）。
@@ -109,6 +111,83 @@ JSON 的暫存複本、`n8n import:workflow` 匯入，再 `n8n update:workflow -
 **手動（自動匯入失敗時）**：把 JSON 裡的 `__JB_ONE_WEBHOOK_SECRET__` 換成 `N8N_WEBHOOK_SECRET` 的值
 （不要把換過的檔案存回 repo）→ 經平台打開 n8n 編輯器 → Workflows › Import from File → 右上角 Active 打開。
 
+## 平台管理的自動化流程（#62）
+
+自動化中心（`/automation/flows`）建立的流程，定義存在平台（版本化），**啟用時由平台推送到 n8n**
+（n8n REST API，需要 `N8N_API_KEY`）。上面的驗章範例流程（`jb-one-event-receiver.json`）不受影響，
+照舊接收廣播事件。
+
+### webhook path 與事件副本
+
+- 每條流程有自己的 webhook：`/webhook/jb-one-flows/{flow_id}`。啟用時平台把定義裡**唯一的觸發節點**
+  （`n8n-nodes-base.webhook` 或 `n8n-nodes-jb-one.jbOneEventTrigger`）的 `parameters.path` 改寫成
+  `jb-one-flows/{flow_id}`、`httpMethod` 改成 `POST`、`webhookId` 設成流程 ID；定義裡原本寫的 path 不會生效。
+- 平台寫事件時，除了廣播事件（送 `jb-one-events`），還會為同 Project、同觸發型別、啟用中的每條流程各寫一筆
+  **副本**，投遞到該流程的 webhook。副本的事件 ID 和廣播不同，`data` 多 `flow_id` 與 `source_event_id`
+  （原廣播事件的 ID）；格式、簽章、重試規則與上面完全相同。
+- `schedule.tick` 與「重跑」只有副本。重跑的副本是新事件 ID，`data` 多 `rerun_of_event_id`（或排程型的
+  `rerun_of_run_id`）。
+
+### 啟用、停用與覆寫
+
+- **啟用**：平台用目前版本組 workflow（名稱 `jb-one｜{專案}｜{流程}`；丟掉節點的 credentials；設定只保留
+  executionOrder、timezone、executionTimeout、saveData* 等）→ 已推送過就 `PUT /api/v1/workflows/{id}`
+  （n8n 找不到就重新建立）否則 `POST` → `activate`。**每次啟用都會用平台的版本覆寫 n8n 裡的 workflow**，
+  在 n8n 介面直接改的內容會被蓋掉；要改流程請在平台存新版本再「重新啟用」。
+- **停用**：平台先停（不再送事件、未送出的副本改 failed），再盡力呼叫 n8n deactivate；n8n 失敗時平台照樣
+  停用並提示。反過來，**在 n8n 介面停用 workflow 不會同步回平台**（平台仍顯示啟用中，事件會投遞失敗並
+  退避重試），請一律從平台停用。
+- 平台的白名單只允許少數節點型別（見 `GET /api/v1/automation/catalog`）。Code 節點在白名單內，可以發任意
+  HTTP 請求，這是已知風險（`docs/SECURITY.md`）。
+
+### 兩個佔位字串
+
+定義裡任何字串值中的佔位字串，推送時才由平台替換（資料庫只存佔位，不存真值）：
+
+| 佔位 | 換成 |
+|---|---|
+| `__JB_ONE_WEBHOOK_SECRET__` | `N8N_WEBHOOK_SECRET`（驗章、回報簽章用）。平台沒有設定 secret 時保留原字串，驗章一律失敗（fail-closed） |
+| `__JB_ONE_FLOW_ID__` | 這條流程的 ID |
+
+流程的觸發節點後面請接一個和範例流程相同的驗章 Code 節點（複製 `jb-one-event-receiver.json` 的
+「驗章與去重」，secret 寫佔位字串）。
+
+### 回報執行結果
+
+流程跑完（或失敗）時回報給平台，平台記成執行紀錄（`POST /api/v1/automation/runs/report`，簽章規則與事件
+相同）。範例 Code 節點（放在流程最後；觸發節點名稱改成你的）：
+
+```js
+const crypto = require('crypto');
+const secret = '__JB_ONE_WEBHOOK_SECRET__';
+const event = $('收事件').first().json.body;          // 觸發節點收到的事件 body
+const payload = {
+  flow_id: event.data.flow_id,                         // 副本與 schedule.tick 都有
+  event_id: event.event_id,
+  n8n_execution_id: String($execution.id),
+  status: 'succeeded',                                  // 錯誤分支改成 'failed' 並帶 error
+  // error: $json.error?.message,
+};
+const raw = JSON.stringify(payload);
+const timestamp = String(Math.floor(Date.now() / 1000));
+const signature = 'sha256=' + crypto.createHmac('sha256', secret).update(`${timestamp}.${raw}`).digest('hex');
+await this.helpers.httpRequest({
+  method: 'POST',
+  url: 'http://api:8000/api/v1/automation/runs/report',
+  headers: { 'Content-Type': 'application/json', 'X-JB-Timestamp': timestamp, 'X-JB-Signature': signature },
+  body: raw,
+});
+return $input.all();
+```
+
+- 簽的是**送出的原始字串**，所以 body 要傳字串（不要讓 n8n 重新序列化物件）。
+- 失敗回報：可能失敗的節點設 `onError: continueErrorOutput`（Settings › On Error › Continue (using error
+  output)），錯誤輸出接一個同樣的回報節點、`status: 'failed'`、`error` 帶錯誤訊息（平台存前 2000 字）。
+- 同一個 `n8n_execution_id` 可以先報 `running` 再報 `succeeded`／`failed`，平台更新同一筆；晚到的 `running`
+  不會蓋掉終態。
+- 以上 JavaScript 沒有在真 n8n 上跑過（`this.helpers.httpRequest` 在 Code 節點的行為、`$execution.id` 的型別），
+  需要 owner 驗證。
+
 ## compose 的 n8n 服務
 
 | 項目 | 設定 | 理由 |
@@ -139,7 +218,8 @@ JSON 的暫存複本、`n8n import:workflow` 匯入，再 `n8n update:workflow -
 - 每個請求都重新檢查平台權限；角色被拿掉立刻 403、帳號停用 401。
 - 代理與平台 API 同一個 origin：n8n 前端程式碼在 API origin 執行。這是第一版的取捨，Nginx 建好後
   應改成獨立子網域並以 `auth_request` 驗證（見 `docs/SECURITY.md`）。
-- n8n 的 webhook 不經代理對外；平台以內部位址 `http://n8n:5678/webhook/…` 呼叫。
+- n8n 的 webhook 不經代理對外；平台以內部位址 `http://n8n:5678/webhook/…` 呼叫（流程副本送
+  `{N8N_INTERNAL_URL}/webhook/jb-one-flows/{flow_id}`）。
 
 ## owner 驗證（真 compose）
 

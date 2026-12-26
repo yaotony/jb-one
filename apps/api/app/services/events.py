@@ -10,6 +10,13 @@
 | `specification.confirmed` | `POST /specifications/{id}/confirm` 把文件標成已確認 | 確認的人 |
 | `agent_task.completed` | 父任務（整次生成）轉 succeeded | 發起任務的人 |
 | `agent_task.failed` | 父任務轉 failed（Agent 失敗、佇列無法使用、部署被取代） | 發起任務的人 |
+| `schedule.tick` | 平台排程到期（`run_due_schedules`，#62）；只有副本 | 無（NULL） |
+
+**廣播與副本**（P6-b，#62）：`emit_event` 先寫一筆廣播事件（`target_flow_id` NULL，送
+`jb-one-events`），再在同一個交易查同 Project、同觸發型別、active 的自動化流程，每條各寫一筆副本
+（`target_flow_id`＝流程 ID，payload 多 `flow_id`、`source_event_id`，
+送 `jb-one-flows/{flow_id}`）。
+`schedule.tick` 與重跑直接帶 `target_flow_id`，只寫那一筆副本（不廣播、不再分送）。
 
 payload（送到 n8n 的 `data`）只放摘要：ID、名稱、狀態、Project（id、name）。**不放**文件內容、
 對話與需求原文、模型輸出、錯誤訊息全文（可能夾帶使用者輸入）——n8n 需要細節時要經平台 API
@@ -26,13 +33,21 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import AgentTask, EventOutbox, Project, Specification
+from app.models import AgentTask, AutomationFlow, EventOutbox, Project, Specification
 from jb_one_agents.agents import DOCUMENT_FILENAMES
 
 SPECIFICATION_CONFIRMED = "specification.confirmed"
 AGENT_TASK_COMPLETED = "agent_task.completed"
 AGENT_TASK_FAILED = "agent_task.failed"
-EVENT_TYPES: tuple[str, ...] = (SPECIFICATION_CONFIRMED, AGENT_TASK_COMPLETED, AGENT_TASK_FAILED)
+SCHEDULE_TICK = "schedule.tick"
+EVENT_TYPES: tuple[str, ...] = (
+    SPECIFICATION_CONFIRMED,
+    AGENT_TASK_COMPLETED,
+    AGENT_TASK_FAILED,
+    SCHEDULE_TICK,
+)
+# 只能送給指定流程的型別（呼叫端一定要帶 target_flow_id）
+TARGETED_ONLY_EVENT_TYPES: tuple[str, ...] = (SCHEDULE_TICK,)
 
 _TASK_OUTCOMES = {"succeeded": AGENT_TASK_COMPLETED, "failed": AGENT_TASK_FAILED}
 # 失敗原因只帶代碼（人話訊息可能含供應商回應或使用者輸入，不送出平台）
@@ -55,23 +70,46 @@ async def emit_event(
     actor_user_id: uuid.UUID | None,
     data: dict[str, Any],
     occurred_at: datetime | None = None,
+    target_flow_id: uuid.UUID | None = None,
 ) -> EventOutbox:
-    """在呼叫端的交易裡新增一筆待投遞事件（flush，不 commit）。"""
+    """在呼叫端的交易裡新增一筆待投遞事件（flush，不 commit）；回傳原本那筆（不是副本）。
+
+    沒帶 `target_flow_id` 且有 Project 時，順便為訂閱的 active 流程各寫一筆副本。
+    """
     if event_type not in EVENT_TYPES:
         raise ValueError(f"未定義的事件型別：{event_type}（請先加到 app/services/events.py）")
+    if event_type in TARGETED_ONLY_EVENT_TYPES and target_flow_id is None:
+        raise ValueError(f"{event_type} 只能送給指定的流程（需要 target_flow_id）")
     moment = occurred_at or datetime.now(UTC)
-    event = EventOutbox(
-        id=uuid.uuid4(),
-        event_type=event_type,
-        occurred_at=moment,
-        project_id=project_id,
-        actor_user_id=actor_user_id,
-        payload=_jsonable(data),
-        status="pending",
-        attempts=0,
-        next_attempt_at=moment,
-    )
+
+    def build(payload: dict[str, Any], target: uuid.UUID | None) -> EventOutbox:
+        return EventOutbox(
+            id=uuid.uuid4(),
+            event_type=event_type,
+            occurred_at=moment,
+            project_id=project_id,
+            actor_user_id=actor_user_id,
+            payload=_jsonable(payload),
+            status="pending",
+            attempts=0,
+            next_attempt_at=moment,
+            target_flow_id=target,
+        )
+
+    event = build(data, target_flow_id)
     session.add(event)
+    if target_flow_id is None and project_id is not None:
+        flow_ids = await session.scalars(
+            select(AutomationFlow.id)
+            .where(
+                AutomationFlow.project_id == project_id,
+                AutomationFlow.trigger_event_type == event_type,
+                AutomationFlow.status == "active",
+            )
+            .order_by(AutomationFlow.created_at)
+        )
+        for flow_id in flow_ids.all():
+            session.add(build({**data, "flow_id": flow_id, "source_event_id": event.id}, flow_id))
     await session.flush()
     return event
 
