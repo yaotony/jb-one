@@ -23,7 +23,15 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.core.permissions import AUDITOR, GENERAL_USER, IT_ADMIN, PROJECT_OWNER
-from app.models import Agent, AgentTask, AuditLog, Conversation, Specification, TaskEvent
+from app.models import (
+    Agent,
+    AgentTask,
+    AuditLog,
+    Conversation,
+    EventOutbox,
+    Specification,
+    TaskEvent,
+)
 from jb_one_agents.agents.architect.contract import parse_service_contract
 from jb_one_agents.testing import sample_api_service, sample_page_service
 from jb_one_codegen import MANIFEST_FILENAME, render_repo
@@ -188,6 +196,16 @@ async def _execute(database_url: str, stmt: Any) -> None:
             await conn.execute(stmt)
     finally:
         await engine.dispose()
+
+
+async def _failed_events(database_url: str, task_id: str) -> list[Any]:
+    rows = await _rows(
+        database_url,
+        select(EventOutbox.project_id, EventOutbox.actor_user_id, EventOutbox.payload).where(
+            EventOutbox.event_type == "agent_task.failed"
+        ),
+    )
+    return [row for row in rows if row.payload["task"]["id"] == task_id]
 
 
 def _stages(task: dict[str, Any]) -> dict[str, str]:
@@ -363,6 +381,16 @@ async def test_confirm_marks_task_failed_when_queue_unavailable(world: World) ->
     assert confirmed.status_code == 200 and confirmed.json()["data"]["status"] == "confirmed"
     task = await world.task(data["task_id"])
     assert task["status"] == "failed" and task["error"]["code"] == "queue_unavailable"
+    # 父任務轉 failed 也要寫 outbox 的 agent_task.failed（#69、#134）
+    [event] = await _failed_events(world.database_url, data["task_id"])
+    assert event.actor_user_id == world.member.id
+    assert str(event.project_id) == world.project_id
+    assert event.payload["task"]["status"] == "failed"
+    assert event.payload["error"] == {
+        "code": "queue_unavailable",
+        "stage": None,
+        "detail_code": "AI_QUEUE_UNAVAILABLE",
+    }
 
 
 # ---- 修改意見 → v2，v1 保留 ----

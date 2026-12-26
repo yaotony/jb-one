@@ -9,7 +9,7 @@
 |---|---|---|
 | `specification.confirmed` | `POST /specifications/{id}/confirm` 把文件標成已確認 | 確認的人 |
 | `agent_task.completed` | 父任務（整次生成）轉 succeeded | 發起任務的人 |
-| `agent_task.failed` | 父任務轉 failed（Agent 失敗、佇列無法使用、部署被取代） | 發起任務的人 |
+| `agent_task.failed` | 父任務轉 failed（Agent／佇列失敗、部署被取代、重跑） | 發起任務的人 |
 
 payload（送到 n8n 的 `data`）只放摘要：ID、名稱、狀態、Project（id、name）。**不放**文件內容、
 對話與需求原文、模型輸出、錯誤訊息全文（可能夾帶使用者輸入）——n8n 需要細節時要經平台 API

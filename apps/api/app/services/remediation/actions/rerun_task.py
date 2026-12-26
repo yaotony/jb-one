@@ -21,6 +21,7 @@ from app.models import AgentExecution, AgentTask, Incident, RemediationAction
 from app.services import agent_tasks as tasks
 from app.services import task_controls as controls
 from app.services.alert_rule_catalog import TASK_STUCK
+from app.services.events import emit_task_outcome
 from app.services.remediation.base import (
     ActionContext,
     CheckResult,
@@ -149,6 +150,8 @@ class RerunTask(Action):
                     {"at": moment.isoformat(), "type": "status", "status": "failed", "by": CODE},
                 ]
             tasks.transition(parent, "failed", at=moment, error=error)
+            # 要在 prepare_retry 把父任務改回 queued 之前發
+            await emit_task_outcome(ctx.session, parent)
         events = await controls.prepare_retry(ctx.session, parent, children)
         task_id = parent.id
         redis = ctx.deps.redis

@@ -37,6 +37,7 @@ from app.models import AgentTask, Project, Specification, TaskEvent
 from app.schemas.common import ErrorCode
 from app.services import agent_tasks as tasks
 from app.services import task_controls as controls
+from app.services.events import emit_task_outcome
 from app.services.project_scope import OWNER, ProjectScope
 from app.services.task_events import publish_events, record_event
 from app.services.task_failures import QUEUE_UNAVAILABLE, failure
@@ -200,6 +201,7 @@ async def dispatch_code_stages(
             detail_code="AI_QUEUE_UNAVAILABLE",
         )
         tasks.transition(parent, "failed", error=error)
+        await emit_task_outcome(session, parent)
         event = await controls.status_event(session, parent)
         await session.commit()
         await publish_events(request.app.state.redis.client, [event])
