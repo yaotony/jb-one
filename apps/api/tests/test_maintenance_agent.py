@@ -29,6 +29,7 @@ from app.models import (
     AgentTask,
     Attachment,
     AuditLog,
+    EventOutbox,
     Incident,
     LlmCall,
     RemediationAction,
@@ -256,6 +257,20 @@ async def test_auto_diagnosis_rerun_task_verified_and_resolved(
         [rerun] = await _scalars(db, select(AgentTask).where(AgentTask.id == parent_id))
         assert rerun.status == "queued" and rerun.retry_count == 1
         assert enqueued.agent_tasks == [parent_id]
+        # 停掉卡住的那次執行時父任務轉過 failed，outbox 要有 agent_task.failed（#69、#134）
+        events_out = await _scalars(
+            db, select(EventOutbox).where(EventOutbox.event_type == "agent_task.failed")
+        )
+        [failed] = [e for e in events_out if e.payload["task"]["id"] == str(parent_id)]
+        assert failed.actor_user_id == owner.id
+        assert failed.project_id == rerun.project_id
+        assert failed.payload["task"]["status"] == "failed"
+        assert failed.payload["task"]["retry_count"] == 0
+        assert failed.payload["error"] == {
+            "code": "timeout",
+            "stage": None,
+            "detail_code": "AI_TASK_STUCK",
+        }
         [action] = await _scalars(
             db, select(RemediationAction).where(RemediationAction.incident_id == incident.id)
         )
