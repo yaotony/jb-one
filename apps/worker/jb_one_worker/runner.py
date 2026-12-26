@@ -15,6 +15,13 @@
 對話狀態 waiting_user；回覆後 api 把子任務改回 queued 再排入佇列，從 checkpoint 接續
 （接續也要重新取執行名額；沒有名額時父任務改回 queued 排隊）。
 
+服務合約（#52）：架構設計（A03）回傳 `data.code_stages="skipped"`（合約沒有服務）時，程式碼階段
+（`CODE_STAGE_KEYS`）由 queued 改成 skipped、推 `task.status`，父任務照常彙總成 succeeded；
+合約有服務時 A03 回傳 `waiting_user`（`waiting_reason=confirm_contract`），之後由 api 的
+`POST /specifications/{id}/confirm`（Project Owner）讓任務離開 waiting_user（見
+`app.services.contract_confirmation`），worker 不參與；之後就算父任務被排入（例如 Celery 重送），
+下一個階段沒有 Agent 時 worker 也不接手（回傳 held，不改任何狀態）。
+
 任務控制（#29）：
 - 同時執行上限：開始前向 Redis 取名額（`concurrency.acquire_slot`）；滿了任務留在 queued、
   寫 `result.queue_position` 並推 `task.status`；任務結束（不論結果）釋放名額，
@@ -49,7 +56,12 @@ from app.services.task_failures import (
 )
 from jb_one_agents import engine_version
 from jb_one_agents.agents import AgentError, AgentResult, agent_for_stage
-from jb_one_agents.orchestrator import TERMINAL_STATUSES, aggregate_status, next_runnable
+from jb_one_agents.orchestrator import (
+    CODE_STAGE_KEYS,
+    TERMINAL_STATUSES,
+    aggregate_status,
+    next_runnable,
+)
 from jb_one_llm import GatewayError
 from jb_one_worker.agent_runtime import (
     ATTACHMENT_UNREADABLE,
@@ -104,6 +116,11 @@ class TaskRunner:
             if parent.parent_task_id is not None or not await tasks.can_start(session, parent):
                 logger.info("agent_task_skipped", task_id=str(task_id), status=parent.status)
                 return "skipped"
+            upcoming = next_runnable(await tasks.load_children(session, parent.id))
+            if upcoming is not None and agent_for_stage(upcoming.stage or "") is None:
+                # 下一個階段還沒有 Agent（合約確認後等 P4-e 的程式碼階段，#52）：不接手、不改狀態
+                logger.info("agent_task_held", task_id=str(task_id), stage=upcoming.stage)
+                return "held"
             if not await acquire_slot(self._res, parent.id, parent.timeout_seconds):
                 if parent.status == "waiting_user":
                     # 回覆了釐清但沒有執行名額：父任務改回排隊，名額空出時照 FIFO 接續（#28）
@@ -327,8 +344,27 @@ class TaskRunner:
             ]
             payload = tasks.stage_payload(child)
             payload["result"] = None if child.status != "succeeded" else child.result
-            event = await self._emit(session, child, event_type, payload)
-            await self._commit(session, [event])
+            events = [await self._emit(session, child, event_type, payload)]
+            if child.status == "succeeded" and (child.result or {}).get("code_stages") == "skipped":
+                events += await self._skip_code_stages(session, child)
+            await self._commit(session, events)
+
+    async def _skip_code_stages(self, session: AsyncSession, child: AgentTask) -> list[TaskEvent]:
+        """服務合約沒有服務（#52）：還在 queued 的程式碼階段改成 skipped。"""
+        assert child.parent_task_id is not None  # noqa: S101 - 階段一定是子任務
+        events: list[TaskEvent] = []
+        moment = tasks.now()
+        for sibling in await tasks.load_children(session, child.parent_task_id):
+            if sibling.stage not in CODE_STAGE_KEYS or sibling.status != "queued":
+                continue
+            tasks.transition(sibling, "skipped", at=moment)
+            sibling.result = {"summary": "服務合約沒有程式碼服務，不需要這個階段"}
+            events.append(
+                await self._emit(
+                    session, sibling, "task.status", tasks.task_status_payload(sibling)
+                )
+            )
+        return events
 
     async def _pause_stage(
         self,
@@ -355,15 +391,23 @@ class TaskRunner:
         ]
         payload = tasks.task_status_payload(child)
         payload["questions"] = questions
+        for key in ("waiting_reason", "contract_id", "contract_version"):
+            if result.data.get(key) is not None:
+                payload[key] = result.data[key]
         return await self._emit(session, child, "task.status", payload)
 
 
 def _waiting_result(children: list[AgentTask]) -> dict[str, Any]:
-    """父任務彙總成 waiting_user 時，帶上等待中子任務的問題（不含 checkpoint）。"""
+    """父任務彙總成 waiting_user 時，帶上等待中子任務的問題或合約（不含 checkpoint）。"""
     for child in children:
         if child.status == "waiting_user" and child.result:
-            return {
+            waiting: dict[str, Any] = {
                 "waiting_stage": child.stage,
                 "questions": list(child.result.get("questions") or []),
             }
+            # 等待 Project Owner 確認服務合約（#52）
+            for key in ("waiting_reason", "contract_id", "contract_version", "services"):
+                if child.result.get(key) is not None:
+                    waiting[key] = child.result[key]
+            return waiting
     return {}

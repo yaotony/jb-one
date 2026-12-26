@@ -12,6 +12,7 @@ import { ErrorState, LoadingState } from "@/components/ui/state";
 import type { ApiClientOptions } from "@/lib/api-client";
 import { describeFailure } from "@/lib/projects-api";
 import { confirmSpecification, getSpecification, listSpecifications } from "@/lib/tasks-api";
+import { ContractView, normalizeContract } from "./contract-view";
 
 type State = { phase: "loading" } | { phase: "ready"; spec: Specification } | { phase: "error"; message: string };
 
@@ -37,25 +38,38 @@ export function applyConfirmed(list: SpecificationItem[], confirmed: Specificati
  *
  * #28：同一段對話同類型的舊版本可以用下拉切換；`canConfirm`（專案 Owner 或管理者）才有
  * 「確認此版」按鈕，確認後同類型原本已確認的版本改成「已被取代」。
+ *
+ * P4-d：服務合約（`service_contract`）上方用結構化資料渲染、下接 Markdown；確認按鈕是「確認合約」，
+ * 只看 `canConfirmContract`（專案 Owner 或有 `contracts.confirm`）；草稿狀態且有 `onRevise` 時
+ * 可填修改意見（送出後由工作區走對話回覆，Architect 會產出下一版）。
  */
 export function DocumentPreview({
   document,
   onClose,
   clientOptions,
   canConfirm = false,
+  canConfirmContract = false,
   onConfirmed,
+  onRevise,
 }: {
   document: SpecificationItem;
   onClose: () => void;
   clientOptions?: ApiClientOptions;
   canConfirm?: boolean;
+  /** 服務合約的確認權限：專案 Owner，或有 contracts.confirm 且能寫入專案 */
+  canConfirmContract?: boolean;
   onConfirmed?: (spec: SpecificationItem) => void;
+  /** 送出合約修改意見；回傳是否成功（成功後關閉預覽）。沒有就不顯示輸入框 */
+  onRevise?: (text: string) => Promise<boolean>;
 }) {
   const [current, setCurrent] = useState<SpecificationItem>(document);
   const [versions, setVersions] = useState<SpecificationItem[]>([document]);
   const [state, setState] = useState<State>({ phase: "loading" });
   const [confirming, setConfirming] = useState(false);
   const [confirmError, setConfirmError] = useState<string | null>(null);
+  const [reviseText, setReviseText] = useState("");
+  const [revising, setRevising] = useState(false);
+  const [reviseError, setReviseError] = useState<string | null>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
 
   // 同對話同類型的全部版本（新到舊）
@@ -100,6 +114,7 @@ export function DocumentPreview({
     const next = versions.find((v) => v.id === id);
     if (!next || next.id === current.id) return;
     setConfirmError(null);
+    setReviseError(null);
     setState({ phase: "loading" });
     setCurrent(next);
   };
@@ -119,7 +134,25 @@ export function DocumentPreview({
     onConfirmed?.(item);
   };
 
+  const revise = async () => {
+    const text = reviseText.trim();
+    if (!text || !onRevise) return;
+    setRevising(true);
+    setReviseError(null);
+    const sentOk = await onRevise(text);
+    setRevising(false);
+    if (sentOk) {
+      setReviseText("");
+      onClose();
+    } else {
+      setReviseError("修改意見送出失敗，請稍後再試。");
+    }
+  };
+
   const status = SPEC_STATUS[current.status];
+  const isContract = current.document_type === "service_contract";
+  const showConfirm = isContract ? canConfirmContract : canConfirm;
+  const contract = isContract && state.phase === "ready" ? normalizeContract(state.spec.structured) : null;
 
   return (
     <div className="doc-preview-backdrop" onClick={onClose}>
@@ -152,9 +185,9 @@ export function DocumentPreview({
           <Pill tone={status.tone} data-testid="doc-status">
             {status.label}
           </Pill>
-          {canConfirm && current.status !== "confirmed" ? (
+          {showConfirm && current.status !== "confirmed" ? (
             <Button variant="secondary" onClick={() => void confirm()} disabled={confirming}>
-              {confirming ? "確認中…" : "確認此版"}
+              {confirming ? "確認中…" : isContract ? "確認合約" : "確認此版"}
             </Button>
           ) : null}
           <Button ref={closeButton} variant="text" onClick={onClose} aria-label="關閉預覽">
@@ -169,16 +202,42 @@ export function DocumentPreview({
         <div className="doc-preview-body">
           {state.phase === "loading" ? <LoadingState label="正在載入文件…" /> : null}
           {state.phase === "error" ? <ErrorState title="無法載入文件">{state.message}</ErrorState> : null}
+          {contract ? <ContractView contract={contract} /> : null}
           {state.phase === "ready" ? (
             state.spec.content !== null ? (
               <div className="md" data-testid="markdown-preview">
                 <Markdown remarkPlugins={[remarkGfm]}>{state.spec.content}</Markdown>
               </div>
-            ) : (
+            ) : contract ? null : (
               <pre className="data doc-json">{JSON.stringify(state.spec.structured, null, 2)}</pre>
             )
           ) : null}
         </div>
+        {isContract && onRevise && current.status === "draft" ? (
+          <div className="contract-revise">
+            <label htmlFor="contract-revise-input" className="text-xs text-ink-2">
+              修改意見
+            </label>
+            <textarea
+              id="contract-revise-input"
+              className="field-input"
+              rows={3}
+              value={reviseText}
+              onChange={(event) => setReviseText(event.target.value)}
+              placeholder="不想照這份合約做的地方，寫在這裡，AI 會產出新版本"
+            />
+            {reviseError ? (
+              <p role="alert" className="task-error">
+                {reviseError}
+              </p>
+            ) : null}
+            <div>
+              <Button variant="secondary" onClick={() => void revise()} disabled={revising || !reviseText.trim()}>
+                {revising ? "送出中…" : "送出修改意見"}
+              </Button>
+            </div>
+          </div>
+        ) : null}
       </div>
     </div>
   );

@@ -261,7 +261,7 @@ async def test_agents_list(make_auth_client: ClientFactory, migrated_database: s
     items = response.json()["data"]
     assert [item["code"] for item in items] == [f"A{n:02d}" for n in range(1, 13)]
     implemented = [item["code"] for item in items if item["implemented"]]
-    assert implemented == ["A01", "A02"]
+    assert implemented == ["A01", "A02", "A03"]
     assert all(item["status"] == "disabled" for item in items if not item["implemented"])
     assert all(item["model_provider"] == "anthropic" for item in items)
     assert "system_prompt" not in items[0]

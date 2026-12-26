@@ -1,14 +1,16 @@
 """Agent 任務、執行紀錄、任務事件、規格文件（Phase 2，#27）。
 
 - `agent_tasks`：Orchestrator 建立的任務樹（規格書 5.2 C 調整）。父任務（A01，task_type=generate）
-  代表整次生成；子任務對應各階段（`stage`、`order_index`），尚未實作的階段固定 `not_implemented`。
+  代表整次生成；子任務對應各階段（`stage`、`order_index`），尚未實作的階段固定 `not_implemented`；
+  服務合約沒有服務時程式碼階段改成 `skipped`（#52）。
   `result` 取代規格的 output；失敗時 `error`＝{code, message, stage}，`result.error` 同步一份。
 - `agent_executions`：一次階段執行（含模型、Token、成本、engine 版本、`log` 步驟清單）。
 - `task_events`：SSE 的來源。事件先寫這張表（`id` 是 SSE 的 event id）再經 Redis pub/sub 推播，
   斷線重連時以 `Last-Event-ID` 從這裡補發。
 - `specifications`：Requirement Agent 產出的文件（規格書 5.2 B 調整）：五份 Markdown 存 `content`，
   結構化 JSON 存 `structured`；同一對話每次產出 version +1，
-  `supersedes_id` 指向同對話同類型的上一版。
+  `supersedes_id` 指向同對話同類型的上一版。服務合約（`service_contract`，#52）由 Architect Agent
+  產出，`content`（Markdown 說明）與 `structured`（合約 JSON）都有，版本號在同對話的合約之間遞增。
   status：draft → confirmed（Owner 確認，同專案同類型只能有一個）→ superseded（確認了別的版本）。
 - `project_context`（#28）：每個專案一筆 AI 專案摘要（任務成功後由 Agent 更新，或手動重新整理）。
 """
@@ -50,6 +52,7 @@ TASK_STATUSES = (
     "cancelled",
     "handed_over",
     "not_implemented",
+    "skipped",
 )
 EXECUTION_STATUSES = ("running", "succeeded", "failed", "cancelled")
 DOCUMENT_TYPES = (
@@ -59,6 +62,7 @@ DOCUMENT_TYPES = (
     "acceptance_criteria",
     "business_rules",
     "structured",
+    "service_contract",
 )
 SPECIFICATION_STATUSES = ("draft", "confirmed", "superseded")
 

@@ -1,6 +1,6 @@
 """`/api/v1/agents` 管理端點：權限矩陣、未實作 409、模型 422、7 日成本、稽核前後值。
 
-連真的 PostgreSQL／Redis。每個測試結束後把 A01、A02 的設定還原成種子值。
+連真的 PostgreSQL／Redis。每個測試結束後把 A01、A02、A03 的設定還原成種子值。
 """
 
 from __future__ import annotations
@@ -56,7 +56,7 @@ async def agent_ids(migrated_database: str) -> AsyncIterator[dict[str, str]]:
     ids = await _agent_ids(migrated_database)
     yield ids
     resets = []
-    for code in ("A01", "A02"):
+    for code in ("A01", "A02", "A03"):
         definition = AGENTS_BY_CODE[code]
         resets.append(
             update(Agent)
@@ -114,8 +114,9 @@ async def test_list_has_cost_7d_aggregated_from_llm_calls(
     assert response.status_code == 200
     assert items["A02"]["cost_7d_twd"] >= 2.0
     assert items["A02"]["calls_7d"] >= 3
-    assert items["A03"]["cost_7d_twd"] == 0
-    assert items["A03"]["calls_7d"] == 0
+    # 未實作的 Agent 沒有呼叫（A03 已實作，#52；其他測試可能留下它的呼叫紀錄）
+    assert items["A04"]["cost_7d_twd"] == 0
+    assert items["A04"]["calls_7d"] == 0
     assert items["A01"]["description"] == AGENTS_BY_CODE["A01"].description
     assert "claude-sonnet-5-5" in response.json()["meta"]["allowed_models"]
 
@@ -164,21 +165,43 @@ async def test_endpoints_require_login_and_no_create(make_auth_client: ClientFac
 async def test_unimplemented_agent_cannot_be_enabled_or_configured(
     make_auth_client: ClientFactory, migrated_database: str, agent_ids: dict[str, str]
 ) -> None:
-    a03 = agent_ids["A03"]
+    """A03 已實作（#52）之後，未實作的例子改用 A04～A12。"""
     async with make_auth_client() as client:
         admin = await _actor(client, migrated_database, IT_ADMIN)
-        enable = await admin.post(f"{AGENTS}/{a03}/enable", {})
-        patch = await admin.patch(f"{AGENTS}/{a03}", {"token_budget": 1000})
-        disable = await admin.post(f"{AGENTS}/{a03}/disable", {})
+        for code in ("A04", "A05", "A06", "A07", "A08", "A09", "A10", "A11", "A12"):
+            agent = agent_ids[code]
+            enable = await admin.post(f"{AGENTS}/{agent}/enable", {})
+            patch = await admin.patch(f"{AGENTS}/{agent}", {"token_budget": 1000})
+            assert enable.status_code == 409, code
+            assert enable.json()["error"]["code"] == "CONFLICT"
+            assert patch.status_code == 409, code
+        a04 = agent_ids["A04"]
+        disable = await admin.post(f"{AGENTS}/{a04}/disable", {})
         missing = await admin.post(f"{AGENTS}/{uuid.uuid4()}/enable", {})
-    assert enable.status_code == 409
-    assert enable.json()["error"]["code"] == "CONFLICT"
-    assert patch.status_code == 409
     assert disable.status_code == 200  # 本來就停用，維持停用
     assert disable.json()["data"]["status"] == "disabled"
     assert missing.status_code == 404
-    (rows,) = await _run(migrated_database, select(Agent.status).where(Agent.code == "A03"))
+    (rows,) = await _run(migrated_database, select(Agent.status).where(Agent.code == "A04"))
     assert rows[0][0] == "disabled"
+
+
+async def test_architect_agent_is_implemented_and_can_be_toggled(
+    make_auth_client: ClientFactory, migrated_database: str, agent_ids: dict[str, str]
+) -> None:
+    """#52：A03 Architect Agent 已實作，可以停用、啟用、調整設定。"""
+    a03 = f"{AGENTS}/{agent_ids['A03']}"
+    async with make_auth_client() as client:
+        admin = await _actor(client, migrated_database, IT_ADMIN)
+        listed = {item["code"]: item for item in (await admin.get(AGENTS)).json()["data"]}
+        disable = await admin.post(f"{a03}/disable", {})
+        enable = await admin.post(f"{a03}/enable", {})
+        patch = await admin.patch(a03, {"token_budget": 150_000, "max_retries": 3})
+    assert listed["A03"]["implemented"] is True
+    assert listed["A03"]["status"] == "enabled"
+    assert disable.status_code == 200 and disable.json()["data"]["status"] == "disabled"
+    assert enable.status_code == 200 and enable.json()["data"]["status"] == "enabled"
+    assert patch.status_code == 200, patch.text
+    assert patch.json()["data"]["token_budget"] == 150_000
 
 
 async def test_validation_rejects_bad_model_and_values(

@@ -49,7 +49,19 @@ export function makeMessage(overrides: Partial<Message> = {}): Message {
   };
 }
 
+/** P4-d 之後的階段表（stage → 名稱 → agent_code）。 */
 const STAGES: [string, string, string][] = [
+  ["requirement", "A02", "需求分析"],
+  ["architecture", "A03", "架構設計"],
+  ["database", "A05", "資料庫設計"],
+  ["backend", "A06", "後端"],
+  ["frontend", "A07", "前端"],
+  ["build", "A11", "建置與檢查"],
+  ["deployment", "A11", "測試環境部署"],
+];
+
+/** P4-d 之前的舊任務樹：ui／workflow／testing／security 仍保留（not_implemented）。 */
+const LEGACY_STAGES: [string, string, string][] = [
   ["requirement", "A02", "需求分析"],
   ["architecture", "A03", "架構設計"],
   ["database", "A05", "資料庫設計"],
@@ -93,13 +105,13 @@ function baseTask(overrides: Partial<AgentTask>): AgentTask {
   };
 }
 
-/** 父任務＋10 個階段：需求分析依 `requirement` 狀態，其餘 not_implemented。 */
-export function makeTask(
-  overrides: Partial<AgentTask> = {},
-  requirement: Partial<AgentTask> = {},
+function buildTask(
+  stages: [string, string, string][],
+  overrides: Partial<AgentTask>,
+  patch: (stage: string, index: number) => Partial<AgentTask>,
 ): AgentTask {
   const id = overrides.id ?? "t-1";
-  const children = STAGES.map(([stage, code, name], index) =>
+  const children = stages.map(([stage, code, name], index) =>
     baseTask({
       id: `${id}-${stage}`,
       parent_task_id: id,
@@ -108,13 +120,37 @@ export function makeTask(
       stage,
       name,
       order_index: index,
-      implemented: index === 0,
-      status: index === 0 ? "queued" : "not_implemented",
       last_event_id: null,
-      ...(index === 0 ? requirement : {}),
+      ...patch(stage, index),
     }),
   );
   return baseTask({ id, children, ...overrides });
+}
+
+/**
+ * 父任務＋7 個階段：需求分析依 `requirement` 狀態，其餘階段 queued（程式碼階段 implemented 也是 true）。
+ * `stages` 可依階段代碼覆寫子任務（例如 architecture 的 waiting_user、database 的 skipped）。
+ */
+export function makeTask(
+  overrides: Partial<AgentTask> = {},
+  requirement: Partial<AgentTask> = {},
+  stages: Record<string, Partial<AgentTask>> = {},
+): AgentTask {
+  return buildTask(STAGES, overrides, (stage, index) => ({
+    implemented: true,
+    status: "queued",
+    ...(index === 0 ? requirement : {}),
+    ...(stages[stage] ?? {}),
+  }));
+}
+
+/** 舊任務樹（10 個階段，只有需求分析可執行）。 */
+export function makeLegacyTask(overrides: Partial<AgentTask> = {}, requirement: Partial<AgentTask> = {}): AgentTask {
+  return buildTask(LEGACY_STAGES, overrides, (_stage, index) => ({
+    implemented: index === 0,
+    status: index === 0 ? "queued" : "not_implemented",
+    ...(index === 0 ? requirement : {}),
+  }));
 }
 
 export function makeSpec(overrides: Partial<SpecificationItem> = {}): SpecificationItem {

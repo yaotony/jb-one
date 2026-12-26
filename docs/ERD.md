@@ -308,8 +308,8 @@ Orchestrator 的任務樹：父任務（`agent_code` A01、`task_type` generate�
 | `task_type`、`stage`、`name` | varchar | 子任務的 `stage`：requirement、architecture… |
 | `order_index` | int | 階段順序 |
 | `implemented` | bool | false 時 status 只能是 `not_implemented`（CHECK） |
-| `status` | varchar(30) | queued／running／waiting_user／succeeded／failed／cancelled／handed_over／not_implemented |
-| `input`、`result`、`error` | jsonb | `error`＝{code, message, stage, suggestion, detail_code}（失敗時 `result.error` 同一份；`code` 是原因代碼，見 `app/services/task_failures.py`）；因同時執行上限排隊時 `result.queue_position`＝第幾位；等待回覆時子任務 `result.questions`、`result.checkpoint`；重新執行後子任務 `input.budget_from_attempt`＝Token 預算從第幾次執行起算 |
+| `status` | varchar(30) | queued／running／waiting_user／succeeded／failed／cancelled／handed_over／not_implemented／skipped（0012 起；服務合約沒有服務時程式碼階段略過） |
+| `input`、`result`、`error` | jsonb | `error`＝{code, message, stage, suggestion, detail_code}（失敗時 `result.error` 同一份；`code` 是原因代碼，見 `app/services/task_failures.py`）；因同時執行上限排隊時 `result.queue_position`＝第幾位；等待回覆時子任務 `result.questions`、`result.checkpoint`；等服務合約確認時子任務與父任務 `result` 另有 `waiting_reason`（`confirm_contract`）、`contract_id`、`contract_version`；重新執行後子任務 `input.budget_from_attempt`＝Token 預算從第幾次執行起算 |
 | `budget_tokens`、`timeout_seconds`、`max_retries`、`retry_count` | int | 建立時取自 `agents`；`retry_count` 是父任務被重新執行的次數（`POST /ai/tasks/{id}/retry`，上限 `max_retries`；CHECK `retry_count <= max_retries + 1`） |
 | `cancel_requested` | bool | 取消／接管請求：worker 在階段開始前與每次模型呼叫前檢查後停止 |
 | `started_at`、`completed_at` | timestamptz | 可 NULL |
@@ -326,7 +326,7 @@ SSE 的來源（事件先寫這張表、commit 後才經 Redis 推播）；沒�
 
 ## specifications（0006）
 
-`project_id`（FK CASCADE）、`conversation_id`（FK SET NULL）、`source_task_id`（FK → agent_tasks，SET NULL）、`document_type`（prd／srs／user_stories／acceptance_criteria／business_rules／structured）、`content` text（Markdown）或 `structured` jsonb（只有 structured 類型，CHECK）、`version`（> 0）、`status`（draft／confirmed／superseded，0007 加 superseded）。`(conversation_id, document_type, version)` unique。
+`project_id`（FK CASCADE）、`conversation_id`（FK SET NULL）、`source_task_id`（FK → agent_tasks，SET NULL）、`document_type`（prd／srs／user_stories／acceptance_criteria／business_rules／structured／service_contract）、`content` text（Markdown）或 `structured` jsonb（structured 類型只有 `structured`；0012 起 `service_contract` 兩者都有，CHECK）、`version`（> 0）、`status`（draft／confirmed／superseded，0007 加 superseded）。`(conversation_id, document_type, version)` unique。
 
 0007 新增：`supersedes_id`（FK → specifications，SET NULL；同對話同類型的上一版）、`confirmed_at`、`confirmed_by`（FK → users，SET NULL）；partial unique index `uq_specifications_confirmed_project_type`（`project_id, document_type` WHERE `status = 'confirmed'`）保證同專案同類型只有一份已確認。
 

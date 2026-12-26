@@ -16,7 +16,8 @@
 角色權限只新增、不刪除：之後若有人在介面上調整，重跑 seed 不會把調整蓋掉。
 
 Agent：已存在時只更新程式碼決定的 name、agent_type、implemented；IT Admin 可調的模型、
-Token 預算、逾時、重試與啟用狀態不覆寫（未實作的 Agent 例外：一律維持 disabled）。
+Token 預算、逾時、重試與啟用狀態不覆寫（未實作的 Agent 例外：一律維持 disabled；
+剛從未實作變成已實作的 Agent 改成 enabled，#52）。
 
 執行：DATABASE_URL=postgresql+asyncpg://... python database/seeds/seed.py
 （需要 apps/api 的 Python 環境；見 Makefile 的 seed／seed-local）
@@ -210,7 +211,12 @@ async def _seed_agents(conn: AsyncConnection) -> None:
             "name": excluded.name,
             "agent_type": excluded.agent_type,
             "implemented": excluded.implemented,
-            "status": case((excluded.implemented, Agent.status), else_="disabled"),
+            # 剛變成已實作：原本是被強制 disabled，改成 enabled；其餘保留 IT Admin 的設定
+            "status": case(
+                (excluded.implemented & ~Agent.implemented, "enabled"),
+                (excluded.implemented, Agent.status),
+                else_="disabled",
+            ),
             "updated_at": func.now(),
         },
         where=or_(

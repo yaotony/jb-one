@@ -4,7 +4,8 @@
   Celery 改 eager（`POST /ai/generate` 回應前就在同一個請求裡跑完任務）；上下文上限用環境變數
   （例如 `AI_CONTEXT_MAX_TOKENS`）調整。
 - 假 Provider 腳本：`submit_step()`（產出文件）、`summary_step()`（成功後更新專案摘要）、
-  `ask_step([...])`（提出釐清問題）。
+  `ask_step([...])`（提出釐清問題）、`contract_step(...)`（架構設計交服務合約，#52；不給服務＝
+  全部由 DSL 涵蓋，程式碼階段 skipped、任務 succeeded）。
 - `read_sse()`：直接驅動 ASGI app 讀 SSE（httpx 的 ASGITransport 會等整個回應結束，
   不適合不會結束的串流）；讀到指定事件或逾時就送 disconnect。
 """
@@ -26,8 +27,9 @@ from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.services.llm_calls import SqlCallLogStore
+from jb_one_agents.agents.architect.contract import SUBMIT_CONTRACT_TOOL_NAME
 from jb_one_agents.agents.requirement import ASK_TOOL_NAME, SUBMIT_TOOL_NAME
-from jb_one_agents.testing import sample_requirements
+from jb_one_agents.testing import sample_contract, sample_requirements
 from jb_one_llm import AIGateway, RedisStateStore
 from jb_one_llm.testing import FakeProvider, FakeStep, gateway_test_settings
 from jb_one_worker.celery_app import celery_app
@@ -42,6 +44,8 @@ SUBMIT_INPUT_TOKENS = 1200
 SUBMIT_OUTPUT_TOKENS = 3400
 SUMMARY_INPUT_TOKENS = 300
 SUMMARY_OUTPUT_TOKENS = 120
+CONTRACT_INPUT_TOKENS = 2000
+CONTRACT_OUTPUT_TOKENS = 800
 
 
 def submit_step(call_id: str = "toolu_submit", **overrides: Any) -> FakeStep:
@@ -57,6 +61,18 @@ def summary_step(text: str = "專案摘要：設備借用與歸還") -> FakeStep
     """任務成功後更新專案摘要的第二次模型呼叫（#28）。"""
     return FakeStep.reply(
         text, input_tokens=SUMMARY_INPUT_TOKENS, output_tokens=SUMMARY_OUTPUT_TOKENS
+    )
+
+
+def contract_step(
+    *services: dict[str, Any], call_id: str = "toolu_contract", **overrides: Any
+) -> FakeStep:
+    """架構設計（A03）提交服務合約（#52）；沒有服務時程式碼階段 skipped。"""
+    return FakeStep.reply(
+        "",
+        tool_calls=[(call_id, SUBMIT_CONTRACT_TOOL_NAME, sample_contract(*services, **overrides))],
+        input_tokens=CONTRACT_INPUT_TOKENS,
+        output_tokens=CONTRACT_OUTPUT_TOKENS,
     )
 
 

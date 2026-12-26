@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "AI Agent 執行引擎：Orchestrator 與各 Agent 的 prompt、工具、LangGraph 流程（ADR-0005）"
 requires-python = ">=3.13,<3.14"
 dependencies = [
+    "jb-one-codegen",
     "jb-one-dsl",
     "jb-one-llm",
     "langgraph>=1.3.6,<2",
@@ -11,6 +12,7 @@ dependencies = [
 ]
 
 [tool.uv.sources]
+jb-one-codegen = { path = "../generator/code", editable = true }
 jb-one-dsl = { path = "../../packages/application-dsl", editable = true }
 jb-one-llm = { path = "../../integrations/llm", editable = true }
 
@@ -31,9 +33,10 @@ select = ["E", "F", "W", "I", "B", "UP", "N", "S", "ASYNC", "RUF", "SIM"]
 ignore = ["RUF001", "RUF002", "RUF003"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["jb_one_agents", "jb_one_dsl", "jb_one_llm"]
+known-first-party = ["jb_one_agents", "jb_one_codegen", "jb_one_dsl", "jb_one_llm"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101"]
 # prompt 是給模型的長段文字，不強制換行
 "jb_one_agents/agents/*/prompt.py" = ["E501"]
+"jb_one_agents/agents/*/*/prompt.py" = ["E501"]

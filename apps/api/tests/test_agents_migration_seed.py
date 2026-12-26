@@ -124,7 +124,7 @@ async def test_agent_seed_is_idempotent_and_keeps_admin_settings(scratch_databas
 
     rows = await _fetch(scratch_database, "SELECT * FROM agents ORDER BY code")
     assert [row["code"] for row in rows] == [f"A{n:02d}" for n in range(1, 13)]
-    assert [row["code"] for row in rows if row["implemented"]] == ["A01", "A02"]
+    assert [row["code"] for row in rows if row["implemented"]] == ["A01", "A02", "A03"]
     assert {row["status"] for row in rows if row["implemented"]} == {"enabled"}
     assert {row["status"] for row in rows if not row["implemented"]} == {"disabled"}
 
@@ -147,3 +147,22 @@ async def test_agent_seed_is_idempotent_and_keeps_admin_settings(scratch_databas
     assert a02["name"] == "Requirement Agent"  # 程式碼決定的欄位會被同步回來
     after = await _fetch(scratch_database, "SELECT id, code FROM agents ORDER BY code")
     assert [tuple(r) for r in after] == [tuple(r) for r in before]
+
+
+async def test_seed_enables_agent_that_just_became_implemented(scratch_database: str) -> None:
+    """#52：升級前 A03 是未實作（被強制 disabled），重跑 seed 後改成 implemented＋enabled；
+    之後 IT Admin 停用的設定不再被覆寫。"""
+    _ok(alembic_args("upgrade", "head"), scratch_database)
+    _ok([str(SEED_SCRIPT)], scratch_database)
+    await _execute(
+        scratch_database,
+        "UPDATE agents SET implemented = false, status = 'disabled' WHERE code = 'A03'",
+    )
+    _ok([str(SEED_SCRIPT)], scratch_database)
+    (a03,) = await _fetch(scratch_database, "SELECT * FROM agents WHERE code = 'A03'")
+    assert a03["implemented"] is True and a03["status"] == "enabled"
+
+    await _execute(scratch_database, "UPDATE agents SET status = 'disabled' WHERE code = 'A03'")
+    _ok([str(SEED_SCRIPT)], scratch_database)
+    (a03,) = await _fetch(scratch_database, "SELECT * FROM agents WHERE code = 'A03'")
+    assert a03["status"] == "disabled"

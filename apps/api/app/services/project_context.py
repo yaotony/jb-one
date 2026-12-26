@@ -3,7 +3,7 @@
 api（`GET/POST /projects/{id}/context`）與 worker（`DbAgentRuntime`）共用：
 
 - 各 document_type 取「已確認版，沒有就最新版」（Phase 3 也只讀已確認版）。
-- 本對話最新一版的文件（修改指令的「上一版」）。
+- 本對話最新一版的需求文件（修改指令的「上一版」；不含服務合約）。
 - 摘要以 upsert 寫入（每個專案一筆）。
 """
 
@@ -19,7 +19,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import AiContextSettings
 from app.models import Conversation, Message, ProjectContext, Specification
 from app.models import User as UserModel
-from jb_one_agents.agents import ContextDocument, ContextLimits, ConversationMessage
+from jb_one_agents.agents import (
+    REQUIREMENT_DOCUMENTS,
+    ContextDocument,
+    ContextLimits,
+    ConversationMessage,
+)
 
 
 def context_limits(settings: AiContextSettings) -> ContextLimits:
@@ -70,15 +75,26 @@ async def context_specifications(
 async def latest_conversation_specifications(
     session: AsyncSession, conversation_id: uuid.UUID
 ) -> list[Specification]:
-    """本對話最新一版的全部文件（沒有就空清單）。"""
+    """本對話最新一版的需求文件（六份共用版本號；沒有就空清單）。
+
+    服務合約（#52）的版本號自己遞增，不算在這裡（由 Architect Agent 另外讀）。
+    """
+    types = list(REQUIREMENT_DOCUMENTS)
     newest = (
         select(func.max(Specification.version))
-        .where(Specification.conversation_id == conversation_id)
+        .where(
+            Specification.conversation_id == conversation_id,
+            Specification.document_type.in_(types),
+        )
         .scalar_subquery()
     )
     rows = await session.scalars(
         select(Specification)
-        .where(Specification.conversation_id == conversation_id, Specification.version == newest)
+        .where(
+            Specification.conversation_id == conversation_id,
+            Specification.document_type.in_(types),
+            Specification.version == newest,
+        )
         .order_by(Specification.document_type)
     )
     return list(rows)

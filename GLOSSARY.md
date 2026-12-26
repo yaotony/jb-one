@@ -66,6 +66,10 @@ Orchestrator 分派給某個 Agent 的一件工作（`agent_tasks`），一次�
 
 Metadata 做不到的功能，由 Agent 在應用 repo 寫成的 FastAPI（api）或 Next.js（page）服務；一個服務＝repo 根目錄的一個子目錄＝一個 container。repo 根目錄的 `jb-one.manifest.json`（服務 manifest）列出所有服務（名稱、種類、port、需要的 secret）。DSL 的 `services` 段落是引用目錄，manifest 是實際存在的服務清單，兩者用 `check_service_references` 對照。平台代理（之後是 runtime）用應用專屬金鑰簽章身分 header，服務只信任簽過章的請求。見 ADR-0002、`docs/CODE_SERVICES.md`。
 
+## 服務合約
+
+Architect Agent 讀完需求文件後產出的文件，說明哪些需求由 Application DSL（Metadata）涵蓋、哪些要拆成程式碼服務（api／page），每個服務的名稱、種類、端點或路由與需要的資料表。存成 `specifications` 的 `service_contract`（Markdown 說明加結構化 JSON）。Project Owner 確認服務合約之後，任務才會進入程式碼階段；合約沒有任何服務時，程式碼階段直接略過（`skipped`）。見 `docs/CODE_SERVICES.md`「服務合約」。
+
 ## Docker Sandbox 與建置
 
 程式碼服務的**建置**（`code_service_builds` 的一筆）＝在 Docker Sandbox 用平台預製的 base image 建 image，再跑品質檢查（秘密掃描、Dockerfile 非 root，加上 Ruff／mypy／pytest 或 ESLint／tsc／vitest）。**Docker Sandbox** 是用過即丟、沒有對外網路、有 CPU／記憶體／PID／時間上限的容器，由獨立的 **sandbox-worker**（唯一掛 Docker socket 的平台容器）建立與清除。建置狀態 queued → building → checking → passed／failed，結果回報成 Gitea 狀態檢查。見 `docs/CODE_SERVICES.md`「建置與品質檢查」。
