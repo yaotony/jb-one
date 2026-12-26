@@ -41,6 +41,10 @@ services:
       start_period: 10s
     security_opt:
       - no-new-privileges:true
+    # code-services（P4-f #54）：程式碼服務 container 用各應用的資料庫角色連線
+    networks:
+      - default
+      - code-services
     logging: *default-logging
     restart: unless-stopped
 
@@ -215,6 +219,10 @@ services:
       # 容器是 read_only，附件只能寫在這個 volume
       - attachments:/data/attachments
       - build-logs:/data/build-logs:ro
+    # code-services（P4-f #54）：程式碼服務代理（/api/v1/apps/{code}/svc/...）連服務 container
+    networks:
+      - default
+      - code-services
     depends_on:
       postgres:
         condition: service_healthy
@@ -319,6 +327,11 @@ services:
       CODE_BUILD_TOTAL_TIMEOUT_SECONDS: ${CODE_BUILD_TOTAL_TIMEOUT_SECONDS:-3600}
       CODE_BUILD_POLL_SECONDS: ${CODE_BUILD_POLL_SECONDS:-3}
       CODE_AGENT_MAX_TURNS: ${CODE_AGENT_MAX_TURNS:-25}
+      # 合併與測試環境部署（P4-f #54）：自動合併開關、服務的 DB 連線樣板、啟動服務的時限與輪詢
+      CODE_AUTO_MERGE_ENABLED: ${CODE_AUTO_MERGE_ENABLED:-true}
+      CODE_SERVICE_DATABASE_URL_TEMPLATE: ${CODE_SERVICE_DATABASE_URL_TEMPLATE:-}
+      CODE_SERVICE_DEPLOY_TIMEOUT_SECONDS: ${CODE_SERVICE_DEPLOY_TIMEOUT_SECONDS:-600}
+      CODE_SERVICE_DEPLOY_POLL_SECONDS: ${CODE_SERVICE_DEPLOY_POLL_SECONDS:-2}
     volumes:
       # 圖片附件辨識要讀原檔；worker 只讀
       - attachments:/data/attachments:ro
@@ -385,12 +398,26 @@ services:
       SANDBOX_NODE_IMAGE: ${SANDBOX_NODE_IMAGE:-jb-one/sandbox-node:24.24-1}
       SANDBOX_POSTGRES_IMAGE: ${SANDBOX_POSTGRES_IMAGE:-pgvector/pgvector:0.8.7-pg18-trixie}
       SANDBOX_WORKDIR: /tmp/jb-one-sandbox
+      # 合併後的正式 image 與測試環境的服務 container（P4-f #54）：推送與拉取的是主機的 Docker daemon，
+      # registry 位址要是主機連得到的（開發與正式都綁 127.0.0.1:REGISTRY_HOST_PORT）
+      CODE_SERVICE_REGISTRY: ${CODE_SERVICE_REGISTRY:-127.0.0.1:5001}
+      CODE_SERVICE_REPOSITORY_PREFIX: ${CODE_SERVICE_REPOSITORY_PREFIX:-jb-one-apps}
+      CODE_SERVICE_NETWORK: ${CODE_SERVICE_NETWORK:-jb-one-code-services}
+      CODE_SERVICE_HEALTH_TIMEOUT_SECONDS: ${CODE_SERVICE_HEALTH_TIMEOUT_SECONDS:-60}
+      CODE_SERVICE_MEMORY_MB: ${CODE_SERVICE_MEMORY_MB:-512}
+      CODE_SERVICE_CPUS: ${CODE_SERVICE_CPUS:-1}
+      CODE_SERVICE_PIDS_LIMIT: ${CODE_SERVICE_PIDS_LIMIT:-256}
+      CODE_SERVICE_LOCK_WAIT_SECONDS: ${CODE_SERVICE_LOCK_WAIT_SECONDS:-900}
     # Docker socket 的群組（Linux：`stat -c %g /var/run/docker.sock`）；不用 privileged、不是 root
     group_add:
       - "${DOCKER_SOCKET_GID:-0}"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - build-logs:/data/build-logs
+    # code-services（P4-f #54）：對服務 container 做健康檢查
+    networks:
+      - default
+      - code-services
     depends_on:
       postgres:
         condition: service_healthy
@@ -450,8 +477,9 @@ services:
     restart: unless-stopped
 
   registry:
-    # 內部 image registry：程式碼服務 build 出來的 image（Phase 4 的 worker 推送與部署時拉取）。
-    # 只在 compose 內部網路可連（registry:5000），正式環境不對主機開 port；目前沒有帳密（見 docs/SECURITY.md）。
+    # 內部 image registry：程式碼服務 build 出來的 image（sandbox-worker 推送、部署時拉取，P4-f #54）。
+    # 推送與拉取都是主機的 Docker daemon，所以開發與正式都把 5000 綁在主機的 127.0.0.1:REGISTRY_HOST_PORT；
+    # 目前沒有帳密（見 docs/SECURITY.md）。
     image: registry:3.1.5
     environment:
       REGISTRY_STORAGE_DELETE_ENABLED: "true"
@@ -802,6 +830,15 @@ services:
     security_opt:
       - no-new-privileges:true
     restart: "no"
+
+networks:
+  default: {}
+  code-services:
+    # 程式碼服務的測試環境 container（P4-f #54）唯一連接的網路。internal：沒有對外路由。
+    # 只有平台代理（api）、資料庫（postgres）與做健康檢查的 sandbox-worker 接在上面；
+    # 服務 container 由 sandbox-worker 以 docker SDK 依名稱接上，所以名稱固定（CODE_SERVICE_NETWORK）
+    name: ${CODE_SERVICE_NETWORK:-jb-one-code-services}
+    internal: true
 
 configs:
   # Prometheus 抓 api／worker 指標用的 bearer token（與 api、worker 的 METRICS_TOKEN 相同）

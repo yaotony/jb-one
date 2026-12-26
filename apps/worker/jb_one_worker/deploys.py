@@ -52,7 +52,7 @@ from jb_one_runtime.contracts import (
     DeployRequest,
     DeployResult,
 )
-from jb_one_worker.deploy_runtime import DeployResources, open_deploy_resources
+from jb_one_worker.deploy_runtime import DeployResources
 
 logger = get_logger(__name__)
 
@@ -67,8 +67,15 @@ REJECTED = "DEPLOYMENT_REJECTED"
 
 
 async def run_deployment(deployment_id: uuid.UUID) -> str:
-    async with open_deploy_resources() as resources:
-        return await DeploymentRunner(resources).run(deployment_id)
+    """執行一次部署（部署任務與其他呼叫端的入口）。
+
+    P4-f（#54）起走 `deploy_flow`：等待憑證、`DeploymentRunner(steps=[ServicesDeployStep])`
+    （程式碼服務 container 與健康檢查）、自動退回。目標版本與目前測試版本都沒有程式碼服務時，
+    行為與 #82 相同。回傳值多了 `waiting_secrets`、`rolled_back`。
+    """
+    from jb_one_worker.deploy_flow import run_deployment_flow
+
+    return await run_deployment_flow(deployment_id)
 
 
 def _entry(level: str, event: str, message: str, **extra: Any) -> dict[str, Any]:

@@ -40,7 +40,7 @@
 | 輸入 | 一句話需求、對話、附件 id（由 API 層交給 Orchestrator 規劃） |
 | 輸出 | 任務樹（`agent_tasks`）、狀態與 SSE 事件、`estimated_steps`；不產出文件，不呼叫模型 |
 | 工具 | 無 |
-| 階段 | `requirement`（A02）、`architecture`（A03）、`database`（A05）、`backend`（A06）、`frontend`（A07）、`build`（A11）、`deployment`（A11）共 7 個。`requirement`、`architecture` 由 worker 執行；其餘 5 個是程式碼階段，建立時 `queued`：架構設計的服務合約沒有任何服務時，worker 把它們改成 `skipped`；有服務時等 Project Owner 確認合約，確認後 worker 依序執行 `database`（A05）、`backend`（A06）、`frontend`（A07）、`build`（建置與檢查，平台邏輯、不呼叫模型；A11 仍未實作），跑到 `deployment`（還沒有 Agent）就停在「建置通過、待合併」（父任務 queued、`result.code_status=awaiting_merge`，#53），由 P4-f（#54）接手。`ui`（A04）、`workflow`（A08）、`testing`（A09）、`security`（A10）不在新任務樹上，但保留 key 與名稱給舊任務樹（Phase 2 建立的 `not_implemented` 子任務）顯示；UI 與流程由 #86 接回，測試與安全檢查在 Phase 5。A12 不在任務樹上 |
+| 階段 | `requirement`（A02）、`architecture`（A03）、`database`（A05）、`backend`（A06）、`frontend`（A07）、`build`（A11）、`deployment`（A11）共 7 個。`requirement`、`architecture` 由 worker 執行；其餘 5 個是程式碼階段，建立時 `queued`：架構設計的服務合約沒有任何服務時，worker 把它們改成 `skipped`；有服務時等 Project Owner 確認合約，確認後 worker 依序執行 `database`（A05）、`backend`（A06）、`frontend`（A07）、`build`（建置與檢查）、`deployment`（測試環境部署：合併閘門、合併 PR、正式 image、新版本、部署，P4-f #54）。`build` 與 `deployment` 都是平台邏輯、不呼叫模型，所以 A11 在 AI Agent 中心仍是「未實作」（模型、預算等設定對這兩個階段沒有作用；階段逾時取 A11 的逾時＋建置總時限）。worker 設 `CODE_AUTO_MERGE_ENABLED=false` 時不執行 `deployment`，停在「建置通過、待合併」（父任務 queued、`result.code_status=awaiting_merge`）。`ui`（A04）、`workflow`（A08）、`testing`（A09）、`security`（A10）不在新任務樹上，但保留 key 與名稱給舊任務樹（Phase 2 建立的 `not_implemented` 子任務）顯示；UI 與流程由 #86 接回，測試與安全檢查在 Phase 5。A12 不在任務樹上 |
 | 併發 | 全平台同時執行上限由 worker 的 `concurrency` 控制（`AI_MAX_CONCURRENT_TASKS`，預設 10） |
 
 ### A02 Requirement Agent
@@ -123,7 +123,7 @@ API 只能啟用／停用與調每小時上限（`PUT /ops/settings`），不能
 | A08 Workflow | `processes`、簽核需求 | 簽核與自動化流程定義 | 簽核在 Metadata Runtime（ADR-0011），n8n 只做周邊 |
 | A09 QA | DSL 或程式碼、驗收條件 | 測試案例、測試報告、錯誤分析 | 只用合成資料（ADR-0004） |
 | A10 Security | DSL 或程式碼、相依套件 | 掃描報告與修正建議 | — |
-| A11 DevOps | 通過測試的版本 | 建置、測試環境部署紀錄 | 正式發布一律人工核准（ADR-0008） |
+| A11 DevOps | 通過測試的版本 | 建置、測試環境部署紀錄 | 正式發布一律人工核准（ADR-0008）。任務樹上的 `build`、`deployment` 兩個階段掛 A11 的代碼，但都是平台邏輯（#53、P4-f #54），不呼叫模型；A11 本身（例如由模型分析部署失敗）仍未實作 |
 
 ## 新增或啟用一個 Agent 的步驟
 

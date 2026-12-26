@@ -5,6 +5,11 @@
   順序：管理權限 403 → 專案已封存 409 → 版本不存在或不屬於這個應用 422 → 版本已退回 409 →
   鎖住應用後已有 queued／running 的部署 409。
 - 切回舊版：目標版本號小於目前測試版本號時，`rollback_from` 記「目前測試版本的 id」。
+- 回復（P4-f #54，`POST /applications/{id}/environments/test/rollback`）：`rollback=True`，
+  目標可以是任何不是目前測試版本的舊版（版本號比較不限），`rollback_from` 一律記目前測試版本；
+  沒有測試版本 409 `APP_NOT_DEPLOYED`、目標就是目前測試版本 409。
+- 等待憑證（`waiting_secrets`，P4-f #54）不算進行中；建立新的部署時，同應用還在等憑證的舊部署
+  改成 failed（記「已由新的部署取代」），免得補齊憑證後又把舊版本部署上去。
 - 重設測試資料（`reset_test_data`）：api 直接呼叫 runtime 的內部介面（Bearer 內部密鑰），
   成功與失敗都寫稽核 `application.test_data_reset`。
 """
@@ -24,7 +29,7 @@ from app.api.deps import CurrentUser
 from app.core.config import Settings
 from app.core.errors import AppError
 from app.core.logging import get_logger
-from app.models import Application, AppVersion, Deployment
+from app.models import AgentTask, Application, AppVersion, Deployment, TaskEvent
 from app.schemas.application import (
     DeploymentCreate,
     DeploymentData,
@@ -33,6 +38,8 @@ from app.schemas.application import (
     TestDataResetRequest,
 )
 from app.schemas.common import ErrorCode
+from app.services import agent_tasks as tasks
+from app.services import task_controls as controls
 from app.services.applications import (
     ApplicationAccess,
     application_visibility,
@@ -41,6 +48,7 @@ from app.services.applications import (
 )
 from app.services.audit import AuditRecorder
 from app.services.project_scope import ARCHIVED
+from app.services.task_failures import AGENT_ERROR, failure
 
 logger = get_logger(__name__)
 
@@ -87,8 +95,14 @@ async def create_deployment(
     current: CurrentUser,
     access: ApplicationAccess,
     payload: DeploymentCreate,
+    *,
+    rollback: bool = False,
+    events_out: list[TaskEvent] | None = None,
 ) -> Deployment:
-    """檢查後建立 `queued` 的部署並 commit；呼叫端再把它交給 worker。"""
+    """檢查後建立 `queued` 的部署並 commit；呼叫端再把它交給 worker。
+
+    `events_out`：被取代的「等待憑證」部署連帶失敗的 AI 任務事件，呼叫端 commit 後推播。
+    """
     if not access.can_manage:
         raise AppError(403, ErrorCode.FORBIDDEN, _DEPLOY_DENIED)
     if access.project.status == ARCHIVED:
@@ -117,13 +131,22 @@ async def create_deployment(
     await _ensure_no_deployment_in_progress(session, application_id)
 
     rollback_from: uuid.UUID | None = None
-    if application.test_version_id is not None:
+    if rollback:
+        if application.test_version_id is None:
+            raise AppError(409, ErrorCode.APP_NOT_DEPLOYED, "這個應用還沒有部署到測試環境")
+        if application.test_version_id == version.id:
+            raise AppError(409, ErrorCode.CONFLICT, "這個版本已經是測試環境目前的版本")
+        rollback_from = application.test_version_id
+    elif application.test_version_id is not None:
         current_version = await session.scalar(
             select(AppVersion.version).where(AppVersion.id == application.test_version_id)
         )
         if current_version is not None and version.version < current_version:
             rollback_from = application.test_version_id
 
+    superseded = await supersede_waiting(session, application_id)
+    if events_out is not None:
+        events_out.extend(superseded)
     deployment = Deployment(
         application_id=application_id,
         app_version_id=version.id,
@@ -131,12 +154,57 @@ async def create_deployment(
         status="queued",
         deployed_by=current.user.id,
         rollback_from=rollback_from,
-        log=[log_entry("info", "queued", "已排入部署佇列")],
+        log=[
+            log_entry(
+                "info", "queued", "已排入回復（切回指定版本）" if rollback else "已排入部署佇列"
+            )
+        ],
     )
     session.add(deployment)
     await session.commit()
     await session.refresh(deployment)
     return deployment
+
+
+async def supersede_waiting(session: AsyncSession, application_id: uuid.UUID) -> list[TaskEvent]:
+    """同應用還在等憑證的部署改成 failed（被新的部署取代）。不 commit。
+
+    AI 任務的「測試環境部署」階段若正在等這筆部署，階段與父任務一起改成 failed（不然會永遠等下去）；
+    回傳要推播的 `task.status` 事件（呼叫端 commit 後推播）。
+    """
+    from app.services.app_secrets import waiting_stage
+
+    waiting = await session.scalars(
+        select(Deployment)
+        .where(Deployment.application_id == application_id, Deployment.status == "waiting_secrets")
+        .with_for_update()
+    )
+    events: list[TaskEvent] = []
+    for old in list(waiting):
+        old.status = "failed"
+        old.completed_at = datetime.now(UTC)
+        old.log = [
+            *old.log,
+            log_entry(
+                "warning", "superseded", "已由新的部署取代，不再等待憑證", error_code="SUPERSEDED"
+            ),
+        ]
+        child = await waiting_stage(session, old.id)
+        if child is None or child.parent_task_id is None:
+            continue
+        parent = await session.get(AgentTask, child.parent_task_id, with_for_update=True)
+        error = failure(
+            AGENT_ERROR,
+            "等待應用憑證的部署已由新的部署取代，這次部署沒有進行；需要時請重新執行",
+            stage=child.stage,
+            detail_code="DEPLOY_SUPERSEDED",
+        )
+        tasks.transition(child, "failed", error=error)
+        events.append(await controls.status_event(session, child))
+        if parent is not None and parent.status == "waiting_user":
+            tasks.transition(parent, "failed", error=error)
+            events.append(await controls.status_event(session, parent))
+    return events
 
 
 async def mark_queue_unavailable(session: AsyncSession, deployment: Deployment) -> None:

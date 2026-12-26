@@ -15,6 +15,8 @@
 #      SERVICE_SIGNING_SECRET、GITEA_ADMIN_TOKEN、ANTHROPIC_API_KEY、ENTRA_CLIENT_SECRET）；
 #      api、worker 的環境變數沒有 runtime 資料庫角色的密碼或連線字串
 #      （RUNTIME_DB_PASSWORD、RUNTIME_ADMIN_DB_PASSWORD、RUNTIME_DATABASE_URL、RUNTIME_ADMIN_DATABASE_URL）
+#  10. code-services 網路（P4-f #54，程式碼服務 container 唯一連接的網路）：internal（沒有對外路由），
+#      而且只有 api（代理）、postgres（應用資料庫）、sandbox-worker（健康檢查）接在上面
 # 需要：docker compose v2、jq、repo 根目錄的 .env（CI 由 .env.example 複製）
 set -euo pipefail
 
@@ -119,3 +121,14 @@ for label in dev prod; do
   done
 done
 echo "runtime 已加固且不帶平台的資料庫帳號與秘密；api、worker 沒有 runtime 資料庫角色的密碼"
+
+# 程式碼服務 container 的網路：沒有對外路由，平台這邊只放代理、資料庫與做健康檢查的 sandbox-worker
+for label in dev prod; do
+  json_var="${label}_json"
+  jq -e '.networks["code-services"].internal == true' <<<"${!json_var}" > /dev/null \
+    || fail "$label 組合的 code-services 網路不是 internal"
+  members="$(jq -r '[.services | to_entries[] | select((.value.networks // {}) | has("code-services")) | .key] | sort | join(",")' <<<"${!json_var}")"
+  [[ "$members" == "api,postgres,sandbox-worker" ]] \
+    || fail "$label 組合接上 code-services 網路的服務應該只有 api、postgres、sandbox-worker，實際是：$members"
+done
+echo "code-services 網路是 internal，只有 api、postgres、sandbox-worker 接在上面"

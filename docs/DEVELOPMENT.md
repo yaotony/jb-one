@@ -144,6 +144,16 @@ make sandbox-images-push     # 選用：推到內部 registry（127.0.0.1:5001�
 - 建置日誌在 volume `build-logs`（`<service_id>/<build_id>.log`），`GET /api/v1/builds/{id}/log` 讀得到。
 - 服務要用 base image 快取裡沒有的套件時建置會失敗；改 `infrastructure/docker/sandbox-*/` 的相依清單並把 tag 加一（同步 `.env` 的 `SANDBOX_*_IMAGE`）。細節見 [CODE_SERVICES.md](CODE_SERVICES.md)「建置與品質檢查」。
 
+### 合併與測試環境部署（P4-f #54）
+
+建置全部通過後，worker 會自動合併 PR（用 `.env` 的 `GITEA_ADMIN_TOKEN`）、在 sandbox-worker 建正式 image 推到 registry、產生新的應用版本並部署到測試環境（啟動服務 container、健康檢查）。
+
+- registry 要讓**主機的 Docker daemon** 連得到：開發與正式都綁 `127.0.0.1:${REGISTRY_HOST_PORT:-5001}`，sandbox-worker 的 `CODE_SERVICE_REGISTRY` 預設就是 `127.0.0.1:5001`。
+- 服務 container 只接 compose 建立的 internal 網路 `jb-one-code-services`（`CODE_SERVICE_NETWORK`，名稱固定；`make up` 會建立）。用 `docker ps --filter label=jb-one.code-service=1` 看目前跑著的服務 container。
+- 服務需要的憑證（manifest 的 `required_secrets`）要由 IT Admin 在 `PUT /api/v1/applications/{id}/secrets` 填寫；沒填時部署停在「等待憑證」，填了會自動重新部署。
+- 服務要連應用資料庫時，先在 PostgreSQL 建一個可登入、只有 `app_<code>_test` schema 權限的角色，再把 `.env` 的 `CODE_SERVICE_DATABASE_URL_TEMPLATE` 設成例如 `postgresql://{role}_svc:<密碼>@postgres:5432/<資料庫>`；留空時不注入 `DATABASE_URL`。
+- 要暫停自動合併（例如調查問題時），把 `.env` 的 `CODE_AUTO_MERGE_ENABLED=false` 後重啟 worker；任務會停在「建置通過、待合併」。
+
 ### 不用 docker 跑應用
 
 PostgreSQL（含 pgvector）與 Redis 仍需另外提供。**worker 要連真的 Redis**（Celery 用到 Lua 腳本；測試用的 fakeredis 伺服器撐不起真正的 worker，只能配 eager 模式，見下方）。

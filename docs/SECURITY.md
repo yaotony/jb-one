@@ -17,8 +17,9 @@
 - 所有服務 `no-new-privileges`；沒有 `privileged`。**只有 sandbox-worker 掛 Docker socket**（見下方「Docker Sandbox 與 sandbox-worker」），api、worker、web 都不掛。
 - worker 沒有對外 port。PostgreSQL、Redis 在基底與正式組合不發布 port；開發 override 的 port 只綁 `127.0.0.1`。
 - Redis 需要密碼。
+- 程式碼服務的測試環境 container（P4-f #54）只接 internal 網路 `code-services`，非 root、唯讀、不發布 port（見下方〈程式碼服務的測試環境 container 與憑證注入〉）。
 - image 用固定版本 tag，不用 `latest`。
-- `scripts/check-compose.sh` 檢查上述的 port、tag、privileged 與 Docker socket 規則（只允許 sandbox-worker 掛 socket，並檢查它沒有平台秘密、沒有 port、read_only、`cap_drop: ALL`、`no-new-privileges`、只聽 `sandbox` 佇列）。
+- `scripts/check-compose.sh` 檢查上述的 port、tag、privileged 與 Docker socket 規則（只允許 sandbox-worker 掛 socket，並檢查它沒有平台秘密、沒有 port、read_only、`cap_drop: ALL`、`no-new-privileges`、只聽 `sandbox` 佇列），以及 `code-services` 網路是 internal、只有 api、postgres、sandbox-worker 接在上面（第 10 項，P4-f #54）。
 
 ### API
 
@@ -125,7 +126,7 @@
 AI 寫的程式碼只在用過即丟的 Sandbox 容器裡建置與執行（#40「Docker Sandbox」、ADR-0006）。
 
 - **sandbox-worker 獨立成容器**：能用 Docker socket 等於能控制主機 Docker（實質上接近主機 root），所以和 api、一般 worker 分開，只有它掛 socket；以非 root（uid 10001）＋`group_add` socket 的群組（`DOCKER_SOCKET_GID`）存取，不用 `privileged`；`read_only`、`cap_drop: ALL`、`no-new-privileges`、沒有對外 port；Celery 只聽 `sandbox` 佇列（一般 worker 只聽 `agents`，拿不到建置任務）。
-- **憑證範圍**：只有 `DATABASE_URL`（寫建置狀態）、`REDIS_URL`、`SECRETS_ENCRYPTION_KEY`（解密 Agent token）、`GITEA_URL`。**沒有** `GITEA_ADMIN_TOKEN`、`JWT_SECRET`、`SERVICE_SIGNING_SECRET`、`ANTHROPIC_API_KEY`：compose 不傳（不用 api 的環境變數 anchor），設定類別 `BuildWorkerSettings` 也沒有對應欄位（`apps/worker/tests/test_build_worker_unit.py` 驗證），`check-compose.sh` 再擋一次。讀程式碼與回報狀態檢查一律用**該應用 repo 的 Agent token**（只限那個 repo，見上一節），所以就算 sandbox-worker 被攻破，也碰不到其他應用的 repo 或 Gitea 管理權限。DB 帳號目前仍是平台共用帳號（見風險表）。
+- **憑證範圍**：只有 `DATABASE_URL`（寫建置狀態）、`REDIS_URL`、`SECRETS_ENCRYPTION_KEY`（解密 Agent token；P4-f 起也用來解密部署時交給它的服務環境變數）、`GITEA_URL`。**沒有** `GITEA_ADMIN_TOKEN`、`JWT_SECRET`、`SERVICE_SIGNING_SECRET`、`ANTHROPIC_API_KEY`：compose 不傳（不用 api 的環境變數 anchor），設定類別 `BuildWorkerSettings` 也沒有對應欄位（`apps/worker/tests/test_build_worker_unit.py` 驗證），`check-compose.sh` 再擋一次。讀程式碼與回報狀態檢查一律用**該應用 repo 的 Agent token**（只限那個 repo，見上一節），所以就算 sandbox-worker 被攻破，也碰不到其他應用的 repo 或 Gitea 管理權限。DB 帳號目前仍是平台共用帳號（見風險表）。
 - **建置**：服務目錄經 Gitea API 取出（只收 UTF-8 文字檔、最多 `SANDBOX_MAX_SOURCE_FILES` 個、`SANDBOX_MAX_SOURCE_BYTES`，路徑不能跳出服務目錄），以 build arg 換成平台預製的 base image（`infrastructure/docker`，固定 tag，`pull=False`），`network_mode=SANDBOX_BUILD_NETWORK`（預設 `none`：套件只能來自 base image 的離線快取，AI 寫的 Dockerfile 抓不到外部網路），記憶體上限同檢查容器，總時限 `SANDBOX_BUILD_TIMEOUT_SECONDS`。
 - **檢查容器**：base image＋來源碼複本（`put_archive`，不掛主機目錄），以 `--user 10001:10001` 執行，`network_mode=none`，`mem_limit`＝`memswap_limit`（不給 swap）、`nano_cpus`、`pids_limit`、`cap_drop: ALL`、`no-new-privileges`、`/tmp` 是 tmpfs，逾時 `SANDBOX_CHECK_TIMEOUT_SECONDS` 就 kill。
 - **測試用資料庫**：只有需要時（api 服務有 migration 或 `tests/synthetic_data.py`）建 `internal: true` 的專用 bridge 網路（沒有對外路由），臨時啟動 PostgreSQL（資料在 tmpfs、密碼每次隨機、只在這次建置有效），測試容器只接這個網路；資料由服務自己的合成資料腳本產生，**沒有任何正式資料或平台資料庫連線**（ADR-0004）。
@@ -144,7 +145,17 @@ A05～A07 寫程式碼的能力完全由程式碼定義的工具決定（ADR-000
 - **憑證**：agents worker 用該應用 repo 的 Agent token（`SECRETS_ENCRYPTION_KEY` 解密、只限那個 repo、不能直接 push main），不用 Gitea 管理 token；token 不寫日誌、不進模型。agents worker 沒有 Docker socket，建置一律交給 sandbox-worker。
 - **遮罩**：程式碼、建置結果送模型前經 Gateway 遮罩；修正指令與 PR 意見在寫進執行日誌與送出前，先用同一套規則遮罩。
 - **終止條件**：自動修正最多 N 輪（A05～A07 的 `max_retries`）、工具迴圈最多 `CODE_AGENT_MAX_TURNS` 輪、程式碼階段 Token 總預算與建置總時限都由程式碼強制；超過時任務 failed、PR 保留不合併，取消後不再觸發建置也不再呼叫模型。
-- **合併**：Agent 沒有合併工具；PR 要等平台（P4-f #54）在檢查通過後合併。
+- **合併**：Agent 沒有合併工具；PR 由平台的測試環境部署階段（P4-f #54，平台邏輯、不呼叫模型）在合併閘門通過後合併，見下一節。
+
+### 程式碼服務的測試環境 container 與憑證注入（P4-f #54）
+
+- **合併閘門與管理 token**：Phase 4 的閘門只有「每個服務最近一次建置 passed，而且建置的 commit 就是 feature branch 目前的 head」（`verify_services`，建置階段與部署階段各檢查一次，中間有人 push 新 commit 就不合併）。合併用平台的 Gitea 管理 token（`GITEA_ADMIN_TOKEN`，只有 agents worker 的部署階段用來合併），帶 `head_commit_id`＝閘門檢查過的 commit（PR 的 head 在檢查之後變了，Gitea 回 409、不合併，沒有檢查與合併之間的時間差）與 `force_merge` 略過 Gitea 分支保護（依序合併多個 PR 時後面的一定落後 main）——**所以 Gitea 的必要狀態檢查不再是第二道防線，平台的閘門是唯一的合併條件**。合併前先查 PR：已經合併而且 head 就是閘門檢查過的 commit 時直接採用，合併的是別的 commit 或 PR 被關閉時任務失敗。QA 與資安閘門在 Phase 5 加在同一個位置（ADR-0006）。每次合併寫稽核 `application.pr_merged`。
+- **正式 image**：合併後以 main commit 在 sandbox-worker 建置（同一套 Sandbox 隔離）並推到內部 registry，`app_versions.services` 鎖 **digest**（`repository@sha256:…`），部署一律用 digest 拉取，tag 被覆寫也不影響已產生的版本。
+- **container 隔離**（`jb_one_sandbox.containers.ContainerSpec`，sandbox-worker 以 docker SDK 建立；測試對啟動參數斷言）：`user=10001:10001`（不採用 image 自己的 USER）、`read_only`、只有 `/tmp` 是 tmpfs（`nosuid,nodev,noexec,size=64m`）、`cap_drop: ALL`、`no-new-privileges`、記憶體（不給 swap）／CPU／PID 上限（`CODE_SERVICE_*`）、只 expose manifest 宣告的那一個 port、**不發布任何 port 到主機**、`network_mode` 只有 `CODE_SERVICE_NETWORK`。
+- **網路**：`code-services` 是 compose 建立的 internal 網路（沒有對外路由），平台這邊只有 api（代理）、postgres（應用資料庫）與 sandbox-worker（健康檢查）接在上面；服務連不到 Redis、Gitea、registry、runtime 與外部網路。簽章協定的重放前提（「服務只能從平台的網路連到」）由這裡保證。
+- **憑證注入**：環境變數在 agents worker 組好（需要 `SECRETS_ENCRYPTION_KEY`、`SERVICE_SIGNING_SECRET`），**整包用 `SecretCipher` 加密後**才放進 Celery 工作交給 sandbox-worker，Redis／broker 裡沒有明文；sandbox-worker 解密後只交給 Docker。內容：`JB_ONE_SIGNING_KEY`＝應用專屬衍生金鑰（主金鑰不離開 api／worker，sandbox-worker 也拿不到）、`DATABASE_URL`（`CODE_SERVICE_DATABASE_URL_TEMPLATE`，見風險表）、`APP_DB_SCHEMA`、**只有這個服務 manifest 宣告的**應用憑證（least privilege：同應用的其他服務拿不到）。
+- **應用憑證**（`app_secrets`）：IT Admin（`app_secrets.manage`）以 `PUT /applications/{id}/secrets` 填寫，Fernet 加密存放；API 回應、稽核（`application.secrets_updated` 只記名稱）、部署計畫與日誌、SSE 事件都沒有值，`ContainerSpec` 的 repr 也不含環境變數（整合測試逐一斷言）。缺憑證時部署停在 `waiting_secrets`、不啟動任何 container。
+- **健康檢查與退回**：新版的 container 全部健康、`test_version_id` 切到新版之後，才另派清理工作移除舊版；任一失敗就移除這次新建的 container（舊版繼續服務）並自動退回上一版。同一個應用的服務工作以「世代」（最近一次派工的部署 id）、期限與 Redis 鎖保護：逾時後還在排隊的舊工作不會啟動，也不會刪到退回後正在用的 container。container 名稱由 image digest＋環境變數的雜湊決定，換憑證或換 image 一定是新 container。image 必須來自 `CODE_SERVICE_REGISTRY` 並以 digest 鎖定。
 
 ### 監控與指標端點（#45）
 
@@ -282,7 +293,11 @@ Metadata Runtime（#82）不用平台擁有者帳號連線，而是用兩個受�
 | Sandbox 容器用預設 runtime（runc） | 與主機共用 kernel；有 kernel 漏洞時容器逃逸的可能性比 VM 高 | 同上，評估 gVisor／Kata；至少保持主機 kernel 更新 |
 | Sandbox 的建置用 Docker 傳統 builder | docker SDK 的 build API 走傳統 builder（不是 BuildKit），`# syntax=` 指令被忽略；Docker 之後若移除傳統 builder 要改用 BuildKit（buildx CLI 或 API） | 跟 Docker 版本升級一起檢查；`scripts/code-service-smoke.py` 能驗證 |
 | base image 只鎖 tag、沒鎖 digest | `jb-one/sandbox-*` 在主機本地建立，tag 可被覆寫 | 推到 registry 後改用 digest，或在 sandbox-worker 啟動時核對 digest |
-| registry 沒有帳密 | compose 內部網路的任何服務都能推拉 image；正式環境不對主機開 port | Phase 4 的 build／部署上線前加 htpasswd 或 token 認證 |
+| registry 沒有帳密 | compose 內部網路的任何服務都能推拉 image；P4-f 起正式環境也綁主機的 `127.0.0.1:REGISTRY_HOST_PORT`（主機 Docker daemon 推送與拉取程式碼服務 image），能登入主機的人也能推拉 | 上線前加 htpasswd 或 token 認證，並讓 sandbox-worker 以帳密推送 |
+| 合併時略過 Gitea 分支保護 | P4-f 的合併帶 `force_merge`（依序合併時後面的 PR 必定落後 main），Gitea 的必要狀態檢查不再擋；平台的合併閘門是唯一條件（合併鎖定閘門檢查過的 commit，所以不會合到檢查之後才 push 的 commit），閘門本身有 bug 就可能合併沒通過檢查的 commit | Phase 5 加 QA／資安閘門時一併評估改成「合併前先 update branch 並重跑檢查」 |
+| 程式碼服務共用一個 internal 網路 | `code-services` 上不同應用的服務 container 彼此連得到（各自用應用專屬簽章金鑰驗章，偽造不了別的應用的身分，但可以打對方的 `/healthz` 等免簽章路徑）；服務也連得到 api 的 8000 與 postgres 的 5432（仍需要帳密） | 改成每個應用一個網路，只把代理與資料庫接上去 |
+| 服務的資料庫帳號 | #82 的 `app_<code>_test` 是 NOLOGIN、沒有密碼，平台沒有發給服務的資料庫帳密；`DATABASE_URL` 只能用 `CODE_SERVICE_DATABASE_URL_TEMPLATE` 由維運另外建立可登入的角色。樣板若共用同一個角色，應用之間的資料隔離就只剩 schema 權限 | 之後由 runtime 為每個應用建立可登入、只有該 schema 權限的服務角色並輪替密碼 |
+| 程式碼服務 image 沒有弱點掃描 | 正式 image 推到 registry 前沒有 trivy 等掃描 | Phase 5 資安閘門 |
 | Gitea 用 SQLite、資料在 volume | 備份要包含 `gitea-data`、`gitea-config` 兩個 volume | 建立備份流程時一併處理（ADR-0006 後果） |
 | 遮罩涵蓋有限 | 不含姓名、地址、護照、生日；圖片像素不遮罩 | 之後評估更多規則或本地模型（ADR-0004 後果）；使用說明要提醒不要上傳含個資的截圖 |
 | 附件沒有病毒掃描 | 只限制類型、檔頭、大小 | 之後評估 |

@@ -646,6 +646,37 @@ class DockerSandboxRunner:
 
         await asyncio.to_thread(stop)
 
+    # ---- push（P4-f #54）----
+
+    async def push(self, image: BuiltImage, repository: str) -> str:
+        return await asyncio.to_thread(self._push, image, repository)
+
+    def _push(self, image: BuiltImage, repository: str) -> str:
+        client = self._docker()
+        tag = image.commit[:12] or "release"
+        self._log(f"推送 image 到 {repository}:{tag}")
+        try:
+            client.images.get(image.reference).tag(repository, tag=tag)
+            digest: str | None = None
+            for chunk in client.api.push(repository, tag=tag, stream=True, decode=True):
+                error = chunk.get("error") or (chunk.get("errorDetail") or {}).get("message")
+                if error:
+                    raise SandboxUnavailableError(f"推送 image 失敗：{redact_secrets(str(error))}")
+                aux = chunk.get("aux") or {}
+                if isinstance(aux, dict) and str(aux.get("Digest", "")).startswith("sha256:"):
+                    digest = str(aux["Digest"])
+        except SandboxUnavailableError:
+            raise
+        except (APIError, DockerException, RequestException) as exc:
+            raise SandboxUnavailableError(f"推送 image 失敗（{type(exc).__name__}）") from None
+        finally:
+            with contextlib.suppress(Exception):
+                client.images.remove(f"{repository}:{tag}")
+        if digest is None:
+            raise SandboxUnavailableError("推送 image 後沒有取得 registry 的 digest")
+        self._log(f"image 已推送 {repository}@{digest}")
+        return f"{repository}@{digest}"
+
     # ---- release ----
 
     async def release(self, image: BuiltImage) -> None:

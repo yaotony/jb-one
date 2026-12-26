@@ -134,6 +134,9 @@ class World:
             code_generation_token_budget=token_budget,
             code_build_total_timeout_seconds=build_timeout,
             code_build_poll_seconds=0.05,
+            # 這個檔案驗收的是 #53 的程式碼階段：停在「建置通過、待合併」；
+            # 合併與部署（P4-f #54）在 test_release_deploy.py
+            code_auto_merge_enabled=False,
         )
         build_settings = BuildWorkerSettings(
             database_url=self.database_url,

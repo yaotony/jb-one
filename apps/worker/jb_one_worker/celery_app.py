@@ -4,7 +4,8 @@
   （runner 只接手 queued 的任務，不會重複執行已在跑的任務）。
 - `CELERY_TASK_ALWAYS_EAGER=1`：在呼叫端同步執行（測試用）。
 - 佇列：`agents`（Agent 任務與應用部署 #82，一般 worker；部署任務沒指定佇列，走預設的 `agents`）、
-  `sandbox`（程式碼服務建置，只有 sandbox-worker 聽；P4-c #51）、
+  `sandbox`（程式碼服務建置，只有 sandbox-worker 聽；P4-c #51；P4-f #54 的「啟動服務 container」
+  也在這裡）、
   `ops`（備份、異常偵測、維運報告，ops-worker 聽）。
 - 匯入時連上 `observability` 的 signal：JSON 日誌、request_id 傳遞、Celery 指標、
   指標 server（#45）。
@@ -20,7 +21,12 @@ from jb_one_worker import observability  # noqa: F401 - 匯入即註冊 Celery s
 
 TASK_QUEUE = "agents"
 SANDBOX_QUEUE = "sandbox"
-TASK_ROUTES = {"jb_one.run_code_service_build": {"queue": SANDBOX_QUEUE}}
+TASK_ROUTES = {
+    "jb_one.run_code_service_build": {"queue": SANDBOX_QUEUE},
+    # 啟動程式碼服務的測試環境 container（P4-f #54）：要 Docker socket，只能在 sandbox-worker
+    "jb_one.run_service_deploy": {"queue": SANDBOX_QUEUE},
+    "jb_one.run_service_cleanup": {"queue": SANDBOX_QUEUE},
+}
 
 
 def _env_flag(name: str) -> bool:
@@ -46,6 +52,7 @@ def create_celery_app() -> Celery:
             "jb_one_worker.tasks",
             "jb_one_worker.build_tasks",
             "jb_one_worker.deploy_tasks",
+            "jb_one_worker.service_deploy_tasks",
             "jb_one_worker.backups.tasks",
             "jb_one_worker.ops_monitor.tasks",
             "jb_one_worker.maintenance.tasks",

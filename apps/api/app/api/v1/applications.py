@@ -60,6 +60,7 @@ from app.services.deployments import (
     reset_test_data,
 )
 from app.services.project_scope import ARCHIVED
+from app.services.task_events import publish_events
 
 logger = get_logger(__name__)
 
@@ -410,7 +411,9 @@ async def create_application_deployment(
     版本不屬於這個應用 422。
     """
     access = await visible_application(session, current, application_id=application_id)
-    deployment = await create_deployment(session, current, access, payload)
+    superseded: list[Any] = []
+    deployment = await create_deployment(session, current, access, payload, events_out=superseded)
+    await publish_events(request.app.state.redis.client, superseded)
     try:
         _enqueue_deployment(request, deployment.id)
     except Exception:

@@ -116,7 +116,10 @@ export const TASK_EVENT_TYPES: Exclude<TaskEventType, "heartbeat">[] = [
   "build.check",
   "build.completed",
   "build.failed",
-  // deploy.*（P4-f #54）：型別已預留，前端第二部分才處理
+  // P4-f #54：合併與測試環境部署（畫面由 #55 第二部分處理；先訂閱，事件會進到 onEvent）
+  "pr.merged",
+  "deploy.completed",
+  "deploy.rolled_back",
 ];
 
 export interface ProjectEventsOptions extends ApiClientOptions {

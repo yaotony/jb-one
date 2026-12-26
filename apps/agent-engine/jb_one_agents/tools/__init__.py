@@ -207,6 +207,8 @@ DATABASE_TOOLS: tuple[str, ...] = (
 BACKEND_TOOLS: tuple[str, ...] = CODE_TOOL_NAMES
 FRONTEND_TOOLS: tuple[str, ...] = CODE_TOOL_NAMES
 BUILD_STAGE_TOOLS: tuple[str, ...] = (SANDBOX_READ_RESULT,)
+# 測試環境部署階段（P4-f #54）：平台邏輯，合併與部署都不是給模型的工具；只記讀取建置結果
+DEPLOY_STAGE_TOOLS: tuple[str, ...] = (SANDBOX_READ_RESULT,)
 
 AGENT_TOOLS: dict[str, tuple[str, ...]] = {
     "A02": REQUIREMENT_TOOLS,
@@ -224,6 +226,7 @@ __all__ = [
     "BUILD_STAGE_TOOLS",
     "CODE_TOOL_NAMES",
     "DATABASE_TOOLS",
+    "DEPLOY_STAGE_TOOLS",
     "EXECUTE_REMEDIATION",
     "FRONTEND_TOOLS",
     "IMAGE_MAX_BYTES",
