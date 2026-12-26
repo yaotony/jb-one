@@ -14,7 +14,8 @@ event loop 裡呼叫（`_async.run_sync` 在測試中會開新執行緒與新 lo
 - `SERVICE_SIGNING_SECRET`：衍生應用專屬的簽章金鑰
   （`derive_app_signing_key`，注入 `JB_ONE_SIGNING_KEY`）；
 - `CODE_SERVICE_DATABASE_URL_TEMPLATE`（選填）：服務連應用資料庫的連線字串樣板，見欄位說明；
-- `dispatch_service_deploy(job)`：把工作派到 sandbox 佇列（測試換成直接在程序內執行）。
+- `dispatch_service_deploy(job)`／`dispatch_service_cleanup(job)`：把啟動與清理工作派到 sandbox 佇列
+  （測試換成直接在程序內執行）。
 """
 
 from __future__ import annotations
@@ -34,6 +35,7 @@ from app.core.database import create_engine, create_session_factory
 
 ClientFactory = Callable[[], AbstractAsyncContextManager[httpx.AsyncClient]]
 DispatchServiceDeploy = Callable[[dict[str, Any]], None]
+DispatchServiceCleanup = Callable[[dict[str, Any]], None]
 
 
 class DeployWorkerSettings(DatabaseSettings):
@@ -118,11 +120,18 @@ def default_dispatch_service_deploy(job: dict[str, Any]) -> None:
     enqueue_service_deploy(job)
 
 
+def default_dispatch_service_cleanup(job: dict[str, Any]) -> None:
+    from jb_one_worker.service_deploy_tasks import enqueue_service_cleanup
+
+    enqueue_service_cleanup(job)
+
+
 @dataclass
 class _Overrides:
     settings: DeployWorkerSettings | None = None
     client_factory: ClientFactory | None = None
     dispatch_service_deploy: DispatchServiceDeploy | None = None
+    dispatch_service_cleanup: DispatchServiceCleanup | None = None
 
 
 _overrides = _Overrides()
@@ -134,20 +143,26 @@ def override_deploy_runtime(
     settings: DeployWorkerSettings | None = None,
     client_factory: ClientFactory | None = None,
     dispatch_service_deploy: DispatchServiceDeploy | None = None,
+    dispatch_service_cleanup: DispatchServiceCleanup | None = None,
 ) -> Iterator[None]:
     """測試用：在 with 區塊內換掉設定、呼叫 runtime 的 HTTP client 與服務 container 的派送。"""
     previous = _Overrides(
-        _overrides.settings, _overrides.client_factory, _overrides.dispatch_service_deploy
+        _overrides.settings,
+        _overrides.client_factory,
+        _overrides.dispatch_service_deploy,
+        _overrides.dispatch_service_cleanup,
     )
     _overrides.settings = settings
     _overrides.client_factory = client_factory
     _overrides.dispatch_service_deploy = dispatch_service_deploy
+    _overrides.dispatch_service_cleanup = dispatch_service_cleanup
     try:
         yield
     finally:
         _overrides.settings = previous.settings
         _overrides.client_factory = previous.client_factory
         _overrides.dispatch_service_deploy = previous.dispatch_service_deploy
+        _overrides.dispatch_service_cleanup = previous.dispatch_service_cleanup
 
 
 @dataclass
@@ -158,6 +173,7 @@ class DeployResources:
     redis: Redis
     client_factory: ClientFactory
     dispatch_service_deploy: DispatchServiceDeploy = default_dispatch_service_deploy
+    dispatch_service_cleanup: DispatchServiceCleanup = default_dispatch_service_cleanup
 
 
 @asynccontextmanager
@@ -174,6 +190,9 @@ async def open_deploy_resources() -> AsyncIterator[DeployResources]:
             client_factory=_overrides.client_factory or default_client_factory(settings),
             dispatch_service_deploy=(
                 _overrides.dispatch_service_deploy or default_dispatch_service_deploy
+            ),
+            dispatch_service_cleanup=(
+                _overrides.dispatch_service_cleanup or default_dispatch_service_cleanup
             ),
         )
     finally:

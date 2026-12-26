@@ -381,6 +381,12 @@ class GiteaClient:
         return _pull(data)
 
     @_guard
+    async def get_pr(self, repo: str, number: int) -> PullRequest:
+        owner, name = _split(repo)
+        data = await self._json("GET", f"/repos/{_path(owner, name)}/pulls/{number}", "查詢 PR")
+        return _pull(data)
+
+    @_guard
     async def get_diff(self, repo: str, number: int) -> str:
         owner, name = _split(repo)
         response = await self._send(
@@ -408,6 +414,7 @@ class GiteaClient:
         method: MergeMethod = "merge",
         message: str | None = None,
         force: bool = False,
+        head_commit_id: str | None = None,
     ) -> PullRequest:
         owner, name = _split(repo)
         payload: dict[str, Any] = {"Do": method, "delete_branch_after_merge": False}
@@ -416,6 +423,9 @@ class GiteaClient:
         if force:
             # 管理者略過分支保護（Gitea 的 force_merge，需要 repo 管理權限）
             payload["force_merge"] = True
+        if head_commit_id:
+            # PR 的 head 已不是這個 commit 時 Gitea 回 409（避免合併閘門沒檢查過的 commit）
+            payload["head_commit_id"] = head_commit_id
         await self._send(
             "POST", f"/repos/{_path(owner, name)}/pulls/{number}/merge", "合併 PR", json=payload
         )

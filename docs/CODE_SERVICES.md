@@ -419,8 +419,10 @@ Owner（或 `applications.manage`）在平台呼叫 `POST /services/{id}/pull-re
 ```
 合併閘門 ─ 每個服務：有 PR、最近一次建置 passed、建置的 commit＝feature branch 目前的 head
    ↓        （建置階段已檢查一次，這裡再查一次：中間有人 push 就不合併，任務 failed「請重新執行」）
-合併 PR ─ 依服務名稱順序，平台的 Gitea 管理 token、force_merge（略過 Gitea 分支保護：依序合併時
-   ↓        後面的 PR 一定落後 main）；每個 PR 推 pr.merged、稽核 application.pr_merged
+合併 PR ─ 依服務名稱順序，平台的 Gitea 管理 token、head_commit_id＝閘門檢查過的 commit
+   ↓        （head 變了 Gitea 回 409、不合併）＋force_merge（略過 Gitea 分支保護：依序合併時後面的
+   ↓        PR 一定落後 main）；合併前先查 PR：已經合併而且 head 就是那個 commit 時直接採用（冪等），
+   ↓        被關閉時任務失敗；每個 PR 推 pr.merged、稽核 application.pr_merged
 正式 image ─ 讀 main 的 jb-one.manifest.json；每個服務以 main commit 在 sandbox-worker 建置
    ↓        （code_service_builds：trigger=merge、branch main），不跑品質檢查，push 到內部 registry
 新版本 ─ app_versions：version＋1、dsl／dsl_version 沿用目前測試版本（沒有就用最大版本號那一版）、
@@ -440,7 +442,7 @@ Owner（或 `applications.manage`）在平台呼叫 `POST /services/{id}/pull-re
   "build_id": "…"}}
 ```
 
-`port`、`health_path`、`required_secrets`、`api_service` 取自 main 的 manifest。**只改 DSL 的版本不重新 build**：`create_app_version` 沒有帶 `services` 時沿用最大版本號那一版的 `services` 與 `git_commit_hash`；部署時 container 指紋相同，直接沿用執行中的 container。
+`port`、`health_path`、`required_secrets`、`api_service` 取自 main 的 manifest。**只改 DSL 的版本不重新 build**：`create_app_version` 沒有帶 `services` 時沿用**目前測試版本**（還沒有測試版本時用最大版本號那一版）的 `services` 與 `git_commit_hash`，和合併後的版本一樣以測試版本為基準；部署時 container 指紋相同，直接沿用執行中的 container。
 
 ### 部署流程（`deploy_flow.execute_deployment`）
 
@@ -470,7 +472,10 @@ sandbox-worker 端（`service_deploys.ServiceDeployer`）：
 - 容器名稱 `jb-one-svc-<18 hex>`＝`sha256(應用代碼/服務/指紋)`，指紋＝image digest＋環境變數的雜湊。同名而且執行中就沿用（只改 DSL、回復時舊版還在跑）；換 image 或換憑證一定是新 container。
 - 啟動參數（`ContainerSpec`）：`user 10001:10001`、`read_only`、`/tmp` tmpfs（`nosuid,nodev,noexec,size=64m`）、`cap_drop ALL`、`no-new-privileges`、`CODE_SERVICE_MEMORY_MB`／`CODE_SERVICE_CPUS`／`CODE_SERVICE_PIDS_LIMIT`、只 expose manifest port、不發布到主機、只接 `CODE_SERVICE_NETWORK`、`restart unless-stopped`。image 依 digest 拉取。
 - 健康檢查：`http://<容器名稱>:<port><health_path>`，`CODE_SERVICE_HEALTH_TIMEOUT_SECONDS` 內回 2xx。
-- 全部健康 → 移除同應用其他服務 container（舊版在新版健康後才停）；任一失敗 → 只移除這次新建的 container，舊版繼續服務。
+- 全部健康 → 回報成功，**不移除舊版**；任一失敗或任何例外 → 只移除這次新建的 container，舊版繼續服務。
+- 舊版的移除：部署成功、`test_version_id` 已經切到新版之後，`deploy_flow` 另派一份清理工作（`jb_one.run_service_cleanup`），移除同應用不在新版名單上的 container。派送失敗時，多出來的 container 會在下一次成功部署的清理時移除。
+- 同一個應用的工作互不干擾：部署步驟派工時把 `SERVICE_DEPLOY_REDIS_KEY_PREFIX:latest:<應用代碼>` 設成這次的部署 id（世代）；sandbox 端在開始、回報成功前、清理前都檢查世代，比較舊的工作（例如逾時後還在排隊、已經自動退回）直接放棄、只移除自己新建的 container。工作另有期限（＝部署步驟的等待上限），過了就不執行。同一個應用的啟動與清理以 Redis 鎖排成一列（等待上限 `CODE_SERVICE_LOCK_WAIT_SECONDS`）。
+- image 必須是 `CODE_SERVICE_REGISTRY` 底下、以 digest 鎖定（`repository@sha256:…`），否則不啟動（`SERVICE_IMAGE_REJECTED`）。
 
 ### 應用憑證（`app_secrets`）
 
@@ -493,6 +498,7 @@ manifest 的 `required_secrets`（例如 `ERP_API_KEY`）由 IT Admin（`app_sec
 | `CODE_SERVICE_REGISTRY`、`CODE_SERVICE_REPOSITORY_PREFIX` | sandbox-worker | 正式 image 推到哪裡（主機 Docker daemon 連得到的位址） |
 | `CODE_SERVICE_NETWORK` | sandbox-worker、compose | 服務 container 唯一連接的 internal 網路 |
 | `CODE_SERVICE_HEALTH_TIMEOUT_SECONDS`、`CODE_SERVICE_MEMORY_MB`、`CODE_SERVICE_CPUS`、`CODE_SERVICE_PIDS_LIMIT` | sandbox-worker | 健康檢查時限與資源上限 |
+| `CODE_SERVICE_LOCK_WAIT_SECONDS` | sandbox-worker | 同一個應用的服務工作排隊等待的上限 |
 
 ## 測試
 
@@ -505,7 +511,7 @@ manifest 的 `required_secrets`（例如 `ERP_API_KEY`）由 IT Admin（`app_sec
 
 程式碼階段（P4-e）：`make test` 跑 `apps/agent-engine/tests/test_engine_code_agents.py`（假 Provider＋`FakeGitClient`＋`FakeSandbox`：A05→A06→建置與檢查、修正迴圈與遮罩、輪數用完、平台錯誤、重新執行、PR 意見、工具邊界、Token 預算、輪數上限）與 `apps/api/tests/test_code_agents.py`（真 PostgreSQL／Redis：合約確認到待合併、修正、需要人處理與 SSE `build.failed`、PR 意見 API、Token 總預算、建置總時限、取消、Agent 停用）。
 
-合併與部署（P4-f）：`make test` 跑 `apps/api/tests/test_release_deploy.py`（真 PostgreSQL／Redis＋runtime ASGI＋假 Gitea／Sandbox／container runtime／Provider：待合併到 PR merged、digest 寫進新版本、測試環境指向新版、`deploy.completed`、任務 succeeded；健康檢查失敗自動退回與 `deploy.rolled_back`；手動回復與 403；等待憑證到 IT Admin 填入後成功、憑證不外流；container 啟動參數；版本比較與只改 DSL 不重建；publish 501）、`test_release_migration.py`（0018 可升可降）、`test_version_compare_unit.py`、`apps/agent-engine/tests/test_engine_deploy_stage.py`（合併閘門擋下沒建置的 commit、接續、退回訊息）與 `apps/worker/tests/test_service_deploys_unit.py`（沿用、舊版在新版健康後才移除、失敗只移除新建的）。
+合併與部署（P4-f）：`make test` 跑 `apps/api/tests/test_release_deploy.py`（真 PostgreSQL／Redis＋runtime ASGI＋假 Gitea／Sandbox／container runtime／Provider：待合併到 PR merged、digest 寫進新版本、測試環境指向新版、`deploy.completed`、任務 succeeded；健康檢查失敗自動退回與 `deploy.rolled_back`；手動回復與 403；等待憑證到 IT Admin 填入後成功、憑證不外流；container 啟動參數；版本比較與只改 DSL 不重建；publish 501）、`test_release_migration.py`（0018 可升可降）、`test_version_compare_unit.py`、`apps/agent-engine/tests/test_engine_deploy_stage.py`（合併閘門擋下沒建置的 commit、接續、退回訊息）與 `apps/worker/tests/test_service_deploys_unit.py`（沿用、部署不停舊版而由清理移除、失敗或例外只移除新建的、世代與期限、registry 限制）、`apps/runtime/sandbox/tests/test_service_containers.py`（以 mock 的 docker client 斷言實際交給 Docker 的隔離參數）。
 
 建置與品質檢查（P4-c）：`make test` 跑 `apps/runtime/sandbox/tests`（秘密掃描命中與不誤殺、Dockerfile、假 runner、輸出解析）與 `apps/api/tests/test_code_services.py`（假 Gitea＋假 runner＋Celery eager：狀態機與 SSE 序列、腳本化失敗、Gitea 狀態、併發排隊、重試、diff、權限矩陣）。**Docker 的真實流程只在 `scripts/code-service-smoke.py`**（`JB_ONE_CODE_SERVICE_SMOKE=1` 才執行，CI 不跑），見 [DEVELOPMENT.md](DEVELOPMENT.md)「code-service-smoke」。
 

@@ -1,27 +1,40 @@
-"""在 sandbox-worker 啟動程式碼服務的測試環境 container（P4-f #54）。
+"""在 sandbox-worker 啟動與清理程式碼服務的測試環境 container（P4-f #54）。
 
 部署任務（一般 worker，沒有 Docker socket）的 `ServicesDeployStep` 把一份工作（`ServiceDeployJob`）
 派到 `sandbox` 佇列，這裡執行後把結果寫進 Redis（`<prefix>:result:<job_id>`，保留 1 天），
 部署步驟輪詢它。工作內容不含任何明文秘密：每個服務的環境變數（DB 連線字串、簽章金鑰、應用憑證）
 由部署任務以 `SecretCipher` 加密成一段密文，這裡解密後只交給 Docker，不寫日誌也不寫進結果。
 
-流程（每個服務）：
+**啟動**（`ServiceDeployer.deploy`，每個服務）：
 
 1. 容器名稱由部署步驟依 image digest＋環境變數的指紋決定（`service_container_name`）。同名而且
    執行中的 container 直接沿用（只改 DSL 的版本、或回復時舊版 container 還在跑，就不重建）；
    同名但已停止的移除後重建。
 2. 啟動參數見 `jb_one_sandbox.containers`（非 root、唯讀、只 expose manifest port、只接
-   `CODE_SERVICE_NETWORK`、cap_drop ALL、資源上限）。
+   `CODE_SERVICE_NETWORK`、cap_drop ALL、資源上限）；image 必須是設定的 registry、以 digest 鎖定。
 3. 健康檢查：`http://<容器名稱>:<port><health_path>`，時限 `CODE_SERVICE_HEALTH_TIMEOUT_SECONDS`。
 
-全部健康 → 移除同應用其他的服務 container（不在這次名單上的；舊版在新版健康後才停）→ succeeded。
-任一失敗 → 移除這次新建的 container（舊版不動，繼續提供服務）→ failed（`SERVICE_START_FAILED`／
-`SERVICE_HEALTH_CHECK_FAILED`），結果帶每個服務的狀態與說明。
+全部健康 → succeeded（**不移除舊版**）。任一失敗或任何例外 → 移除這次新建的 container
+（舊版不動，繼續提供服務）→ failed。
+
+**清理**（`ServiceDeployer.cleanup`）：部署成功、`test_version_id` 已經切到新版之後，部署流程才派
+一份清理工作，移除同應用不在新版名單上的 container（舊版在測試環境切換之後才停）。
+
+**同一個應用的工作不會互相踩到**：
+
+- 部署步驟派工時把 `<prefix>:latest:<應用代碼>` 設成這次的部署 id（世代）。工作開始時、回報成功前、
+  清理移除前都會檢查：世代已經換成別的部署（例如部署逾時後已自動退回、或使用者又部署了一次）
+  就放棄，只移除自己新建的 container，不碰其他的。
+- 工作另有期限（`deadline`＝部署步驟的等待上限），排隊太久過了期限就直接放棄。
+- 同一個應用的啟動與清理以 Redis 鎖（`<prefix>:lock:<應用代碼>`）排成一列。
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
+import re
+import time
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager, contextmanager
@@ -46,7 +59,7 @@ from jb_one_sandbox.containers import (
     LABEL_SERVICE,
     LABEL_VERSION,
 )
-from pydantic import BaseModel, Field, SecretStr, ValidationError, field_validator
+from pydantic import BaseModel, Field, SecretStr, ValidationError, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from redis.asyncio import Redis
 
@@ -57,16 +70,31 @@ from app.core.logging import get_logger
 logger = get_logger(__name__)
 
 RESULT_TTL_SECONDS = 24 * 3600
+GENERATION_TTL_SECONDS = 7 * 24 * 3600
 DEFAULT_REDIS_PREFIX = "jb-one:service-deploys"
 
 START_FAILED = "SERVICE_START_FAILED"
 HEALTH_FAILED = "SERVICE_HEALTH_CHECK_FAILED"
 SECRETS_UNREADABLE = "SERVICE_SECRETS_UNREADABLE"
+SUPERSEDED = "SERVICE_DEPLOY_SUPERSEDED"
+EXPIRED = "SERVICE_DEPLOY_EXPIRED"
+IMAGE_REJECTED = "SERVICE_IMAGE_REJECTED"
 INTERNAL_ERROR = "INTERNAL_ERROR"
+
+_IMAGE_RE = re.compile(r"^(?P<repo>[a-z0-9][a-z0-9.:/_-]*)@(?P<digest>sha256:[0-9a-f]{64})$")
 
 
 def result_key(prefix: str, job_id: str) -> str:
     return f"{prefix}:result:{job_id}"
+
+
+def generation_key(prefix: str, app_code: str) -> str:
+    """這個應用最近一次派出服務工作的部署 id（比它舊的工作一律放棄）。"""
+    return f"{prefix}:latest:{app_code}"
+
+
+def lock_key(prefix: str, app_code: str) -> str:
+    return f"{prefix}:lock:{app_code}"
 
 
 class ServiceDeployItem(BaseModel):
@@ -79,13 +107,27 @@ class ServiceDeployItem(BaseModel):
     health_path: str = Field(pattern=r"^/[A-Za-z0-9/_.-]*$")
     env_ciphertext: str = Field(repr=False, description="環境變數 JSON 的 SecretCipher 密文")
 
+    @model_validator(mode="after")
+    def _image_locked_by_digest(self) -> ServiceDeployItem:
+        match = _IMAGE_RE.fullmatch(self.image)
+        if match is None or match.group("digest") != self.image_digest:
+            raise ValueError("image 必須是 repository@sha256:<digest>，而且與 image_digest 相同")
+        return self
+
 
 class ServiceDeployJob(BaseModel):
     job_id: str
     deployment_id: str
     app_code: str
     app_version_id: str
+    deadline: float = Field(description="epoch 秒；過了就放棄（部署步驟已經不等了）")
     services: list[ServiceDeployItem]
+
+
+class ServiceCleanupJob(BaseModel):
+    deployment_id: str
+    app_code: str
+    keep: list[str] = Field(description="要保留的容器名稱（測試環境目前版本的服務）")
 
 
 class ServiceDeploySettings(BaseSettings):
@@ -95,6 +137,11 @@ class ServiceDeploySettings(BaseSettings):
 
     redis_url: str
     secrets_encryption_key: SecretStr = Field(description="解密服務環境變數的金鑰（與 api 同一把）")
+    code_service_registry: str = Field(
+        default="127.0.0.1:5001",
+        pattern=r"^[a-z0-9][a-z0-9.:-]{0,100}$",
+        description="只接受這個 registry 的 image（與建置推送的位址相同）",
+    )
     code_service_network: str = Field(
         default="jb-one-code-services",
         pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,100}$",
@@ -104,6 +151,9 @@ class ServiceDeploySettings(BaseSettings):
     code_service_memory_mb: int = Field(default=512, ge=64, le=32768)
     code_service_cpus: float = Field(default=1.0, gt=0, le=16)
     code_service_pids_limit: int = Field(default=256, ge=32, le=8192)
+    code_service_lock_wait_seconds: float = Field(
+        default=900.0, gt=0, le=7200, description="等同一個應用的其他服務工作結束的上限"
+    )
     service_deploy_redis_key_prefix: str = Field(default=DEFAULT_REDIS_PREFIX)
 
     @field_validator("secrets_encryption_key")
@@ -153,7 +203,7 @@ def override_service_deploys(
 @dataclass
 class ServiceDeployResources:
     settings: ServiceDeploySettings
-    redis: Redis
+    redis: Redis | None  # None：單元測試不接 Redis（不檢查世代、不上鎖）
     cipher: SecretCipher
     runtime: ContainerRuntime
 
@@ -186,9 +236,50 @@ def _entry(item: ServiceDeployItem, base_url: str, status: str, detail: str) -> 
     }
 
 
+def _failed(code: str, message: str, services: dict[str, Any] | None = None) -> dict[str, Any]:
+    return {"status": "failed", "error_code": code, "message": message, "services": services or {}}
+
+
 class ServiceDeployer:
     def __init__(self, resources: ServiceDeployResources) -> None:
         self._res = resources
+
+    @property
+    def _prefix(self) -> str:
+        return self._res.settings.service_deploy_redis_key_prefix
+
+    async def _superseded(self, app_code: str, deployment_id: str) -> bool:
+        if self._res.redis is None:
+            return False
+        current = await self._res.redis.get(generation_key(self._prefix, app_code))
+        return current is not None and str(current) != deployment_id
+
+    @asynccontextmanager
+    async def _app_lock(self, app_code: str) -> AsyncIterator[None]:
+        """同一個應用的啟動與清理排成一列。
+
+        拿不到鎖就等，最多 `code_service_lock_wait_seconds`。
+        """
+        redis = self._res.redis
+        if redis is None:
+            yield
+            return
+        key, token = lock_key(self._prefix, app_code), uuid.uuid4().hex
+        settings = self._res.settings
+        ttl = int(
+            settings.code_service_lock_wait_seconds
+            + settings.code_service_health_timeout_seconds * 4
+        )
+        deadline = time.monotonic() + settings.code_service_lock_wait_seconds
+        while not await redis.set(key, token, nx=True, ex=ttl):
+            if time.monotonic() >= deadline:
+                raise SandboxUnavailableError("同一個應用的其他服務工作還沒結束，這次沒有執行")
+            await asyncio.sleep(1)
+        try:
+            yield
+        finally:
+            if await redis.get(key) == token:
+                await redis.delete(key)
 
     def _spec(
         self, job: ServiceDeployJob, item: ServiceDeployItem, env: dict[str, str]
@@ -212,7 +303,40 @@ class ServiceDeployer:
             pids_limit=s.code_service_pids_limit,
         )
 
+    def _image_allowed(self, item: ServiceDeployItem) -> bool:
+        return item.image.startswith(f"{self._res.settings.code_service_registry}/")
+
     async def deploy(self, job: ServiceDeployJob) -> dict[str, Any]:
+        async with self._app_lock(job.app_code):
+            if time.time() > job.deadline:
+                return _failed(EXPIRED, "排隊超過部署的等待上限，沒有啟動任何服務")
+            if await self._superseded(job.app_code, job.deployment_id):
+                return _failed(SUPERSEDED, "這個應用已經有更新的部署，這次沒有啟動任何服務")
+            created: list[str] = []
+            try:
+                result = await self._start_all(job, created)
+                if result["status"] == "succeeded" and (
+                    time.time() > job.deadline
+                    or await self._superseded(job.app_code, job.deployment_id)
+                ):
+                    result = _failed(
+                        SUPERSEDED, "服務啟動完成時部署已經不再等待（逾時或有更新的部署）"
+                    )
+            except BaseException:
+                await self._remove_all(created)
+                raise
+            if result["status"] != "succeeded":
+                await self._remove_all(created)
+            return result
+
+    async def _remove_all(self, names: list[str]) -> None:
+        for name in names:
+            try:
+                await self._res.runtime.remove(name)
+            except Exception:
+                logger.warning("service_container_remove_failed", container=name, exc_info=True)
+
+    async def _start_all(self, job: ServiceDeployJob, created: list[str]) -> dict[str, Any]:
         runtime = self._res.runtime
         existing = {
             c.name: c
@@ -220,7 +344,6 @@ class ServiceDeployer:
                 {LABEL_CODE_SERVICE: "1", LABEL_APP: job.app_code}
             )
         }
-        created: list[str] = []
         services: dict[str, dict[str, Any]] = {}
         failure: tuple[str, str] | None = None
         for item in job.services:
@@ -230,6 +353,10 @@ class ServiceDeployer:
                 services[item.name] = _entry(
                     item, base_url, "not_started", "前一個服務失敗，沒有啟動"
                 )
+                continue
+            if not self._image_allowed(item):
+                failure = (IMAGE_REJECTED, f"{item.name} 的 image 不是內部 registry 的 image")
+                services[item.name] = _entry(item, base_url, "start_failed", "image 來源不合格")
                 continue
             current = existing.get(name)
             reuse = current is not None and current.running
@@ -261,28 +388,23 @@ class ServiceDeployer:
                 continue
             services[item.name] = _entry(item, base_url, "reused" if reuse else "healthy", detail)
         if failure is not None:
-            for name in created:
-                await runtime.remove(name)
-            return {
-                "status": "failed",
-                "error_code": failure[0],
-                "message": failure[1],
-                "services": services,
-                "stopped": [],
-            }
-        keep = {item.container_name for item in job.services}
-        stopped: list[str] = []
-        for name in existing:
-            if name not in keep:
-                await runtime.remove(name)
-                stopped.append(name)
-        return {
-            "status": "succeeded",
-            "error_code": None,
-            "message": None,
-            "services": services,
-            "stopped": sorted(stopped),
-        }
+            return _failed(failure[0], failure[1], services)
+        return {"status": "succeeded", "error_code": None, "message": None, "services": services}
+
+    async def cleanup(self, job: ServiceCleanupJob) -> list[str]:
+        """移除同應用不在 `keep` 裡的服務 container；部署已經不是最新的就什麼都不做。"""
+        async with self._app_lock(job.app_code):
+            if await self._superseded(job.app_code, job.deployment_id):
+                return []
+            keep = set(job.keep)
+            removed: list[str] = []
+            for container in await self._res.runtime.list_containers(
+                {LABEL_CODE_SERVICE: "1", LABEL_APP: job.app_code}
+            ):
+                if container.name not in keep:
+                    await self._res.runtime.remove(container.name)
+                    removed.append(container.name)
+            return sorted(removed)
 
 
 async def run_service_deploy(payload: dict[str, Any]) -> str:
@@ -292,22 +414,11 @@ async def run_service_deploy(payload: dict[str, Any]) -> str:
         try:
             result = await ServiceDeployer(resources).deploy(job)
         except SandboxUnavailableError as exc:
-            result = {
-                "status": "failed",
-                "error_code": exc.code,
-                "message": exc.message,
-                "services": {},
-                "stopped": [],
-            }
+            result = _failed(exc.code, exc.message)
         except Exception as exc:
             logger.exception("service_deploy_unexpected_error", deployment_id=job.deployment_id)
-            result = {
-                "status": "failed",
-                "error_code": INTERNAL_ERROR,
-                "message": f"啟動服務時發生未預期的錯誤（{type(exc).__name__}）",
-                "services": {},
-                "stopped": [],
-            }
+            result = _failed(INTERNAL_ERROR, f"啟動服務時發生未預期的錯誤（{type(exc).__name__}）")
+        assert resources.redis is not None  # noqa: S101 - 正式資源一定有 Redis
         key = result_key(resources.settings.service_deploy_redis_key_prefix, job.job_id)
         await resources.redis.set(
             key, json.dumps(result, ensure_ascii=False), ex=RESULT_TTL_SECONDS
@@ -322,5 +433,12 @@ async def run_service_deploy(payload: dict[str, Any]) -> str:
         return str(result["status"])
 
 
-def new_job_id() -> str:
-    return uuid.uuid4().hex
+async def run_service_cleanup(payload: dict[str, Any]) -> list[str]:
+    """sandbox 佇列的入口：部署成功、測試環境已切換後，移除舊版的服務 container。"""
+    job = ServiceCleanupJob.model_validate(payload)
+    async with open_service_deploy_resources() as resources:
+        removed = await ServiceDeployer(resources).cleanup(job)
+        logger.info(
+            "service_cleanup_finished", deployment_id=job.deployment_id, removed=len(removed)
+        )
+        return removed

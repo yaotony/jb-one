@@ -55,7 +55,7 @@ def service_fingerprint(image_digest: str, environment: Mapping[str, str]) -> st
     """image digest＋環境變數的指紋（環境變數只取雜湊，不外流）。
 
     指紋相同＝同一個 container 可以沿用：只改 DSL 的版本（image 與環境變數都沒變）不重建；
-    憑證輪替或換 image 會得到新的名稱，新 container 健康後才移除舊的。
+    憑證輪替或換 image 會得到新的名稱，舊的 container 在測試環境切換到新版之後才由清理工作移除。
     """
     canonical = "\n".join(f"{k}={v}" for k, v in sorted(environment.items()))
     return hashlib.sha256(f"{image_digest}\n{canonical}".encode()).hexdigest()
@@ -96,13 +96,11 @@ class ContainerSpec:
 
     @property
     def exposed_ports(self) -> tuple[int, ...]:
-        """只 expose manifest 宣告的 port。"""
-        return (self.port,)
+        """只 expose manifest 宣告的 port。
 
-    @property
-    def published_ports(self) -> Mapping[int, int]:
-        """發布到主機的 port：永遠沒有。"""
-        return {}
+        不發布到主機：Docker 實作的 `port_bindings` 固定為空。
+        """
+        return (self.port,)
 
 
 @dataclass(frozen=True)

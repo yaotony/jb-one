@@ -27,6 +27,7 @@
 from __future__ import annotations
 
 import json
+import time
 import uuid
 from typing import Any
 
@@ -39,7 +40,13 @@ from app.models import Application, AppVersion
 from app.services.app_secrets import decrypt_secrets, missing_secrets
 from jb_one_worker.deploy_runtime import DeployResources
 from jb_one_worker.deploys import DeployContext, DeployStepError, DispatchAndPollStep, StepPoll
-from jb_one_worker.service_deploys import ServiceDeployItem, ServiceDeployJob, result_key
+from jb_one_worker.service_deploys import (
+    GENERATION_TTL_SECONDS,
+    ServiceDeployItem,
+    ServiceDeployJob,
+    generation_key,
+    result_key,
+)
 
 SECRETS_MISSING = "SECRETS_MISSING"
 NOT_CONFIGURED = "SERVICE_DEPLOY_NOT_CONFIGURED"
@@ -114,7 +121,12 @@ class ServicesDeployStep(DispatchAndPollStep):
         if template is None:
             return None
         schema = app_schema(code)
-        return template.get_secret_value().format(role=schema, schema=schema, code=code)
+        # 用 replace 而不是 str.format：密碼裡有 { } 時 format 會丟 KeyError，
+        # 例外訊息會帶出密碼片段
+        value = template.get_secret_value()
+        for key, replacement in (("{role}", schema), ("{schema}", schema), ("{code}", code)):
+            value = value.replace(key, replacement)
+        return value
 
     async def dispatch(self, ctx: DeployContext) -> str:
         application, version, services, _ = await self._load(ctx)
@@ -184,7 +196,15 @@ class ServicesDeployStep(DispatchAndPollStep):
             deployment_id=str(ctx.deployment_id),
             app_code=code,
             app_version_id=str(version.id),
+            # sandbox 端過了這個時間就放棄（這一步已經逾時、不再等它）
+            deadline=time.time() + self.timeout_seconds,
             services=items,
+        )
+        # 世代：這個應用比這次更舊的服務工作（例如逾時後還在排隊的）在 sandbox 端一律放棄
+        await self._res.redis.set(
+            generation_key(self._res.settings.service_deploy_redis_key_prefix, code),
+            str(ctx.deployment_id),
+            ex=GENERATION_TTL_SECONDS,
         )
         self._res.dispatch_service_deploy(job.model_dump(mode="json"))
         return job.job_id

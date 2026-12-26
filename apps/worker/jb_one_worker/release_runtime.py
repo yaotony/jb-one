@@ -8,7 +8,7 @@
   sandbox 佇列 → 輪詢到 passed／failed（受建置總時限限制，與程式碼階段共用）。
 - **版本**：`app.services.app_versions.create_app_version`
   （`services`、`git_commit_hash` 明確帶入），DSL 沿用目前測試版本
-  （沒有測試版本時用最大版本號的那一版）。
+  （沒有測試版本時用最大版本號的那一版；與只改 DSL 的版本沿用 `services` 的基準相同）。
 - **部署**：建立 test 部署（`deployed_by`＝任務建立者），在這個程序內直接執行
   `deploy_flow.execute_deployment`（不排進 `agents` 佇列：一般 worker 一次只跑一個任務，
   排進去再等會卡住自己）。
@@ -23,9 +23,10 @@ import uuid
 from typing import Any
 
 from jb_one_codegen.manifest import MANIFEST_FILENAME, validate_manifest
-from jb_one_git import GitClient, GitError
+from jb_one_git import GitClient, GitConflictError, GitError
 from sqlalchemy import func, select
 
+from app.core.logging import get_logger
 from app.models import AgentTask, Application, AppVersion, AuditLog, CodeServiceBuild, Deployment
 from app.models.code_service import TERMINAL_BUILD_STATUSES
 from app.services.app_secrets import missing_secrets
@@ -40,6 +41,8 @@ from jb_one_agents.agents.code import DeploymentResult, ReleaseImage, ReleaseVer
 from jb_one_worker.code_runtime import DbCodeRuntime
 from jb_one_worker.deploy_flow import DeployOutcome, execute_deployment
 from jb_one_worker.deploy_runtime import open_deploy_resources
+
+logger = get_logger(__name__)
 
 RELEASE_KEY = "release"
 PUSH_CHECK = "push"
@@ -107,22 +110,75 @@ class DbReleaseRuntime(DbCodeRuntime):
             self._admin = None
             await super().aclose()
 
-    async def merge_pull_request(self, service: str, pr_number: int) -> str:
+    async def merge_pull_request(self, service: str, pr_number: int, head_commit: str) -> str:
+        """合併閘門通過後合併 PR，只合併 `head_commit`（閘門確認過的那個 commit）。
+
+        冪等：PR 已經合併、而且當時的 head 就是 `head_commit`（例如上次合併成功但進度沒存到、
+        或有人先在 Gitea 按了合併）時直接採用；PR 被關閉、或合併的是別的 commit 時任務失敗。
+        """
         application_id, repo, _ = await self._repo()
         admin = self._admin_client()
+        merged_now = False
         try:
-            pull = await admin.merge_pr(
-                repo,
-                pr_number,
-                method="merge",
-                message=f"合併 {service}（PR #{pr_number}；任務 {self._task.parent_task_id}）",
-                force=True,
-            )
+            current = await admin.get_pr(repo, pr_number)
+            if current.merged:
+                if current.head_sha and current.head_sha != head_commit:
+                    raise AgentError(
+                        "DEPLOY_MERGE_FAILED",
+                        f"{service} 的 PR #{pr_number} 已經合併，但合併的不是通過建置的 commit"
+                        f"（{current.head_sha[:12]}）；請檢查 main 後重新執行",
+                    )
+                pull = current
+            elif current.state == "closed":
+                raise AgentError(
+                    "DEPLOY_MERGE_FAILED",
+                    f"{service} 的 PR #{pr_number} 已被關閉、沒有合併；請重新開 PR 後重新執行",
+                )
+            else:
+                pull = await admin.merge_pr(
+                    repo,
+                    pr_number,
+                    method="merge",
+                    message=f"合併 {service}（PR #{pr_number}；任務 {self._task.parent_task_id}）",
+                    force=True,
+                    head_commit_id=head_commit,
+                )
+                merged_now = True
             sha = pull.merge_commit_sha or await admin.resolve_ref(repo, "main")
+        except GitConflictError:
+            raise AgentError(
+                "DEPLOY_MERGE_FAILED",
+                f"{service} 的分支在合併前有新的 commit（還沒建置與檢查），"
+                f"PR #{pr_number} 沒有合併；"
+                "請重新執行讓 AI 重新建置",
+            ) from None
         except GitError as exc:
             raise AgentError(
                 "DEPLOY_MERGE_FAILED", f"{service} 的 PR #{pr_number} 合併失敗：{exc.message}"
             ) from None
+        await self.log(
+            "tool",
+            tool="repo.merge_pr",
+            status="ok" if merged_now else "already_merged",
+            service=service,
+            pr=pr_number,
+        )
+        if merged_now:
+            # 事件與稽核失敗不影響合併結果（進度由呼叫端立刻存進 input.release）
+            try:
+                await self._record_merge(application_id, service, pr_number, sha, pull.html_url)
+            except Exception:
+                logger.warning("pr_merged_record_failed", service=service, exc_info=True)
+        return sha
+
+    async def _record_merge(
+        self,
+        application_id: uuid.UUID,
+        service: str,
+        pr_number: int,
+        sha: str,
+        pr_url: str,
+    ) -> None:
         async with self._res.session_factory() as session:
             event = await self._emit(
                 session,
@@ -133,7 +189,7 @@ class DbReleaseRuntime(DbCodeRuntime):
                     "stage": self._task.stage,
                     "service": service,
                     "pr_number": pr_number,
-                    "pr_url": pull.html_url or None,
+                    "pr_url": pr_url or None,
                     "merge_commit": sha,
                 },
             )
@@ -156,8 +212,6 @@ class DbReleaseRuntime(DbCodeRuntime):
             )
             await session.commit()
         await publish_events(self._res.redis, [event])
-        await self.log("tool", tool="repo.merge_pr", status="ok", service=service, pr=pr_number)
-        return sha
 
     async def main_head(self) -> str:
         _, repo, _ = await self._repo()
@@ -316,7 +370,7 @@ class DbReleaseRuntime(DbCodeRuntime):
                 raise AgentError(
                     "DEPLOYMENT_IN_PROGRESS", "這個應用有其他部署正在進行，請等它完成後重新執行"
                 )
-            await supersede_waiting(session, application.id)
+            superseded = await supersede_waiting(session, application.id)
             deployment = Deployment(
                 application_id=application.id,
                 app_version_id=app_version_id,
@@ -327,7 +381,9 @@ class DbReleaseRuntime(DbCodeRuntime):
             )
             session.add(deployment)
             await session.commit()
-            return deployment.id
+            deployment_id = deployment.id
+        await publish_events(self._res.redis, superseded)
+        return deployment_id
 
     async def _execute(self, deployment_id: uuid.UUID) -> DeploymentResult:
         async with open_deploy_resources() as resources:

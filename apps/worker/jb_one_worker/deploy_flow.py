@@ -15,8 +15,8 @@
    推 SSE `deploy.rolled_back`、寫稽核 `application.rolled_back`。
    沒有上一版（第一次部署）就只標失敗。
 
-部署任務（`jb_one.run_app_deployment`）與 AI 任務的「測試環境部署」階段都走這裡。
-`deploys.run_deployment` 保留 #82 的行為（只有 DSL、沒有服務步驟），給既有測試與工具用。
+部署任務（`jb_one.run_app_deployment`）、`deploys.run_deployment` 與 AI 任務的「測試環境部署」
+階段都走這裡。
 """
 
 from __future__ import annotations
@@ -25,6 +25,7 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import urlsplit
 
 import structlog
 from sqlalchemy import select
@@ -97,6 +98,7 @@ async def execute_deployment(
     if deployment is None or version is None or application is None:
         return DeployOutcome(status, deployment_id)
     if status == SUCCEEDED:
+        _dispatch_cleanup(resources, application, deployment)
         if emit_completed:
             await _emit(
                 resources,
@@ -128,6 +130,31 @@ async def execute_deployment(
     ):
         return await _auto_rollback(resources, deployment, version, application, failed, task_id)
     return failed
+
+
+def _dispatch_cleanup(
+    resources: DeployResources, application: Application, deployment: Deployment
+) -> None:
+    """測試環境已切到這一版：派清理工作移除同應用不在這一版名單上的服務 container。
+
+    部署步驟沒有執行（目標與目前版本都沒有服務）時 `plan` 沒有 `services`，不需要清理。
+    派送失敗只記日誌：多出來的舊 container 會在下一次成功部署的清理時移除。
+    """
+    services = (deployment.plan or {}).get("services")
+    if not isinstance(services, dict):
+        return
+    keep = sorted(
+        host
+        for entry in services.values()
+        if isinstance(entry, dict) and (host := urlsplit(str(entry.get("base_url") or "")).hostname)
+    )
+    job = {"deployment_id": str(deployment.id), "app_code": application.code, "keep": keep}
+    try:
+        resources.dispatch_service_cleanup(job)
+    except Exception:
+        logger.warning(
+            "service_cleanup_dispatch_failed", deployment_id=str(deployment.id), exc_info=True
+        )
 
 
 async def _load(

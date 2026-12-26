@@ -25,6 +25,7 @@ TASK_ROUTES = {
     "jb_one.run_code_service_build": {"queue": SANDBOX_QUEUE},
     # 啟動程式碼服務的測試環境 container（P4-f #54）：要 Docker socket，只能在 sandbox-worker
     "jb_one.run_service_deploy": {"queue": SANDBOX_QUEUE},
+    "jb_one.run_service_cleanup": {"queue": SANDBOX_QUEUE},
 }
 
 

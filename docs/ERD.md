@@ -393,7 +393,7 @@ SSE 的來源（事件先寫這張表、commit 後才經 Redis 推播）；沒�
 | `services` | jsonb | NOT NULL，預設 `{}`；程式碼服務名稱 → `{kind, image, image_digest, port, health_path, required_secrets, api_service?, build_id}`（P4-f #54：`image` 是以 digest 鎖定的 `repository@sha256:…`，部署一律用它拉取） |
 | `git_commit_hash` | varchar(64) | 可 NULL；應用 repo 的 main commit（合併 PR 後建正式 image 的那一個） |
 
-版本怎麼產生（P4-f #54）：AI 任務的測試環境部署階段合併 PR 後，以 main commit 建正式 image，產生新版本（`dsl`／`dsl_version` 沿用目前測試版本、`services` 鎖每個服務的 digest、`git_commit_hash`、`source_task_id`）。**只改 DSL 的版本不重新 build**：`create_app_version` 沒有帶 `services` 時，`services` 與 `git_commit_hash` 沿用最大版本號的那一版。
+版本怎麼產生（P4-f #54）：AI 任務的測試環境部署階段合併 PR 後，以 main commit 建正式 image，產生新版本（`dsl`／`dsl_version` 沿用目前測試版本、`services` 鎖每個服務的 digest、`git_commit_hash`、`source_task_id`）。**只改 DSL 的版本不重新 build**：`create_app_version` 沒有帶 `services` 時，`services` 與 `git_commit_hash` 沿用**目前的測試版本**（還沒有測試版本時用最大版本號的那一版），不會沿用到部署失敗被退回的 image。
 
 ## deployments（0009）
 

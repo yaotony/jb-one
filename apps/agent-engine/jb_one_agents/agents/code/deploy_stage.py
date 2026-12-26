@@ -87,8 +87,12 @@ class ReleaseRuntime(CodeRuntime, Protocol):
 
     async def save_release_state(self, state: dict[str, Any]) -> None: ...
 
-    async def merge_pull_request(self, service: str, pr_number: int) -> str:
-        """用管理 token 合併 PR（平台閘門已通過）、推 `pr.merged`；回傳 merge commit。"""
+    async def merge_pull_request(self, service: str, pr_number: int, head_commit: str) -> str:
+        """用管理 token 合併 PR（平台閘門已通過）、推 `pr.merged`；回傳 merge commit。
+
+        只合併 `head_commit`（閘門確認過的 commit；head 變了丟 `AgentError`）。PR 已經合併而且
+        當時的 head 就是 `head_commit` 時直接採用（冪等）。
+        """
         ...
 
     async def main_head(self) -> str: ...
@@ -179,7 +183,9 @@ def _finish(result: DeploymentResult, state: dict[str, Any]) -> AgentResult:
         raise AgentError(
             "DEPLOY_ROLLED_BACK",
             f"v{version} 部署到測試環境失敗：{result.message}；{back}。"
-            "PR 已合併，修正後請重新執行或在程式碼服務頁對 PR 留意見",
+            "PR 已合併：環境問題（例如應用憑證、資料庫連線）排除後按「重新執行」"
+            "會再部署同一個版本；"
+            "程式碼需要修改時請提出新的需求",
         )
     raise AgentError("DEPLOY_FAILED", f"v{version} 部署到測試環境失敗：{result.message}")
 
@@ -211,7 +217,9 @@ async def run_deployment_stage(runtime: ReleaseRuntime) -> AgentResult:
         if service in merged:
             continue
         await runtime.log("step", step="merge", status="started", service=service)
-        merged[service] = await runtime.merge_pull_request(service, int(pull["pr_number"]))
+        merged[service] = await runtime.merge_pull_request(
+            service, int(pull["pr_number"]), str(pull["commit"])
+        )
         state["merged"] = merged
         await runtime.save_release_state(state)
     commit = str(state.get("commit") or await runtime.main_head())

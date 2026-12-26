@@ -149,13 +149,13 @@ A05～A07 寫程式碼的能力完全由程式碼定義的工具決定（ADR-000
 
 ### 程式碼服務的測試環境 container 與憑證注入（P4-f #54）
 
-- **合併閘門與管理 token**：Phase 4 的閘門只有「每個服務最近一次建置 passed，而且建置的 commit 就是 feature branch 目前的 head」（`verify_services`，建置階段與部署階段各檢查一次，中間有人 push 新 commit 就不合併）。合併用平台的 Gitea 管理 token（`GITEA_ADMIN_TOKEN`，只有 agents worker 的部署階段用來合併），帶 `force_merge` 略過 Gitea 分支保護（依序合併多個 PR 時後面的一定落後 main）——**所以 Gitea 的必要狀態檢查不再是第二道防線，平台的閘門是唯一的合併條件**。QA 與資安閘門在 Phase 5 加在同一個位置（ADR-0006）。每次合併寫稽核 `application.pr_merged`。
+- **合併閘門與管理 token**：Phase 4 的閘門只有「每個服務最近一次建置 passed，而且建置的 commit 就是 feature branch 目前的 head」（`verify_services`，建置階段與部署階段各檢查一次，中間有人 push 新 commit 就不合併）。合併用平台的 Gitea 管理 token（`GITEA_ADMIN_TOKEN`，只有 agents worker 的部署階段用來合併），帶 `head_commit_id`＝閘門檢查過的 commit（PR 的 head 在檢查之後變了，Gitea 回 409、不合併，沒有檢查與合併之間的時間差）與 `force_merge` 略過 Gitea 分支保護（依序合併多個 PR 時後面的一定落後 main）——**所以 Gitea 的必要狀態檢查不再是第二道防線，平台的閘門是唯一的合併條件**。合併前先查 PR：已經合併而且 head 就是閘門檢查過的 commit 時直接採用，合併的是別的 commit 或 PR 被關閉時任務失敗。QA 與資安閘門在 Phase 5 加在同一個位置（ADR-0006）。每次合併寫稽核 `application.pr_merged`。
 - **正式 image**：合併後以 main commit 在 sandbox-worker 建置（同一套 Sandbox 隔離）並推到內部 registry，`app_versions.services` 鎖 **digest**（`repository@sha256:…`），部署一律用 digest 拉取，tag 被覆寫也不影響已產生的版本。
 - **container 隔離**（`jb_one_sandbox.containers.ContainerSpec`，sandbox-worker 以 docker SDK 建立；測試對啟動參數斷言）：`user=10001:10001`（不採用 image 自己的 USER）、`read_only`、只有 `/tmp` 是 tmpfs（`nosuid,nodev,noexec,size=64m`）、`cap_drop: ALL`、`no-new-privileges`、記憶體（不給 swap）／CPU／PID 上限（`CODE_SERVICE_*`）、只 expose manifest 宣告的那一個 port、**不發布任何 port 到主機**、`network_mode` 只有 `CODE_SERVICE_NETWORK`。
 - **網路**：`code-services` 是 compose 建立的 internal 網路（沒有對外路由），平台這邊只有 api（代理）、postgres（應用資料庫）與 sandbox-worker（健康檢查）接在上面；服務連不到 Redis、Gitea、registry、runtime 與外部網路。簽章協定的重放前提（「服務只能從平台的網路連到」）由這裡保證。
 - **憑證注入**：環境變數在 agents worker 組好（需要 `SECRETS_ENCRYPTION_KEY`、`SERVICE_SIGNING_SECRET`），**整包用 `SecretCipher` 加密後**才放進 Celery 工作交給 sandbox-worker，Redis／broker 裡沒有明文；sandbox-worker 解密後只交給 Docker。內容：`JB_ONE_SIGNING_KEY`＝應用專屬衍生金鑰（主金鑰不離開 api／worker，sandbox-worker 也拿不到）、`DATABASE_URL`（`CODE_SERVICE_DATABASE_URL_TEMPLATE`，見風險表）、`APP_DB_SCHEMA`、**只有這個服務 manifest 宣告的**應用憑證（least privilege：同應用的其他服務拿不到）。
 - **應用憑證**（`app_secrets`）：IT Admin（`app_secrets.manage`）以 `PUT /applications/{id}/secrets` 填寫，Fernet 加密存放；API 回應、稽核（`application.secrets_updated` 只記名稱）、部署計畫與日誌、SSE 事件都沒有值，`ContainerSpec` 的 repr 也不含環境變數（整合測試逐一斷言）。缺憑證時部署停在 `waiting_secrets`、不啟動任何 container。
-- **健康檢查與退回**：新版的 container 全部健康之後才移除舊版；任一失敗就移除這次新建的 container（舊版繼續服務）並自動退回上一版。container 名稱由 image digest＋環境變數的雜湊決定，換憑證或換 image 一定是新 container。
+- **健康檢查與退回**：新版的 container 全部健康、`test_version_id` 切到新版之後，才另派清理工作移除舊版；任一失敗就移除這次新建的 container（舊版繼續服務）並自動退回上一版。同一個應用的服務工作以「世代」（最近一次派工的部署 id）、期限與 Redis 鎖保護：逾時後還在排隊的舊工作不會啟動，也不會刪到退回後正在用的 container。container 名稱由 image digest＋環境變數的雜湊決定，換憑證或換 image 一定是新 container。image 必須來自 `CODE_SERVICE_REGISTRY` 並以 digest 鎖定。
 
 ### 監控與指標端點（#45）
 
@@ -294,7 +294,7 @@ Metadata Runtime（#82）不用平台擁有者帳號連線，而是用兩個受�
 | Sandbox 的建置用 Docker 傳統 builder | docker SDK 的 build API 走傳統 builder（不是 BuildKit），`# syntax=` 指令被忽略；Docker 之後若移除傳統 builder 要改用 BuildKit（buildx CLI 或 API） | 跟 Docker 版本升級一起檢查；`scripts/code-service-smoke.py` 能驗證 |
 | base image 只鎖 tag、沒鎖 digest | `jb-one/sandbox-*` 在主機本地建立，tag 可被覆寫 | 推到 registry 後改用 digest，或在 sandbox-worker 啟動時核對 digest |
 | registry 沒有帳密 | compose 內部網路的任何服務都能推拉 image；P4-f 起正式環境也綁主機的 `127.0.0.1:REGISTRY_HOST_PORT`（主機 Docker daemon 推送與拉取程式碼服務 image），能登入主機的人也能推拉 | 上線前加 htpasswd 或 token 認證，並讓 sandbox-worker 以帳密推送 |
-| 合併時略過 Gitea 分支保護 | P4-f 的合併帶 `force_merge`（依序合併時後面的 PR 必定落後 main），Gitea 的必要狀態檢查不再擋；平台的合併閘門是唯一條件，閘門有 bug 就可能合併沒通過檢查的 commit | Phase 5 加 QA／資安閘門時一併評估改成「合併前先 update branch 並重跑檢查」 |
+| 合併時略過 Gitea 分支保護 | P4-f 的合併帶 `force_merge`（依序合併時後面的 PR 必定落後 main），Gitea 的必要狀態檢查不再擋；平台的合併閘門是唯一條件（合併鎖定閘門檢查過的 commit，所以不會合到檢查之後才 push 的 commit），閘門本身有 bug 就可能合併沒通過檢查的 commit | Phase 5 加 QA／資安閘門時一併評估改成「合併前先 update branch 並重跑檢查」 |
 | 程式碼服務共用一個 internal 網路 | `code-services` 上不同應用的服務 container 彼此連得到（各自用應用專屬簽章金鑰驗章，偽造不了別的應用的身分，但可以打對方的 `/healthz` 等免簽章路徑）；服務也連得到 api 的 8000 與 postgres 的 5432（仍需要帳密） | 改成每個應用一個網路，只把代理與資料庫接上去 |
 | 服務的資料庫帳號 | #82 的 `app_<code>_test` 是 NOLOGIN、沒有密碼，平台沒有發給服務的資料庫帳密；`DATABASE_URL` 只能用 `CODE_SERVICE_DATABASE_URL_TEMPLATE` 由維運另外建立可登入的角色。樣板若共用同一個角色，應用之間的資料隔離就只剩 schema 權限 | 之後由 runtime 為每個應用建立可登入、只有該 schema 權限的服務角色並輪替密碼 |
 | 程式碼服務 image 沒有弱點掃描 | 正式 image 推到 registry 前沒有 trivy 等掃描 | Phase 5 資安閘門 |

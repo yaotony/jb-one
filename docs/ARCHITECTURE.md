@@ -349,9 +349,9 @@ sequenceDiagram
     S->>C: 建立 container（非 root、唯讀、只接 code-services 網路）
     S->>C: GET http://<container>:<port><health_path>
     alt 全部健康
-        S->>S: 移除舊版 container
         S-->>K: 結果寫 Redis（plan.services）
         K->>D: deployment succeeded、test_version_id → 新版 → deploy.completed
+        K->>S: sandbox 佇列：清理（切換之後才移除舊版 container）
     else 失敗
         S->>S: 移除這次新建的 container（舊版不動）
         S-->>K: 失敗（SERVICE_HEALTH_CHECK_FAILED…）

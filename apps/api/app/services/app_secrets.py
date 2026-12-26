@@ -17,6 +17,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import select
@@ -26,7 +27,7 @@ from app.api.deps import CurrentUser
 from app.core.crypto import SecretCipher
 from app.core.errors import AppError
 from app.core.logging import get_logger
-from app.models import AgentTask, AppSecret, AppVersion, Deployment, TaskEvent, User
+from app.models import AgentTask, Application, AppSecret, AppVersion, Deployment, TaskEvent, User
 from app.schemas.application import AppSecretItem, AppSecretsData, AppSecretsUpdate
 from app.schemas.common import ErrorCode
 from app.schemas.project import UserRef
@@ -145,14 +146,19 @@ async def get_app_secrets(
 
 @dataclass
 class ResumePlan:
-    """憑證補齊後要重新交給 worker 的東西（呼叫端 commit 之後才派送）。"""
+    """憑證補齊後要重新交給 worker 的東西（呼叫端 commit 之後才派送）。
+
+    `task_ids`：AI 任務在等的部署，派送父任務（`task_deployments` 記對應的部署）；
+    `deployment_ids`：沒有任務在等的部署，直接派送部署任務。
+    """
 
     task_ids: list[uuid.UUID] = field(default_factory=list)
+    task_deployments: dict[uuid.UUID, uuid.UUID] = field(default_factory=dict)
     deployment_ids: list[uuid.UUID] = field(default_factory=list)
     events: list[TaskEvent] = field(default_factory=list)
 
 
-async def _waiting_stage(session: AsyncSession, deployment_id: uuid.UUID) -> AgentTask | None:
+async def waiting_stage(session: AsyncSession, deployment_id: uuid.UUID) -> AgentTask | None:
     """在等這筆部署補齊憑證的「測試環境部署」子任務（沒有就 None）。"""
     candidates = await session.scalars(
         select(AgentTask).where(
@@ -190,12 +196,13 @@ async def requeue_waiting_deployments(
             *deployment.log,
             log_entry("info", "secrets_ready", "應用憑證已補齊，重新排入部署"),
         ]
-        child = await _waiting_stage(session, deployment.id)
+        child = await waiting_stage(session, deployment.id)
         if child is not None and child.parent_task_id is not None:
             parent = await session.get(AgentTask, child.parent_task_id, with_for_update=True)
             if parent is not None and parent.status == "waiting_user":
                 plan.events.extend(await tasks.requeue_after_reply(session, parent))
                 plan.task_ids.append(parent.id)
+                plan.task_deployments[parent.id] = deployment.id
                 continue
         plan.deployment_ids.append(deployment.id)
     return plan
@@ -215,6 +222,13 @@ async def update_app_secrets(
     if access.project.status == ARCHIVED:
         raise AppError(409, ErrorCode.CONFLICT, "已封存的專案不能設定應用憑證")
     application_id = access.application.id
+    # 鎖住應用列：和建立部署（同樣先鎖應用列）排隊，重新排入時不會冒出兩筆 queued
+    await session.scalar(
+        select(Application)
+        .where(Application.id == application_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
     stored = await stored_secrets(session, application_id)
     changed: list[str] = []
     removed: list[str] = []
@@ -263,14 +277,15 @@ def dispatch_resume(
     enqueue_task: Callable[[uuid.UUID], None],
     enqueue_deployment: Callable[[uuid.UUID], None],
 ) -> list[uuid.UUID]:
-    """派送重新排入的任務與部署；回傳派送失敗的 id（只記日誌，worker 下次派送或使用者重試）。"""
+    """派送重新排入的任務與部署；回傳**派送失敗的部署 id**（呼叫端用 `mark_resume_failed`
+    標成失敗，不然它會一直停在 queued、擋住這個應用之後的部署）。"""
     failed: list[uuid.UUID] = []
     for task_id in plan.task_ids:
         try:
             enqueue_task(task_id)
         except Exception:
             logger.exception("secrets_resume_task_enqueue_failed", task_id=str(task_id))
-            failed.append(task_id)
+            failed.append(plan.task_deployments[task_id])
     for deployment_id in plan.deployment_ids:
         try:
             enqueue_deployment(deployment_id)
@@ -280,3 +295,27 @@ def dispatch_resume(
             )
             failed.append(deployment_id)
     return failed
+
+
+async def mark_resume_failed(session: AsyncSession, deployment_ids: list[uuid.UUID]) -> None:
+    """重新排入後交付 worker 失敗：還在 queued 的部署標成 failed（佇列不可用）並 commit。"""
+    from app.services.deployments import QUEUE_UNAVAILABLE_MESSAGE
+
+    for deployment_id in deployment_ids:
+        deployment = await session.get(
+            Deployment, deployment_id, with_for_update=True, populate_existing=True
+        )
+        if deployment is None or deployment.status != "queued":
+            continue
+        deployment.status = "failed"
+        deployment.completed_at = datetime.now(UTC)
+        deployment.log = [
+            *deployment.log,
+            log_entry(
+                "error",
+                "queue_unavailable",
+                QUEUE_UNAVAILABLE_MESSAGE,
+                error_code="QUEUE_UNAVAILABLE",
+            ),
+        ]
+    await session.commit()

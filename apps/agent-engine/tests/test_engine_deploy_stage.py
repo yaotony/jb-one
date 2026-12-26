@@ -8,7 +8,7 @@ apps/api/tests/test_release_deploy.py。
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from typing import Any
 
 import pytest
@@ -35,6 +35,7 @@ from jb_one_agents.testing import (
 )
 from jb_one_agents.tools.code import feature_branch
 from jb_one_codegen import MANIFEST_FILENAME
+from jb_one_git import GitConflictError
 from jb_one_git.testing import FakeGitClient
 from jb_one_llm.testing import FakeProvider, make_test_gateway
 from jb_one_sandbox.testing import FakeSandbox
@@ -60,8 +61,8 @@ class ReleaseBench(InMemoryCodeRuntime):
     async def save_release_state(self, state: dict[str, Any]) -> None:
         self.release = json.loads(json.dumps(state))
 
-    async def merge_pull_request(self, service: str, pr_number: int) -> str:
-        pull = await self.git.merge_pr(self.repo, pr_number, force=True)
+    async def merge_pull_request(self, service: str, pr_number: int, head_commit: str) -> str:
+        pull = await self.git.merge_pr(self.repo, pr_number, force=True, head_commit_id=head_commit)
         self.merged.append((service, pr_number))
         return str(pull.merge_commit_sha)
 
@@ -166,6 +167,25 @@ async def test_gate_blocks_merge_when_branch_has_unbuilt_commit() -> None:
     assert "還沒建置" in caught.value.message
     assert rt.merged == [] and rt.versions == [] and rt.git.merges == []
     assert not rt.git.repo(rt.repo).pulls[1].merged
+
+
+async def test_push_between_gate_and_merge_is_not_merged() -> None:
+    """閘門檢查之後、合併之前有人 push：只合併閘門確認過的 commit，所以 Gitea 拒絕合併。"""
+
+    @dataclass
+    class RacyBench(ReleaseBench):
+        async def merge_pull_request(self, service: str, pr_number: int, head_commit: str) -> str:
+            branch = feature_branch(self.task_ref, service)
+            await self.git.commit_files(
+                self.repo, branch, {f"{service}/late.py": "y\n"}, "晚到的 push"
+            )
+            return await super().merge_pull_request(service, pr_number, head_commit)
+
+    base = await bench()
+    rt = RacyBench(**{f.name: getattr(base, f.name) for f in fields(ReleaseBench)})
+    with pytest.raises(GitConflictError):
+        await run_deployment_stage(rt)
+    assert rt.merged == [] and not rt.git.repo(rt.repo).pulls[1].merged
 
 
 async def test_resume_skips_merge_and_version_and_continues_deployment() -> None:

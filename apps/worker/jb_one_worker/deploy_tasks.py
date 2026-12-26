@@ -13,7 +13,7 @@ import structlog
 
 from jb_one_worker._async import run_sync
 from jb_one_worker.celery_app import celery_app
-from jb_one_worker.deploy_flow import run_deployment_flow
+from jb_one_worker.deploys import run_deployment
 
 RUN_APP_DEPLOYMENT = "jb_one.run_app_deployment"
 
@@ -26,7 +26,7 @@ def run_app_deployment(deployment_id: str) -> str:
     rolled_back（服務健康檢查失敗，已自動退回上一版）。
     """
     with structlog.contextvars.bound_contextvars(deployment_id=deployment_id):
-        return run_sync(run_deployment_flow(uuid.UUID(deployment_id)))
+        return run_sync(run_deployment(uuid.UUID(deployment_id)))
 
 
 def enqueue_deployment(deployment_id: uuid.UUID) -> None:

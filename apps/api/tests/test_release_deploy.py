@@ -52,9 +52,11 @@ from jb_one_worker.runtime import override_runtime
 from jb_one_worker.service_deploys import (
     ServiceDeploySettings,
     override_service_deploys,
+    run_service_cleanup,
     run_service_deploy,
 )
 from jb_one_worker.settings import WorkerSettings
+from jb_one_worker.tasks import run_agent_task
 from tests.application_helpers import dsl_for, make_version
 from tests.auth_helpers import audit_rows
 from tests.conftest import ClientFactory
@@ -120,7 +122,9 @@ class World:
         return str(self.application["gitea_repo"])
 
     @contextmanager
-    def worker(self, fake: FakeProvider | None = None) -> Iterator[None]:
+    def worker(
+        self, fake: FakeProvider | None = None, *, auto_merge: bool = True
+    ) -> Iterator[None]:
         provider = fake or FakeProvider([])
 
         def gateway_factory(factory: Any, redis: Any) -> AIGateway:
@@ -144,6 +148,7 @@ class World:
             gitea_url="http://gitea.fake",
             gitea_admin_token="fake-admin-token-0123456789",
             code_build_poll_seconds=0.05,
+            code_auto_merge_enabled=auto_merge,
         )
         build_settings = BuildWorkerSettings(
             database_url=self.url,
@@ -167,6 +172,7 @@ class World:
             secrets_encryption_key=SecretStr(SECRET_KEY),
             code_service_network=NETWORK,
             code_service_health_timeout_seconds=1,
+            code_service_registry="registry.test:5000",
         )
         previous = celery_app.conf.task_always_eager
         celery_app.conf.task_always_eager = True
@@ -189,6 +195,7 @@ class World:
                     client_factory=lambda: runtime_client(self.db, self.redis_url),
                     # sandbox 佇列的「啟動服務 container」：測試在程序內直接執行
                     dispatch_service_deploy=_run_service_deploy_inline,
+                    dispatch_service_cleanup=_run_service_cleanup_inline,
                 ),
                 override_service_deploys(
                     settings=service_settings, container_factory=self.containers.factory
@@ -220,7 +227,7 @@ class World:
         data: dict[str, Any] = response.json()["data"]
         return data
 
-    async def generate_and_confirm(self) -> str:
+    async def generate_and_confirm(self, *, auto_merge: bool = True) -> str:
         """需求分析 → 服務合約 → Owner 確認 → 程式碼階段 → 部署階段（eager 一路跑完）。"""
         fake = FakeProvider(
             [
@@ -231,7 +238,7 @@ class World:
                 code_turn(sample_api_code()),
             ]
         )
-        with self.worker(fake):
+        with self.worker(fake, auto_merge=auto_merge):
             response = await self.member.post(
                 GENERATE, {"project_id": self.project_id, "request": REQUEST}
             )
@@ -304,6 +311,10 @@ class World:
 
 def _run_service_deploy_inline(job: dict[str, Any]) -> None:
     run_sync(run_service_deploy(job))
+
+
+def _run_service_cleanup_inline(job: dict[str, Any]) -> None:
+    run_sync(run_service_cleanup(job))
 
 
 async def _rows(database_url: str, stmt: Any) -> list[Any]:
@@ -444,9 +455,9 @@ async def test_service_container_isolation_parameters(world: World) -> None:
     assert spec.user == "10001:10001"
     assert spec.read_only is True
     assert set(spec.tmpfs) == {"/tmp"} and "noexec" in spec.tmpfs["/tmp"]  # noqa: S108
-    # 只開 manifest 的 port、不發布到主機
+    # 只開 manifest 的 port（Docker 實作實際交給 docker SDK 的參數在
+    # apps/runtime/sandbox/tests/test_service_containers.py 斷言：不發布到主機）
     assert spec.exposed_ports == (8000,)
-    assert spec.published_ports == {}
     # 網路只接設定的服務網路；權限最小化與資源上限
     assert spec.network == NETWORK
     assert spec.cap_drop == ("ALL",)
@@ -463,6 +474,28 @@ async def test_service_container_isolation_parameters(world: World) -> None:
     assert env["HR_API_KEY"] == HR_KEY
     # repr 不含環境變數（秘密不會因為印出 spec 而外流）
     assert HR_KEY not in repr(spec) and "JB_ONE_SIGNING_KEY" not in repr(spec)
+
+
+async def test_auto_merge_switch_holds_then_adopts_pr_already_merged(world: World) -> None:
+    """自動合併停用時停在待合併；有人先在 Gitea 合併了同一個 commit，之後接手時直接採用（冪等）。"""
+    await world.deploy_dsl_version()
+    await world.set_secret()
+    task_id = await world.generate_and_confirm(auto_merge=False)
+    task = await world.task(task_id)
+    assert task["status"] == "queued" and task["result"]["code_status"] == "awaiting_merge"
+    assert world.fake_git.merges == []
+
+    [pull] = world.fake_git.repo(world.repo).pulls.values()
+    await world.fake_git.merge_pr(world.repo, pull.number, force=True)  # 有人先手動合併
+    with world.worker():
+        assert run_agent_task(task_id) == "succeeded"
+
+    task = await world.task(task_id)
+    assert task["result"]["code_status"] == "deployed"
+    assert len(world.fake_git.merges) == 1  # 平台沒有再合併一次
+    application, versions, _ = await world.load()
+    assert application.test_version_id == versions[-1].id
+    assert versions[-1].git_commit_hash == world.fake_git.repo(world.repo).branches["main"].head
 
 
 # ---- 健康檢查失敗 → 自動退回上一版 ----
@@ -648,6 +681,38 @@ async def test_missing_secret_waits_then_it_admin_fills_and_deploys(
     )
     assert stored_secret.value_ciphertext and HR_KEY not in stored_secret.value_ciphertext
     assert HR_KEY not in caplog.text
+
+
+async def test_new_deployment_supersedes_waiting_one_and_fails_the_waiting_stage(
+    world: World,
+) -> None:
+    v1 = await world.deploy_dsl_version()
+    task_id = await world.generate_and_confirm()
+    assert (await world.task(task_id))["status"] == "waiting_user"
+    _, _, deployments = await world.load()
+    waiting = deployments[-1]
+    assert waiting.status == "waiting_secrets"
+
+    # 等憑證的期間，owner 又部署了 v1：舊的等待部署被取代，AI 任務不再無限期等待
+    with world.worker():
+        response = await world.owner.post(
+            f"{API}/applications/{world.application_id}/deployments",
+            {"app_version_id": str(v1)},
+        )
+    assert response.status_code == 202, response.text
+    _, _, deployments = await world.load()
+    superseded = next(d for d in deployments if d.id == waiting.id)
+    assert superseded.status == "failed" and superseded.log[-1]["error_code"] == "SUPERSEDED"
+    task = await world.task(task_id)
+    assert task["status"] == "failed"
+    assert task["error"]["detail_code"] == "DEPLOY_SUPERSEDED"
+    assert _stages(task)["deployment"]["status"] == "failed"
+
+    # 之後補憑證也不會把舊版本部署上去
+    await world.set_secret()
+    application, _, deployments = await world.load()
+    assert application.test_version_id == v1
+    assert next(d for d in deployments if d.id == waiting.id).status == "failed"
 
 
 # ---- 版本比較、只改 DSL 不重新 build ----

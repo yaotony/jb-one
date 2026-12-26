@@ -28,7 +28,12 @@ from app.schemas.application import (
     VersionCompareData,
 )
 from app.schemas.common import ErrorCode, ErrorResponse, SuccessResponse
-from app.services.app_secrets import dispatch_resume, get_app_secrets, update_app_secrets
+from app.services.app_secrets import (
+    dispatch_resume,
+    get_app_secrets,
+    mark_resume_failed,
+    update_app_secrets,
+)
 from app.services.applications import visible_application
 from app.services.audit import AuditRecorder, get_audit_recorder
 from app.services.deployments import (
@@ -89,13 +94,16 @@ async def rollback_test_environment(
     """
     access = await visible_application(session, current, application_id=application_id)
     from_version_id = access.application.test_version_id
+    superseded: list[Any] = []
     deployment = await create_deployment(
         session,
         current,
         access,
         DeploymentCreate(app_version_id=payload.app_version_id),
         rollback=True,
+        events_out=superseded,
     )
+    await publish_events(request.app.state.redis.client, superseded)
     await audit.record(
         "application.rollback_requested",
         "application",
@@ -197,10 +205,12 @@ async def update_application_secrets(
 
         enqueue_agent_task(request, task_id)
 
-    dispatch_resume(
+    failed = dispatch_resume(
         plan,
         enqueue_task=enqueue_task,
         enqueue_deployment=lambda deployment_id: _enqueue_deployment(request, deployment_id),
     )
+    if failed:
+        await mark_resume_failed(session, failed)
     access = await visible_application(session, current, application_id=application_id)
     return SuccessResponse(data=await get_app_secrets(session, current, access))

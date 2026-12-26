@@ -477,8 +477,8 @@ body `{confirm_code}`（要輸入應用代碼確認）。清空測試環境所�
 
 1. **等待憑證**：目標版本 `services[*].required_secrets` 有還沒設定的 → 部署 `queued → waiting_secrets`，不呼叫 runtime、不啟動 container；日誌 `{event: "waiting_secrets", level: "warning", message, missing_secrets}`。不算「進行中」：建立新的部署時，同應用還在等憑證的舊部署改成 `failed`（`error_code: SUPERSEDED`）。
 2. runtime 套用 schema 後執行部署步驟 `services`：啟動每個服務 container 並健康檢查（目標版本與目前測試版本都沒有服務時這一步不做任何事，只有 DSL 的應用行為與 #82 相同）。
-3. 步驟失敗（`SERVICE_START_FAILED`、`SERVICE_HEALTH_CHECK_FAILED`、`STEP_TIMEOUT`）→ 部署 `failed`、`test_version_id` 不切換 → **自動退回**：建立一筆 `rollback_from`＝失敗版本、`app_version_id`＝目前測試版本的部署並立刻執行，推 `deploy.rolled_back`。沒有上一版時只標失敗。
-4. 成功推 `deploy.completed`。
+3. 步驟失敗（`SERVICE_START_FAILED`、`SERVICE_HEALTH_CHECK_FAILED`、`STEP_TIMEOUT`）→ 部署 `failed`、`test_version_id` 不切換（原本版本的服務一直在跑）→ **自動退回**：建立一筆 `rollback_from`＝失敗版本、`app_version_id`＝目前測試版本的部署並立刻執行，推 `deploy.rolled_back`。沒有上一版時只標失敗。
+4. 成功推 `deploy.completed`，並另派清理工作移除同應用不在這一版的服務 container（測試環境切換之後才停舊版）。
 
 `deployments.plan.services`（成功與步驟失敗時都有；平台代理只讀 succeeded 那一筆）：
 
@@ -492,7 +492,7 @@ body `{confirm_code}`（要輸入應用代碼確認）。清空測試環境所�
 
 ### `POST /applications/{id}/environments/test/rollback`
 
-body `{app_version_id}`。順序：可見性 404 → 管理權限（Project owner 或 `applications.manage`）403 → 專案已封存 409 → 版本不存在或不屬於這個應用 422 → 已退回的版本 409 → 沒有測試版本 409 `APP_NOT_DEPLOYED` → 目標就是目前測試版本 409 → 有部署進行中 409 `DEPLOYMENT_IN_PROGRESS`。建立 `queued` 的部署（`rollback_from`＝目前測試版本），寫稽核 `application.rollback_requested`，交給 worker，回 **202** `DeploymentData`。worker 重新啟動該版本的服務（還在跑就沿用）、健康檢查通過才切換測試版本；目前版本的服務在新版健康後才停掉。佇列不可用 503。
+body `{app_version_id}`。順序：可見性 404 → 管理權限（Project owner 或 `applications.manage`）403 → 專案已封存 409 → 版本不存在或不屬於這個應用 422 → 已退回的版本 409 → 沒有測試版本 409 `APP_NOT_DEPLOYED` → 目標就是目前測試版本 409 → 有部署進行中 409 `DEPLOYMENT_IN_PROGRESS`。建立 `queued` 的部署（`rollback_from`＝目前測試版本），寫稽核 `application.rollback_requested`，交給 worker，回 **202** `DeploymentData`。worker 重新啟動該版本的服務（還在跑就沿用）、健康檢查通過才切換測試版本；切換之後才另派清理工作停掉原本版本的服務。佇列不可用 503。
 
 ### `GET /applications/{id}/versions/compare?from=&to=`
 

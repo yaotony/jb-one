@@ -29,7 +29,7 @@ from app.api.deps import CurrentUser
 from app.core.config import Settings
 from app.core.errors import AppError
 from app.core.logging import get_logger
-from app.models import Application, AppVersion, Deployment
+from app.models import AgentTask, Application, AppVersion, Deployment, TaskEvent
 from app.schemas.application import (
     DeploymentCreate,
     DeploymentData,
@@ -38,6 +38,8 @@ from app.schemas.application import (
     TestDataResetRequest,
 )
 from app.schemas.common import ErrorCode
+from app.services import agent_tasks as tasks
+from app.services import task_controls as controls
 from app.services.applications import (
     ApplicationAccess,
     application_visibility,
@@ -46,6 +48,7 @@ from app.services.applications import (
 )
 from app.services.audit import AuditRecorder
 from app.services.project_scope import ARCHIVED
+from app.services.task_failures import AGENT_ERROR, failure
 
 logger = get_logger(__name__)
 
@@ -94,8 +97,12 @@ async def create_deployment(
     payload: DeploymentCreate,
     *,
     rollback: bool = False,
+    events_out: list[TaskEvent] | None = None,
 ) -> Deployment:
-    """檢查後建立 `queued` 的部署並 commit；呼叫端再把它交給 worker。"""
+    """檢查後建立 `queued` 的部署並 commit；呼叫端再把它交給 worker。
+
+    `events_out`：被取代的「等待憑證」部署連帶失敗的 AI 任務事件，呼叫端 commit 後推播。
+    """
     if not access.can_manage:
         raise AppError(403, ErrorCode.FORBIDDEN, _DEPLOY_DENIED)
     if access.project.status == ARCHIVED:
@@ -137,7 +144,9 @@ async def create_deployment(
         if current_version is not None and version.version < current_version:
             rollback_from = application.test_version_id
 
-    await supersede_waiting(session, application_id)
+    superseded = await supersede_waiting(session, application_id)
+    if events_out is not None:
+        events_out.extend(superseded)
     deployment = Deployment(
         application_id=application_id,
         app_version_id=version.id,
@@ -157,15 +166,21 @@ async def create_deployment(
     return deployment
 
 
-async def supersede_waiting(session: AsyncSession, application_id: uuid.UUID) -> int:
-    """同應用還在等憑證的部署改成 failed（被新的部署取代）；回傳筆數。不 commit。"""
+async def supersede_waiting(session: AsyncSession, application_id: uuid.UUID) -> list[TaskEvent]:
+    """同應用還在等憑證的部署改成 failed（被新的部署取代）。不 commit。
+
+    AI 任務的「測試環境部署」階段若正在等這筆部署，階段與父任務一起改成 failed（不然會永遠等下去）；
+    回傳要推播的 `task.status` 事件（呼叫端 commit 後推播）。
+    """
+    from app.services.app_secrets import waiting_stage
+
     waiting = await session.scalars(
         select(Deployment)
         .where(Deployment.application_id == application_id, Deployment.status == "waiting_secrets")
         .with_for_update()
     )
-    count = 0
-    for old in waiting:
+    events: list[TaskEvent] = []
+    for old in list(waiting):
         old.status = "failed"
         old.completed_at = datetime.now(UTC)
         old.log = [
@@ -174,8 +189,22 @@ async def supersede_waiting(session: AsyncSession, application_id: uuid.UUID) ->
                 "warning", "superseded", "已由新的部署取代，不再等待憑證", error_code="SUPERSEDED"
             ),
         ]
-        count += 1
-    return count
+        child = await waiting_stage(session, old.id)
+        if child is None or child.parent_task_id is None:
+            continue
+        parent = await session.get(AgentTask, child.parent_task_id, with_for_update=True)
+        error = failure(
+            AGENT_ERROR,
+            "等待應用憑證的部署已由新的部署取代，這次部署沒有進行；需要時請重新執行",
+            stage=child.stage,
+            detail_code="DEPLOY_SUPERSEDED",
+        )
+        tasks.transition(child, "failed", error=error)
+        events.append(await controls.status_event(session, child))
+        if parent is not None and parent.status == "waiting_user":
+            tasks.transition(parent, "failed", error=error)
+            events.append(await controls.status_event(session, parent))
+    return events
 
 
 async def mark_queue_unavailable(session: AsyncSession, deployment: Deployment) -> None:
