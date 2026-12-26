@@ -67,6 +67,11 @@ REJECTED = "DEPLOYMENT_REJECTED"
 
 
 async def run_deployment(deployment_id: uuid.UUID) -> str:
+    """只有 DSL 的部署（#82 原始行為，沒有服務步驟）。
+
+    部署任務實際走的是 `deploy_flow.run_deployment_flow`
+    （等待憑證、程式碼服務、自動退回，P4-f #54）。
+    """
     async with open_deploy_resources() as resources:
         return await DeploymentRunner(resources).run(deployment_id)
 

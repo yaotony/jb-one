@@ -98,6 +98,7 @@ class FakeGitClient:
         self._failures: dict[str, _Failure] = {}
         self._comment_id = 0
         self.token_count = 0  # 產生過幾把 token（含已撤銷的）
+        self.merges: list[tuple[str, int, bool]] = []  # (repo, PR 編號, force)，依合併順序
         self.closed = False
 
     # ---- 測試控制 ----
@@ -314,7 +315,13 @@ class FakeGitClient:
         return self._comment_id
 
     async def merge_pr(
-        self, repo: str, number: int, *, method: MergeMethod = "merge", message: str | None = None
+        self,
+        repo: str,
+        number: int,
+        *,
+        method: MergeMethod = "merge",
+        message: str | None = None,
+        force: bool = False,
     ) -> PullRequest:
         self._enter("merge_pr")
         found = self._get(repo)
@@ -324,7 +331,8 @@ class FakeGitClient:
         head = self._branch(found, pull.head)
         base = self._branch(found, pull.base)
         protection = found.protections.get(pull.base)
-        if protection is not None and protection.status_check_enabled:
+        self.merges.append((repo, number, force))
+        if protection is not None and protection.status_check_enabled and not force:
             states = found.statuses.get(head.head, {})
             pending = [
                 ctx for ctx in protection.required_status_contexts if states.get(ctx) != "success"

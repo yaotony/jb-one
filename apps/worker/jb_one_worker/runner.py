@@ -25,9 +25,13 @@
 `DbCodeRuntime`（應用 repo、建置）。合約裡有該 Agent 要處理的服務時才要求它已啟用
 （由 Agent 的圖檢查；建立任務時不檢查，多數需求不需要程式碼服務）；
 階段逾時＝Agent 的 `timeout_seconds`＋建置總時限（開始時寫回子任務）。
-跑到還沒有 Agent 的階段（測試環境部署，P4-f #54）就停下：父任務 `running → queued`、
-`result.code_status="awaiting_merge"`（「建置通過、待合併」），對話寫一則系統訊息；之後就算父任務
-被排入（例如 Celery 重送），下一個階段沒有 Agent 時 worker 也不接手（回傳 held，不改任何狀態）。
+測試環境部署（P4-f #54）：建置與檢查之後接著跑 `deployment` 階段（A11，平台邏輯），用
+`DbReleaseRuntime`：合併閘門 → 合併 PR → 正式 image → 產生版本 → 部署（含健康檢查與自動退回）。
+缺應用憑證時該階段 `waiting_user`（`waiting_reason=secrets`），IT Admin 補齊後 api 讓它重新排入。
+`CODE_AUTO_MERGE_ENABLED=false`（緊急停用自動合併）時把它當成還沒有執行者：
+父任務 `running → queued`、`result.code_status="awaiting_merge"`（「建置通過、待合併」），
+對話寫一則系統訊息；之後就算父任務被排入（例如 Celery 重送），worker 也不接手
+（回傳 held，不改任何狀態）。
 
 任務控制（#29）：
 - 同時執行上限：開始前向 Redis 取名額（`concurrency.acquire_slot`）；滿了任務留在 queued、
@@ -68,6 +72,7 @@ from app.services.task_failures import (
 from jb_one_agents import engine_version
 from jb_one_agents.agents import AgentError, AgentResult, agent_for_stage
 from jb_one_agents.agents.code import AWAITING_MERGE
+from jb_one_agents.agents.registry import DEPLOY_STAGE
 from jb_one_agents.orchestrator import (
     CODE_STAGE_KEYS,
     TERMINAL_STATUSES,
@@ -86,6 +91,7 @@ from jb_one_worker.agent_runtime import (
 from jb_one_worker.code_runtime import RUN_STARTED_KEY, DbCodeRuntime
 from jb_one_worker.concurrency import acquire_slot, release_and_dispatch
 from jb_one_worker.ops_monitor.monitor import after_stage_failure
+from jb_one_worker.release_runtime import DbReleaseRuntime
 from jb_one_worker.runtime import WorkerResources, open_resources
 
 logger = get_logger(__name__)
@@ -97,7 +103,8 @@ _AGENT_REASONS = {
 }
 AWAITING_MERGE_MESSAGE = (
     "程式碼服務全部通過建置與品質檢查（{count} 個 PR），目前是「建置通過、待合併」；"
-    "合併、產生版本與部署到測試環境會在後續版本接手。需要調整的話，可以在程式碼服務頁對 PR 留意見。"
+    "平台的自動合併目前停用，請資訊中心開啟後重新執行。"
+    "需要調整的話，可以在程式碼服務頁對 PR 留意見。"
 )
 
 
@@ -136,7 +143,7 @@ class TaskRunner:
                 logger.info("agent_task_skipped", task_id=str(task_id), status=parent.status)
                 return "skipped"
             upcoming = next_runnable(await tasks.load_children(session, parent.id))
-            if upcoming is not None and agent_for_stage(upcoming.stage or "") is None:
+            if upcoming is not None and not self._has_executor(upcoming.stage):
                 # 下一個階段還沒有 Agent（合約確認後等 P4-e 的程式碼階段，#52）：不接手、不改狀態
                 logger.info("agent_task_held", task_id=str(task_id), stage=upcoming.stage)
                 return "held"
@@ -169,7 +176,7 @@ class TaskRunner:
                         break
                     child = next_runnable(await tasks.load_children(session, task_id))
                     child_id = None if child is None else child.id
-                    if child is not None and agent_for_stage(child.stage or "") is None:
+                    if child is not None and not self._has_executor(child.stage):
                         # 下一個階段還沒有 Agent（測試環境部署，#54）：停在這裡，由 _finish 處理
                         child_id = None
                 if child_id is None:
@@ -178,6 +185,12 @@ class TaskRunner:
             return await self._finish(task_id)
         finally:
             await release_and_dispatch(self._res, task_id)
+
+    def _has_executor(self, stage: str | None) -> bool:
+        """這個階段 worker 能不能執行：有註冊執行者，而且部署階段沒有被停用（P4-f #54）。"""
+        if agent_for_stage(stage or "") is None:
+            return False
+        return stage != DEPLOY_STAGE or self._res.settings.code_auto_merge_enabled
 
     def _slot_ttl(self, parent: AgentTask, children: list[AgentTask]) -> int:
         """名額過期時間：父任務逾時（只含建立時就執行的階段）＋還沒跑完的程式碼階段的逾時與建置總時限。"""
@@ -216,11 +229,7 @@ class TaskRunner:
             children = await tasks.load_children(session, task_id)
             final = aggregate_status([c.status for c in children])
             held = next_runnable(children)
-            if (
-                final == "running"
-                and held is not None
-                and agent_for_stage(held.stage or "") is None
-            ):
+            if final == "running" and held is not None and not self._has_executor(held.stage):
                 return await self._hold(session, parent, children, held)
             if final == parent.status:
                 return parent.status
@@ -363,8 +372,9 @@ class TaskRunner:
             )
         runtime: DbAgentRuntime
         if definition is not None and definition.code_stage:
-            # 階段逾時已在 _start_stage 加上建置總時限
-            runtime = await DbCodeRuntime.create(
+            # 階段逾時已在 _start_stage 加上建置總時限；部署階段多了合併與部署的能力（P4-f #54）
+            runtime_class = DbReleaseRuntime if snapshot.stage == DEPLOY_STAGE else DbCodeRuntime
+            runtime = await runtime_class.create(
                 self._res,
                 snapshot,
                 execution_id=execution_id,
@@ -506,7 +516,14 @@ class TaskRunner:
         ]
         payload = tasks.task_status_payload(child)
         payload["questions"] = questions
-        for key in ("waiting_reason", "contract_id", "contract_version"):
+        for key in (
+            "waiting_reason",
+            "contract_id",
+            "contract_version",
+            "missing_secrets",
+            "deployment_id",
+            "version",
+        ):
             if result.data.get(key) is not None:
                 payload[key] = result.data[key]
         return await self._emit(session, child, "task.status", payload)
@@ -521,7 +538,15 @@ def _waiting_result(children: list[AgentTask]) -> dict[str, Any]:
                 "questions": list(child.result.get("questions") or []),
             }
             # 等待 Project Owner 確認服務合約（#52）
-            for key in ("waiting_reason", "contract_id", "contract_version", "services"):
+            for key in (
+                "waiting_reason",
+                "contract_id",
+                "contract_version",
+                "services",
+                "missing_secrets",
+                "deployment_id",
+                "version",
+            ):
                 if child.result.get(key) is not None:
                     waiting[key] = child.result[key]
             return waiting

@@ -15,7 +15,7 @@
 #   DOCKER_SOCKET_GID（主機 Docker socket 的群組 id，`stat -c %g /var/run/docker.sock`）；
 #   base image 的 tag 一律固定（SANDBOX_PYTHON_IMAGE／SANDBOX_NODE_IMAGE／SANDBOX_POSTGRES_IMAGE）
 # - Gitea：GITEA_ROOT_URL 必填（對外網址）；GITEA_ADMIN_TOKEN 首次啟動後產生再填（見 docs/DEVELOPMENT.md）
-# - PostgreSQL、Redis、registry 不對主機開 port；api、web、gitea 只綁 127.0.0.1，由反向代理（Nginx，之後的票）對外
+# - PostgreSQL、Redis 不對主機開 port；registry 只綁 127.0.0.1（主機 Docker daemon 推送與拉取程式碼服務 image，P4-f #54）；api、web、gitea 只綁 127.0.0.1，由反向代理（Nginx，之後的票）對外
 # - 監控（profile monitoring，#45）：METRICS_TOKEN、GRAFANA_ADMIN_PASSWORD 必填；Grafana 只綁 127.0.0.1
 #   （主機 port 3002，3001 給 Gitea）；
 # - 異常紀錄（#48）：OPS_ALERT_WEBHOOK_TOKEN 必填（Alertmanager 呼叫平台告警 webhook 的共享密鑰）；
@@ -111,6 +111,10 @@ services:
 
   registry:
     image: registry:3.1.5
+    # 程式碼服務的正式 image（P4-f #54）由主機的 Docker daemon 推送與拉取，所以只綁主機的 127.0.0.1
+    # （不對外）；sandbox-worker 的 CODE_SERVICE_REGISTRY 要設成 127.0.0.1:REGISTRY_HOST_PORT
+    ports:
+      - "127.0.0.1:${REGISTRY_HOST_PORT:-5001}:5000"
 
   # ---- 維運：資料庫備份與還原演練（#46）----
   # ops-worker 只能一個實例（內嵌 beat），每日 pg_dump 到 volume `backups`，與 api 同一個固定版本 image；

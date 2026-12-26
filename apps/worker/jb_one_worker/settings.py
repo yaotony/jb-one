@@ -54,7 +54,19 @@ class WorkerSettings(DatabaseSettings, AiContextSettings):
         default=25, ge=1, le=200, description="一次寫程式的工具迴圈最多幾輪模型呼叫"
     )
 
-    @field_validator("gitea_url", "secrets_encryption_key", mode="before")
+    # ---- 合併與部署（P4-f #54）：測試環境部署階段 ----
+    gitea_admin_token: SecretStr | None = Field(
+        default=None,
+        description="平台的 Gitea 管理 token：只用來合併 PR（合併閘門通過後）；"
+        "沒設定時部署階段失敗",
+    )
+    code_auto_merge_enabled: bool = Field(
+        default=True,
+        description="建置全部通過後自動合併、產生版本並部署到測試環境；"
+        "false 時停在「建置通過、待合併」（緊急停用自動合併用）",
+    )
+
+    @field_validator("gitea_url", "secrets_encryption_key", "gitea_admin_token", mode="before")
     @classmethod
     def _empty_is_unset(cls, value: object) -> object:
         return None if isinstance(value, str) and not value.strip() else value

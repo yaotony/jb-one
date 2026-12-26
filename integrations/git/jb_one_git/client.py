@@ -72,9 +72,22 @@ class GitClient(Protocol):
         ...
 
     async def merge_pr(
-        self, repo: str, number: int, *, method: MergeMethod = "merge", message: str | None = None
+        self,
+        repo: str,
+        number: int,
+        *,
+        method: MergeMethod = "merge",
+        message: str | None = None,
+        force: bool = False,
     ) -> PullRequest:
-        """合併 PR；必要狀態檢查未通過丟 `GitMergeBlockedError`。"""
+        """合併 PR；必要狀態檢查未通過丟 `GitMergeBlockedError`。
+
+        `force=True`（P4-f #54）：以管理 token 略過 Gitea 分支保護的檢查
+        （狀態檢查、分支落後 base）。
+        只給平台的合併閘門用：呼叫前平台已自己確認每個服務最新建置 passed、建置的 commit 就是
+        分支 head；依序合併多個 PR 時，後面的 PR 一定落後 main（`block_on_outdated_branch`），
+        不用 force 會被擋。
+        """
         ...
 
     async def set_status(

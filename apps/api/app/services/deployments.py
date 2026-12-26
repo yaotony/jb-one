@@ -5,6 +5,11 @@
   順序：管理權限 403 → 專案已封存 409 → 版本不存在或不屬於這個應用 422 → 版本已退回 409 →
   鎖住應用後已有 queued／running 的部署 409。
 - 切回舊版：目標版本號小於目前測試版本號時，`rollback_from` 記「目前測試版本的 id」。
+- 回復（P4-f #54，`POST /applications/{id}/environments/test/rollback`）：`rollback=True`，
+  目標可以是任何不是目前測試版本的舊版（版本號比較不限），`rollback_from` 一律記目前測試版本；
+  沒有測試版本 409 `APP_NOT_DEPLOYED`、目標就是目前測試版本 409。
+- 等待憑證（`waiting_secrets`，P4-f #54）不算進行中；建立新的部署時，同應用還在等憑證的舊部署
+  改成 failed（記「已由新的部署取代」），免得補齊憑證後又把舊版本部署上去。
 - 重設測試資料（`reset_test_data`）：api 直接呼叫 runtime 的內部介面（Bearer 內部密鑰），
   成功與失敗都寫稽核 `application.test_data_reset`。
 """
@@ -87,6 +92,8 @@ async def create_deployment(
     current: CurrentUser,
     access: ApplicationAccess,
     payload: DeploymentCreate,
+    *,
+    rollback: bool = False,
 ) -> Deployment:
     """檢查後建立 `queued` 的部署並 commit；呼叫端再把它交給 worker。"""
     if not access.can_manage:
@@ -117,13 +124,20 @@ async def create_deployment(
     await _ensure_no_deployment_in_progress(session, application_id)
 
     rollback_from: uuid.UUID | None = None
-    if application.test_version_id is not None:
+    if rollback:
+        if application.test_version_id is None:
+            raise AppError(409, ErrorCode.APP_NOT_DEPLOYED, "這個應用還沒有部署到測試環境")
+        if application.test_version_id == version.id:
+            raise AppError(409, ErrorCode.CONFLICT, "這個版本已經是測試環境目前的版本")
+        rollback_from = application.test_version_id
+    elif application.test_version_id is not None:
         current_version = await session.scalar(
             select(AppVersion.version).where(AppVersion.id == application.test_version_id)
         )
         if current_version is not None and version.version < current_version:
             rollback_from = application.test_version_id
 
+    await supersede_waiting(session, application_id)
     deployment = Deployment(
         application_id=application_id,
         app_version_id=version.id,
@@ -131,12 +145,37 @@ async def create_deployment(
         status="queued",
         deployed_by=current.user.id,
         rollback_from=rollback_from,
-        log=[log_entry("info", "queued", "已排入部署佇列")],
+        log=[
+            log_entry(
+                "info", "queued", "已排入回復（切回指定版本）" if rollback else "已排入部署佇列"
+            )
+        ],
     )
     session.add(deployment)
     await session.commit()
     await session.refresh(deployment)
     return deployment
+
+
+async def supersede_waiting(session: AsyncSession, application_id: uuid.UUID) -> int:
+    """同應用還在等憑證的部署改成 failed（被新的部署取代）；回傳筆數。不 commit。"""
+    waiting = await session.scalars(
+        select(Deployment)
+        .where(Deployment.application_id == application_id, Deployment.status == "waiting_secrets")
+        .with_for_update()
+    )
+    count = 0
+    for old in waiting:
+        old.status = "failed"
+        old.completed_at = datetime.now(UTC)
+        old.log = [
+            *old.log,
+            log_entry(
+                "warning", "superseded", "已由新的部署取代，不再等待憑證", error_code="SUPERSEDED"
+            ),
+        ]
+        count += 1
+    return count
 
 
 async def mark_queue_unavailable(session: AsyncSession, deployment: Deployment) -> None:

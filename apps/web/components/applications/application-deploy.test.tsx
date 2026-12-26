@@ -188,6 +188,39 @@ describe("版本分頁的部署操作", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("runtime 無法連線");
   });
 
+  it("缺應用憑證：部署停在等待憑證，顯示缺少的名稱並停止輪詢", async () => {
+    const api = mockApi({
+      ...versionRoutes(),
+      "POST /api/v1/applications/a-1/deployments": () => ok(makeDeployment({ id: "dep-new", status: "queued" }), {}, 202),
+      "GET /api/v1/deployments/dep-new": () =>
+        ok(
+          makeDetail({
+            status: "waiting_secrets",
+            log: [
+              { at: "2026-12-26T03:00:00Z", level: "info", event: "queued", message: "已排入部署佇列" },
+              {
+                at: "2026-12-26T03:00:01Z",
+                level: "warning",
+                event: "waiting_secrets",
+                message: "等待應用憑證：HR_API_KEY；IT Admin 在應用的「憑證設定」填入後會自動重新部署",
+              },
+            ],
+          }),
+        ),
+    });
+    const u = userEvent.setup();
+    const { row, onDeployed } = await renderVersions();
+    await u.click(within(row(3)).getByRole("button", { name: /部署到測試環境/ }));
+    await u.click(screen.getByRole("button", { name: "確認" }));
+    const status = await screen.findByText(/v3 等待應用憑證/);
+    expect(status).toHaveTextContent("HR_API_KEY");
+    const polls = () => api.calls.filter((call) => call.key === "GET /api/v1/deployments/dep-new").length;
+    const before = polls();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(polls()).toBe(before);
+    expect(onDeployed).not.toHaveBeenCalled();
+  });
+
   it("409 DEPLOYMENT_IN_PROGRESS：顯示後端訊息，不輪詢", async () => {
     const api = mockApi({
       ...versionRoutes(),

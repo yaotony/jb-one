@@ -401,12 +401,21 @@ class GiteaClient:
 
     @_guard
     async def merge_pr(
-        self, repo: str, number: int, *, method: MergeMethod = "merge", message: str | None = None
+        self,
+        repo: str,
+        number: int,
+        *,
+        method: MergeMethod = "merge",
+        message: str | None = None,
+        force: bool = False,
     ) -> PullRequest:
         owner, name = _split(repo)
         payload: dict[str, Any] = {"Do": method, "delete_branch_after_merge": False}
         if message:
             payload["merge_message_field"] = message
+        if force:
+            # 管理者略過分支保護（Gitea 的 force_merge，需要 repo 管理權限）
+            payload["force_merge"] = True
         await self._send(
             "POST", f"/repos/{_path(owner, name)}/pulls/{number}/merge", "合併 PR", json=payload
         )

@@ -4,7 +4,8 @@
 
 | 模組 | 內容 |
 |---|---|
-| `client.py` | `GitClient` 介面（Protocol）：`create_repo`、`get_tree`、`read_file`、`commit_files(branch, files, message)`、`open_pr`、`get_diff`、`comment_pr`、`merge_pr`、`set_status`、`protect_branch`、`create_repo_token`、`aclose` |
+| `client.py` | `GitClient` 介面（Protocol）：`create_repo`、`get_tree`、`read_file`、`commit_files(branch, files, message)`、`open_pr`、`get_diff`、`comment_pr`、`merge_pr`（P4-f #54 加 `force`：平台合併閘門通過後以管理 token 略過分支保護）、`set_status`、`protect_branch`、`create_repo_token`、`aclose` |
+| `diff.py` | `diff_commits(git, repo, base, head, prefix=...)`：兩個 commit 之間某個目錄的檔案差異（只用 `get_tree`＋`read_file`，版本比較用，P4-f #54） |
 | `gitea.py` | `GiteaClient`：HTTP 實作（Gitea API v1，`httpx`），以管理 token 呼叫 |
 | `testing.py` | `FakeGitClient`：記憶體版（repo、分支、PR、狀態檢查、分支保護、token），可用 `fail(method, times=…)` 注入錯誤 |
 | `types.py` | `RepoInfo`、`TreeEntry`、`CommitInfo`、`PullRequest`、`BranchProtection`、`RepoToken`（`token` 不進 repr） |

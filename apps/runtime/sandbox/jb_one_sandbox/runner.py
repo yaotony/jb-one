@@ -6,6 +6,9 @@
     results = await runner.run_checks(image, service)
     await runner.release(image)           # 清掉 image 與暫存來源碼（不論成功失敗都要呼叫）
 
+    # 合併後的正式 image（P4-f #54）：build 之後不跑檢查，直接推到內部 registry
+    reference = await runner.push(image, "127.0.0.1:5001/jb-one-apps/<應用>/<服務>")
+
 Docker 實作在 `docker_runner.py`，假實作在 `testing.py`（測試注入，CI 不連 Docker）。
 秘密掃描與 Dockerfile 檢查兩種實作都在 `run_checks` 內呼叫 `static_checks.static_checks`。
 """
@@ -34,6 +37,15 @@ class SandboxRunner(Protocol):
         ...
 
     async def stop_preview(self, preview: Preview) -> None: ...
+
+    async def push(self, image: BuiltImage, repository: str) -> str:
+        """把 image 推到內部 registry（P4-f #54：合併後的正式 image）。
+
+        `repository` 不含 tag，例如 `127.0.0.1:5001/jb-one-apps/it_request/report_api`。
+        回傳以 digest 鎖定的參照 `repository@sha256:...`（部署一律用它拉取，不用 tag）。
+        registry 連不上或推送失敗丟 `SandboxUnavailableError`（平台問題，不是服務程式碼的錯）。
+        """
+        ...
 
     async def release(self, image: BuiltImage) -> None:
         """移除這次建置留下的 image 與暫存來源碼（冪等）。"""

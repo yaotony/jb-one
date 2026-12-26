@@ -11,6 +11,8 @@
 - `app_role_assignments`：把使用者、部門（可含下層）或平台角色指派到 DSL 宣告的應用角色，三選一。
 - `app_repositories`：應用 repo 的建立狀態與加密的 Agent token。獨立成一張表，讓之後只給 worker
   讀（Phase 3 的 `runtime` 資料庫角色只 GRANT `applications`，碰不到這裡）。
+- `app_secrets`（P4-f #54）：程式碼服務 manifest 宣告的應用憑證，IT Admin 填寫、加密存放；
+  部署時解密後注入服務 container 的環境變數。API 只回名稱與是否已設定。
 """
 
 from __future__ import annotations
@@ -39,7 +41,10 @@ from app.models.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
 APPLICATION_STATUSES = ("draft", "testing")
 APP_VERSION_STATUSES = ("validated", "deployed", "superseded", "rejected")
 DEPLOYMENT_ENVIRONMENTS = ("test",)
-DEPLOYMENT_STATUSES = ("queued", "running", "succeeded", "failed")
+# waiting_secrets（P4-f #54）：版本缺少應用憑證，停在這裡不啟動 container；
+# IT Admin 補齊後自動重新排入
+DEPLOYMENT_STATUSES = ("queued", "running", "succeeded", "failed", "waiting_secrets")
+SECRET_NAME_PATTERN = "^[A-Z][A-Z0-9_]{1,63}$"  # noqa: S105 - 名稱格式，不是密碼
 REPO_STATUSES = ("pending", "ready", "failed")
 APP_CODE_PATTERN = "^[a-z][a-z0-9_]{1,39}$"
 
@@ -208,4 +213,23 @@ class AppRepository(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     token_ciphertext: Mapped[str | None] = mapped_column(Text, nullable=True)
     token_created_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
+    )
+
+
+class AppSecret(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """應用憑證（P4-f #54）。`value_ciphertext` 以 `SecretCipher` 加密，部署時才由 worker 解密。"""
+
+    __tablename__ = "app_secrets"
+    __table_args__ = (
+        UniqueConstraint("application_id", "name"),
+        CheckConstraint(f"name ~ '{SECRET_NAME_PATTERN}'", name="name_format"),
+    )
+
+    application_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("applications.id", ondelete="CASCADE"), nullable=False
+    )
+    name: Mapped[str] = mapped_column(String(64), nullable=False)
+    value_ciphertext: Mapped[str] = mapped_column(Text, nullable=False)
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
     )

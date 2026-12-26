@@ -17,7 +17,8 @@ export type AppVersionStatus = "validated" | "deployed" | "superseded" | "reject
 /** 部署環境；正式環境（production）Phase 5 才加。 */
 export type DeploymentEnvironment = "test";
 
-export type DeploymentStatus = "queued" | "running" | "succeeded" | "failed";
+/** waiting_secrets（P4-f #54）：版本缺少應用憑證，IT Admin 補齊後自動重新排入。 */
+export type DeploymentStatus = "queued" | "running" | "succeeded" | "failed" | "waiting_secrets";
 
 /** 應用 repo 建立狀態：pending 尚未建立、ready 已建立、failed 上次失敗（可重試）。 */
 export type RepoProvisionStatus = "pending" | "ready" | "failed";

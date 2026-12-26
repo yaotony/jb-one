@@ -288,10 +288,11 @@ export type TaskEventType =
   | "build.check"
   | "build.completed"
   | "build.failed"
-  /** 測試環境部署（P4-f #54 才會推；型別先預留，前端目前不處理） */
-  | "deploy.started"
+  /** 合併閘門把 PR 合併到 main（P4-f #54） */
+  | "pr.merged"
+  /** 測試環境部署成功／健康檢查失敗後自動退回上一版（P4-f #54） */
   | "deploy.completed"
-  | "deploy.failed"
+  | "deploy.rolled_back"
   | "heartbeat";
 
 export interface TaskStatusPayload {
@@ -385,8 +386,43 @@ export interface BuildCheckEventPayload extends BuildEventPayload {
   check: BuildCheck;
 }
 
-/** 測試環境部署事件（P4-f #54 定義內容；這裡先放寬鬆型別）。 */
-export type DeployEventPayload = Record<string, unknown>;
+/** `pr.merged`：測試環境部署階段用平台的管理 token 把 PR 合併到 main（P4-f #54）。 */
+export interface PrMergedPayload {
+  task_id: string;
+  parent_task_id: string;
+  stage: string;
+  service: string;
+  pr_number: number;
+  pr_url: string | null;
+  merge_commit: string;
+}
+
+/** `deploy.completed`：部署到測試環境成功（AI 任務觸發時 task_id 是部署子任務；手動部署為 null）。 */
+export interface DeployCompletedPayload {
+  deployment_id: string;
+  application_id: string;
+  app_version_id: string;
+  version: number;
+  /** 回復部署時：從哪個版本切回來 */
+  rollback_from: string | null;
+  /** 這次啟動（或沿用）的程式碼服務名稱 */
+  services: string[];
+}
+
+/** `deploy.rolled_back`：新版本的服務起不來或健康檢查失敗，平台已自動退回上一版。 */
+export interface DeployRolledBackPayload {
+  application_id: string;
+  failed_deployment_id: string;
+  /** 回復那一筆部署 */
+  deployment_id: string;
+  from_version: number;
+  to_version: number;
+  to_app_version_id: string;
+  /** 回復部署本身的結果（succeeded／failed） */
+  result: string;
+  reason: string | null;
+  error_code: string | null;
+}
 
 interface EventBase<T extends TaskEventType, P> {
   id: number;
@@ -411,12 +447,12 @@ export type TaskEvent =
   | EventBase<"build.check", BuildCheckEventPayload>
   | EventBase<"build.completed", BuildEventPayload>
   | EventBase<"build.failed", BuildEventPayload>
-  | EventBase<"deploy.started", DeployEventPayload>
-  | EventBase<"deploy.completed", DeployEventPayload>
-  | EventBase<"deploy.failed", DeployEventPayload>;
+  | EventBase<"pr.merged", PrMergedPayload>
+  | EventBase<"deploy.completed", DeployCompletedPayload>
+  | EventBase<"deploy.rolled_back", DeployRolledBackPayload>;
 
-/** 父任務 `result.code_status`：程式碼階段做完、建置通過，等待合併（P4-e #53）。 */
-export type CodeStatus = "awaiting_merge" | (string & {});
+/** 父任務 `result.code_status`：建置通過待合併（P4-e #53；自動合併停用時）、已部署到測試環境（P4-f #54）。 */
+export type CodeStatus = "awaiting_merge" | "deployed" | (string & {});
 
 /** 父任務 `result.pull_requests` 的一筆（建置通過、待合併）。 */
 export interface CodePullRequest {

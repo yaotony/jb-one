@@ -45,7 +45,7 @@ def test_plan_lists_phase4_stages() -> None:
     assert {s.initial_status for s in plan.stages} == {"queued"}
     assert all(s.implemented for s in plan.stages)
     assert {s.stage for s in plan.stages if not s.runnable} == set(CODE_STAGE_KEYS)
-    # 每個可執行的階段都要有對應的 Agent 實作；程式碼階段除了部署（#54）都已實作（#53）
+    # 每個可執行的階段都要有對應的 Agent 實作；程式碼階段全部有執行者（#53、部署 P4-f #54）
     assert all(agent_for_stage(s.stage) for s in plan.runnable_stages)
     code_stages = [s.stage for s in plan.stages if s.stage in CODE_STAGE_KEYS]
     assert [stage for stage in code_stages if agent_for_stage(stage)] == [
@@ -53,8 +53,11 @@ def test_plan_lists_phase4_stages() -> None:
         "backend",
         "frontend",
         "build",
+        "deployment",
     ]
-    assert agent_for_stage("deployment") is None
+    deployment = agent_for_stage("deployment")
+    assert deployment is not None and deployment.code == "A11"
+    assert deployment.code_stage and not deployment.uses_model
     assert len(STAGES) == 7
 
 

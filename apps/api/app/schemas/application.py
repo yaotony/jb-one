@@ -5,6 +5,7 @@ Agent token 不在任何 schema 裡：`app_repositories` 只回建立狀態，�
 
 from __future__ import annotations
 
+import re
 import uuid
 from datetime import datetime
 from typing import Any, Literal
@@ -12,11 +13,12 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.schemas.project import DepartmentRef, UserRef
+from jb_one_codegen.contract import is_reserved_secret
 
 ApplicationStatus = Literal["draft", "testing"]
 AppVersionStatus = Literal["validated", "deployed", "superseded", "rejected"]
 DeploymentEnvironment = Literal["test"]
-DeploymentStatus = Literal["queued", "running", "succeeded", "failed"]
+DeploymentStatus = Literal["queued", "running", "succeeded", "failed", "waiting_secrets"]
 RepoStatus = Literal["pending", "ready", "failed"]
 
 
@@ -66,7 +68,10 @@ class AppVersionData(BaseModel):
     source_task_id: uuid.UUID | None
     source_specification_id: uuid.UUID | None
     created_by: UserRef | None
-    services: dict[str, Any] = Field(description="程式碼服務名稱 → image digest")
+    services: dict[str, Any] = Field(
+        description="程式碼服務名稱 → {image, image_digest, kind, port, health_path, "
+        "required_secrets}（P4-f #54；只改 DSL 的版本沿用上一版）"
+    )
     git_commit_hash: str | None
     created_at: datetime
 
@@ -227,3 +232,84 @@ class AppRoleAssignmentsReplace(BaseModel):
     """整組取代應用角色指派。"""
 
     assignments: list[AppRoleAssignmentInput] = Field(max_length=500)
+
+
+# ---- 測試環境回復、版本比較、正式發布、應用憑證（P4-f #54）----
+
+
+class RollbackRequest(BaseModel):
+    """把測試環境切回指定的版本。"""
+
+    app_version_id: uuid.UUID
+
+
+class VersionRef(BaseModel):
+    id: uuid.UUID
+    version: int
+    git_commit_hash: str | None
+    dsl_version: str
+
+
+class FileDiffData(BaseModel):
+    path: str = Field(description="相對於應用 repo 根目錄")
+    status: Literal["added", "modified", "deleted"]
+    diff: str = Field(description="unified diff；檔案太大時為空字串（truncated=true）")
+    truncated: bool
+
+
+class ServiceDiffData(BaseModel):
+    name: str
+    status: Literal["added", "removed", "changed", "unchanged"]
+    from_image_digest: str | None
+    to_image_digest: str | None
+    files: list[FileDiffData]
+    truncated: bool = Field(description="檔案數或大小超過上限，只列了一部分")
+
+
+class DslChangeData(BaseModel):
+    path: str = Field(description="JSON 路徑，例如 $.entities[0].fields[2].label")
+    change: Literal["added", "removed", "changed"]
+    before: Any = None
+    after: Any = None
+
+
+class VersionCompareData(BaseModel):
+    from_version: VersionRef
+    to_version: VersionRef
+    services: list[ServiceDiffData]
+    dsl_changes: list[DslChangeData]
+    dsl_changes_truncated: bool
+
+
+class AppSecretItem(BaseModel):
+    """一個應用憑證：只有名稱與是否已設定，**沒有值**。"""
+
+    name: str
+    required_by: list[str] = Field(description="需要它的服務（取自測試版本與最新版本的 manifest）")
+    is_set: bool
+    updated_at: datetime | None
+    updated_by: UserRef | None
+
+
+class AppSecretsData(BaseModel):
+    items: list[AppSecretItem]
+    missing: list[str] = Field(description="服務需要但還沒設定的名稱")
+    can_edit: bool = Field(description="能否修改：app_secrets.manage（IT Admin）")
+
+
+class AppSecretsUpdate(BaseModel):
+    """設定或刪除應用憑證：值是新內容（1～8192 字），`null` 表示刪除。只有列出的名稱會變動。"""
+
+    secrets: dict[str, str | None] = Field(min_length=1, max_length=50)
+
+    @field_validator("secrets")
+    @classmethod
+    def _check(cls, value: dict[str, str | None]) -> dict[str, str | None]:
+        for name, secret in value.items():
+            if not re.fullmatch(r"[A-Z][A-Z0-9_]{1,63}", name):
+                raise ValueError(f"{name}：名稱必須是大寫英數與底線（2～64 字，英文字母開頭）")
+            if is_reserved_secret(name):
+                raise ValueError(f"{name} 是保留名稱，部署時由平台注入")
+            if secret is not None and not 1 <= len(secret) <= 8192:
+                raise ValueError(f"{name}：長度必須是 1～8192 字")
+        return value

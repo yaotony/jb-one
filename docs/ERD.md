@@ -20,6 +20,7 @@
 | `0016` | `ops_reports`（維運報告：週報、月報，Phase 7 #59） |
 | `0010` | 資料庫角色 `runtime`、`runtime_admin`（cluster 層級，不是資料表；P3-b #81，見下方「資料庫角色」） |
 | `0017` | `llm_calls.metadata`（stage、service 追溯標籤，P4-e #53） |
+| `0018` | `app_secrets`（應用憑證，加密存放）；`deployments.status` 加 `waiting_secrets`（P4-f #54） |
 
 ```mermaid
 erDiagram
@@ -73,6 +74,7 @@ erDiagram
     departments |o--o{ app_role_assignments : "department_id"
     roles |o--o{ app_role_assignments : "platform_role_code"
     applications ||--|| app_repositories : "application_id"
+    applications ||--o{ app_secrets : "application_id"
     applications ||--o{ code_services : "application_id"
     code_services ||--o{ code_service_builds : "service_id"
     code_service_builds |o--o| code_services : "current_build_id"
@@ -388,8 +390,10 @@ SSE 的來源（事件先寫這張表、commit 後才經 Redis 推播）；沒�
 | `source_task_id` | uuid | 可 NULL，FK → `agent_tasks.id`（SET NULL），索引 |
 | `source_specification_id` | uuid | 可 NULL，FK → `specifications.id`（SET NULL），索引 |
 | `created_by` | uuid | 可 NULL，FK → `users.id`（SET NULL），索引 |
-| `services` | jsonb | NOT NULL，預設 `{}`；程式碼服務名稱 → image digest |
-| `git_commit_hash` | varchar(64) | 可 NULL；應用 repo 的 commit |
+| `services` | jsonb | NOT NULL，預設 `{}`；程式碼服務名稱 → `{kind, image, image_digest, port, health_path, required_secrets, api_service?, build_id}`（P4-f #54：`image` 是以 digest 鎖定的 `repository@sha256:…`，部署一律用它拉取） |
+| `git_commit_hash` | varchar(64) | 可 NULL；應用 repo 的 main commit（合併 PR 後建正式 image 的那一個） |
+
+版本怎麼產生（P4-f #54）：AI 任務的測試環境部署階段合併 PR 後，以 main commit 建正式 image，產生新版本（`dsl`／`dsl_version` 沿用目前測試版本、`services` 鎖每個服務的 digest、`git_commit_hash`、`source_task_id`）。**只改 DSL 的版本不重新 build**：`create_app_version` 沒有帶 `services` 時，`services` 與 `git_commit_hash` 沿用最大版本號的那一版。
 
 ## deployments（0009）
 
@@ -398,10 +402,10 @@ SSE 的來源（事件先寫這張表、commit 後才經 Redis 推播）；沒�
 | `application_id` | uuid | NOT NULL，FK → `applications.id`（CASCADE）；索引 `(application_id, created_at)` |
 | `app_version_id` | uuid | NOT NULL，FK → `app_versions.id`（RESTRICT），索引 |
 | `environment` | varchar(20) | NOT NULL，預設 `test`，目前只能是 `test`（正式環境 Phase 5 再擴充） |
-| `status` | varchar(20) | NOT NULL，預設 `queued`，只能是 `queued`／`running`／`succeeded`／`failed` |
-| `plan`、`log` | jsonb | NOT NULL，預設 `{}`、`[]`；DDL 計畫與執行結果（#82 起 `plan` 是 `{status, operations, destructive, retained, is_rollback, from_app_version_id}`，`log` 每筆 `{at, level, event, message}`，見 `API_SPEC.md`〈部署到測試環境與重設測試資料〉）。`plan.services` 是程式碼服務代理讀的位址表，格式見 [CODE_SERVICES.md](CODE_SERVICES.md)「`deployments.plan.services` 的格式」 |
+| `status` | varchar(20) | NOT NULL，預設 `queued`，只能是 `queued`／`running`／`succeeded`／`failed`／`waiting_secrets`（0018：版本缺應用憑證，補齊後改回 `queued`） |
+| `plan`、`log` | jsonb | NOT NULL，預設 `{}`、`[]`；DDL 計畫與執行結果（#82 起 `plan` 是 `{status, operations, destructive, retained, is_rollback, from_app_version_id}`，`log` 每筆 `{at, level, event, message}`，見 `API_SPEC.md`〈部署到測試環境與重設測試資料〉）。`plan.services` 是程式碼服務代理讀的位址表，格式見 [CODE_SERVICES.md](CODE_SERVICES.md)「`deployments.plan.services` 的格式」（P4-f #54 起由部署步驟寫入：`{服務: {kind, image_digest, base_url, port, health_path, status, detail}}`，不含任何環境變數或憑證） |
 | `deployed_by` | uuid | 可 NULL，FK → `users.id`（SET NULL），索引 |
-| `rollback_from` | uuid | 可 NULL，FK → `app_versions.id`（SET NULL）；切回舊版時存「**目前測試版本**的 id」（部署當下的 `applications.test_version_id`），一般部署為 NULL |
+| `rollback_from` | uuid | 可 NULL，FK → `app_versions.id`（SET NULL）；切回舊版與手動回復（`POST …/environments/test/rollback`）時存「**目前測試版本**的 id」（部署當下的 `applications.test_version_id`）；健康檢查失敗的自動退回存「**失敗的那個版本**」（P4-f #54）；一般部署為 NULL |
 | `started_at`、`completed_at` | timestamptz | 可 NULL |
 
 不建 `app_environments`：環境目前指向哪個版本看 `applications.test_version_id`，部署歷程看這張表（#44）。
@@ -437,6 +441,17 @@ CHECK：`user_id`、`department_id`、`platform_role_code` 恰好一個有值。
 | `token_ciphertext` | text | 可 NULL；Agent token 的 Fernet 密文（金鑰 `SECRETS_ENCRYPTION_KEY`），只有 worker 解密 |
 | `token_created_at` | timestamptz | 可 NULL |
 
+## app_secrets（0018）
+
+程式碼服務 manifest 宣告的應用憑證（`required_secrets`，例如外部 API key），IT Admin 用 `PUT /applications/{id}/secrets` 填寫（P4-f #54）。沒有 GRANT 給 runtime 角色。
+
+| 欄位 | 型別 | 限制 |
+|---|---|---|
+| `application_id` | uuid | NOT NULL，FK → `applications.id`（CASCADE）；`(application_id, name)` unique |
+| `name` | varchar(64) | NOT NULL，CHECK `^[A-Z][A-Z0-9_]{1,63}$`（保留名稱由 API 擋：`JB_ONE_*`、`DATABASE_URL`、`APP_DB_SCHEMA`、`API_SERVICE_URL`、`PORT`） |
+| `value_ciphertext` | text | NOT NULL；Fernet 密文（金鑰 `SECRETS_ENCRYPTION_KEY`）。只有部署時的 worker 解密，再加密後交給 sandbox-worker 注入 container |
+| `updated_by` | uuid | 可 NULL，FK → `users.id`（SET NULL），索引 |
+
 ## code_services（0011）
 
 程式碼服務（ADR-0002，P4-c #51）：一個服務＝應用 repo 的一個子目錄（`name`）＝一個 container。由 `POST /applications/{id}/services/sync` 讀 `jb-one.manifest.json` 建立，P4-f 的 Agent 之後也會呼叫同一個 service 函式（`upsert_service`）。
@@ -463,7 +478,7 @@ CHECK：`user_id`、`department_id`、`platform_role_code` 恰好一個有值。
 | `pr_number` | int | 可 NULL，> 0；Agent 開 PR 後的建置才有 |
 | `status` | varchar(20) | NOT NULL，預設 `queued`，只能是 `queued`／`building`／`checking`／`passed`／`failed`；索引 `(status, created_at)` |
 | `checks` | jsonb | NOT NULL，預設 `[]`；每項檢查 `{name, label, status, summary, details[], duration_ms}`（`build`、`secret_scan`、`dockerfile_user`、`ruff`／`mypy`／`pytest` 或 `eslint`／`tsc`／`vitest`） |
-| `image_digest` | varchar(128) | 可 NULL；image 建出來就有（檢查失敗也保留） |
+| `image_digest` | varchar(128) | 可 NULL；image 建出來就有（檢查失敗也保留）。`trigger=merge`（P4-f #54，合併後的正式 image）是 registry 的 digest，完整參照在 `checks` 的 `push.details[0]` |
 | `duration_ms` | int | 可 NULL，>= 0 |
 | `log_path` | varchar(500) | 可 NULL；相對於 `BUILD_LOG_ROOT` 的路徑 `<service_id>/<build_id>.log` |
 | `attempt` | int | NOT NULL，預設 1，> 0；第幾次修正（重試＋1） |
@@ -473,7 +488,7 @@ CHECK：`user_id`、`department_id`、`platform_role_code` 恰好一個有值。
 | `retry_of` | uuid | 可 NULL，FK → `code_service_builds.id`（SET NULL） |
 | `started_at`、`finished_at` | timestamptz | 可 NULL |
 
-與 #40 的差異：`duration` 落成 `duration_ms`；另加 `error_code`／`error_message`、`triggered_by`、`retry_of`、`started_at`／`finished_at`。`merged` 狀態留給 P4-g（合併時再擴充 CHECK）。`app_versions.services` 與 `deployments` 這張票不動。
+與 #40 的差異：`duration` 落成 `duration_ms`；另加 `error_code`／`error_message`、`triggered_by`、`retry_of`、`started_at`／`finished_at`。`merged` 狀態沒有加：P4-f（#54）合併後的正式 image 是另一筆 `trigger=merge` 的建置（branch `main`、main commit），狀態一樣走到 `passed`／`failed`，checks 只有 `build`、`push`（不再跑品質檢查）。
 
 ## backup_runs（0013）
 

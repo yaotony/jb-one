@@ -15,6 +15,8 @@ export type DeployState =
   | { phase: "polling"; version: number; deploymentId: string; status: "queued" | "running" }
   | { phase: "succeeded"; version: number }
   | { phase: "failed"; version: number; detail: DeploymentDetail }
+  /** 版本缺少應用憑證（P4-f #54）：IT Admin 補齊後平台自動重新部署，這裡停止輪詢 */
+  | { phase: "waiting_secrets"; version: number; message: string }
   | { phase: "error"; version: number; message: string };
 
 const DEFAULT_POLL_MS = 2000;
@@ -78,6 +80,15 @@ export function useDeploy({
           setState({ phase: "failed", version, detail });
           return;
         }
+        if (detail.status === "waiting_secrets") {
+          const waiting = [...(detail.log ?? [])].reverse().find((entry) => entry.event === "waiting_secrets");
+          setState({
+            phase: "waiting_secrets",
+            version,
+            message: waiting?.message ?? "等待應用憑證；IT Admin 填入後會自動重新部署",
+          });
+          return;
+        }
         if (detail.status !== status) {
           status = detail.status;
           setState({ phase: "polling", version, deploymentId, status });
@@ -124,6 +135,19 @@ export function DeployStatus({ state, onDismiss }: { state: DeployState; onDismi
       <Copy paper="yellow" aria-label="部署狀態" className="mt-4 flex items-center justify-between gap-3 p-3">
         <p role="status" className="text-ok">
           {label} 已部署到測試環境
+        </p>
+        <Button variant="text" onClick={onDismiss}>
+          關閉
+        </Button>
+      </Copy>
+    );
+  }
+
+  if (state.phase === "waiting_secrets") {
+    return (
+      <Copy paper="yellow" aria-label="部署狀態" className="mt-4 flex items-center justify-between gap-3 p-3">
+        <p role="status">
+          {label} 等待應用憑證：{state.message}
         </p>
         <Button variant="text" onClick={onDismiss}>
           關閉

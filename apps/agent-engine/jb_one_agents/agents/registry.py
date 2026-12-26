@@ -5,7 +5,10 @@
   之後另外註冊一個階段 key），每個階段各自的工具清單與步驟。
 - 程式碼階段（#53）：`database`（A05）、`backend`（A06）、`frontend`（A07）、`build`（建置與檢查，
   平台邏輯、不呼叫模型）。它們需要 `CodeRuntime`（`code_stage=True`），由 worker 在合約確認後依序
-  執行；`deployment` 沒有註冊，worker 跑到它就停在「建置通過、待合併」，由 P4-f（#54）接手。
+  執行。
+- 測試環境部署（P4-f #54）：`deployment`（A11，平台邏輯、不呼叫模型）合併 PR、建正式 image、產生
+  版本並部署；需要 `ReleaseRuntime`（worker 依階段 key 選 `DbReleaseRuntime`）。worker 設定
+  `CODE_AUTO_MERGE_ENABLED=false` 時不執行它，停在「建置通過、待合併」。
 - `MAINTENANCE_AGENT`：A12 Maintenance Agent（不在任務樹裡；異常紀錄觸發的診斷任務，#57）。
 - 每個 Agent 的工具清單在 `jb_one_agents.tools.AGENT_TOOLS`（資安邊界，ADR-0005）。
 """
@@ -26,6 +29,8 @@ from jb_one_agents.agents.backend import BACKEND_AGENT_CODE, run_backend_agent
 from jb_one_agents.agents.base import AgentResult
 from jb_one_agents.agents.code.build_stage import STEP_LABELS as BUILD_STEP_LABELS
 from jb_one_agents.agents.code.build_stage import run_build_stage
+from jb_one_agents.agents.code.deploy_stage import STEP_LABELS as DEPLOY_STEP_LABELS
+from jb_one_agents.agents.code.deploy_stage import run_deployment_stage
 from jb_one_agents.agents.code.graph import STEP_LABELS as SERVICE_STEP_LABELS
 from jb_one_agents.agents.code.loop import SUBMIT_WORK_TOOL_NAME
 from jb_one_agents.agents.database import DATABASE_AGENT_CODE, run_database_agent
@@ -47,12 +52,14 @@ from jb_one_agents.tools import (
     BACKEND_TOOLS,
     BUILD_STAGE_TOOLS,
     DATABASE_TOOLS,
+    DEPLOY_STAGE_TOOLS,
     FRONTEND_TOOLS,
     MAINTENANCE_TOOLS,
     REQUIREMENT_TOOLS,
 )
 
 BUILD_STAGE_CODE = "A11"
+DEPLOY_STAGE = "deployment"
 
 
 @dataclass(frozen=True)
@@ -122,6 +129,15 @@ AGENT_DEFINITIONS: dict[str, AgentDefinition] = {
         tools=BUILD_STAGE_TOOLS,
         steps=BUILD_STEP_LABELS,
         run=run_build_stage,
+        code_stage=True,
+        uses_model=False,
+    ),
+    DEPLOY_STAGE: AgentDefinition(
+        code=BUILD_STAGE_CODE,
+        stage=DEPLOY_STAGE,
+        tools=DEPLOY_STAGE_TOOLS,
+        steps=DEPLOY_STEP_LABELS,
+        run=run_deployment_stage,
         code_stage=True,
         uses_model=False,
     ),

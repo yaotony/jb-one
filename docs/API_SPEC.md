@@ -286,7 +286,7 @@ A12 的異常診斷任務（#57，沒有專案）：`GET /ai/tasks/{id}`、`/log
 
 ticket 無效／已用過／過期 401；ticket 不是這個專案或使用者已看不到該專案 404。事件 `id` 是 `task_events.id`；沒有事件時每 15 秒送 `event: heartbeat`（不帶 id）。事件型別與 payload 見下表。
 
-一次到底的事件順序：`message.created`（使用者）→ `task.status` queued → running → `stage.started` → `usage.updated`（generate）→ `document.created` ×5 → `message.created`（Agent 摘要）→ `usage.updated`（summary，更新專案摘要）→ `stage.completed`（需求分析）；接著架構設計：`stage.started` → `usage.updated` → `document.created`（`service_contract`）→ `message.created`（Agent 的合約摘要）。合約沒有任何服務：`stage.completed` → 每個程式碼階段各一個 `task.status`（skipped）→ 父任務 `task.status` succeeded。合約有服務：架構設計子任務 `task.status` waiting_user（帶 `waiting_reason=confirm_contract`）→ 父任務 waiting_user，等 Project Owner 確認或在對話給修改意見（見「服務合約確認」）。確認後進入程式碼階段（#53）：父任務 queued → running → 資料庫設計、後端、前端、建置與檢查各一組 `stage.started` … `stage.completed`；後端／前端階段每個服務一個 `pr.opened`，每次建置一組 `build.*`（失敗時 `build.failed` 之後是修正的 `usage.updated` 與下一組 `build.*`）→ 父任務 `task.status` queued（`result.code_status=awaiting_merge`）＋系統訊息（建置通過、待合併）。失敗時改為 `stage.failed` → `task.status` failed，`error.message` 是給使用者看的原因。
+一次到底的事件順序：`message.created`（使用者）→ `task.status` queued → running → `stage.started` → `usage.updated`（generate）→ `document.created` ×5 → `message.created`（Agent 摘要）→ `usage.updated`（summary，更新專案摘要）→ `stage.completed`（需求分析）；接著架構設計：`stage.started` → `usage.updated` → `document.created`（`service_contract`）→ `message.created`（Agent 的合約摘要）。合約沒有任何服務：`stage.completed` → 每個程式碼階段各一個 `task.status`（skipped）→ 父任務 `task.status` succeeded。合約有服務：架構設計子任務 `task.status` waiting_user（帶 `waiting_reason=confirm_contract`）→ 父任務 waiting_user，等 Project Owner 確認或在對話給修改意見（見「服務合約確認」）。確認後進入程式碼階段（#53）：父任務 queued → running → 資料庫設計、後端、前端、建置與檢查各一組 `stage.started` … `stage.completed`；後端／前端階段每個服務一個 `pr.opened`，每次建置一組 `build.*`（失敗時 `build.failed` 之後是修正的 `usage.updated` 與下一組 `build.*`）→ 測試環境部署階段（P4-f #54，平台邏輯）：`stage.started` → 每個 PR 一個 `pr.merged` → 每個服務一組正式 image 的 `build.*`（`trigger=merge`，檢查只有 `build`、`push`）→ `deploy.completed` → `stage.completed` → 父任務 `task.status` succeeded（`result.code_status=deployed`）。服務健康檢查失敗時是 `deploy.rolled_back` → `stage.failed`；缺應用憑證時部署子任務 `task.status` waiting_user（`waiting_reason=secrets`、`missing_secrets`）→ 父任務 waiting_user，IT Admin 補齊後接續。worker 設 `CODE_AUTO_MERGE_ENABLED=false` 時不跑部署階段，改成父任務 `task.status` queued（`result.code_status=awaiting_merge`）＋系統訊息（建置通過、待合併）。失敗時改為 `stage.failed` → `task.status` failed，`error.message` 是給使用者看的原因。
 
 SSE 事件的 wire 格式：`id: <task_events.id>`、`event: <event_type>`、`data: <JSON>`；`data` 是 `{id, task_id, project_id, event_type, payload, created_at}`。連線一開始先送 `retry: 3000`（毫秒）。型別定義：`packages/shared-types/src/tasks.ts`（`TaskEvent`）。
 
@@ -304,6 +304,9 @@ SSE 事件的 wire 格式：`id: <task_events.id>`、`event: <event_type>`、`da
 | `build.completed` | 全部檢查通過 | `build`（`status=passed`、`image_digest`、`duration_ms`） |
 | `build.failed` | 任一項失敗、image 建不起來、Sandbox 不可用或佇列無法使用 | `build`（`status=failed`、`error_code`、`error_message`、`failed_checks`） |
 | `pr.opened` | 程式碼階段的 Agent 在應用 repo 開了 PR（#53；每個服務一次，重新執行沿用同一個 PR 不再推） | `task_id`（後端／前端子任務）、`parent_task_id`、`stage`、`service`、`pr_number`、`pr_url`、`branch` |
+| `pr.merged` | 測試環境部署階段用平台的 Gitea 管理 token 把 PR 合併到 main（P4-f #54，合併閘門通過後） | `task_id`（部署子任務）、`parent_task_id`、`stage`、`service`、`pr_number`、`pr_url`、`merge_commit` |
+| `deploy.completed` | 部署到測試環境成功（P4-f #54；手動部署、回復與 AI 任務的部署都推；自動退回那一筆不推） | `deployment_id`、`application_id`、`app_version_id`、`version`、`rollback_from`、`services`（這次啟動或沿用的服務名稱）；`task_id` 是部署子任務，手動部署為 `null` |
+| `deploy.rolled_back` | 新版本的服務起不來或健康檢查失敗，平台已自動退回上一版（P4-f #54） | `application_id`、`failed_deployment_id`、`deployment_id`（回復那一筆）、`from_version`、`to_version`、`to_app_version_id`、`result`（回復本身 succeeded／failed）、`reason`、`error_code` |
 | `heartbeat` | 沒有事件時每 `SSE_HEARTBEAT_SECONDS`（預設 15）秒 | `{event_type, at}`；不帶 `id`，不影響 Last-Event-ID，不寫入 `task_events` |
 
 `task_events.event_type` 是 `heartbeat` 以外的全部；`heartbeat` 只在串流中產生。`build.*` 走同一條 Project 事件流；手動建置不屬於任何 AI 任務，事件的 `task_id` 是 `null`（Agent 觸發的建置帶後端／前端子任務的 id，`trigger=agent`，#53）。一次建置的順序：`build.started` → `build.check` ×N（`build`、`secret_scan`、`dockerfile_user`，再依種類 `ruff`／`mypy`／`pytest` 或 `eslint`／`tsc`／`vitest`）→ `build.completed` 或 `build.failed`。
@@ -338,8 +341,9 @@ SSE 事件的 wire 格式：`id: <task_events.id>`、`event: <event_type>`、`da
 
 程式碼階段（#53；流程、工具與修正迴圈見 [CODE_SERVICES.md](CODE_SERVICES.md)「程式碼階段」）：
 
-- **順序**：資料庫設計（A05）→ 後端（A06）→ 前端（A07）→ 建置與檢查（平台邏輯，不呼叫模型）→ 測試環境部署（還沒有 Agent）。合約裡沒有該 Agent 要處理的服務時階段直接 succeeded（就算 Agent 停用）；有工作而 Agent 停用 → 階段 failed（`detail_code=AI_AGENT_DISABLED`）。
-- **建置通過、待合併**：建置與檢查階段確認每個服務的 PR 都有通過的建置後，父任務 running → **queued**，`result.code_status=awaiting_merge`、`result.pull_requests`（`service`、`kind`、`pr_number`、`pr_url`、`branch`、`build_id`、`attempt`、`commit`）、`result.held_stage=deployment`，對話寫系統訊息。合併、`app_versions`、測試環境部署由 P4-f（#54）接手。
+- **順序**：資料庫設計（A05）→ 後端（A06）→ 前端（A07）→ 建置與檢查（平台邏輯，不呼叫模型）→ 測試環境部署（A11，平台邏輯，P4-f #54）。合約裡沒有該 Agent 要處理的服務時階段直接 succeeded（就算 Agent 停用）；有工作而 Agent 停用 → 階段 failed（`detail_code=AI_AGENT_DISABLED`）。
+- **建置通過、待合併**：建置與檢查階段確認每個服務的 PR 都有通過的建置後，父任務 running → **queued**，`result.code_status=awaiting_merge`、`result.pull_requests`（`service`、`kind`、`pr_number`、`pr_url`、`branch`、`build_id`、`attempt`、`commit`），接著跑測試環境部署階段。只有 worker 設 `CODE_AUTO_MERGE_ENABLED=false`（緊急停用自動合併）時才停在這裡：父任務 running → **queued**、`result.held_stage=deployment`，對話寫系統訊息。
+- **測試環境部署**（P4-f #54）：合併閘門（每個服務最新建置 passed 且 commit 是分支 head）→ 依服務名稱用管理 token 合併 PR（`pr.merged`）→ main commit 建正式 image 推到內部 registry → 新的 `app_versions`（DSL 沿用測試版本、`services` 鎖 image digest、`git_commit_hash`、`source_task_id`）→ 部署到測試環境。成功：階段 `result.code_status=deployed`、`app_version_id`、`version`、`deployment_id`、`merge_commit`、`images`，父任務 succeeded。健康檢查失敗：自動退回上一版，階段 failed（`detail_code=DEPLOY_ROLLED_BACK`，訊息含版本、原因與退回到哪一版）。缺應用憑證：階段 `waiting_user`（`result.waiting_reason=secrets`、`missing_secrets`、`deployment_id`），IT Admin `PUT /applications/{id}/secrets` 補齊後重新排入。進度存在父任務 `input.release`，重新執行不會重複合併或重建版本。
 - **失敗**：自動修正 N 輪（A06／A07 的 `max_retries`，預設 3）仍未通過 → 階段 failed（`agent_error`、`detail_code=CODE_CHECKS_FAILED`），對話有 Agent 訊息「需要人處理」與最後錯誤，PR 保留不合併。平台問題（Sandbox 不可用、佇列、repo 未就緒）`detail_code=CODE_BUILD_PLATFORM_ERROR`，不交給 Agent 修。一次生成（確認、重新執行、PR 意見各算一次）的程式碼階段合計 Token 超過 `CODE_GENERATION_TOKEN_BUDGET` → `budget_exceeded`；建置合計等待超過 `CODE_BUILD_TOTAL_TIMEOUT_SECONDS` → `timeout`（`detail_code=CODE_BUILD_TIMEOUT`）。取消後不再觸發建置、不再呼叫模型（已在 sandbox-worker 執行中的那一次建置會跑完）。
 - **重新執行**：`POST /ai/tasks/{id}/retry` 讓失敗的程式碼階段從上次的狀態接續：已經通過且沒有新 commit 的服務略過；上次修正輪數用完而失敗的服務直接從上次的檢查結果開始新一輪修正（沿用同一個 feature branch 與 PR）。
 
@@ -391,12 +395,17 @@ ADR-0005：Agent 的 prompt、工具與流程在程式碼裡，**沒有 `POST /a
 |---|---|---|---|
 | GET | `/projects/{id}/application` | Project 的 Application | 401、403、404 |
 | GET | `/applications` | 應用程式中心列表（依 `updated_at` 新到舊）。Query：`page`、`page_size`（≤100，預設 20）、`q`（名稱或代碼，不分大小寫，≤100 字）、`department_id`、`status`（`draft`／`testing`）、`mine`（`true` 只列自己有應用角色指派的應用）。只列看得到的應用。`meta`：`page`、`page_size`、`total`。每筆同下方 ApplicationData | 401、403、422 |
-| GET | `/applications/{id}` | 明細（ApplicationData）：`code`、`name`、`status`（`draft`／`testing`）、`owner`、`department`、`test_version_id`、`test_version`（測試版本的版本號）、`latest_version`（最大版本號）、`test_environment_status`（測試環境最新一筆部署的 `queued`／`running`／`succeeded`／`failed`，沒有部署為 `null`）、`current_version_id`、`gitea_repo`、`repo`（`status` pending／ready／failed、`attempts`、`last_error_code`、`last_error`、`last_attempt_at`、`provisioned_at`）、`can_manage` | 401、403、404 |
+| GET | `/applications/{id}` | 明細（ApplicationData）：`code`、`name`、`status`（`draft`／`testing`）、`owner`、`department`、`test_version_id`、`test_version`（測試版本的版本號）、`latest_version`（最大版本號）、`test_environment_status`（測試環境最新一筆部署的 `queued`／`running`／`succeeded`／`failed`／`waiting_secrets`，沒有部署為 `null`）、`current_version_id`、`gitea_repo`、`repo`（`status` pending／ready／failed、`attempts`、`last_error_code`、`last_error`、`last_attempt_at`、`provisioned_at`）、`can_manage` | 401、403、404 |
 | GET | `/applications/{id}/versions` | 版本列表（`version` 新到舊），`page`、`page_size`（≤100）；每筆 `version`、`dsl_version`、`status`、`change_summary`、`source_task_id`、`source_specification_id`、`created_by`、`services`、`git_commit_hash`。不含 DSL 原文（用 `GET /app-versions/{id}`） | 401、403、404 |
 | GET | `/applications/{id}/deployments` | 部署紀錄（新到舊），`page`、`page_size`；每筆 `app_version_id`、`version`、`environment`（目前只有 `test`）、`status`、`deployed_by`、`rollback_from`、`started_at`、`completed_at`。環境狀態由部署紀錄推導，**沒有** `/environments` 端點（不建 `app_environments`，依 #44） | 401、403、404 |
 | POST | `/applications/{id}/deployments` | 部署到測試環境，回 **202**（見下方〈部署到測試環境與重設測試資料〉） | 401、403、404、409、422、503 |
 | GET | `/deployments/{id}` | 單一部署（含 `plan`、`log`） | 401、403、404 |
 | POST | `/applications/{id}/test-data/reset` | 重設測試資料，回 200 | 401、403、404、409、422、503 |
+| POST | `/applications/{id}/environments/test/rollback` | 把測試環境切回指定版本，回 **202**（P4-f #54，見下方〈合併、回復、版本比較與應用憑證〉） | 401、403、404、409、422、503 |
+| GET | `/applications/{id}/versions/compare?from=&to=` | 兩個版本的比較：每個服務的 image digest 與檔案差異、DSL 差異 | 401、403、404、422、503 |
+| POST | `/applications/{id}/publish` | 正式發布：固定 **501** `PUBLISH_NOT_AVAILABLE`（Phase 5，ADR-0008） | 401、403、404、501 |
+| GET | `/applications/{id}/secrets` | 應用憑證的名稱與是否已設定（不回值） | 401、403、404 |
+| PUT | `/applications/{id}/secrets` | 設定或刪除應用憑證（`app_secrets.manage`） | 401、403、404、409、422 |
 | PATCH | `/applications/{id}` | 修改 `name`（strip 後不可空）、負責人（`owner_id` 或 `owner_employee_no`，擇一，同時給 422）。順序：可見性（404）→ 管理權限（403「只有專案 owner 或應用管理者可以修改應用」）→ 專案已封存（409）→ 負責人不存在（422，`details: [{field: "owner_id"｜"owner_employee_no", message}]`）、負責人已停用（409）。有變更才寫入並記稽核 `application.updated`（`changes.name`、`changes.owner`）。回 ApplicationData | 401、403、404、409、422 |
 | GET | `/app-versions/{id}` | 單一版本，含 `application_id` 與 `dsl` 原文（其餘欄位同版本列表）。版本不存在或所屬應用看不到都回 404「找不到這個版本」 | 401、403、404 |
 | GET | `/applications/{id}/role-assignments` | 應用角色與指派。`role_source`：測試版本（`kind: "test"`），沒有則為狀態不是 `rejected` 的最大版本（`kind: "latest"`），都沒有為 `null`；`roles` 讀該版本 DSL 的 `roles`（`code`、`name`、`description`、`default`）；`assignments` 每筆 `role_code`、`role_known`（角色是否還在目前來源版本的 DSL 裡）、`target_type`（`user`／`department`／`platform_role`）、`user`／`department`／`platform_role`、`include_descendants`、`created_at`；`department_options`（階層深度優先，含 `depth`）與 `platform_role_options` 只有 `can_manage` 才有內容，否則 `[]`；`can_manage` | 401、403、404 |
@@ -459,6 +468,60 @@ body `{confirm_code}`（要輸入應用代碼確認）。清空測試環境所�
 |---|---|---|
 | `application.deployed` | `application` | `deployment_id`、`app_version_id`、`version`、`result`（`succeeded`／`failed`）、`rollback_from`、`operations_count`、`destructive_count`、（失敗時）`error_code`；`user_id` 是送出部署的人，由 worker 寫入 |
 | `application.test_data_reset` | `application` | `result`（`succeeded`／`failed`）、`code`、`test_version_id`、`rows_deleted_total`、`tables`、（失敗時）`error_code` |
+
+## 合併、回復、版本比較與應用憑證（`/api/v1`，P4-f #54）
+
+後端 `api/v1/app_releases.py`、`services/app_secrets.py`、`services/version_compare.py`、`services/deployments.py`；worker `jb_one_worker.deploy_flow`（部署流程）、`release_runtime`（AI 任務的部署階段）、`service_deploy_step`（啟動服務 container 的部署步驟）、`service_deploys`（sandbox-worker 端）。流程與設計見 [CODE_SERVICES.md](CODE_SERVICES.md)「合併與部署」。
+
+### 部署流程的變化（#82 的 `POST /applications/{id}/deployments` 也一樣）
+
+1. **等待憑證**：目標版本 `services[*].required_secrets` 有還沒設定的 → 部署 `queued → waiting_secrets`，不呼叫 runtime、不啟動 container；日誌 `{event: "waiting_secrets", level: "warning", message, missing_secrets}`。不算「進行中」：建立新的部署時，同應用還在等憑證的舊部署改成 `failed`（`error_code: SUPERSEDED`）。
+2. runtime 套用 schema 後執行部署步驟 `services`：啟動每個服務 container 並健康檢查（目標版本與目前測試版本都沒有服務時這一步不做任何事，只有 DSL 的應用行為與 #82 相同）。
+3. 步驟失敗（`SERVICE_START_FAILED`、`SERVICE_HEALTH_CHECK_FAILED`、`STEP_TIMEOUT`）→ 部署 `failed`、`test_version_id` 不切換 → **自動退回**：建立一筆 `rollback_from`＝失敗版本、`app_version_id`＝目前測試版本的部署並立刻執行，推 `deploy.rolled_back`。沒有上一版時只標失敗。
+4. 成功推 `deploy.completed`。
+
+`deployments.plan.services`（成功與步驟失敗時都有；平台代理只讀 succeeded 那一筆）：
+
+```json
+{"services": {"report_api": {"kind": "api", "image_digest": "sha256:…",
+  "base_url": "http://jb-one-svc-1a2b3c4d5e6f708192:8000", "port": 8000, "health_path": "/healthz",
+  "status": "healthy", "detail": "HTTP 200"}}}
+```
+
+`status`：`healthy`（新啟動且健康）、`reused`（同一份 image 與環境變數的 container 還在跑，沿用）、`unhealthy`、`start_failed`、`not_started`（前一個服務失敗）。**環境變數與憑證值不會出現在 plan、log 或任何回應裡。**
+
+### `POST /applications/{id}/environments/test/rollback`
+
+body `{app_version_id}`。順序：可見性 404 → 管理權限（Project owner 或 `applications.manage`）403 → 專案已封存 409 → 版本不存在或不屬於這個應用 422 → 已退回的版本 409 → 沒有測試版本 409 `APP_NOT_DEPLOYED` → 目標就是目前測試版本 409 → 有部署進行中 409 `DEPLOYMENT_IN_PROGRESS`。建立 `queued` 的部署（`rollback_from`＝目前測試版本），寫稽核 `application.rollback_requested`，交給 worker，回 **202** `DeploymentData`。worker 重新啟動該版本的服務（還在跑就沿用）、健康檢查通過才切換測試版本；目前版本的服務在新版健康後才停掉。佇列不可用 503。
+
+### `GET /applications/{id}/versions/compare?from=&to=`
+
+看得到應用就能比較。`from`、`to` 是 `app_versions.id`，不屬於這個應用 422（`details[].field` 是 `from`／`to`）。回：
+
+- `from_version`／`to_version`：`id`、`version`、`git_commit_hash`、`dsl_version`。
+- `services[]`：兩版 `services` 的聯集，每筆 `name`、`status`（`added`／`removed`／`changed`／`unchanged`）、`from_image_digest`、`to_image_digest`、`files[]`（`path`、`status` added／modified／deleted、`diff` unified diff、`truncated`）、`truncated`。檔案差異是兩版 `git_commit_hash` 之間、該服務目錄底下的變更（每個服務最多 200 個檔案，單檔太大時只回狀態）；commit 相同時 `files` 是空的。需要讀 repo 但沒有設定 Gitea 503 `GIT_NOT_CONFIGURED`，讀取失敗 503 `SERVICE_UNAVAILABLE`。
+- `dsl_changes[]`：兩版 `app_versions.dsl` 的 JSON 差異（物件依 key、陣列依索引），每筆 `path`（例如 `$.entities[0].fields[2].label`）、`change`（`added`／`removed`／`changed`）、`before`、`after`；最多 500 筆，超過時 `dsl_changes_truncated=true`。
+
+### `POST /applications/{id}/publish`
+
+看得到應用時固定回 **501** `{"success": false, "error": {"code": "PUBLISH_NOT_AVAILABLE", "message": "正式發布在 Phase 5 才提供（ADR-0008：…）"}}`。
+
+### `GET|PUT /applications/{id}/secrets`
+
+程式碼服務 manifest 宣告的憑證（`required_secrets`）。值以 `SECRETS_ENCRYPTION_KEY` 加密存在 `app_secrets`，**任何回應、稽核、日誌都只有名稱**。
+
+- `GET`：Project owner、`applications.manage` 或 `app_secrets.manage` 可以看，其他 403。回 `{items: [{name, required_by, is_set, updated_at, updated_by}], missing, can_edit}`；`required_by` 取自測試版本與最新版本的 `services`，`missing` 是需要但還沒設定的名稱，`can_edit` 表示有 `app_secrets.manage`。
+- `PUT`：只有 `app_secrets.manage`（IT Admin、System Admin），否則 403；專案已封存 409。body `{secrets: {NAME: "值" | null}}`（1～50 筆；`null` 刪除；名稱 `^[A-Z][A-Z0-9_]{1,63}$`，`JB_ONE_` 開頭與 `DATABASE_URL`、`APP_DB_SCHEMA`、`API_SERVICE_URL`、`PORT` 是保留名稱；值 1～8192 字），不合格 422。只有列出的名稱會變動。寫入後，需要的名稱都已設定的 `waiting_secrets` 部署改回 `queued` 並交給 worker；它若是 AI 任務「測試環境部署」階段在等的，就讓那個階段重新排入、父任務接續。回與 `GET` 相同的資料。
+
+**稽核**（P4-f 新增）：
+
+| action | details |
+|---|---|
+| `application.pr_merged` | `service`、`pr_number`、`merge_commit`、`task_id`、`gate`（Phase 4 固定 `checks_passed`）；由 worker 寫，`user_id` 為 null |
+| `application.deployed` | 同 #82，`result` 多了 `waiting_secrets`（另帶 `missing_secrets`） |
+| `application.rollback_requested` | `deployment_id`、`to_app_version_id`、`from_app_version_id`、`automatic=false` |
+| `application.rolled_back` | 自動退回：`automatic=true`、`failed_deployment_id`、`deployment_id`、`from_app_version_id`、`to_app_version_id`、`result`、`error_code` |
+| `application.secrets_updated` | `set`、`removed`（名稱）、`requeued_deployments`、`resumed_tasks` |
 
 ## Metadata Runtime API（獨立服務，port 8001，#82）
 

@@ -116,6 +116,20 @@ Metadata Runtime 的 `/runtime/internal/*` 端點（部署、重設測試資料�
 
 _避免使用_：預覽環境、staging。
 
+## 合併閘門
+
+AI 任務的「測試環境部署」階段合併 PR 之前的條件。Phase 4 只有一條：每個服務最近一次建置 passed，而且建置的 commit 就是 feature branch 目前的 head；通過後平台用 Gitea 管理 token 合併。Phase 5 在同一個位置加 QA 與資安閘門（ADR-0006）。見 `docs/CODE_SERVICES.md`「合併與部署」。
+
+## 應用憑證
+
+程式碼服務需要、但不能寫進程式碼的外部憑證（例如 ERP 的 API key），名稱在 manifest 的 `required_secrets` 宣告，值由 IT Admin 在平台填寫、加密存在 `app_secrets`，部署時才注入該服務的 container。缺少時部署停在「等待憑證」（`deployments.status=waiting_secrets`）。
+
+_避免使用_：密碼、環境變數（指這個概念時）。
+
+## 自動退回
+
+部署到測試環境時，新版本的程式碼服務起不來或沒通過健康檢查，平台自動建立一筆 `rollback_from` 的部署，把測試環境切回上一版（`applications.test_version_id` 本來就沒有切換）。手動切回舊版叫「回復」（`POST /applications/{id}/environments/test/rollback`）。
+
 ## 簽核
 
 應用裡要等人處理的審核流程，寫在 DSL、由 Metadata Runtime 的簽核引擎執行。見 ADR-0011。

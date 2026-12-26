@@ -321,6 +321,50 @@ sequenceDiagram
 - **快取**：`AppCache`（應用代碼 → 測試版本，TTL `RUNTIME_APP_CACHE_TTL_SECONDS`）與 `DslCache`（版本 id → 解析好的 DSL，LRU 64）；部署完成由 worker publish `jb-one:runtime:app-invalidated`，runtime 的背景訂閱立刻讓快取失效，訂閱（重新）連線成功後一律清空。
 - **內部介面** `/runtime/internal/*` 只給 api、worker 在 compose 內部網路呼叫，以共享密鑰 `RUNTIME_INTERNAL_SECRET` 驗證；正式環境的反向代理必須擋下它（[SECURITY.md](SECURITY.md)）。
 
+## 程式碼服務的合併與測試環境部署（P4-f #54）
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant K as worker（agents）
+    participant G as Gitea
+    participant S as sandbox-worker
+    participant Reg as registry
+    participant T as runtime
+    participant D as PostgreSQL
+    participant C as 服務 container
+
+    Note over K: 建置與檢查通過 → 測試環境部署階段（A11，平台邏輯）
+    K->>G: 合併閘門：每個服務最新建置 passed、commit＝分支 head（Agent token 讀）
+    K->>G: 依序 merge PR（管理 token、force）→ pr.merged
+    K->>D: code_service_builds（trigger=merge、main commit）
+    K->>S: sandbox 佇列：建置正式 image
+    S->>G: 取 main 的服務目錄
+    S->>Reg: docker push → repository@sha256:…
+    K->>D: 新的 app_versions（DSL 沿用測試版本、services 鎖 digest、git_commit_hash）
+    K->>D: deployments（queued）；缺應用憑證 → waiting_secrets 並停下
+    K->>T: POST /runtime/internal/deployments（#82：schema）
+    K->>S: sandbox 佇列：啟動服務（環境變數整包加密）
+    S->>Reg: 依 digest 拉 image
+    S->>C: 建立 container（非 root、唯讀、只接 code-services 網路）
+    S->>C: GET http://<container>:<port><health_path>
+    alt 全部健康
+        S->>S: 移除舊版 container
+        S-->>K: 結果寫 Redis（plan.services）
+        K->>D: deployment succeeded、test_version_id → 新版 → deploy.completed
+    else 失敗
+        S->>S: 移除這次新建的 container（舊版不動）
+        S-->>K: 失敗（SERVICE_HEALTH_CHECK_FAILED…）
+        K->>D: deployment failed；建立 rollback_from 的部署並執行 → deploy.rolled_back
+    end
+```
+
+- **誰做什麼**：agents worker 的部署階段（`jb_one_worker.release_runtime.DbReleaseRuntime`）負責合併、產生版本、建立部署，並在**同一個程序**直接執行部署流程（`deploy_flow.execute_deployment`，不再排進 `agents` 佇列等自己）；要用 Docker 的兩件事（建正式 image、啟動服務 container）派到 `sandbox` 佇列，由唯一掛 Docker socket 的 sandbox-worker 執行。手動部署與回復（`POST …/deployments`、`POST …/environments/test/rollback`）走 `jb_one.run_app_deployment`，同一套流程。
+- **#82 的 `DeploymentRunner` 介面不變**：程式碼服務是插入的 `DeployStep`（`ServicesDeployStep`，`DispatchAndPollStep` 範本），寫 `plan.services`；步驟失敗時 `test_version_id` 不切換，外層的 `deploy_flow` 再決定要不要自動退回。
+- **網路**：compose 的 internal 網路 `code-services`（名稱固定 `CODE_SERVICE_NETWORK`）只有 api（代理 `/api/v1/apps/{code}/svc/...`）、postgres、sandbox-worker 與服務 container。
+- **registry**：推送與拉取都是主機的 Docker daemon，所以開發與正式都把 registry 綁在主機的 `127.0.0.1:REGISTRY_HOST_PORT`（`CODE_SERVICE_REGISTRY`）。
+- **停用**：`CODE_AUTO_MERGE_ENABLED=false` 時部署階段不執行，任務停在「建置通過、待合併」（緊急停用自動合併用）。
+
 ## 二、目標架構（已決定，尚未全部實作）
 
 ```mermaid
