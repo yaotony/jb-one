@@ -399,7 +399,7 @@ SSE 事件的 wire 格式：`id: <task_events.id>`、`event: <event_type>`、`da
 |---|---|---|---|
 | GET | `/projects/{id}/specifications` | 文件列表（不含內容）；`conversation_id`、`type`（或 `document_type`）、`status`（`draft`／`confirmed`／`superseded`）、`version`、`latest`（每段對話每種文件只回最新版本；沒給時，有 `status` 或 `version` 篩選就列全部版本，否則 true） | `conversations.read`＋看得到 |
 | GET | `/specifications/{id}` | 文件內容：Markdown `content` 或結構化 `structured`；另有 `supersedes_id`（同對話同類型的上一版）、`confirmed_at`、`confirmed_by` | 同上 |
-| POST | `/specifications/{id}/confirm` | 標為已確認。同專案同 `document_type` 只能有一份 `confirmed`：原本已確認的那份改成 `superseded`（partial unique index 保證）。重複確認回原資料；專案已封存 409。寫稽核 `specification.confirm`。`document_type=service_contract` 走服務合約確認的分支（權限、409 情境與後續轉換見「AI 任務規則」的服務合約確認；改寫稽核 `contract.confirm`，不寫 `specification.confirm`） | 專案 owner 或具 `projects.manage` 的管理者；成員、Auditor 403；看不到 404。服務合約：專案 owner 成員，或具 `contracts.confirm` 且可寫入該專案（System Admin、IT Admin）；其他人 403 |
+| POST | `/specifications/{id}/confirm` | 標為已確認。同專案同 `document_type` 只能有一份 `confirmed`：原本已確認的那份改成 `superseded`（partial unique index 保證）。重複確認回原資料；專案已封存 409。寫稽核 `specification.confirm`；同一個交易寫 outbox 事件 `specification.confirmed`（#69，重複確認不再寫）。`document_type=service_contract` 走服務合約確認的分支（權限、409 情境與後續轉換見「AI 任務規則」的服務合約確認；改寫稽核 `contract.confirm`，不寫 `specification.confirm`） | 專案 owner 或具 `projects.manage` 的管理者；成員、Auditor 403；看不到 404。服務合約：專案 owner 成員，或具 `contracts.confirm` 且可寫入該專案（System Admin、IT Admin）；其他人 403 |
 | GET | `/projects/{id}/context` | AI 記得的專案摘要：`summary`（沒有時空字串）、`token_estimate`、`source_task_id`、`updated_at`、上下文上限（`max_tokens`、`max_messages`、`summary_max_tokens`）、組裝時帶入的 `documents`（各類型已確認版，沒有就最新版） | `conversations.read`＋看得到 |
 | POST | `/projects/{id}/context/refresh` | 經 AI Gateway 重新產生摘要（`agent_code` A02；遮罩、預算、`llm_calls` 照常），回同上格式。模型失敗 503，原摘要不變。寫稽核 `project_context.refresh` | `conversations.write`＋可寫入專案內容（成員或管理者） |
 
@@ -988,6 +988,25 @@ waiting_human → diagnosing（重新診斷）／auto_fixing（執行建議的�
 | POST | `/notifications/read-all` | 全部標記已讀，回 `{updated}` | 401 |
 
 欄位：`id`、`category`（目前只有 `incident`）、`severity`、`title`、`body`、`resource_type`、`resource_id`、`link`（前端路由，例如 `/ops/incidents/{id}`）、`read_at`、`created_at`。
+
+## 自動化：n8n 編輯器反向代理（`/api/v1/automation`，#69）
+
+n8n 只在 compose 內部網路；IT Admin 經這裡打開 n8n 編輯器。權限碼：`automation.manage`（System Admin、
+IT Admin）。`automation.read`（七個內建角色都有）目前沒有端點使用，P6-b 的自動化中心起用它。
+
+| Method | Path | 說明 | 權限 |
+|---|---|---|---|
+| POST | `/automation/editor-session` | 簽發一次性網址 `{url: "/api/v1/automation/n8n/?jb_ticket=…", expires_in: 60}`（Redis GETDEL，只能用一次）。寫稽核 `automation.editor.open` | `automation.manage`（Bearer）；其他角色 403、未登入 401 |
+| GET | `/automation/n8n/?jb_ticket=…` | 換掉 ticket：設 httpOnly session cookie `jb_one_n8n`（Path `/api/v1/automation/n8n`、SameSite=Strict、`N8N_PROXY_SESSION_TTL_SECONDS` 預設 3600 秒），303 到不帶 ticket 的同一個網址。ticket 無效／用過／過期 401 | ticket 所屬帳號要啟用中且有 `automation.manage` |
+| GET、HEAD、POST、PUT、PATCH、DELETE、OPTIONS | `/automation/n8n/{path}` | 轉發到 `N8N_INTERNAL_URL/{path}`（去掉前綴、保留 query 與 body），回應以串流轉回。不在 OpenAPI 文件裡 | session cookie 或 Bearer；每個請求都從資料庫重查 `automation.manage`：沒有 403、未登入或帳號停用 401；n8n 連不上 503 `SERVICE_UNAVAILABLE` |
+| 任意 | `/automation/n8n` | 307 到 `/automation/n8n/` | — |
+
+轉發規則：去掉 hop-by-hop header、`Authorization`、平台的 cookie（`jb_one_n8n`、refresh cookie、SSO state），
+加上 `X-Forwarded-For／Proto／Host`；n8n 回應的 `Set-Cookie` 若是 `Path=/` 改成 `Path=/api/v1/automation/n8n/`，
+相對的 `Location` 補上代理前綴。不支援 WebSocket（n8n 設 `N8N_PUSH_BACKEND=sse`）。
+
+事件 webhook 不是平台 API：平台的投遞程序主動 POST 到 n8n（`N8N_WEBHOOK_URL`），格式與簽章見
+`integrations/n8n/README.md`。
 
 ## 錯誤碼
 

@@ -11,6 +11,7 @@ from app.models.application import (
 )
 from app.models.audit import AuditLog
 from app.models.auth import RefreshToken
+from app.models.automation import AutomationDeliveryState, EventOutbox
 from app.models.base import Base
 from app.models.code_service import CodeService, CodeServiceBuild
 from app.models.conversation import Attachment, Conversation, Message
@@ -46,6 +47,7 @@ __all__ = [
     "Application",
     "Attachment",
     "AuditLog",
+    "AutomationDeliveryState",
     "BackupRun",
     "Base",
     "CodeService",
@@ -53,6 +55,7 @@ __all__ = [
     "Conversation",
     "Department",
     "Deployment",
+    "EventOutbox",
     "Incident",
     "IncidentEvent",
     "LlmCall",

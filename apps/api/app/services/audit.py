@@ -60,6 +60,27 @@ def client_ip(request: Request) -> str | None:
         return None
 
 
+def system_entry(
+    action: str,
+    resource_type: str,
+    resource_id: str | uuid.UUID | None = None,
+    details: dict[str, Any] | None = None,
+) -> AuditLog:
+    """背景程序（沒有 HTTP 請求）寫的稽核：user_id、ip、request_id 都是 NULL。
+
+    呼叫端自己 `session.add()`，可以和觸發它的狀態更新放在同一個交易（例如事件投遞告警）。
+    """
+    return AuditLog(
+        user_id=None,
+        action=action,
+        resource_type=resource_type,
+        resource_id=None if resource_id is None else str(resource_id),
+        ip=None,
+        request_id=None,
+        details=sanitize_details(details or {}),
+    )
+
+
 class AuditRecorder:
     def __init__(self, request: Request) -> None:
         self._request = request

@@ -47,6 +47,7 @@ from app.services.applications import (
     visible_application,
 )
 from app.services.audit import AuditRecorder
+from app.services.events import emit_task_outcome
 from app.services.project_scope import ARCHIVED
 from app.services.task_failures import AGENT_ERROR, failure
 
@@ -232,6 +233,7 @@ async def supersede_waiting(session: AsyncSession, application_id: uuid.UUID) ->
         events.append(await controls.status_event(session, child))
         if parent is not None and parent.status == "waiting_user":
             tasks.transition(parent, "failed", error=error)
+            await emit_task_outcome(session, parent)
             events.append(await controls.status_event(session, parent))
     return events
 

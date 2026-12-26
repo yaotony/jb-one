@@ -1,3 +1,157 @@
 # integrations/n8n
 
-見上層 [integrations/README.md](../README.md)。Phase 0 只保留目錄。
+平台內建的 n8n：只執行**自動化流程**（通知、排程、外部串接），不保存業務狀態（ADR-0011）。
+平台的業務事件經 outbox 可靠地送進 n8n；IT Admin 經平台反向代理打開 n8n 編輯器。
+
+| 檔案 | 用途 |
+|---|---|
+| `workflows/jb-one-event-receiver.json` | 平台事件接收流程（驗章範例）：Webhook → 驗 HMAC 與去重 → 不符回 401 |
+| `import.sh` | compose 一次性服務 `n8n-import` 執行：把 webhook secret 套進流程、匯入 `workflows/*.json` 並啟用接收流程 |
+| `db-init.sh` | compose 一次性服務 `n8n-db-init` 執行（postgres image 的 psql）：建立 n8n 專用的受限 DB Role 與它擁有的 `n8n` schema |
+
+## 事件管線
+
+```
+業務交易（文件確認、任務結束）
+  └─ 同一個交易寫 event_outbox（pending）
+        └─ event-dispatcher（python -m jb_one_worker.dispatcher）
+              └─ POST http://n8n:5678/webhook/jb-one-events（簽章）
+                    └─ n8n：驗章 → 依事件 ID 去重 → 後續節點
+```
+
+- 平台程式：`apps/api/app/services/events.py`（寫事件）、`apps/api/app/services/event_delivery.py`
+  （投遞、簽章、退避、告警）、`apps/worker/jb_one_worker/dispatcher.py`（投遞程序）。
+- **at-least-once**：同一個事件可能送不只一次（逾時後重送、投遞程序重啟），n8n 端**必須用事件 ID 去重**。
+- **n8n 停機**：業務照常成功，事件留在 outbox 退避重試（不設次數上限）；n8n 恢復後第一個成功的事件會
+  把其他退避中的事件改成立即可送，積壓的事件自動補投。
+- 事件之間**不保證順序**；需要順序時看 `occurred_at`。
+
+### 事件型別（第一批）
+
+| `event_type` | 觸發點 | `actor_user_id` | `data` |
+|---|---|---|---|
+| `specification.confirmed` | 規格文件標成已確認 | 確認的人 | `specification`（id、document_type、filename、version、status、conversation_id、superseded_ids）、`project`（id、name） |
+| `agent_task.completed` | AI 生成任務（父任務）成功：整次生成跑完（需求文件確認、continue 之後的 Metadata 階段與部署，#86）；停在確認文件閘門時不發 | 發起任務的人 | `task`（id、name、task_type、agent_code、status、conversation_id、retry_count、started_at、completed_at、stages）、`error`＝null、`project` |
+| `agent_task.failed` | AI 生成任務失敗（含送出或 continue 時佇列無法使用、等待憑證的部署被新部署取代） | 發起任務的人 | 同上；`error`＝{code, stage, detail_code}（只有代碼，沒有訊息全文） |
+
+Phase 3 的簽核事件（`approval.*`）與 `record.*`、`schedule.tick` 之後沿用同一條管線（P6-a2 起）。
+
+**payload 只放摘要**：不含文件內容、對話與需求原文、模型輸出、錯誤訊息全文、應用的正式資料。
+流程需要細節時要經平台 API 取得並受權限控管（ADR-0004）。
+
+### HTTP 請求格式
+
+```
+POST /webhook/jb-one-events
+Content-Type: application/json; charset=utf-8
+X-JB-Event-Id: 8a6f0c1e-…          ← 冪等鍵（與 body.event_id 相同）
+X-JB-Event-Type: specification.confirmed
+X-JB-Timestamp: 1766649600          ← 送出當下的 Unix 秒數（每次重送都不同）
+X-JB-Signature: sha256=<hex>
+
+{"actor_user_id":"…","data":{…},"event_id":"8a6f0c1e-…","event_type":"specification.confirmed","occurred_at":"2026-12-25T08:00:00+00:00","project_id":"…","schema_version":1}
+```
+
+- body 是穩定序列化（key 排序、無空白、不跳脫非 ASCII），**同一個事件每次重送 body 完全相同**；
+  只有 `X-JB-Timestamp` 與 `X-JB-Signature` 會變。
+- 簽章：`hex = HMAC-SHA256(N8N_WEBHOOK_SECRET, X-JB-Timestamp + "." + 原始 body)`。
+  接收端用原始 body 計算、以常數時間比對、拒絕時間差超過 300 秒的請求。
+- 固定向量（可在 n8n Code 節點自行比對）：secret＝32 個 `k`、timestamp＝`1700000000`、
+  body＝`{"event_id":"00000000-0000-0000-0000-000000000001"}`，
+  與 `apps/api/tests/test_event_delivery.py::test_signature_matches_reference_vector` 相同。
+
+### 回應與重試
+
+| n8n 回應 | 平台處理 |
+|---|---|
+| 2xx | delivered |
+| 5xx、404（webhook 尚未註冊：重啟中或流程停用）、408、425、429（尊重 `Retry-After`）、逾時、連線失敗 | 退避重試：第 n 次失敗後等 `AUTOMATION_RETRY_BASE_SECONDS × 2^(n-1)` 秒，上限 `AUTOMATION_RETRY_MAX_SECONDS` |
+| 其他 4xx（400、**401 驗章失敗**、403、413、422…） | failed，不再重試 |
+
+連續失敗達 `AUTOMATION_ALERT_FAILURE_THRESHOLD` 次（預設 5）或持續 `AUTOMATION_ALERT_AFTER_SECONDS` 秒
+（預設 300）寫一筆稽核 `automation.delivery_failed`（同一段異常只寫一次），恢復後寫
+`automation.delivery_recovered`。Email／Teams 告警由 P6-c 接上。
+
+failed 的事件要人工處理（例如修正 secret 後）才會再送，目前沒有介面，用 SQL：
+
+```sql
+UPDATE event_outbox SET status = 'pending', next_attempt_at = now(), last_error = NULL
+WHERE status = 'failed' AND occurred_at > now() - interval '1 day';
+```
+
+## 驗章範例流程
+
+`workflows/jb-one-event-receiver.json`：
+
+1. **平台事件 Webhook**（POST `/webhook/jb-one-events`，Raw Body，回應交給 Respond to Webhook 節點）
+2. **驗章與去重**（Code 節點）：用 `crypto` 驗 `X-JB-Signature` 與時間差、比對 header 與 body 的事件 ID，
+   並查 workflow static data 判斷這個事件 ID 是否處理過。secret 不從環境變數讀（n8n 關閉了 Code 節點讀
+   環境變數），而是 `n8n-import` 匯入時把 `N8N_WEBHOOK_SECRET` 套進節點裡的佔位字串
+   `__JB_ONE_WEBHOOK_SECRET__`；沒套入時一律回 401。
+   取不到 Raw Body 時改用解析後的 JSON 重新序列化（平台的序列化規則讓兩者 bytes 相同）。
+3. 簽章不符 → **回 401**；已處理過 → 回 200（`duplicate: true`，不再往下做）；
+   其他 → **處理事件**（NoOp，在這裡接後續節點）→ **記錄已處理**（處理成功後才把事件 ID 記進 static data，
+   最多 1000 個；中途失敗時 n8n 回 500、平台重送，不會被誤判為重複）→ 回 200。
+   static data 去重只是示範，正式流程請用自己的資料表，在處理完成的同一步寫入冪等鍵。
+
+兩個 Code 節點的 JavaScript 已在本機用 Node 對 Python 簽出的請求驗過（Raw Body 與重新序列化兩條路都
+通過、簽章錯回「簽章不符」、佔位字串沒套入時拒絕、記錄後同一事件第二次標為 duplicate），但 n8n 執行
+環境本身需要 owner 在真 compose 上確認。
+
+### 匯入方式
+
+**compose（自動）**：`docker compose up` 的順序是 `n8n-db-init`（建 Role 與 schema）→ `n8n-import`
+→ `n8n`。`n8n-import` 執行 `import.sh`：檢查 secret 格式（至少 32 字元、只能英數字與 `- _`）、把它套進
+JSON 的暫存複本、`n8n import:workflow` 匯入，再 `n8n update:workflow --id=jbOneEventRecv01 --active=true`
+啟用。冪等，每次 up 都會覆寫成 repo 裡的版本並重新套入 secret（在 n8n 介面改的會被蓋掉；平台是流程
+定義的唯一真實來源）。換 secret 後 `docker compose up -d` 就會更新。
+
+**手動（自動匯入失敗時）**：把 JSON 裡的 `__JB_ONE_WEBHOOK_SECRET__` 換成 `N8N_WEBHOOK_SECRET` 的值
+（不要把換過的檔案存回 repo）→ 經平台打開 n8n 編輯器 → Workflows › Import from File → 右上角 Active 打開。
+
+## compose 的 n8n 服務
+
+| 項目 | 設定 | 理由 |
+|---|---|---|
+| image | `n8nio/n8n:1.123.112` | 1.x 維護線的最新修補版：1.123 是 2025-12-01 發布的最後一個 1.x minor，之後只出修補版（本版 2026-12-23）。2.x 有破壞性變更（Code 節點預設 task runner、環境變數存取預設關閉等），升級另開票評估 |
+| 網路 | 只在 compose 內部網路，基底與 prod 不開 port | 開發 override 綁 `127.0.0.1:5678` 方便看 webhook 與 `/healthz` |
+| 資料 | 平台 PostgreSQL 同一個資料庫的 `n8n` schema（`DB_POSTGRESDB_SCHEMA=n8n`），以受限 Role `N8N_DB_USER`（預設 `n8n`）連線 | `n8n-db-init` 每次 up 建立／同步：Role 不能建 Role、不能建資料庫、在 public 沒有任何權限，只擁有 `n8n` schema；平台的超級使用者帳密只在這個一次性容器裡。一起備份、不必另建資料庫；Alembic 只比對 public |
+| 使用者 | `1000:1000`（image 內建的 node） | 非 root；不掛 Docker socket、不用 privileged、`cap_drop: ALL`、`no-new-privileges` |
+| 金鑰 | `N8N_ENCRYPTION_KEY`、`N8N_DB_PASSWORD`、`N8N_WEBHOOK_SECRET` 由 `.env` 注入，缺值拒絕啟動 | webhook secret 只給一次性的 `n8n-import`（套進驗章節點），n8n 主容器沒有這個變數 |
+| Code 節點 | `N8N_BLOCK_ENV_ACCESS_IN_NODE=true`、`NODE_FUNCTION_ALLOW_BUILTIN=crypto` | 能編輯流程的人讀不到容器的環境變數（DB 密碼、加密金鑰）；驗章只需要 crypto |
+| 編輯器路徑 | `N8N_PATH=/api/v1/automation/n8n/`、`N8N_EDITOR_BASE_URL` | 平台反向代理掛在這個路徑；代理會去掉前綴再轉給 n8n |
+| 推播 | `N8N_PUSH_BACKEND=sse` | 平台代理不支援 WebSocket |
+| 對外連線 | 關閉遙測、版本通知、範本庫、個人化問卷 | On-Premise，不連 n8n 官方服務 |
+| healthcheck | `GET /healthz/readiness`（含資料庫） | |
+| 執行紀錄 | 保留 14 天（`EXECUTIONS_DATA_MAX_AGE=336`） | |
+
+## n8n 編輯器（反向代理）
+
+只有 `automation.manage`（System Admin、IT Admin）能開：
+
+1. 前端呼叫 `POST /api/v1/automation/editor-session` → `{url, expires_in: 60}`；
+2. 瀏覽器整頁打開 `url`（`/api/v1/automation/n8n/?jb_ticket=…`）→ API 設 session cookie 後 303 到編輯器；
+3. 第一次會看到 n8n 自己的 owner 設定／登入畫面（n8n 1.x 不能關閉自己的帳號系統）。
+
+限制與注意：
+
+- 不支援 WebSocket（已改用 SSE 推播）。
+- 每個請求都重新檢查平台權限；角色被拿掉立刻 403、帳號停用 401。
+- 代理與平台 API 同一個 origin：n8n 前端程式碼在 API origin 執行。這是第一版的取捨，Nginx 建好後
+  應改成獨立子網域並以 `auth_request` 驗證（見 `docs/SECURITY.md`）。
+- n8n 的 webhook 不經代理對外；平台以內部位址 `http://n8n:5678/webhook/…` 呼叫。
+
+## owner 驗證（真 compose）
+
+```bash
+cp .env.example .env          # 改 N8N_ENCRYPTION_KEY、N8N_DB_PASSWORD、N8N_WEBHOOK_SECRET 等
+make up && make migrate && make seed
+docker compose ps             # n8n、event-dispatcher healthy；n8n-db-init、n8n-import exited (0)
+docker compose logs n8n-db-init n8n-import
+curl -s -o /dev/null -w '%{http_code}\n' -X POST http://127.0.0.1:5678/webhook/jb-one-events \
+  -H 'Content-Type: application/json' -d '{}'      # 沒有簽章 → 401
+```
+
+接著在平台確認一份文件，`docker compose logs event-dispatcher` 應看到 `automation_event_delivered`，
+n8n 的 Executions 有一筆成功執行；`docker compose stop n8n` 後再確認一份文件，事件留在 pending、
+`docker compose start n8n` 後自動補投。

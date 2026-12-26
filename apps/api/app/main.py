@@ -59,6 +59,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             await aclose()
         if app.state.git_client is not None:
             await app.state.git_client.aclose()
+        n8n_client = getattr(app.state, "n8n_client", None)
+        if n8n_client is not None:
+            await n8n_client.aclose()
         await app.state.redis.close()
         await app.state.db_engine.dispose()
         logger.info("app_shutdown")

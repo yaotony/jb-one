@@ -68,7 +68,7 @@ P4-e（#53）加入程式碼階段：服務合約確認後，`worker` 依序執�
 | shared-types | `packages/shared-types` | 前後端共用型別（含 SSE 事件型別），對齊 `apps/api/app/schemas/` |
 | codegen | `apps/generator/code`（`jb_one_codegen`） | 程式碼服務模板（api＝FastAPI、page＝Next.js）、`jb-one.manifest.json` 的建置與驗證、代理簽章協定 v1（`signing.py` 只用標準函式庫，渲染 api 模板時原封不動複製進服務）、應用專屬衍生金鑰。api 以 path dependency 安裝。見 [CODE_SERVICES.md](CODE_SERVICES.md) |
 | application-dsl | `packages/application-dsl` | Python 套件 `jb_one_dsl`：Application DSL 的 JSON Schema（`dsl_version` 1.0）、Pydantic 模型、`validate()`／`load_dsl()`、MVP 範例 DSL；api 與 agent-engine 以 path dependency 安裝。TypeScript 型別在 `packages/shared-types`。見 [APPLICATION_DSL.md](APPLICATION_DSL.md) |
-| database | `database/` | Alembic migration `0001`～`0007`、`0009`～`0018`（鏈：0009 → 0011～0016 → 0010 → 0017 → 0018）、冪等 seed（含 12 個 Agent）、`vector` 擴充初始化 |
+| database | `database/` | Alembic migration `0001`～`0007`、`0009`～`0019`（鏈：0009 → 0011～0016 → 0010 → 0017 → 0018 → 0019）、冪等 seed（含 12 個 Agent）、`vector` 擴充初始化 |
 | postgres、redis | `docker-compose.yml` | 只在 compose 內部網路；開發 override 才綁 `127.0.0.1` |
 | gitea | `docker-compose.yml`（`gitea/gitea:28.5.0-rootless`） | 內部 Gitea（ADR-0006），每個 Application 一個私有 repo（org `jb-one-apps`）。SQLite，資料在 volume `gitea-data`、設定在 `gitea-config`；不開註冊、未登入看不到內容、沒有 SSH、不用 Gitea Actions。開發綁 `127.0.0.1:3001` |
 | registry | `docker-compose.yml`（`registry:3.1.5`） | 內部 image registry（`registry:5000`），資料在 volume `registry-data`；正式環境不對主機開 port，開發綁 `127.0.0.1:5001` |
@@ -454,6 +454,37 @@ flowchart TB
 | [ADR-0015](adr/0015-test-deployments-apply-additive-schema-changes-only.md) | 應用版本部署到測試環境只做加法變更 | 刪欄位、改型別等破壞性變更部署失敗；欄位代碼不可改作他用；**已實作**（#82 planner） |
 | [ADR-0016](adr/0016-runtime-uses-platform-token-and-per-app-db-roles.md) | runtime 以平台 access token 認證，切換應用專屬 DB Role 隔離 | `runtime`／`runtime_admin` 角色；每個應用一個 schema 與 NOLOGIN 角色，請求時 `SET ROLE`；**已實作**（#81 角色、#82 runtime） |
 | [ADR-0017](adr/0017-department-manager-on-departments.md) | 部門主管記在 `departments.manager_user_id` | 簽核的「申請人部門主管」從這裡解析；空缺時沿上層部門往上找（找不到才送出失敗）；**已實作**（#81 欄位與 API、#84 解析） |
+
+## 事件管線與 n8n 邊界（已實作，#69）
+
+ADR-0011 的「runtime 要有可靠的事件 outbox」先在平台層落地；Phase 3 的簽核事件（P6-a2）沿用同一條管線。
+
+```mermaid
+flowchart LR
+    BIZ["業務交易<br/>（文件確認、任務結束）"] -->|同一個交易| OB[("event_outbox<br/>pending")]
+    OB --> DP["event-dispatcher<br/>python -m jb_one_worker.dispatcher"]
+    DP -->|"POST＋HMAC 簽章<br/>X-JB-Event-Id"| N8N["n8n（內部網路）<br/>驗章 → 去重 → 自動化流程"]
+    DP -->|連續失敗／恢復| AU[("audit_logs<br/>automation.delivery_*")]
+    IT["IT Admin 瀏覽器"] -->|"/api/v1/automation/n8n/*<br/>automation.manage"| API["api 反向代理"] --> N8N
+```
+
+| 元件 | 位置 | 內容 |
+|---|---|---|
+| 寫事件 | `apps/api/app/services/events.py` | `emit_event(session, …)` 在呼叫端的交易裡新增 outbox 列；業務 rollback 時事件一起消失。第一批：`specification.confirmed`、`agent_task.completed`、`agent_task.failed`。payload 只放摘要 |
+| 投遞 | `apps/api/app/services/event_delivery.py`、`apps/worker/jb_one_worker/dispatcher.py` | 獨立程序（compose `event-dispatcher`），`FOR UPDATE SKIP LOCKED`＋`locked_until` 租約認領，at-least-once；2xx delivered、5xx／404／429／逾時退避重試、其他 4xx failed；連續失敗寫稽核 |
+| 通道狀態 | `automation_delivery_state` | 連續失敗次數、是否已告警；放資料庫（不放 Redis），與 outbox 更新同一個交易、多副本以列鎖序列化 |
+| n8n | compose `n8n`（`n8nio/n8n:1.123.112`）、`integrations/n8n/` | 內部網路、不開 port；資料在 `n8n` schema、以受限 Role 連線（`n8n-db-init` 建立）；`n8n-import` 啟動前匯入驗章範例流程並套入 secret |
+| 編輯器代理 | `apps/api/app/api/v1/automation.py`、`app/services/n8n_proxy.py` | 一次性 ticket → session cookie；每個請求重查 `automation.manage`；不支援 WebSocket（n8n 改用 SSE） |
+
+邊界（ADR-0011、ADR-0004）：
+
+- n8n **不保存業務狀態**，只收事件；簽核狀態、文件、任務都在平台資料庫。
+- n8n 停機不影響業務：事件留在 outbox，恢復後自動補投；平台不會同步等 n8n。
+- 事件 payload 不含正式資料與遮罩前原文；n8n 要細節時經平台 API（受權限控管）取得。
+- n8n 的 webhook 只在內部網路；平台呼叫 n8n 一律帶簽章，n8n 端驗章失敗回 401。
+- 一般使用者不接觸 n8n 介面；只有 `automation.manage` 經平台反向代理開啟編輯器。
+
+事件格式、簽章、重試規則與匯入方式：`integrations/n8n/README.md`。
 
 ## 部署原則
 

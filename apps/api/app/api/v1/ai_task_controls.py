@@ -46,6 +46,7 @@ from app.services import generation_gate as gate
 from app.services import task_controls as controls
 from app.services.audit import AuditRecorder, get_audit_recorder
 from app.services.conversation_access import not_found
+from app.services.events import emit_task_outcome
 from app.services.project_scope import build_scope, visible_projects
 from app.services.task_events import publish_events
 from app.services.task_failures import QUEUE_UNAVAILABLE, failure
@@ -226,6 +227,7 @@ async def retry_task(
         if locked is not None and locked.status == "queued":
             error = failure(QUEUE_UNAVAILABLE, reason, detail_code="AI_QUEUE_UNAVAILABLE")
             tasks.transition(locked, "failed", error=error)
+            await emit_task_outcome(session, locked)
             event = await controls.status_event(session, locked)
             await session.commit()
             await publish_events(_redis(request), [event])
@@ -309,6 +311,7 @@ async def continue_task(
         if locked is not None and locked.status == "queued":
             error = failure(QUEUE_UNAVAILABLE, reason, detail_code="AI_QUEUE_UNAVAILABLE")
             tasks.transition(locked, "failed", error=error)
+            await emit_task_outcome(session, locked)
             event = await controls.status_event(session, locked)
             await session.commit()
             await publish_events(_redis(request), [event])

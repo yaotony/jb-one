@@ -216,6 +216,33 @@ services:
       args:
         ENGINE_VERSION: ${ENGINE_VERSION:-dev}
 
+  event-dispatcher:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+      args:
+        ENGINE_VERSION: ${ENGINE_VERSION:-dev}
+    # 開發：原始碼有變動就重啟投遞程序
+    command:
+      - watchfiles
+      - --filter
+      - python
+      - python -m jb_one_worker.dispatcher
+      - /srv/apps/api/app
+      - /srv/apps/worker/jb_one_worker
+    environment:
+      APP_ENV: development
+      WATCHFILES_FORCE_POLLING: "true"
+    volumes:
+      - ./apps/api/app:/srv/apps/api/app:ro
+      - ./apps/worker/jb_one_worker:/srv/apps/worker/jb_one_worker:ro
+
+  n8n:
+    # 開發方便看 n8n（只綁 127.0.0.1）：webhook、/healthz；要直接在這個 port 開編輯器時
+    # 在 .env 設 N8N_PATH=/（預設的路徑是給平台反向代理用的）。正式環境不開 port。
+    ports:
+      - "127.0.0.1:${N8N_HOST_PORT:-5678}:5678"
+
   web:
     build:
       context: .

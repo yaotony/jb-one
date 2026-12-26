@@ -15,7 +15,10 @@
 #   DOCKER_SOCKET_GID（主機 Docker socket 的群組 id，`stat -c %g /var/run/docker.sock`）；
 #   base image 的 tag 一律固定（SANDBOX_PYTHON_IMAGE／SANDBOX_NODE_IMAGE／SANDBOX_POSTGRES_IMAGE）
 # - Gitea：GITEA_ROOT_URL 必填（對外網址）；GITEA_ADMIN_TOKEN 首次啟動後產生再填（見 docs/DEVELOPMENT.md）
-# - PostgreSQL、Redis 不對主機開 port；registry 只綁 127.0.0.1（主機 Docker daemon 推送與拉取程式碼服務 image，P4-f #54）；api、web、gitea 只綁 127.0.0.1，由反向代理（Nginx，之後的票）對外
+# - PostgreSQL、Redis、n8n 不對主機開 port；registry 只綁 127.0.0.1（主機 Docker daemon 推送與拉取程式碼服務 image，P4-f #54）；api、web、gitea 只綁 127.0.0.1，由反向代理（Nginx，之後的票）對外
+# - n8n（#69）：固定版本；N8N_ENCRYPTION_KEY、N8N_WEBHOOK_SECRET、N8N_DB_PASSWORD（基底 compose 強制）與
+#   N8N_EDITOR_BASE_URL（編輯器對外網址＝API 對外網址＋/api/v1/automation/n8n/）必填；
+#   編輯器只能經平台反向代理開啟（automation.manage），n8n 的 cookie 只走 HTTPS
 # - 監控（profile monitoring，#45）：METRICS_TOKEN、GRAFANA_ADMIN_PASSWORD 必填；Grafana 只綁 127.0.0.1
 #   （主機 port 3002，3001 給 Gitea）；
 # - 異常紀錄（#48）：OPS_ALERT_WEBHOOK_TOKEN 必填（Alertmanager 呼叫平台告警 webhook 的共享密鑰）；
@@ -134,6 +137,30 @@ services:
   restore-drill:
     image: ${API_IMAGE:?請設定 API_IMAGE}:${API_IMAGE_TAG:?請設定 API_IMAGE_TAG（固定版本，不可用 latest）}
     pull_policy: missing
+
+  event-dispatcher:
+    # 事件投遞程序（#69），與 api 同一個固定版本 image
+    image: ${API_IMAGE:?請設定 API_IMAGE}:${API_IMAGE_TAG:?請設定 API_IMAGE_TAG（固定版本，不可用 latest）}
+    pull_policy: missing
+    environment:
+      APP_ENV: production
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+
+  n8n-db-init:
+    image: pgvector/pgvector:0.8.7-pg18-trixie
+
+  n8n-import:
+    image: n8nio/n8n:1.123.112
+    environment:
+      N8N_EDITOR_BASE_URL: ${N8N_EDITOR_BASE_URL:?請設定 N8N_EDITOR_BASE_URL（API 對外網址＋/api/v1/automation/n8n/）}
+      N8N_SECURE_COOKIE: "true"
+
+  n8n:
+    # 不發布任何 port（基底沒有、這裡也不加）；編輯器經平台反向代理
+    image: n8nio/n8n:1.123.112
+    environment:
+      N8N_EDITOR_BASE_URL: ${N8N_EDITOR_BASE_URL:?請設定 N8N_EDITOR_BASE_URL（API 對外網址＋/api/v1/automation/n8n/）}
+      N8N_SECURE_COOKIE: "true"
 
   web:
     image: ${WEB_IMAGE:?請設定 WEB_IMAGE}:${WEB_IMAGE_TAG:?請設定 WEB_IMAGE_TAG（固定版本，不可用 latest）}

@@ -52,6 +52,9 @@ PERMISSIONS: dict[str, str] = {
     "ops.settings.manage": "調整維運設定：自動修復總開關、白名單動作的啟用與每小時上限",
     "ops.reports.read": "檢視與下載維運報告",
     "ops.reports.manage": "手動產生指定期間的維運報告",
+    # ---- 自動化（Phase 6，#69）----
+    "automation.read": "檢視自動化流程與事件投遞狀態（範圍依應用與 Project 可見性過濾）",
+    "automation.manage": "管理自動化流程、經平台反向代理開啟 n8n 編輯器",
 }
 
 READ_PERMISSIONS: frozenset[str] = frozenset(code for code in PERMISSIONS if code.endswith(".read"))
@@ -97,6 +100,10 @@ AUDITOR = "auditor"
 # - conversations.read／write：除 Auditor（只有 read）外每個角色都有；實際能看、能寫哪些
 #   Project 的對話由 Project 可見性過濾器決定（ADR-0010，services/conversation_access.py）。
 _CONVERSATIONS = ("conversations.read", "conversations.write")
+# - automation.read（#69）：七個內建角色都有（Auditor 經 READ_PERMISSIONS）；
+#   實際看得到哪些應用的自動化流程由應用／Project 可見性決定（P6-b 起）。
+#   automation.manage 只有 System Admin、IT Admin（n8n 編輯器與流程啟停；一般使用者不接觸 n8n）。
+_AUTOMATION_READ = "automation.read"
 
 ROLES: tuple[RoleDefinition, ...] = (
     RoleDefinition(SYSTEM_ADMIN, "System Admin", frozenset(PERMISSIONS)),
@@ -119,6 +126,7 @@ ROLES: tuple[RoleDefinition, ...] = (
                 "projects.create",
                 "projects.manage",
                 "audit_logs.read",
+                _AUTOMATION_READ,
                 *_CONVERSATIONS,
             }
         ),
@@ -134,6 +142,7 @@ ROLES: tuple[RoleDefinition, ...] = (
                 "projects.create",
                 "projects.manage",
                 "contracts.confirm",
+                _AUTOMATION_READ,
                 *_CONVERSATIONS,
             }
         ),
@@ -142,13 +151,20 @@ ROLES: tuple[RoleDefinition, ...] = (
         DEVELOPER,
         "Developer",
         frozenset(
-            {"users.read", "departments.read", "projects.read", "projects.create", *_CONVERSATIONS}
+            {
+                "users.read",
+                "departments.read",
+                "projects.read",
+                "projects.create",
+                _AUTOMATION_READ,
+                *_CONVERSATIONS,
+            }
         ),
     ),
     RoleDefinition(
         GENERAL_USER,
         "General User",
-        frozenset({"projects.read", "projects.create", *_CONVERSATIONS}),
+        frozenset({"projects.read", "projects.create", _AUTOMATION_READ, *_CONVERSATIONS}),
     ),
     RoleDefinition(AUDITOR, "Auditor", READ_PERMISSIONS),
 )

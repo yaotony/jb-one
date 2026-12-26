@@ -1,0 +1,230 @@
+{
+  "id": "jbOneEventRecv01",
+  "name": "JB One｜平台事件接收（驗章範例）",
+  "active": true,
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "jb-one-events",
+        "responseMode": "responseNode",
+        "options": {
+          "rawBody": true
+        }
+      },
+      "id": "6b0c1f8e-0d5a-4c39-9b7e-1a2f3c4d5e01",
+      "name": "平台事件 Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        300
+      ],
+      "webhookId": "0f6d8b52-3c1e-4f7a-9a6b-2d5e8c1f4a02"
+    },
+    {
+      "parameters": {
+        "jsCode": "// 平台事件驗章與去重（#69）。規則與 apps/api/app/services/event_delivery.py 的 verify_signature 相同：\n//   X-JB-Signature = \"sha256=\" + HMAC-SHA256(secret, X-JB-Timestamp + \".\" + 原始 body)\n// secret 由 n8n-import 匯入時套入（N8N_WEBHOOK_SECRET 的值）；n8n 關閉了 Code 節點讀環境變數，\n// repo 裡的 JSON 只有佔位字串，手動匯入時要自己換成 N8N_WEBHOOK_SECRET。\nconst crypto = require('crypto');\n\nconst TOLERANCE_SECONDS = 300; // 時間差上限，防止舊請求重放\n\nconst item = $input.first();\nconst headers = item.json.headers || {};\nconst timestamp = String(headers['x-jb-timestamp'] || '');\nconst signature = String(headers['x-jb-signature'] || '');\nconst headerEventId = String(headers['x-jb-event-id'] || '');\nconst secret = '__JB_ONE_WEBHOOK_SECRET__';\n\nconst reject = (reason) => [{ json: { valid: false, duplicate: false, reason } }];\n\n// 原始 body：Webhook 節點開了 Raw Body 時在 binary.data；取不到就用解析後的 JSON 重新序列化\n// （平台送出的 JSON 是 key 排序、無空白、不跳脫非 ASCII，重新序列化會得到同樣的 bytes）。\nlet raw = null;\nif (item.binary && item.binary.data) {\n  try {\n    raw = await this.helpers.getBinaryDataBuffer(0, 'data');\n  } catch (error) {\n    raw = null;\n  }\n}\nif (raw === null) {\n  raw = Buffer.from(JSON.stringify(item.json.body), 'utf8');\n}\n\nif (!secret || secret.startsWith('__JB_ONE_')) {\n  return reject('流程沒有套入 secret（請重新執行 n8n-import）');\n}\nconst sent = Number.parseInt(timestamp, 10);\nconst now = Math.floor(Date.now() / 1000);\nif (!Number.isFinite(sent) || Math.abs(now - sent) > TOLERANCE_SECONDS) {\n  return reject('X-JB-Timestamp 超出允許範圍');\n}\nconst expected = Buffer.from(\n  'sha256=' + crypto.createHmac('sha256', secret).update(timestamp + '.').update(raw).digest('hex'),\n);\nconst given = Buffer.from(signature);\nif (expected.length !== given.length || !crypto.timingSafeEqual(expected, given)) {\n  return reject('X-JB-Signature 不符');\n}\n\nlet event;\ntry {\n  event = JSON.parse(raw.toString('utf8'));\n} catch (error) {\n  return reject('body 不是 JSON');\n}\nif (!event.event_id || event.event_id !== headerEventId) {\n  return reject('header 與 body 的事件 ID 不一致');\n}\n\n// 冪等：平台是 at-least-once，同一個事件可能送不只一次。這裡只判斷是否處理過；\n// 處理成功後才由「記錄已處理」節點記下事件 ID（中途失敗時平台重送，不會被誤判為重複）。\nconst store = $getWorkflowStaticData('global');\nconst seen = Array.isArray(store.seenEventIds) ? store.seenEventIds : [];\nconst duplicate = seen.includes(event.event_id);\nreturn [{ json: { valid: true, duplicate, event_id: event.event_id, event } }];\n"
+      },
+      "id": "6b0c1f8e-0d5a-4c39-9b7e-1a2f3c4d5e03",
+      "name": "驗章與去重",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ $json.valid }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "6b0c1f8e-0d5a-4c39-9b7e-1a2f3c4d5e04",
+      "name": "簽章正確？",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        480,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ $json.duplicate }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "6b0c1f8e-0d5a-4c39-9b7e-1a2f3c4d5e05",
+      "name": "已處理過？",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        720,
+        200
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "6b0c1f8e-0d5a-4c39-9b7e-1a2f3c4d5e06",
+      "name": "處理事件（在這裡接後續節點）",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        960,
+        280
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// 處理成功後才記下事件 ID（前面的節點失敗時 n8n 回 500，平台會重送，重送時不會被誤判為重複）。\n// 示範用：只記最近 1000 個；正式流程請用自己的資料表，在處理完成的同一步寫入冪等鍵。\nconst KEEP_EVENT_IDS = 1000;\nconst eventId = $('驗章與去重').first().json.event_id;\nconst store = $getWorkflowStaticData('global');\nconst seen = Array.isArray(store.seenEventIds) ? store.seenEventIds : [];\nif (!seen.includes(eventId)) {\n  seen.push(eventId);\n  store.seenEventIds = seen.slice(-KEEP_EVENT_IDS);\n}\nreturn [{ json: { duplicate: false, event_id: eventId } }];\n"
+      },
+      "id": "6b0c1f8e-0d5a-4c39-9b7e-1a2f3c4d5e09",
+      "name": "記錄已處理",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1200,
+        280
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ received: true, duplicate: $json.duplicate, event_id: $json.event_id }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "6b0c1f8e-0d5a-4c39-9b7e-1a2f3c4d5e07",
+      "name": "回 200",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1440,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ error: 'invalid_signature', reason: $json.reason }) }}",
+        "options": {
+          "responseCode": 401
+        }
+      },
+      "id": "6b0c1f8e-0d5a-4c39-9b7e-1a2f3c4d5e08",
+      "name": "回 401",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        720,
+        420
+      ]
+    }
+  ],
+  "connections": {
+    "平台事件 Webhook": {
+      "main": [
+        [
+          {
+            "node": "驗章與去重",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "驗章與去重": {
+      "main": [
+        [
+          {
+            "node": "簽章正確？",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "簽章正確？": {
+      "main": [
+        [
+          {
+            "node": "已處理過？",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "回 401",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "已處理過？": {
+      "main": [
+        [
+          {
+            "node": "回 200",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "處理事件（在這裡接後續節點）",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "處理事件（在這裡接後續節點）": {
+      "main": [
+        [
+          {
+            "node": "記錄已處理",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "記錄已處理": {
+      "main": [
+        [
+          {
+            "node": "回 200",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "all"
+  },
+  "staticData": null,
+  "pinData": {},
+  "tags": [],
+  "meta": {
+    "templateCredsSetupCompleted": true
+  }
+}

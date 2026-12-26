@@ -1,6 +1,6 @@
 # 資料庫 ERD
 
-反映 Alembic migration `0001`～`0007`、`0009`～`0018`（`database/migrations/versions/`；套用順序 0001～0007 → 0009 → 0011～0016 → 0010 → 0017 → 0018，`0008` 保留給 #69 的 event_outbox；Phase 7 的四個 migration 整合時從 `0008`～`0011` 重編為 `0013`～`0016`）與 ORM（`apps/api/app/models/`）。目前共 **37 張資料表**（不含 Alembic 自己的 `alembic_version`），以 PostgreSQL 實際 `alembic upgrade head` 後的結構核對過。改 schema 一律新增 migration，並同步本文件。
+反映 Alembic migration `0001`～`0007`、`0009`～`0019`（`database/migrations/versions/`；套用順序 0001～0007 → 0009 → 0011～0016 → 0010 → 0017 → 0018 → 0019，`0008` 未使用（原本保留給 #69 的 event_outbox，最後接在 main 之後編為 `0019`）；Phase 7 的四個 migration 整合時從 `0008`～`0011` 重編為 `0013`～`0016`）與 ORM（`apps/api/app/models/`）。目前共 **39 張資料表**（不含 Alembic 自己的 `alembic_version`），以 PostgreSQL 實際 `alembic upgrade head` 後的結構核對過。改 schema 一律新增 migration，並同步本文件。
 
 | migration | 新增 |
 |---|---|
@@ -21,6 +21,7 @@
 | `0010` | 資料庫角色 `runtime`、`runtime_admin`（cluster 層級，不是資料表；P3-b #81，見下方「資料庫角色」） |
 | `0017` | `llm_calls.metadata`（stage、service 追溯標籤，P4-e #53） |
 | `0018` | `app_secrets`（應用憑證，加密存放）；`deployments.status` 加 `waiting_secrets`（P4-f #54） |
+| `0019` | `event_outbox`、`automation_delivery_state`（事件 → n8n，P6-a #69） |
 
 ```mermaid
 erDiagram
@@ -606,6 +607,41 @@ CHECK：`user_id`、`department_id`、`platform_role_code` 恰好一個有值。
 
 `ops_settings` 另有 key `report_ai_summary_enabled`（bool）：報告是否加 AI 摘要，沒有那一列時用 `OPS_REPORT_AI_SUMMARY_ENABLED`。
 
+## event_outbox（0019，#69）
+
+平台業務事件的 outbox：與觸發它的業務寫入在同一個交易新增（`app/services/events.py`），
+投遞程序（`event-dispatcher`）以 at-least-once 送到 n8n（`app/services/event_delivery.py`）。
+
+| 欄位 | 型別 | 限制 |
+|---|---|---|
+| `id` | uuid，PK | 事件 ID＝冪等鍵（header `X-JB-Event-Id` 與 body `event_id`） |
+| `event_type` | varchar(100) | NOT NULL；`specification.confirmed`／`agent_task.completed`／`agent_task.failed`（程式碼白名單） |
+| `occurred_at` | timestamptz | NOT NULL，業務發生時間 |
+| `project_id` | uuid | 可 NULL，FK → `projects.id`（SET NULL） |
+| `actor_user_id` | uuid | 可 NULL，FK → `users.id`（SET NULL）；觸發者 |
+| `payload` | jsonb | NOT NULL，預設 `{}`；只放摘要（ID、名稱、狀態、Project），不含正式資料與遮罩前原文 |
+| `status` | varchar(20) | NOT NULL，預設 `pending`；CHECK pending／delivered／failed |
+| `attempts` | int | NOT NULL，預設 0，>= 0 |
+| `next_attempt_at` | timestamptz | NOT NULL，預設 `now()`；最早可送的時間（退避中＝下次重試時間） |
+| `locked_until` | timestamptz | 可 NULL；投遞程序認領後的租約到期時間，回寫結果時清掉（認領中的事件不會被別的副本再拿、恢復時也不會被重置） |
+| `last_error` | text | 可 NULL；最後一次失敗原因（`HTTP 503：…`、`逾時（ReadTimeout）`…） |
+| `delivered_at` | timestamptz | 可 NULL |
+| `created_at` | timestamptz | NOT NULL，預設 `now()` |
+
+索引 `(status, next_attempt_at)`（投遞程序撈到期的 pending）、`(project_id, occurred_at)`。
+
+## automation_delivery_state（0019，#69）
+
+每個投遞通道一筆（第一版只有 `n8n`）：`channel` varchar(50) PK、`consecutive_failures` int（>= 0）、
+`failing_since`、`alerting` bool（已寫 `automation.delivery_failed`、尚未恢復）、`last_error`、
+`last_failure_at`、`last_success_at`、`updated_at`。投遞程序在更新 outbox 的同一個交易裡以列鎖更新。
+
+## n8n schema（#69，不在 migration）
+
+compose 的一次性服務 `n8n-db-init`（`integrations/n8n/db-init.sh`）建立受限 Role `N8N_DB_USER` 與它擁有的
+`n8n` schema，給 n8n 放它自己的表（`DB_POSTGRESDB_SCHEMA=n8n`）。表由 n8n 管理，不在 ORM、migration
+與本文件內；Alembic 只比對 `public`。
+
 ## 與規格書 5.1、5.2 的差異
 
 - 連結表（`user_roles`、`role_permissions`）另有自己的 `id` 與時間欄位。
@@ -621,7 +657,7 @@ CHECK：`user_id`、`department_id`、`platform_role_code` 恰好一個有值。
 
 ## 尚未建立
 
-需求（requirements）、正式環境的部署（`deployments.environment` 目前只有 `test`，Phase 5）、知識庫（`knowledge_*`，Phase 6）等表。
+需求（requirements）、正式環境的部署（`deployments.environment` 目前只有 `test`，Phase 5）、自動化流程定義（P6-b）、知識庫（`knowledge_*`，Phase 6）等表。
 
 平台資料表建在 PostgreSQL 預設的 `public` schema；各應用的獨立 schema 與 DB Role（規格書 5.4、ADR-0001）由 Metadata Runtime 在部署時建立（#82，見下方〈應用 schema〉），平台自己仍用 PostgreSQL 超級使用者連線（見 `SECURITY.md`）。
 

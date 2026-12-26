@@ -73,6 +73,12 @@ tests/               pytest（httpx AsyncClient 對 ASGI app 發請求）
 | `SSO_RATE_LIMIT_WINDOW_SECONDS` | 否 | SSO 計數視窗秒數，預設 900 |
 | `METRICS_TOKEN` | 否 | Prometheus 抓 `/metrics` 用的 bearer token，至少 16 字元；未設定時 `/metrics` 一律 403（prod compose 必填） |
 | `METRICS_ALLOWED_CIDRS` | 否 | 允許抓 `/metrics` 的來源網段（CIDR，逗號分隔），預設 `127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7` |
+| `N8N_WEBHOOK_URL` | 否 | 平台事件 webhook（#69）；未設定時投遞程序不投遞、事件留在 outbox |
+| `N8N_WEBHOOK_SECRET` | 設了 `N8N_WEBHOOK_URL` 時必填 | 事件 HMAC-SHA256 簽章金鑰，至少 32 字元 |
+| `N8N_INTERNAL_URL` | 否 | n8n 內部位址（編輯器反向代理的目的地），預設 `http://n8n:5678` |
+| `N8N_API_KEY` | 否 | 平台呼叫 n8n REST API 的 key（P6-b 起使用） |
+| `N8N_PROXY_TICKET_TTL_SECONDS`、`N8N_PROXY_SESSION_TTL_SECONDS`、`N8N_PROXY_TIMEOUT_SECONDS` | 否 | 編輯器代理的一次性 ticket（預設 60 秒）、session cookie（預設 3600 秒）、轉發逾時（預設 60 秒） |
+| `AUTOMATION_DELIVERY_*`、`AUTOMATION_RETRY_*`、`AUTOMATION_ALERT_*` | 否 | 投遞程序（`python -m jb_one_worker.dispatcher`）的間隔、批次、逾時、退避與告警門檻，說明見 `.env.example` |
 | `ANTHROPIC_API_KEY`、`AI_*` 等 | 否 | AI Gateway 設定，由 `integrations/llm` 的 `GatewaySettings` 讀取（不在 `app/core/config.py`）；完整清單與說明見根目錄 `.env.example` 的「AI Gateway」段落 |
 | `GITEA_URL`、`GITEA_ADMIN_TOKEN`、`GITEA_*` | 否 | 內部 Gitea 設定，由 `integrations/git` 的 `GiteaSettings` 讀取；兩者沒設定時建立 Project 不建應用 repo（記為待重試）。見 `integrations/git/README.md`、`.env.example` 的「內部 Gitea」段落 |
 

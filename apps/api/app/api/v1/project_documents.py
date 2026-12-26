@@ -11,6 +11,7 @@
 - ＊服務合約（`service_contract`，#52）：專案 owner 成員，或具 `contracts.confirm` 且可寫入該專案的
   管理者才能確認（其他人 403）；確認時若架構設計子任務正在等它，任務離開 `waiting_user`
   （`app.services.contract_confirmation`），稽核 `contract.confirm`。
+- 確認時在同一個交易寫 outbox 事件 `specification.confirmed`（#69，見 `app/services/events.py`）。
 - 重新整理摘要在請求內直接經 AI Gateway 呼叫模型（agent_code A02），用各類型已確認（否則最新）
   文件與專案最近的訊息；確認文件與重新整理摘要都寫稽核。
 """
@@ -33,6 +34,7 @@ from app.schemas.common import ErrorCode, ErrorResponse, SuccessResponse
 from app.schemas.tasks import ProjectContextData, SpecificationData
 from app.services import agent_tasks as tasks
 from app.services import contract_confirmation as contracts
+from app.services import events as platform_events
 from app.services import project_context as contexts
 from app.services.audit import AuditRecorder, get_audit_recorder
 from app.services.conversation_access import ensure_writable, not_found, visible_project
@@ -131,6 +133,10 @@ async def confirm_specification(
     await session.flush()
     await session.refresh(spec)
     data = tasks.specification_data(spec)
+    # 事件與確認在同一個交易（#69）：commit 失敗兩者都不存在；n8n 停機不影響確認
+    await platform_events.emit_specification_confirmed(
+        session, spec, actor_user_id=current.user.id, superseded_ids=[old.id for old in previous]
+    )
     await session.commit()
     await publish_events(request.app.state.redis.client, events)
     if parent is not None:

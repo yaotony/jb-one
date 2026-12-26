@@ -129,7 +129,99 @@ class MetricsSettings(BaseSettings):
         return None if self.metrics_token is None else self.metrics_token.get_secret_value()
 
 
-class Settings(DatabaseSettings, AiContextSettings, MetricsSettings):
+WEBHOOK_SECRET_MIN_LENGTH = 32
+_WEBHOOK_SECRET_CHARS = re.compile(r"[A-Za-z0-9_-]+")
+
+
+class AutomationSettings(BaseSettings):
+    """事件 → n8n 管線（P6-a，#69）；api（反向代理）與投遞程序（worker）共用。
+
+    `N8N_WEBHOOK_URL` 沒設定時投遞程序只記日誌、不投遞（事件留在 outbox）；
+    有設定時 `N8N_WEBHOOK_SECRET` 必填（不送沒有簽章的事件）。
+    """
+
+    model_config = SettingsConfigDict(case_sensitive=False, extra="ignore")
+
+    n8n_webhook_url: str | None = Field(
+        default=None, description="平台事件 webhook（例：http://n8n:5678/webhook/jb-one-events）"
+    )
+    n8n_webhook_secret: SecretStr | None = Field(
+        default=None, description="事件 HMAC-SHA256 簽章金鑰，n8n 驗章流程用同一個值"
+    )
+    n8n_internal_url: str = Field(
+        default="http://n8n:5678", description="n8n 的內部位址（反向代理的目的地，不對外）"
+    )
+    n8n_api_key: SecretStr | None = Field(
+        default=None,
+        description="平台呼叫 n8n REST API 的 key（在 n8n 介面建立後填入；P6-b 推送流程時使用）",
+    )
+    automation_delivery_interval_seconds: float = Field(
+        default=5.0, gt=0, le=300, description="沒有到期事件時，投遞程序多久再查一次"
+    )
+    automation_delivery_batch_size: int = Field(default=50, ge=1, le=1000)
+    automation_delivery_timeout_seconds: float = Field(
+        default=10.0, gt=0, le=120, description="每次 POST 到 n8n 的逾時秒數"
+    )
+    automation_retry_base_seconds: int = Field(
+        default=10, ge=1, le=3600, description="退避基準：第 n 次失敗後等 base × 2^(n-1) 秒"
+    )
+    automation_retry_max_seconds: int = Field(
+        default=300, ge=1, le=86_400, description="退避上限秒數"
+    )
+    automation_alert_failure_threshold: int = Field(
+        default=5, ge=1, le=10_000, description="連續失敗幾次寫稽核 automation.delivery_failed"
+    )
+    automation_alert_after_seconds: int = Field(
+        default=300,
+        ge=1,
+        le=86_400,
+        description="或連續失敗持續幾秒（兩個條件先到先算）",
+    )
+
+    @field_validator("n8n_webhook_url", "n8n_webhook_secret", "n8n_api_key", mode="before")
+    @classmethod
+    def _empty_as_none(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+    @field_validator("n8n_webhook_url", "n8n_internal_url")
+    @classmethod
+    def _http_url(cls, value: str | None) -> str | None:
+        if value is not None and not value.startswith(("http://", "https://")):
+            raise ValueError("必須以 http:// 或 https:// 開頭")
+        return value
+
+    @field_validator("n8n_webhook_secret")
+    @classmethod
+    def _webhook_secret_format(cls, value: SecretStr | None) -> SecretStr | None:
+        if value is None:
+            return value
+        secret = value.get_secret_value()
+        if len(secret) < WEBHOOK_SECRET_MIN_LENGTH:
+            raise ValueError(f"長度至少 {WEBHOOK_SECRET_MIN_LENGTH} 字元")
+        # n8n-import 會把它套進驗章流程，只允許 token_urlsafe 的字元
+        if not _WEBHOOK_SECRET_CHARS.fullmatch(secret):
+            raise ValueError("只能用英數字與 - _")
+        return value
+
+    @model_validator(mode="after")
+    def _require_secret_with_url(self) -> Self:
+        if self.n8n_webhook_url is not None and self.n8n_webhook_secret is None:
+            raise ValueError("N8N_WEBHOOK_URL 有設定時 N8N_WEBHOOK_SECRET 必填")
+        return self
+
+    @property
+    def delivery_enabled(self) -> bool:
+        return self.n8n_webhook_url is not None and self.n8n_webhook_secret is not None
+
+    @property
+    def n8n_webhook_secret_value(self) -> str:
+        assert self.n8n_webhook_secret is not None  # noqa: S101 - 呼叫端先檢查 delivery_enabled
+        return self.n8n_webhook_secret.get_secret_value()
+
+
+class Settings(DatabaseSettings, AiContextSettings, MetricsSettings, AutomationSettings):
     """後端 API 的完整設定。"""
 
     redis_url: str = Field(description="Redis 連線字串：redis://host:port/db")
@@ -218,6 +310,14 @@ class Settings(DatabaseSettings, AiContextSettings, MetricsSettings):
     )
     service_proxy_timeout_seconds: float = Field(30.0, gt=0, le=300)
     service_proxy_max_body_bytes: int = Field(10 * 1024 * 1024, gt=0)
+
+    # ---- n8n 編輯器反向代理（P6-a，#69；只放行 automation.manage）----
+    n8n_proxy_ticket_ttl_seconds: int = Field(default=60, ge=5, le=600)
+    n8n_proxy_session_ttl_seconds: int = Field(
+        default=3600, ge=60, le=12 * 3600, description="代理 session cookie 的有效秒數"
+    )
+    n8n_proxy_timeout_seconds: float = Field(default=60.0, gt=0, le=600)
+    automation_redis_key_prefix: str = "jb-one:automation"
 
     # ---- Metadata Runtime（#82）：api 呼叫 runtime 的內部介面（重設測試資料）----
     runtime_internal_url: str = Field(

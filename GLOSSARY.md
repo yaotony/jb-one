@@ -202,6 +202,17 @@ _避免使用_：報表（指這個概念時；進階報表是程式碼服務的
 
 _避免使用_：Workflow（規格書同時用它指簽核和自動化，容易混淆；`workflows` 資料表名稱等設計時再確認）。
 
+## 事件
+
+平台在某件業務發生後寫進 outbox（`event_outbox`）的一筆紀錄，例如「文件已確認」「Agent 任務已完成」。
+事件與觸發它的業務寫入在同一個資料庫交易；投遞程序以 at-least-once 送到 n8n，觸發自動化流程。
+每個事件有唯一的事件 ID（冪等鍵），payload 只放摘要，不含正式資料。型別名稱用 `<資源>.<過去式動作>`，
+例如 `specification.confirmed`。見 ADR-0011、`integrations/n8n/README.md`。
+
+和「任務事件」（`task_events`，給 SSE 推播進度用）不同。
+
+_避免使用_：訊息、通知（通知是自動化流程收到事件後做的事）。
+
 ## Provider
 
 AI Gateway 底下對某一家模型 API 的實作（Anthropic、OpenAI、本地）。Agent 只面對 Gateway，不直接面對 Provider。見 ADR-0014。
