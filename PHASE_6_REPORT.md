@@ -153,7 +153,9 @@ Phase 6 各 PR 分支最新一次 run（每個 run 的三個 job（frontend、ba
 
 **真 SMTP（2026-12-26）**：以 Gmail（`smtp.gmail.com:587` STARTTLS、應用程式密碼）建立 smtp 外部連線 → 「測試連線」回 ok（SMTP 握手與登入、未寄信）→ 關閉 `NOTIFICATIONS_REDIRECT_TO`、Project Owner 的 email 設為 owner 的 Gmail → `phase6-smoke.py notify` 跑完整鏈，n8n 執行 succeeded、`notification_deliveries` status=sent（Gmail 接受投遞）。憑證在 API 回應只顯示 `****` 末 4 碼。信件是否出現在收件匣（而非垃圾郵件）需 owner 自行確認；腳本與平台都驗證不到這一步。
 
-沒有驗證的仍是：真 Teams webhook、真 Voyage／Anthropic、`make up` 全套 compose（含 `n8n-nodes-build`、`n8n-db-init`）、CI。
+**真 Teams（2026-12-26）**：owner 以 Teams「工作流程」的「Post to a channel when a webhook request is received」建立 webhook（網域是 `*.environment.api.powerplatform.com`，舊版 `webhook.office.com` 連接器已停用）→ 建 `teams_webhook` 外部連線（回應只顯示 `****` 末 4 碼）→ 「測試連線」回 ok（HTTP 202）→ 把示範流程的 `送 Email` 換成 `jbOneSendTeams`、收件人管道改 `teams` → 確認文件 → n8n 執行 succeeded、`notification_deliveries` status=sent（Power Automate 回 202）。頻道是否真的出現 Adaptive Card、「開啟」按鈕是否可按，需 owner 在 Teams 確認；純文字的測試訊息在 Workflows 範本下可能不會顯示（範本只貼 Adaptive Card）。順手修正：日誌遮罩原本只認 `webhook.office.com` 與 `logic.azure.com`，已補 `*.powerplatform.com…sig=`（PR #109）。
+
+沒有驗證的仍是：真 Voyage／Anthropic、`make up` 全套 compose（含 `n8n-nodes-build`、`n8n-db-init`）、CI。
 
 ## 5. 尚未驗證項目（共 35 項）
 
