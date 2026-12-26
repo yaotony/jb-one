@@ -69,6 +69,7 @@ async def test_inbox_only_contains_steps_waiting_for_me(world: ApprovalWorld) ->
     assert draft not in {i["record_id"] for i in items}
     item = items[0]
     assert item["entity"] == {"code": "work_request", "name": "需求單"}
+    assert item["detail_page"] == "request_detail"
     assert item["state"] == {"code": "pending_manager", "name": "待主管核准"}
     assert item["transition"] == {"code": "submit", "name": "送出"}
     assert item["step"] == {"code": "manager_approval", "name": "主管核准"}
@@ -270,6 +271,7 @@ async def test_me_inbox_aggregates_apps_and_dashboard_numbers(
             assert data["pending_total"] == 2 and len(data["items"]) == 2
             assert data["my_apps_count"] >= 2
             assert {i["app"]["code"] for i in data["items"]} == {world.app.code, second.code}
+            assert {i["detail_page"] for i in data["items"]} == {"request_detail"}
             limited = ok(await pm.get("/api/v1/me/inbox", limit=1))
             assert limited["pending_total"] == 2 and len(limited["items"]) == 1
             summary_data = ok(await pm.get("/api/v1/dashboard/summary"))

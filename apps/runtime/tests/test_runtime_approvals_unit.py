@@ -16,6 +16,7 @@ from records_dsl import compile_pg
 from jb_one_dsl import load_dsl, mvp_example
 from jb_one_dsl.v1_0 import models as m
 from jb_one_runtime.approvals.engine import _apply_decision, _parse_body
+from jb_one_runtime.approvals.inbox import detail_page
 from jb_one_runtime.approvals.view import step_status
 from jb_one_runtime.ddl.fixed_tables import (
     RUNTIME_SCHEMA_VERSION,
@@ -313,3 +314,15 @@ def test_fixed_tables_v2_and_upgrade() -> None:
     assert 'ALTER TABLE "app_demo_test"."approval_steps" ADD COLUMN IF NOT EXISTS' in steps_sql
     assert 'CREATE INDEX IF NOT EXISTS "ix_approval_steps_instance"' in steps_sql
     assert upgrade_operations("app_demo_test", 2) == []
+
+
+# ---- 待簽的明細頁代碼 ----
+
+
+def test_inbox_detail_page_is_first_detail_page_of_entity() -> None:
+    assert detail_page(DSL, "work_request") == "request_detail"
+    raw = mvp_example()
+    raw["pages"] = [p for p in raw["pages"] if p["type"] != "detail"]
+    raw["menu"] = [item for item in raw["menu"] if item.get("page") != "request_detail"]
+    assert detail_page(load_dsl(raw), "work_request") is None
+    assert detail_page(DSL, "nothing") is None

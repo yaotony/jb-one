@@ -32,6 +32,9 @@ class InboxItem(BaseModel):
     app: InboxRef
     instance_id: str
     entity: InboxRef
+    detail_page: str | None = Field(
+        description="該實體在 DSL 裡第一個 detail 頁的代碼（開明細頁用）；沒有 detail 頁為 null"
+    )
     record_id: str
     title: str | None
     state: InboxRef | None

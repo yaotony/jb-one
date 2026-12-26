@@ -20,6 +20,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from jb_one_dsl import ApplicationDsl, load_dsl
+from jb_one_dsl.v1_0 import models as m
 from jb_one_runtime.approvals.tables import IN_PROGRESS, PENDING, instances_table, steps_table
 from jb_one_runtime.cache import DslCache
 from jb_one_runtime.db import app_role_connection, app_role_name
@@ -100,6 +101,13 @@ def _order(item: Mapping[str, Any]) -> tuple[Any, Any]:
     return (item["pending_since"] or item["submitted_at"], item["submitted_at"])
 
 
+def detail_page(dsl: ApplicationDsl, entity: str) -> str | None:
+    """這個實體在 DSL 裡第一個 detail 頁的代碼（前端用它開明細頁）；沒有就 None。"""
+    return next(
+        (p.code for p in dsl.pages if isinstance(p, m.DetailPage) and p.entity == entity), None
+    )
+
+
 def _names(dsl: ApplicationDsl, entity: str) -> tuple[str, dict[str, str], dict[str, str]]:
     found = next((e for e in dsl.entities if e.code == entity), None)
     approval = next((a for a in dsl.approvals if a.entity == entity), None)
@@ -125,6 +133,7 @@ async def render(
         entry: dict[str, Any] = {
             "instance_id": str(item["instance_id"]),
             "entity": {"code": item["entity"], "name": entity_name},
+            "detail_page": detail_page(dsl, item["entity"]),
             "record_id": str(item["record_id"]),
             "title": item["title"],
             "state": {"code": item["state"], "name": states.get(item["state"], item["state"])}

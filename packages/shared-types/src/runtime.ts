@@ -317,6 +317,8 @@ export interface RuntimeInboxItem {
   app?: RuntimeCodeName;
   instance_id: string;
   entity: RuntimeCodeName;
+  /** 該實體在 DSL 裡第一個 `type: "detail"` 頁的代碼（開明細頁用）；沒有 detail 頁為 null。 */
+  detail_page: string | null;
   record_id: string;
   title: string | null;
   state: RuntimeCodeName | null;

@@ -189,7 +189,7 @@ OIDC Authorization Code Flow + PKCE。兩個端點都是瀏覽器整頁導向，
 - `pending_total` 是全部待簽數，不受 `limit` 影響；`items` 舊到新（`pending_since`），最多 `limit` 筆。
 - `apps` 只列「我有角色」或「有待簽」的應用；`has_access: false` 表示我在這個應用沒有角色、只是被指派簽核（仍可開明細與簽核，見 runtime）。`my_apps_count` 是 `has_access: true` 的應用數。
 - `unavailable_apps`：暫時讀不到的應用代碼（例如 schema 還沒建好），不影響其他應用。
-- 前端開單：`/apps/{app.code}` 的明細頁，`entity.code` ＋ `record_id`。
+- 前端開單：`/apps/{app.code}` 的 `detail_page` 頁加 `record_id`（`detail_page` 為 `null` 時沒有明細頁可開）。
 
 ## 使用者、部門、角色（`/api/v1`）
 
@@ -747,14 +747,15 @@ runtime（`apps/runtime/jb_one_runtime`）是另一個 FastAPI 程序，**不在
 **InboxItem**（`GET /runtime/apps/{code}/inbox`；跨應用版本見 `/api/v1/me/inbox`，多一個 `app`）：
 
 ```json
-{"instance_id": "uuid", "entity": {"code": "work_request", "name": "需求單"}, "record_id": "uuid",
+{"instance_id": "uuid", "entity": {"code": "work_request", "name": "需求單"}, "detail_page": "request_detail",
+ "record_id": "uuid",
  "title": "新增報表", "state": {"code": "pending_manager", "name": "待主管核准"},
  "transition": {"code": "submit", "name": "送出"}, "step": {"code": "manager_approval", "name": "主管核准"},
  "requested_by": {"id": "uuid", "name": "lee"}, "requested_department": {"id": "uuid", "name": "資訊部"},
  "submitted_at": "...", "pending_since": "..."}
 ```
 
-只列 `approval_steps.status = pending`、我是核准人、instance 還在簽核中、而且就是目前這一關的項目；同一張單只列一次。`title` 是 `title_field` 的值（文字；沒有 `title_field` 為 `null`）。`pending_since` 是輪到這一關的時間，排序依它舊到新。沒有應用角色的人也可以呼叫（只會看到自己被指派的）。
+只列 `approval_steps.status = pending`、我是核准人、instance 還在簽核中、而且就是目前這一關的項目；同一張單只列一次。`detail_page` 是該實體在 DSL 裡第一個 `type: "detail"` 頁的代碼（前端直接用它開明細頁，不必用實體代碼拼網址；實體沒有 detail 頁為 `null`）。`title` 是 `title_field` 的值（文字；沒有 `title_field` 為 `null`）。`pending_since` 是輪到這一關的時間，排序依它舊到新。沒有應用角色的人也可以呼叫（只會看到自己被指派的）。
 
 **DashboardData**（`GET /runtime/apps/{code}/dashboards/{dashboard}`）：
 
