@@ -21,6 +21,11 @@
 `POST /specifications/{id}/confirm`（Project Owner）讓任務離開 waiting_user 並重新排入
 （見 `app.services.contract_confirmation`）。
 
+純問答（#64）：需求分析（A02）依知識庫回答、不產需求文件時回傳 `data.remaining_stages="skipped"`，
+之後還在 queued 的階段（Metadata 生成、發布、架構設計與程式碼階段）全部改成 skipped、
+推 `task.status`，不再呼叫任何 Agent，也不停在確認文件閘門，父任務彙總成 succeeded。
+新應用／修改既有的需求不帶這個旗標，流程不變。
+
 程式碼階段（#53）：資料庫設計（A05）→ 後端（A06）→ 前端（A07）→ 建置與檢查，用
 `DbCodeRuntime`（應用 repo、建置）。合約裡有該 Agent 要處理的服務時才要求它已啟用
 （由 Agent 的圖檢查；建立任務時不檢查，多數需求不需要程式碼服務）；
@@ -97,6 +102,8 @@ from jb_one_agents.orchestrator import (
     aggregate_status,
     documents_gate_pending,
     next_runnable,
+    skips_remaining_stages,
+    stages_after,
 )
 from jb_one_llm import GatewayError
 from jb_one_worker.agent_runtime import (
@@ -578,20 +585,42 @@ class TaskRunner:
                         },
                     )
                 )
-            if child.status == "succeeded" and (child.result or {}).get("code_stages") == "skipped":
+            if child.status == "succeeded" and skips_remaining_stages(child.result):
+                events += await self._skip_remaining_stages(session, child)
+            elif (
+                child.status == "succeeded" and (child.result or {}).get("code_stages") == "skipped"
+            ):
                 events += await self._skip_code_stages(session, child)
             await self._commit(session, events)
+
+    async def _skip_remaining_stages(
+        self, session: AsyncSession, child: AgentTask
+    ) -> list[TaskEvent]:
+        """純問答（#64）：這個階段之後還在 queued 的階段全部改成 skipped。"""
+        assert child.parent_task_id is not None  # noqa: S101 - 階段一定是子任務
+        siblings = await tasks.load_children(session, child.parent_task_id)
+        return await self._skip(
+            session, stages_after(siblings, child.order_index), "純問答不需要這個階段"
+        )
 
     async def _skip_code_stages(self, session: AsyncSession, child: AgentTask) -> list[TaskEvent]:
         """服務合約沒有服務（#52）：還在 queued 的程式碼階段改成 skipped。"""
         assert child.parent_task_id is not None  # noqa: S101 - 階段一定是子任務
+        siblings = await tasks.load_children(session, child.parent_task_id)
+        return await self._skip(
+            session,
+            [s for s in siblings if s.stage in CODE_STAGE_KEYS and s.status == "queued"],
+            "服務合約沒有程式碼服務，不需要這個階段",
+        )
+
+    async def _skip(
+        self, session: AsyncSession, stages: list[AgentTask], summary: str
+    ) -> list[TaskEvent]:
         events: list[TaskEvent] = []
         moment = tasks.now()
-        for sibling in await tasks.load_children(session, child.parent_task_id):
-            if sibling.stage not in CODE_STAGE_KEYS or sibling.status != "queued":
-                continue
+        for sibling in stages:
             tasks.transition(sibling, "skipped", at=moment)
-            sibling.result = {"summary": "服務合約沒有程式碼服務，不需要這個階段"}
+            sibling.result = {"summary": summary}
             events.append(
                 await self._emit(
                     session, sibling, "task.status", tasks.task_status_payload(sibling)

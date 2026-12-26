@@ -165,6 +165,7 @@ const execution = (over: Partial<TaskExecution> = {}): TaskExecution => ({
   engine_version: "abc1234",
   status: "running",
   log: LOG,
+  knowledge: [],
   started_at: "2026-12-20T01:00:05Z",
   completed_at: null,
   ...over,
@@ -255,6 +256,47 @@ describe("任務明細頁 /agents/tasks/[id]", () => {
 
     await user.click(within(run).getByRole("button", { name: "收合日誌" }));
     expect(within(run).queryByRole("list", { name: "執行日誌" })).not.toBeInTheDocument();
+  });
+
+  it("顯示 Agent 檢索的知識文件（標題、分數）；有 knowledge.manage 才有連結（#64）", async () => {
+    const hits = [
+      { document_id: "k-1", chunk_id: "ch-1", title: "差旅規定", score: 0.8123 },
+      { document_id: "k-2", chunk_id: "ch-2", title: "設備借用辦法", score: 0.31 },
+    ];
+    const log = [
+      ...LOG,
+      { at: "2026-12-20T01:00:08Z", type: "tool", tool: "knowledge_search", hit_count: 2, hits },
+    ];
+    mockApi(routes({ head: head(), tree: task(), executions: [execution({ log, knowledge: hits })] }));
+    const { unmount } = render(<TaskDetail taskId="t-1" />);
+    const box = await screen.findByTestId("knowledge-hits");
+    expect(within(box).getByRole("heading", { name: "檢索的知識文件" })).toBeInTheDocument();
+    const items = within(box).getAllByRole("listitem");
+    expect(items).toHaveLength(2);
+    expect(items[0]).toHaveTextContent("差旅規定");
+    expect(items[0]).toHaveTextContent("分數 0.812");
+    expect(items[0]).toHaveTextContent("k-1");
+    expect(items[1]).toHaveTextContent("設備借用辦法");
+    expect(within(box).queryByRole("link")).toBeNull();
+    unmount();
+
+    permissions = [...IT_ADMIN, "knowledge.manage"];
+    mockApi(routes({ head: head(), tree: task(), executions: [execution({ log, knowledge: hits })] }));
+    render(<TaskDetail taskId="t-1" />);
+    const link = await screen.findByRole("link", { name: "差旅規定" });
+    expect(link).toHaveAttribute("href", "/settings/knowledge?document=k-1");
+    expect(within(screen.getByTestId("knowledge-hits")).getAllByRole("link")).toHaveLength(2);
+  });
+
+  it("沒有檢索到文件時不顯示清單；knowledge_search 日誌摘要顯示命中段落數", async () => {
+    mockApi(routes({ head: head(), tree: task(), executions: [execution()] }));
+    render(<TaskDetail taskId="t-1" />);
+    await screen.findByTestId("execution-x-1");
+    expect(screen.queryByTestId("knowledge-hits")).toBeNull();
+    expect(describeLogEntry({ type: "tool", tool: "knowledge_search", hits: [{}, {}, {}] })).toBe(
+      "knowledge_search：命中 3 個段落",
+    );
+    expect(describeLogEntry({ type: "tool", tool: "knowledge_search", hits: [] })).toBe("knowledge_search：命中 0 個段落");
   });
 
   it("describeLogEntry：未知 type 原樣顯示，缺欄位不會壞", () => {

@@ -506,7 +506,11 @@ async def test_context_over_limit_trims_old_messages_and_resummarizes(
     assert "舊訊息0" not in prompt
     assert "重摘要：設備借用、主管核准、逾期通知" in prompt
     assert "最新需求：加上盤點功能" in prompt and "則訊息已省略" in prompt
-    assert [t.name for t in fake.requests[1].tools] == ["submit_requirements", ASK_TOOL_NAME]
+    assert [t.name for t in fake.requests[1].tools] == [
+        "submit_requirements",
+        ASK_TOOL_NAME,
+        "answer_question",
+    ]
 
     context = (await world.member.get(f"{PROJECTS}/{world.project_id}/context")).json()["data"]
     assert context["summary"] == "任務完成後的摘要"

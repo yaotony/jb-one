@@ -16,6 +16,7 @@ from jb_one_llm import ToolDefinition
 
 SUBMIT_TOOL_NAME = "submit_requirements"
 ASK_TOOL_NAME = "ask_clarification"
+ANSWER_TOOL_NAME = "answer_question"
 MAX_CLARIFICATION_QUESTIONS = 5
 
 
@@ -92,6 +93,16 @@ _CONFLICT = {
 }
 
 
+_CITED_SOURCES = {
+    "type": "array",
+    "items": {"type": "string"},
+    "description": (
+        "實際引用的知識庫來源編號（例如 K1），只能填「知識庫檢索結果」裡出現過的編號；"
+        "沒有引用或沒有檢索結果時給空陣列，不要自己編造來源"
+    ),
+}
+
+
 def _markdown(filename: str) -> dict[str, Any]:
     return {"type": "string", "description": f"{filename} 的完整 Markdown 內容"}
 
@@ -119,6 +130,7 @@ SUBMIT_REQUIREMENTS_TOOL = ToolDefinition(
                     "mode=revision 時必填：依文件與段落列出這版改了什麼（新增／修改／刪除）"
                 ),
             },
+            "cited_sources": _CITED_SOURCES,
             "structured": {
                 "type": "object",
                 "properties": {
@@ -175,6 +187,30 @@ ASK_CLARIFICATION_TOOL = ToolDefinition(
 )
 
 
+ANSWER_QUESTION_TOOL = ToolDefinition(
+    name=ANSWER_TOOL_NAME,
+    description=(
+        "使用者只是在詢問公司規定、流程等問題、並沒有要建立或修改系統時，依「知識庫檢索結果」回答。"
+        "只能根據檢索結果作答；檢索結果沒有答案時 answerable 填 false，不要憑印象回答。"
+    ),
+    input_schema={
+        "type": "object",
+        "properties": {
+            "answerable": {
+                "type": "boolean",
+                "description": "檢索結果足以回答問題時 true；沒有相關內容或不足以回答時 false",
+            },
+            "answer": {
+                "type": "string",
+                "description": "用繁體中文回答，引用處標注來源編號，例如「…上限 2,500 元 [K1]」",
+            },
+            "cited_sources": _CITED_SOURCES,
+        },
+        "required": ["answerable", "answer", "cited_sources"],
+    },
+)
+
+
 class _Lenient(BaseModel):
     model_config = ConfigDict(extra="allow")
 
@@ -225,6 +261,14 @@ class Conflict(_Lenient):
     items: list[str] = Field(default_factory=list)
 
 
+class Citation(BaseModel):
+    """產出文件引用的知識庫來源（由程式依 `cited_sources` 與檢索結果產生，不是模型自己寫的）。"""
+
+    document_id: str
+    chunk_id: str
+    title: str
+
+
 class StructuredRequirements(_Lenient):
     summary: str = ""
     modules: list[ModuleItem] = Field(min_length=1)
@@ -233,6 +277,7 @@ class StructuredRequirements(_Lenient):
     entities: list[EntityItem] = Field(default_factory=list)
     open_issues: list[OpenIssue] = Field(default_factory=list)
     conflicts: list[Conflict] = Field(default_factory=list)
+    citations: list[Citation] = Field(default_factory=list)
 
 
 class ClarificationRequest(BaseModel):
@@ -256,6 +301,7 @@ class RequirementOutput(BaseModel):
     user_stories: str
     acceptance_criteria: str
     business_rules: str
+    cited_sources: list[str] = Field(default_factory=list)
     structured: StructuredRequirements
 
     @field_validator("prd", "srs", "user_stories", "acceptance_criteria", "business_rules")
@@ -270,3 +316,9 @@ class RequirementOutput(BaseModel):
         value = getattr(self, document_type)
         assert isinstance(value, str)  # noqa: S101 - 只會傳 MARKDOWN_DOCUMENTS
         return value
+
+
+class AnswerOutput(BaseModel):
+    answerable: bool
+    answer: str = ""
+    cited_sources: list[str] = Field(default_factory=list)

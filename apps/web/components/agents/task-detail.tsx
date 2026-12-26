@@ -1,10 +1,11 @@
 "use client";
 
-import type { AgentTask, TaskExecution, TaskListItem } from "@jb-one/shared-types";
+import type { AgentTask, KnowledgeLogHit, TaskExecution, TaskListItem } from "@jb-one/shared-types";
 import Link from "next/link";
 import * as React from "react";
 
 import { formatTimestamp } from "@/components/admin/audit-admin";
+import { useCan } from "@/components/admin/use-can";
 import { useLoader } from "@/components/admin/use-loader";
 import { useAuth } from "@/components/auth/auth-provider";
 import { Button } from "@/components/ui/button";
@@ -16,6 +17,8 @@ import { SKIPPED_NOTE, formatCost, formatTokens, notImplementedNote } from "@/co
 import { describeFailure } from "@/lib/admin-api";
 import { getTaskLogs, getTaskOverview } from "@/lib/ai-api";
 import { cancelTask, getTask, handoverTask, retryTask } from "@/lib/tasks-api";
+
+import { knowledgeDocumentHref } from "@/lib/citations";
 
 import { taskStatusPill } from "./tasks-admin";
 
@@ -59,8 +62,12 @@ export function describeLogEntry(entry: Record<string, unknown>): string {
       const detail = error && typeof error === "object" ? text(error.message) : null;
       return `${text(entry.status) ?? "—"}${text(entry.stage) ? `（${text(entry.stage)}）` : ""}${detail ? `：${detail}` : ""}`;
     }
-    case "tool":
+    case "tool": {
+      if (entry.tool === "knowledge_search" && Array.isArray(entry.hits)) {
+        return `knowledge_search：命中 ${entry.hits.length} 個段落`;
+      }
       return text(entry.tool) ?? "工具呼叫";
+    }
     case "warning":
       return `${step ?? "—"}${num(entry.attempt) !== null ? ` 第 ${num(entry.attempt)} 次` : ""}：${text(entry.reason) ?? ""}`;
     default:
@@ -301,6 +308,7 @@ function Executions({ executions }: { executions: TaskExecution[] }) {
                 {expanded ? "收合日誌" : `展開日誌（${execution.log.length}）`}
               </Button>
             </div>
+            <KnowledgeDocuments hits={execution.knowledge ?? []} />
             {expanded ? (
               <ol id={bodyId} aria-label="執行日誌" className="m-0 mt-3 list-none border-t border-dashed border-rule p-0 pt-2">
                 {execution.log.length === 0 ? <li className="text-ink-3">沒有日誌</li> : null}
@@ -320,6 +328,32 @@ function Executions({ executions }: { executions: TaskExecution[] }) {
           </Copy>
         );
       })}
+    </div>
+  );
+}
+
+/** Agent 這次執行檢索到的知識文件（#64）：標題、分數；有 `knowledge.manage` 的人可以點開文件。 */
+function KnowledgeDocuments({ hits }: { hits: KnowledgeLogHit[] }) {
+  const canOpen = useCan("knowledge.manage");
+  if (hits.length === 0) return null;
+  return (
+    <div className="mt-3 border-t border-dashed border-rule pt-2" data-testid="knowledge-hits">
+      <h3 className="mb-1 text-sm font-bold">檢索的知識文件</h3>
+      <ul aria-label="檢索的知識文件" className="m-0 list-none p-0 text-sm">
+        {hits.map((hit) => (
+          <li key={hit.document_id} className="flex flex-wrap items-baseline gap-x-3 py-0.5">
+            {canOpen ? (
+              <Link href={knowledgeDocumentHref(hit.document_id)} className="underline underline-offset-2">
+                {hit.title || hit.document_id}
+              </Link>
+            ) : (
+              <span>{hit.title || hit.document_id}</span>
+            )}
+            <span className="data text-xs text-ink-3">分數 {hit.score.toFixed(3)}</span>
+            <span className="data break-all text-xs text-ink-3">{hit.document_id}</span>
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }

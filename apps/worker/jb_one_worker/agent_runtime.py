@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from sqlalchemy import func, select
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.models import (
     AgentExecution,
@@ -42,6 +43,7 @@ from app.services import project_context as contexts
 from app.services.agent_tasks import money
 from app.services.attachment_files import resolve_stored
 from app.services.conversation_access import serialize_messages
+from app.services.knowledge_search import principal_for_user, search_knowledge
 from app.services.task_events import EventType, publish_events, record_event
 from jb_one_agents.agents import (
     REQUIREMENT_DOCUMENTS,
@@ -53,6 +55,8 @@ from jb_one_agents.agents import (
     DocumentRef,
     DocumentType,
     ExistingService,
+    KnowledgePassage,
+    KnowledgeSearchError,
     ProjectContext,
 )
 from jb_one_agents.agents.base import GenerationInputs
@@ -70,6 +74,8 @@ from jb_one_worker.runtime import WorkerResources
 
 _NOBODY = uuid.UUID(int=0)
 
+KNOWLEDGE_SEARCH_FAILED = "KNOWLEDGE_SEARCH_FAILED"
+KNOWLEDGE_USER_UNAVAILABLE = "KNOWLEDGE_USER_UNAVAILABLE"
 MONTHLY_BUDGET_CODE = "AI_MONTHLY_BUDGET_EXCEEDED"
 ATTACHMENT_UNREADABLE = "AI_ATTACHMENT_UNREADABLE"
 
@@ -674,3 +680,50 @@ class DbAgentRuntime:
             previous_version=inputs.previous_version,
         )
         return inputs
+
+    # ---- 知識庫檢索（#64）----
+
+    async def search_knowledge(self, query: str, *, limit: int) -> list[KnowledgePassage]:
+        """以任務發起者（`task.created_by`）的可見範圍與本任務的專案檢索知識庫。
+
+        範圍由 `search_knowledge()` 在 SQL 層過濾（部門、分級、啟用中、可送雲端），Agent 無法
+        指定身分或放大範圍；命中統計（`hit_count`、`last_hit_at`）與 `llm_calls`
+        （帶 agent_code、task_id）都在那一層處理。低於 `knowledge_agent_min_score` 的段落不算命中。
+        """
+        await self._check_cancelled()
+        user_id = self._task.created_by
+        if user_id is None:
+            raise KnowledgeSearchError(KNOWLEDGE_USER_UNAVAILABLE, "任務沒有發起者，無法檢索知識庫")
+        try:
+            async with self._res.session_factory() as session:
+                principal = await principal_for_user(session, user_id)
+                if principal is None:
+                    raise KnowledgeSearchError(
+                        KNOWLEDGE_USER_UNAVAILABLE, "任務發起者不存在或已停用，無法檢索知識庫"
+                    )
+                hits = await search_knowledge(
+                    session,
+                    gateway=self._res.gateway,
+                    settings=self._res.settings,
+                    query=query,
+                    user=principal,
+                    project_id=self._task.project_id,
+                    limit=limit,
+                    agent_code=self._task.agent_code,
+                    task_id=self._task.id,
+                    min_score=self._res.settings.knowledge_agent_min_score,
+                )
+        except SQLAlchemyError:
+            raise KnowledgeSearchError(KNOWLEDGE_SEARCH_FAILED, "知識庫檢索失敗") from None
+        return [
+            KnowledgePassage(
+                chunk_id=hit.chunk_id,
+                document_id=hit.document_id,
+                document_title=hit.document_title,
+                ordinal=hit.ordinal,
+                content=hit.content,
+                score=hit.score,
+                classification=hit.classification,
+            )
+            for hit in hits
+        ]

@@ -36,6 +36,7 @@ from jb_one_agents.agents.base import (
     DocumentRef,
     DocumentType,
     GenerationInputs,
+    KnowledgePassage,
     ProjectContext,
 )
 from jb_one_agents.agents.database.dsl import SUBMIT_DATA_MODEL_TOOL_NAME
@@ -106,6 +107,10 @@ class InMemoryAgentRuntime:
     retries: int = 2
     # #86：DSL Agent 的輸入（沒設定時用 `default_generation_inputs()`）
     generation_inputs: GenerationInputs | None = None
+    # #64：知識庫（`knowledge` 是「這位發起者可見」的檢索結果；`knowledge_error` 模擬檢索失敗）
+    knowledge: list[KnowledgePassage] = field(default_factory=list)
+    knowledge_error: Exception | None = None
+    knowledge_queries: list[str] = field(default_factory=list)
 
     stage: str | None = None
 
@@ -207,6 +212,12 @@ class InMemoryAgentRuntime:
 
     async def load_checkpoint(self) -> dict[str, Any] | None:
         return self.checkpoint
+
+    async def search_knowledge(self, query: str, *, limit: int) -> list[KnowledgePassage]:
+        self.knowledge_queries.append(query)
+        if self.knowledge_error is not None:
+            raise self.knowledge_error
+        return list(self.knowledge[:limit])
 
     async def post_user_message(self, content: str) -> None:
         """測試用：模擬使用者在對話中回覆（接續執行前呼叫）。"""

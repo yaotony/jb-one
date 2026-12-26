@@ -238,6 +238,34 @@ describe("知識庫頁 /settings/knowledge", () => {
     expect(JSON.parse(calls.find((c) => c.key.startsWith("PATCH"))!.body as string)).toEqual({ department_id: null });
   });
 
+  it("從引用來源連過來（?document=<id>）：直接開啟該文件的編輯面板（#64）", async () => {
+    window.history.pushState({}, "", "/settings/knowledge?document=k-9");
+    try {
+      mockKnowledge(() => [doc()], options(), {
+        "GET /api/v1/knowledge/documents/k-9": () =>
+          jsonResponse({ success: true, data: doc({ id: "k-9", title: "差旅規定" }), meta: {} }),
+      });
+      render(<KnowledgeAdmin />);
+      const form = await screen.findByRole("form", { name: "編輯文件" });
+      expect(within(form).getByDisplayValue("差旅規定")).toBeInTheDocument();
+    } finally {
+      window.history.pushState({}, "", "/");
+    }
+  });
+
+  it("沒有 knowledge.manage 時不理會 ?document=（不呼叫文件詳情）", async () => {
+    permissions = [];
+    window.history.pushState({}, "", "/settings/knowledge?document=k-9");
+    try {
+      const calls = mockKnowledge(() => [doc()]);
+      render(<KnowledgeAdmin />);
+      await screen.findByRole("table", { name: "知識庫文件" });
+      expect(calls.some((c) => c.key === "GET /api/v1/knowledge/documents/k-9")).toBe(false);
+    } finally {
+      window.history.pushState({}, "", "/");
+    }
+  });
+
   it("停用、重試處理會呼叫對應端點", async () => {
     const calls = mockKnowledge(() => [doc({ processing_status: "failed", processing_error: "x" })], options(), {
       "PATCH /api/v1/knowledge/documents/k-1": () => jsonResponse({ success: true, data: doc({ status: "disabled" }), meta: {} }),
