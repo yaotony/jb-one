@@ -74,7 +74,9 @@ services:
       SANDBOX_PYTHON_IMAGE: ${SANDBOX_PYTHON_IMAGE:-jb-one/sandbox-python:3.13.18-1}
       SANDBOX_NODE_IMAGE: ${SANDBOX_NODE_IMAGE:-jb-one/sandbox-node:24.24-1}
       SANDBOX_POSTGRES_IMAGE: ${SANDBOX_POSTGRES_IMAGE:-pgvector/pgvector:0.8.7-pg18-trixie}
-    group_add:
+    # !override：取代基底的 group_add（基底是 ${DOCKER_SOCKET_GID:-0}），否則 compose 會把兩個清單合併，
+    # 值相同時 `docker compose config` 報 group_add items are equal 而失敗
+    group_add: !override
       - "${DOCKER_SOCKET_GID:?請設定 DOCKER_SOCKET_GID（主機 Docker socket 的群組 id）}"
 
   gitea:
