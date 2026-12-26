@@ -316,7 +316,7 @@ sequenceDiagram
 
 - **兩個資料庫角色，兩個連線池**：`runtime`（讀平台身分資料與版本，之後處理應用請求時 `SET ROLE` 成應用角色）與 `runtime_admin`（只用在部署：建立角色與 schema）。runtime 的 `/runtime/health/ready` 會確認 `runtime` 角色不是 superuser。
 - **部署是 `runtime_admin` 的一個交易**：advisory lock（每個應用一把）讓同一個應用一次只有一個部署；任何資料庫錯誤整個 rollback；`statement_timeout`、`lock_timeout` 都有上限。首次部署建立 NOLOGIN 的應用角色與 schema，表的擁有者就是應用角色；固定表 `schema_meta`、`approval_instances`、`approval_steps`、`record_history`、`outbox` 一併建立。
-- **planner**（`ddl/planner.py`）比對目前 DSL、`physical` 登錄表與目標 DSL：加法一律允許，破壞性變更只在資料表有資料時擋，切回舊版時移除的欄位與實體一律保留（ADR-0015）。`dry_run` 只回計畫、不改任何東西。
+- **planner**（`ddl/planner.py`）比對目前 DSL、`physical` 登錄表與目標 DSL：加法一律允許，破壞性變更只在資料表有資料時擋，切回舊版一律不因資料而擋（移除項、縮短長度、必填、唯一、使用中的選項與狀態都記成保留，只有型別不同仍檢查，ADR-0015）。`dry_run` 只回計畫、不改任何東西。
 - **manifest** 由 `manifest.build_manifest` 產生（純函式）：依使用者的應用角色過濾選單與頁面、彙總實體權限、列出可用的簽核 transition。應用角色來源：直接指派、部門指派（可含下層）、平台角色指派、DSL 的 `default` 角色（所有啟用中的使用者）。
 - **快取**：`AppCache`（應用代碼 → 測試版本，TTL `RUNTIME_APP_CACHE_TTL_SECONDS`）與 `DslCache`（版本 id → 解析好的 DSL，LRU 64）；部署完成由 worker publish `jb-one:runtime:app-invalidated`，runtime 的背景訂閱立刻讓快取失效，訂閱（重新）連線成功後一律清空。
 - **內部介面** `/runtime/internal/*` 只給 api、worker 在 compose 內部網路呼叫，以共享密鑰 `RUNTIME_INTERNAL_SECRET` 驗證；正式環境的反向代理必須擋下它（[SECURITY.md](SECURITY.md)）。

@@ -5,8 +5,10 @@ planner 是純邏輯：資料檢查（列數、值是否使用中、是否有重
 
 規則重點：
 - **破壞性變更只在資料表有資料時才擋**（blocking）；表是空的時允許套用（空表不會遺失資料）。
-- **切回舊版**（目標版本號小於目前測試版本號）時，目前 DSL 有而目標沒有的實體或欄位一律保留
-  （retained：不做 DDL、資料不動），不算破壞性。
+- **切回舊版**（目標版本號小於目前測試版本號）時**一律不因資料而擋**，改記成保留（retained）：
+  移除的實體或欄位、縮短長度（登錄表保留較寬的定義、不做 DDL）、改成必填、改成唯一或新唯一索引
+  有重複（不建立唯一索引）、使用中的列舉選項或簽核狀態被移除。資料照舊，應用層容忍舊值。
+  只有型別或關聯實體不同時仍照往前部署的規則（空表重建、有資料就擋），因為欄位型別和舊版不相容。
 - 欄位不會被實際 DROP：往前部署時移除欄位在空表也只是保留，physical 裡仍留著該欄位。
 - 新 physical ＝ 舊 physical ＋ 目標所有欄位（覆蓋定義）；索引依建立與刪除更新。
 """
@@ -113,6 +115,18 @@ class _Planner:
             self._rows[entity] = await self.probe.row_count(entity)
         return self._rows[entity]
 
+    def _retain(self, entity: str, field_code: str | None, message: str) -> None:
+        self.result.retained.append(RetainedItem(entity=entity, field=field_code, message=message))
+
+    def _block_or_retain(
+        self, entity: str, field_code: str | None, code: str, message: str
+    ) -> None:
+        """往前部署時擋下；切回舊版時一律不擋，改記成「保留」（資料照舊，應用層容忍舊值）。"""
+        if self.is_rollback:
+            self._retain(entity, field_code, f"{message}；切回舊版不擋，資料照舊")
+            return
+        self._block(entity, field_code, code, message)
+
     def _block(self, entity: str, field_code: str | None, code: str, message: str) -> None:
         self.result.destructive.append(
             DestructiveChange.model_validate(
@@ -199,8 +213,9 @@ class _Planner:
                     )
                 )
                 continue
-            await self._plan_column_change(entity.code, entity_field.code, old_column, new_column)
-            table.columns[entity_field.code] = new_column
+            table.columns[entity_field.code] = await self._plan_column_change(
+                entity.code, entity_field.code, old_column, new_column
+            )
             current_field = current_fields.get(entity_field.code)
             if current_field is not None:
                 await self._plan_constraints(entity.code, current_field, entity_field)
@@ -212,7 +227,7 @@ class _Planner:
             if removed_states and await self.probe.values_in_use(
                 entity.code, "state", sorted(removed_states)
             ):
-                self._block(
+                self._block_or_retain(
                     entity.code,
                     "state",
                     "state_in_use",
@@ -222,7 +237,11 @@ class _Planner:
 
     async def _plan_column_change(
         self, entity: str, field_code: str, old: PhysicalColumn, new: PhysicalColumn
-    ) -> None:
+    ) -> PhysicalColumn:
+        """回傳套用後登錄表要記的欄位定義（切回舊版縮短長度時保留原本較寬的定義）。
+
+        型別或關聯實體不同時，切回舊版也照樣檢查：實體欄位的型別和舊版 DSL 不相容，應用層無法容忍。
+        """
         label = f"{entity}.{field_code}"
         if old.type != new.type:
             await self._recreate_or_block(
@@ -250,6 +269,14 @@ class _Planner:
                         sql=widen_column_sql(self.schema, entity, field_code, new),
                     )
                 )
+            elif self.is_rollback:
+                self._retain(
+                    entity,
+                    field_code,
+                    f"欄位 {label} 在這一版較短（{new_length}），切回舊版不縮短，"
+                    f"資料表保留原本的長度 {old_length}",
+                )
+                return old
             else:
                 await self._recreate_or_block(
                     entity,
@@ -258,6 +285,7 @@ class _Planner:
                     "length_shortened",
                     f"欄位 {label} 的長度從 {old_length} 縮短成 {new_length}",
                 )
+        return new
 
     async def _recreate_or_block(
         self, entity: str, field_code: str, new: PhysicalColumn, code: str, message: str
@@ -279,7 +307,7 @@ class _Planner:
         """兩邊都有的欄位：必填、唯一、列舉選項的變化。"""
         label = f"{entity}.{target.code}"
         if not current.required and target.required and await self._row_count(entity) > 0:
-            self._block(
+            self._block_or_retain(
                 entity, target.code, "required_added", f"欄位 {label} 改為必填，但資料表已有資料"
             )
         if not current.unique and target.unique:
@@ -287,7 +315,7 @@ class _Planner:
         if isinstance(current, m.EnumField) and isinstance(target, m.EnumField):
             removed = {o.value for o in current.options} - {o.value for o in target.options}
             if removed and await self.probe.values_in_use(entity, target.code, sorted(removed)):
-                self._block(
+                self._block_or_retain(
                     entity,
                     target.code,
                     "enum_option_in_use",
@@ -321,12 +349,8 @@ class _Planner:
                 f"{what} {label} 已從 DSL 移除，但資料表已有資料",
             )
             return
-        self.result.retained.append(
-            RetainedItem(
-                entity=entity,
-                field=field_code,
-                message=f"{what} {label} 已不在這一版的 DSL，資料表保留它（資料不動）",
-            )
+        self._retain(
+            entity, field_code, f"{what} {label} 已不在這一版的 DSL，資料表保留它（資料不動）"
         )
 
     # ---- 索引 ----
@@ -365,13 +389,14 @@ class _Planner:
         label = f"{entity}.{', '.join(fields)}"
         if len(fields) == 1 and (entity, fields[0]) in self._unique_added:
             if await self._row_count(entity) > 0:
-                self._block(
+                # 切回舊版時不建立唯一索引、只記成保留
+                self._block_or_retain(
                     entity, fields[0], "unique_added", f"欄位 {label} 改為唯一，但資料表已有資料"
                 )
                 return False
             return True
         if await self.probe.has_duplicates(entity, fields):
-            self._block(
+            self._block_or_retain(
                 entity,
                 ", ".join(fields),
                 "unique_violation",

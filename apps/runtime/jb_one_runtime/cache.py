@@ -40,9 +40,20 @@ class AppEntry:
 
 
 class AppCache:
+    """應用代碼 → `AppEntry`，有 TTL，並用世代計數避免「失效後寫回舊結果」。
+
+    查資料庫前先取 `generation(code)`，查完用 `set(entry, generation=...)` 寫入；期間若有
+    `invalidate(code)` 或 `clear()`，世代已經改變，這次寫入會被拒絕（下一個請求重新查詢）。
+    """
+
     def __init__(self, ttl_seconds: float) -> None:
         self._ttl = ttl_seconds
         self._items: dict[str, tuple[float, AppEntry]] = {}
+        self._epoch = 0  # clear() 時遞增
+        self._code_generations: dict[str, int] = {}  # invalidate(code) 時遞增
+
+    def generation(self, code: str) -> tuple[int, int]:
+        return self._epoch, self._code_generations.get(code, 0)
 
     def get(self, code: str) -> AppEntry | None:
         item = self._items.get(code)
@@ -54,14 +65,20 @@ class AppCache:
             return None
         return entry
 
-    def set(self, entry: AppEntry) -> None:
+    def set(self, entry: AppEntry, *, generation: tuple[int, int] | None = None) -> bool:
+        """寫入快取；`generation` 和目前不同（查詢期間被失效）時不寫入並回傳 False。"""
+        if generation is not None and generation != self.generation(entry.code):
+            return False
         self._items[entry.code] = (time.monotonic() + self._ttl, entry)
+        return True
 
     def invalidate(self, code: str) -> None:
         self._items.pop(code, None)
+        self._code_generations[code] = self._code_generations.get(code, 0) + 1
 
     def clear(self) -> None:
         self._items.clear()
+        self._epoch += 1
 
 
 class DslCache:

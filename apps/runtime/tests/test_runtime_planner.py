@@ -376,6 +376,101 @@ async def test_rollback_always_retains_removed_items() -> None:
     assert "old" in result.new_physical.tables["a"].columns
 
 
+# ---- 切回舊版一律不因資料而擋 ----
+
+
+async def test_rollback_keeps_wider_length_without_ddl() -> None:
+    """v1 長度 100 → v2 放寬到 200（有資料）→ 切回 v1：不縮短、登錄表保留 200。"""
+    v1, v2 = variant(lambda e: field_of(e, "title").update(max_length=200))
+    widened = await replan(v1, v2, FakeProbe(rows={"ticket": 5}))
+    assert kinds(widened) == ["widen_column"]
+
+    back = await replan(
+        v2, v1, FakeProbe(rows={"ticket": 5}), rollback=True, physical=widened.new_physical
+    )
+
+    assert back.destructive == [] and back.operations == []
+    [kept] = back.retained
+    assert (kept.entity, kept.field) == ("ticket", "title") and "200" in kept.message
+    assert back.new_physical.tables["ticket"].columns["title"].sql == "varchar(200)"
+
+
+async def test_rollback_to_required_is_retained() -> None:
+    """v1 必填 → v2 改選填 → 切回 v1（有資料）：不擋。"""
+    v2, v1 = variant(lambda e: field_of(e, "title").update(required=True))
+    # variant 的 before 是選填（當作 v2）、after 是必填（當作 v1）
+    back = await replan(v2, v1, FakeProbe(rows={"ticket": 3}), rollback=True)
+
+    assert back.destructive == [] and back.operations == []
+    assert [(r.field, "切回舊版不擋" in r.message) for r in back.retained] == [("title", True)]
+
+
+async def test_rollback_to_unique_is_retained_without_index() -> None:
+    v2, v1 = variant(lambda e: field_of(e, "title").update(unique=True))
+
+    back = await replan(v2, v1, FakeProbe(rows={"ticket": 3}), rollback=True)
+
+    assert back.destructive == [] and back.operations == []
+    assert [r.field for r in back.retained] == ["title"]
+    assert index_name("ticket", ["title"], True, prefix="ux") not in back.new_physical.indexes
+
+
+async def test_rollback_with_duplicates_for_new_unique_index_is_retained() -> None:
+    def mutate(entities: list[dict[str, Any]]) -> None:
+        entities[0]["indexes"].append({"fields": ["title", "qty"], "unique": True})
+
+    v2, v1 = variant(mutate)
+    back = await replan(
+        v2,
+        v1,
+        FakeProbe(rows={"ticket": 4}, duplicates={("ticket", ("title", "qty"))}),
+        rollback=True,
+    )
+
+    assert back.destructive == [] and back.operations == []
+    assert back.retained and back.retained[0].entity == "ticket"
+
+
+async def test_rollback_removing_enum_option_in_use_is_retained() -> None:
+    """v2 新增 enum 選項 c 且已有資料使用 → 切回 v1（沒有 c）：不擋。"""
+
+    def mutate(entities: list[dict[str, Any]]) -> None:
+        field_of(entities, "kind")["options"].append({"value": "c", "label": "C"})
+
+    v1, v2 = variant(mutate)
+    probe = FakeProbe(rows={"ticket": 2}, in_use={("ticket", "kind", "c")})
+    forward = await replan(v2, v1, probe)  # 往前部署成「拿掉 c」會擋
+    assert [c.code for c in forward.destructive] == ["enum_option_in_use"]
+
+    back = await replan(v2, v1, probe, rollback=True)
+
+    assert back.destructive == [] and back.operations == []
+    [kept] = back.retained
+    assert kept.field == "kind" and "c" in kept.message
+
+
+async def test_rollback_removing_state_in_use_is_retained() -> None:
+    entities = [entity("ticket", [string("title")])]
+    v1 = make_dsl(entities, [approval("ticket", ["draft", "done"])])
+    v2 = make_dsl(entities, [approval("ticket", ["draft", "pending", "done"])])
+    probe = FakeProbe(rows={"ticket": 2}, in_use={("ticket", "state", "pending")})
+
+    back = await replan(v2, v1, probe, rollback=True)
+
+    assert back.destructive == [] and back.operations == []
+    [kept] = back.retained
+    assert (kept.entity, kept.field) == ("ticket", "state") and "pending" in kept.message
+
+
+async def test_rollback_still_checks_type_changes() -> None:
+    """型別不同時舊版 DSL 無法使用該欄位，切回也照樣檢查（有資料就擋）。"""
+    v2, v1 = variant(lambda e: field_of(e, "qty").update(type="string"))
+
+    back = await replan(v2, v1, FakeProbe(rows={"ticket": 1}), rollback=True)
+
+    assert [c.code for c in back.destructive] == ["type_changed"]
+
+
 # ---- 必填、唯一 ----
 
 

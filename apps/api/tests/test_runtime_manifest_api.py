@@ -220,10 +220,28 @@ async def _subscribers(redis: Redis) -> int:
     return int(counts[0][1]) if counts else 0
 
 
+async def _wait_for_subscriber(redis_url: str) -> None:
+    """等 runtime 的背景任務訂閱成功後才發第一個請求。
+
+    訂閱成功時 runtime 會清空應用快取；如果第一個請求比訂閱早，快取會在測試中途被清掉而偶發失敗。
+    numsub 變成 1 之後再等一小段，讓訂閱任務跑完 subscribe 之後的 clear()。
+    """
+    redis = Redis.from_url(redis_url, decode_responses=True)
+    try:
+        deadline = time.monotonic() + 5
+        while await _subscribers(redis) < 1:
+            assert time.monotonic() < deadline, "runtime 沒有訂閱失效通知"
+            await asyncio.sleep(0.05)
+        await asyncio.sleep(0.2)
+    finally:
+        await redis.aclose()
+
+
 async def test_cache_keeps_old_version_without_publish(world: World, redis_url: str) -> None:
     await world.set_test_version(dsl_for(world.app.code))
     user = await world.user(world.child, GENERAL_USER)
     async with runtime_client(world.db, redis_url, lifespan=True) as client:
+        await _wait_for_subscriber(redis_url)
         first = await client.get(world.path(), headers=user_token(user))
         assert first.json()["data"]["version"]["version"] == 1
 
@@ -240,13 +258,9 @@ async def test_publish_invalidates_cache_within_two_seconds(world: World, redis_
     redis = Redis.from_url(redis_url, decode_responses=True)
     try:
         async with runtime_client(world.db, redis_url, lifespan=True) as client:
+            await _wait_for_subscriber(redis_url)
             first = await client.get(world.path(), headers=user_token(user))
             assert first.json()["data"]["version"]["version"] == 1
-            # 等背景任務訂閱成功
-            deadline = time.monotonic() + 5
-            while await _subscribers(redis) < 1:
-                assert time.monotonic() < deadline, "runtime 沒有訂閱失效通知"
-                await asyncio.sleep(0.05)
 
             v2 = await world.set_test_version(_v2_dsl(world.app.code))
             message = json.dumps(

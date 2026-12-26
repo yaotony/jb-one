@@ -228,7 +228,7 @@ Metadata Runtime（#82）不用平台擁有者帳號連線，而是用兩個受�
 | `public` schema 的平台表 | 依上表 | — | —（`SET ROLE` 後 `runtime` 的平台表權限一併不可用） | — |
 | 角色成員資格 | 是每個應用角色的成員（`SET TRUE`、`INHERIT FALSE`） | 同左 | — | **沒有**任何應用角色的成員資格（測試驗證 `pg_auth_members`） |
 
-- **`SET LOCAL ROLE` ＋ `RESET ROLE` ＋ checkin 雙重保證**：`app_role_connection` 開交易後 `SET LOCAL ROLE`、`SET LOCAL search_path`；離開時（含例外）一定 `RESET ROLE` 才把連線還給連線池。另外在連線池的 `checkin` 事件再 `RESET ROLE` 一次，失敗就丟棄該連線。測試（`test_runtime_isolation.py`）用 `pool_size=1` 的 engine 驗證：例外之後同一條連線查 `current_user` 是 `runtime`。
+- **三層保證連線不帶著應用角色回到連線池**：`app_role_connection` 開交易後用 `set_config('role', :role, true)`、`set_config('search_path', ..., true)` 切換（等同 `SET LOCAL ROLE`，值用參數綁定，只在這個交易內有效，交易結束或 rollback 自動失效）；離開時（含例外）在新的交易執行 `RESET ROLE` 並 commit；連線池的 `checkin` 事件再 `RESET ROLE` 一次。任何一步失敗就丟棄該連線。測試（`test_runtime_isolation.py`）用 `pool_size=1` 的 engine 驗證：例外之後同一條連線查 `current_user` 是 `runtime`。
 - **應用 schema 不對 `public` 開放**：`has_schema_privilege('public', schema, 'USAGE')` 為 false；`runtime` 沒有 `SET ROLE` 就讀不到；非 superuser 的探測角色（模擬之後 api 的受限帳號）讀不到。
 - **Phase 3 的取捨（owner 決定）**：測試環境的 `app_<code>_test` **同時是表的擁有者與請求角色**（部署的 DDL 與處理請求用同一個角色）。風險：請求處理程式碼（之後 #83 的 CRUD）若有 SQL 注入，攻擊者能對該應用 schema 執行 DDL（`DROP TABLE` 等），而不只是改資料。緩解：影響範圍只限那一個應用的 schema（其他應用與平台表碰不到）、測試環境資料可重設、所有識別字都先 regex 驗證再加雙引號、值一律參數化。正式環境（Phase 5）預計拆成擁有者角色與只有 DML 權限的請求角色。
 - **api 目前是 superuser 的限制（owner 決定）**：api、worker 仍用 `POSTGRES_USER`（image 建立的 superuser），superuser 本來就讀得到所有 schema，所以「api 連線角色讀不到應用表」無法直接驗收。替代驗收：新建**非 superuser** 的探測角色（模擬之後 api 的受限帳號）`SELECT` 應用表被拒、`has_schema_privilege('public', ...)` 為 false、平台帳號在 `pg_auth_members` 沒有應用角色的成員資格。拆出 api／worker 的受限帳號後，這層隔離才對 api 真正成立（見下方風險表）。

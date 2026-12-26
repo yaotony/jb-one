@@ -81,6 +81,8 @@ async def load_application(request: Request, code: str) -> tuple[AppEntry, Appli
             dsl_cache.set(entry.test_version_id, dsl)
         return entry, dsl
 
+    # 先記下世代：查詢期間若收到失效通知，查到的（可能較舊的）結果不寫回快取
+    generation = app_cache.generation(code)
     async with engine.connect() as conn:
         row = (await conn.execute(_APP_SQL, {"code": code})).first()
     if row is None:
@@ -100,7 +102,7 @@ async def load_application(request: Request, code: str) -> tuple[AppEntry, Appli
         version=row.version,
         dsl_version=row.dsl_version,
     )
-    app_cache.set(entry)
+    app_cache.set(entry, generation=generation)
     return entry, dsl
 
 

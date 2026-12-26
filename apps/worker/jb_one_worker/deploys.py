@@ -20,16 +20,23 @@ worker 中途死掉時，`running` 的部署不會自動轉成失敗（owner 決
 （例如 `ctx.plan["services"]`，`deployments.plan` 是 dict，前端不認得的段落會略過）、
 在 `ctx.log` 加日誌；要讓部署失敗就丟 `DeployStepError`（這時 schema 已套用，但
 `test_version_id` 不切換，加法 DDL 留著不影響舊版本）。預設沒有任何步驟。
+
+注意：部署任務跑在一般 worker（`agents` 佇列），**它沒有掛 Docker socket**。需要操作容器的步驟
+（例如啟動程式碼服務）不能在這裡直接做，要把工作派到 `sandbox` 佇列
+（只有 sandbox-worker 掛 socket），再輪詢結果；範本見 `DispatchAndPollStep`。
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
+import time
 import uuid
+from abc import ABC, abstractmethod
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 import httpx
 import structlog
@@ -105,7 +112,8 @@ class DeployContext:
 class DeployStep(Protocol):
     """runtime 套用 schema 之後、切換測試版本之前執行的一步。
 
-    例如 #54 的「啟動程式碼服務 container」。
+    例如 #54 的「啟動程式碼服務 container」。步驟在一般 worker 執行，沒有 Docker socket；
+    要操作容器就把工作派到 `sandbox` 佇列並輪詢結果（見 `DispatchAndPollStep`）。
     """
 
     name: str
@@ -121,6 +129,60 @@ class DeployStepError(Exception):
         self.error_code = error_code
         self.message = message
         self.fields = fields
+
+
+@dataclass(frozen=True)
+class StepPoll:
+    """`DispatchAndPollStep.poll` 的結果。
+
+    狀態是還在跑（running）、成功或失敗，可附帶要寫進 plan 的內容（`detail`）。
+    """
+
+    status: Literal["running", "succeeded", "failed"]
+    detail: Any = None
+    error_code: str | None = None
+    message: str | None = None
+
+
+class DispatchAndPollStep(ABC):
+    """「派工＋輪詢」步驟的範本（給 #54；本票沒有任何實作）。
+
+    子類別實作 `dispatch`（例如建立一筆工作紀錄後 `apply_async(queue="sandbox")`，回傳工作 id）與
+    `poll`（讀工作紀錄的狀態）。結果寫進 `ctx.plan[plan_key]`；逾時或失敗丟 `DeployStepError`。
+    """
+
+    name: str = "dispatch_and_poll"
+    plan_key: str = "step"
+    poll_interval_seconds: float = 3.0
+    timeout_seconds: float = 600.0
+
+    @abstractmethod
+    async def dispatch(self, ctx: DeployContext) -> str:
+        """把工作派到別的佇列，回傳之後輪詢用的工作 id。"""
+
+    @abstractmethod
+    async def poll(self, ctx: DeployContext, job_id: str) -> StepPoll:
+        """查詢工作狀態。"""
+
+    async def __call__(self, ctx: DeployContext) -> None:
+        job_id = await self.dispatch(ctx)
+        ctx.log.append(_entry("info", f"{self.name}_dispatched", "已派出工作", job_id=job_id))
+        deadline = time.monotonic() + self.timeout_seconds
+        while True:
+            result = await self.poll(ctx, job_id)
+            if result.status != "running":
+                break
+            if time.monotonic() >= deadline:
+                raise DeployStepError(
+                    "STEP_TIMEOUT", f"步驟 {self.name} 超過 {self.timeout_seconds:g} 秒沒有完成"
+                )
+            await asyncio.sleep(self.poll_interval_seconds)
+        ctx.plan[self.plan_key] = result.detail
+        if result.status == "failed":
+            raise DeployStepError(
+                result.error_code or "STEP_FAILED", result.message or f"步驟 {self.name} 失敗"
+            )
+        ctx.log.append(_entry("info", f"{self.name}_succeeded", f"步驟 {self.name} 完成"))
 
 
 class _RuntimeCallError(Exception):
