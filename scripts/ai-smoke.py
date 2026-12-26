@@ -26,6 +26,8 @@
   印出選單與頁面數。`--dry-run` 則在程序內用假 Provider 與 `sample_fragments()` 跑四個 DSL Agent
   （應用架構、資料模型、UI 生成、流程）、組裝並驗證 DSL，不部署。
 
+`--mvp` 把需求換成 MVP 驗收用的「IT 工作需求管理系統」（與 docs/MVP_ACCEPTANCE.md 第 3 步同一段文字）。
+
 環境變數可由使用者 `source .env`、或用 `--env-file` 指向 .env 檔；腳本只取下列鍵，且絕不印出密碼：
 `SEED_ADMIN_EMAIL`、`SEED_ADMIN_PASSWORD`、`AI_SMOKE_BASE_URL`、`AI_SMOKE_RUNTIME_URL`、`API_HOST_PORT`。
 已存在的環境變數優先於 --env-file。腳本不會把 .env 的內容寫進任何檔案。
@@ -50,6 +52,14 @@ from pathlib import Path
 from typing import Any
 
 DEFAULT_REQUEST = "幫我建一套設備管理系統"
+# MVP 驗收用的需求（規格書第 11 章「IT 工作需求管理系統」，與 docs/MVP_ACCEPTANCE.md 第 3 步同一段文字）
+MVP_REQUEST = (
+    "請幫我建一套「IT 工作需求管理系統」。員工可以提出工作需求，填寫需求標題、需求分類、優先級、"
+    "需求說明、期望完成日與預估工時。需求要由申請人所屬部門的主管核准；預估工時超過 40 小時的，"
+    "核准後還要由資訊部評估。核准後由資訊部指派處理人員，處理人員更新開發進度與測試紀錄，"
+    "結案時填寫實際工時。申請人只能看到自己的需求，部門主管只能看到自己部門的需求，"
+    "資訊部可以看到全部。主管要有一個 Dashboard，看各狀態件數、各部門件數與本月結案數。"
+)
 DEFAULT_AUTO_REPLY = "請依常見做法自行決定細節，不需要再詢問；有不確定的地方請列進待釐清問題。"
 DEFAULT_TIMEOUT_SECONDS = 900
 ALLOWED_ENV_KEYS = (
@@ -170,6 +180,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--request", default=DEFAULT_REQUEST, help=f"需求內容（預設：{DEFAULT_REQUEST}）"
     )
     parser.add_argument(
+        "--mvp",
+        action="store_true",
+        help="改用 MVP 驗收的需求（IT 工作需求管理系統，docs/MVP_ACCEPTANCE.md 第 3 步）；"
+        "不能與 --request 一起用",
+    )
+    parser.add_argument(
         "--base-url",
         help="api 位址；預設 AI_SMOKE_BASE_URL，再不然 http://127.0.0.1:<API_HOST_PORT 或 8000>",
     )
@@ -196,6 +212,10 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def validate_args(args: argparse.Namespace) -> None:
+    if args.mvp:
+        if args.request != DEFAULT_REQUEST:
+            raise SmokeError("--mvp 與 --request 不能一起用", EXIT_USAGE)
+        args.request = MVP_REQUEST
     if not args.request.strip():
         raise SmokeError("--request 不可以是空白", EXIT_USAGE)
     if len(args.request) > 4000:

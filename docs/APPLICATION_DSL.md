@@ -20,10 +20,10 @@ Application DSL 是描述一個 Metadata 應用的 JSON 文件，內容包括資
 | MVP 範例 DSL（同時是測試 fixture） | `packages/application-dsl/jb_one_dsl/examples/it_request.json` |
 | TypeScript 型別 | `packages/shared-types/src/application-dsl.ts`（從 `@jb-one/shared-types` 以 `Dsl` 命名空間匯出） |
 
-api 與 agent-engine 都以 uv path dependency（editable）安裝 `jb-one-dsl`，安裝方式和 `integrations/llm` 一樣。之後 runtime 也比照辦理。
+api、agent-engine 與 runtime（`apps/runtime`）都以 uv path dependency（editable）安裝 `jb-one-dsl`，安裝方式和 `integrations/llm` 一樣。
 
 ```python
-from jb_one_dsl import validate, load_dsl, mvp_example, json_schema
+from jb_one_dsl import validate, validate_sections, load_dsl, mvp_example, json_schema
 
 result = validate(dsl_json)          # 不會丟例外
 if not result.ok:
@@ -33,6 +33,7 @@ else:
     dsl = result.dsl                 # jb_one_dsl.ApplicationDsl（Pydantic，frozen）
 
 dsl = load_dsl(dsl_json)             # 不合格時丟 DslValidationError（.issues 是全部錯誤）
+issues = validate_sections({"roles": [...], "menu": [...]})   # 只驗幾個頂層段落的結構（生成流程用，見「生成流程如何產出 DSL」）
 schema = json_schema("1.0")          # 給 Agent 的唯讀 Schema 查詢工具用
 example = mvp_example()              # MVP 範例，每次都是新的 dict
 ```
@@ -55,12 +56,14 @@ TypeScript 型別只描述結構，驗證一律在後端做。
 2. **JSON Schema 結構驗證**（Draft 2020-12）：檢查型別、必填、不允許的屬性、列舉值、代碼格式、字串運算式。
 3. **跨段落引用檢查**：檢查 Schema 表達不了的規則，完整清單見「跨段落引用檢查」一節。
 
+`validate_sections(sections, version="1.0")` 是例外：只用完整 Schema 裡指定頂層段落的定義做第 2 步的結構驗證（**不做第 3 步的跨段落引用檢查**，因為被引用的段落可能還沒產生），回傳 `ValidationIssue` 的 tuple，錯誤路徑與 `validate()` 相同；不認得的段落名稱丟 `KeyError`。
+
 每個錯誤都是 `ValidationIssue`：
 
 | 欄位 | 內容 |
 |---|---|
 | `path` | 出錯值的 JSONPath，例如 `$.approvals[0].transitions[0].steps[1].condition`。缺少必填欄位時指到那個欄位本身，例如 `$.app.code` |
-| `code` | 錯誤類別。`version.*` 是版本問題，`schema.*` 是結構問題（例如 `schema.expression_not_allowed`、`schema.unknown_type`、`schema.required`、`schema.min_items`），`ref.*` 是引用問題（例如 `ref.unknown_field`、`ref.unknown_state`、`ref.unknown_role`、`ref.unknown_service`）。`check_service_references()` 另外回 `manifest.invalid` 與 `ref.service_*`（見「services」一節） |
+| `code` | 錯誤類別。`version.*` 是版本問題，`schema.*` 是結構問題（例如 `schema.expression_not_allowed`、`schema.unknown_type`、`schema.required`、`schema.min_items`；其餘依 JSON Schema 關鍵字命名：`schema.type`、`schema.enum`、`schema.const`、`schema.pattern`、`schema.min_length`、`schema.max_length`、`schema.unique_items`、`schema.additional_properties`、`schema.one_of`，無法歸類的是 `schema.model`），`ref.*` 是引用問題（例如 `ref.unknown_field`、`ref.unknown_state`、`ref.unknown_role`、`ref.unknown_service`）。`check_service_references()` 另外回 `manifest.invalid` 與 `ref.service_*`（見「services」一節） |
 | `message` | 中文說明，直接回饋給 Agent 重交，或顯示給使用者 |
 
 ## 頂層結構
@@ -117,7 +120,7 @@ TypeScript 型別只描述結構，驗證一律在後端做。
 
 | `type` | 用途 | 型別專屬屬性 |
 |---|---|---|
-| `string` | 單行文字，建成 `varchar(max_length)`，沒寫 `max_length` 時是 `varchar(255)` | `min_length`、`max_length`（1～10000）、`pattern`（正規表示式，只比對；最長 200 字，不可有巢狀量詞如 `(a+)+`、`(a*)*` 或量詞內的多字元分支如 `(a|aa)+`，違反時 `ref.invalid_value`） |
+| `string` | 單行文字，建成 `varchar(max_length)`，沒寫 `max_length` 時是 `varchar(255)` | `min_length`、`max_length`（1～10000）、`pattern`（正規表示式，只比對；最長 200 字，不可有巢狀量詞如 `(a+)+`、`(a*)*` 或量詞內的多字元分支如 `(a\|aa)+`，違反時 `ref.invalid_value`） |
 | `text` | 多行文字，建成 `text`（長度只在寫入時檢查） | `min_length`、`max_length` |
 | `integer` | 整數 | `min`、`max` |
 | `decimal` | 小數 | `min`、`max`、`scale`（小數位數 0～6，預設 2） |
@@ -172,6 +175,13 @@ runtime 會為每個實體自動建立下列欄位。自訂欄位不能用這些
 | `within` | date、datetime | `today`、`this_week`、`this_month`、`this_year`、`last_7_days`、`last_30_days` |
 
 條件寫在哪個實體上，`field` 就只能是那個實體已宣告的自訂欄位或系統欄位。條件比對 `state` 時，值必須是存在的狀態代碼；比對 enum 欄位時，值必須是它的選項。
+
+**執行時的語意**（runtime，`apps/runtime/jb_one_runtime/records/conditions.py`；transition 與簽核步驟的條件對記錄求值，Dashboard widget 的條件轉成 SQL，兩邊語意一致）：
+
+- `eq`、`in` 遇到 null 為 false；`ne`、`not_in` 遇到 null 為 **true**。`gt`、`gte`、`lt`、`lte`、`contains`、`within` 遇到 null 為 false。
+- `is_empty` 是 null 或空字串，`is_not_empty` 相反。`contains` 不分大小寫。
+- `within` 以 **Asia/Taipei** 的日曆計算：`this_week` 從週一開始，`last_7_days`、`last_30_days` 含今天。
+- 條件裡的固定值無法轉成欄位型別（例如 date 欄位寫了不是日期的字串）時，該條件視為 false（DSL 驗證只檢查 JSON 型別，不檢查日期格式）。
 
 **不接受的寫法**（都會回 `schema.expression_not_allowed` 或 `schema.one_of`，路徑指到該條件）：
 
@@ -401,7 +411,7 @@ API 與回應格式見 [API_SPEC.md](API_SPEC.md)「簽核引擎、我的待簽�
 | 嵌入頁 | `{ "code": "report_embed", "type": "service", "title": "進階報表", "service": "report_page", "path": "/", "roles": [...] }` | 服務已宣告；必須是 page 服務（`ref.invalid_service_kind`）；`path` 必須是該服務宣告過的頁面路徑（`ref.unknown_service_path`）；`roles` 都存在（`ref.unknown_role`） |
 | list／detail 頁的 `actions` | `{ "code": "approve", "name": "核可", "service": "report_api", "method": "POST", "path": "/requests/{id}/approve", "roles": [...], "confirm": true }` | 同一頁內 `code` 不重複（`ref.duplicate_code`）；服務已宣告；必須是 api 服務；`method` 加 `path` 必須是該服務宣告過的端點（`ref.unknown_service_path`）；list 頁的 `path` 不可帶參數、detail 頁只能用 `{id}`（`ref.invalid_service_path`）；`roles` 都存在 |
 
-`actions` 的呼叫會經平台代理（`/api/v1/apps/{app_code}/svc/{service}/{path}`，Phase 3 runtime #82 出現後搬到 runtime）；`{id}` 由前端換成目前這筆資料的 id。
+`actions` 的呼叫會經平台代理（`/api/v1/apps/{app_code}/svc/{service}/{path}`，目前仍在平台 api，runtime 沒有承接這條路由，見 [API_SPEC.md](API_SPEC.md)「程式碼服務代理」）；`{id}` 由前端換成目前這筆資料的 id。
 
 ### 和 manifest 對照：`check_service_references(dsl, manifest)`
 
@@ -436,6 +446,60 @@ result = check_service_references(dsl_json, manifest_json)   # 同樣回傳 Vali
 - 有簽核步驟的 transition 必須有 `reject_to`（`ref.missing_reject_to`）。每個實體只能有一個簽核流程（`ref.duplicate_approval`）。同一角色對同一實體只能有一筆權限（`ref.duplicate_permission`）。
 - 欄位型別必須符合用途，例如 sum 只能用數字欄位、`department_manager` 的 `field` 必須是 department 欄位（`ref.invalid_field_type`）。運算子、值與欄位型別要相容（`ref.invalid_condition`）。預設值、`pattern`、`min`／`max` 要合法，user／department／reference 欄位不能寫死值（`ref.invalid_value`）。
 - `permissions` 為空且沒有 `default` 角色（`ref.no_access`）。
+
+## 生成流程如何產出 DSL（#86）
+
+AI 生成應用時，DSL 不是一次寫完，而是四個 Agent 各交一段**片段**，最後由平台邏輯組成整份 DSL 再驗證。程式在 `apps/agent-engine/jb_one_agents/agents/generation/`，流程與 API 見 [API_SPEC.md](API_SPEC.md)「AI 任務規則」、Agent 說明見 [AGENTS_CATALOG.md](AGENTS_CATALOG.md)。
+
+| 階段（任務樹的 `stage`） | Agent | 提交工具 | 片段內容（對應的 DSL 段落） |
+|---|---|---|---|
+| `app_skeleton` | A03 | `submit_app_skeleton` | `app`（名稱、說明，**沒有 `code`**）、`roles`、`menu`，另有 `skeleton`（模組、實體、頁面、各角色資料列範圍的規劃，只給後面三個階段看，**不進最終 DSL**） |
+| `data_model` | A05 | `submit_data_model` | `entities`、`permissions` |
+| `ui` | A04 | `submit_pages` | `pages`、`dashboards` |
+| `workflow` | A08 | `submit_approvals` | `approvals`（沒有簽核需求給空陣列） |
+| `app_release` | A11（平台邏輯，不呼叫模型） | — | 組裝、驗證、建版本、dry-run、部署（見下） |
+
+每一段片段存在子任務的 `result.dsl_fragment`；四段合起來才是整份 DSL。`services` 不由這四個階段產生，組裝時沿用上一版 DSL 的 `services`（沒有上一版是 `[]`）。
+
+**每一階段的生成與驗證**（`core.py`、`fragments.py`）：
+
+1. 輸入是已確認的需求文件（六份）、前面階段的片段與上一版 DSL；有上一版 DSL 時階段結果的 `mode` 是 `revision`，否則是 `new`。
+2. 模型只能用兩個工具：提交工具（強制呼叫）與唯讀的 `read_dsl_schema`（`schema_tool.py`，`section` 是 `app`、`roles`、`menu`、`entities`、`fields`、`permissions`、`pages`、`dashboards`、`approvals`、`conditions`，回傳 `jb_one_dsl.json_schema()` 裡對應的段落與它引用的 `$defs`）。沒有資料庫、HTTP、shell；輸入沒有任何應用資料列。
+3. 提交後先過 Pydantic（片段頂層結構），再過 `stage_issues()`：`app_skeleton` 用 `validate_sections()` 驗 `app`、`roles`、`menu` 的結構，再加上對照 `skeleton` 的自訂檢查（代碼格式與重複、引用的角色與實體是否存在等）；其他階段組一份「暫時 DSL」（還沒產生的段落放能通過驗證的 stub 資料）交給 `jb_one_dsl.validate()`，**只保留路徑落在本階段段落的錯誤**（`data_model` 看 `$.entities`、`$.permissions`；`ui` 看 `$.pages`、`$.dashboards`、`$.menu`）。
+4. 不合格時錯誤（帶 JSON 路徑）以 `tool_result(is_error)` 回給模型重交。提交次數上限是 `agents.max_retries` ＋ 1，超過就失敗（`AI_DSL_INVALID`，任務失敗原因 `dsl_invalid`）；`max_tokens` 截斷又沒有可用提交是 `AI_OUTPUT_TRUNCATED`。
+5. 通過後由程式（不靠模型）從片段整理一張產出卡（`artifacts.py`，SSE `artifact.created`）。
+
+**`app_release` 階段**（`release.py`、`apps/worker/jb_one_worker/app_release_runtime.py`）：
+
+1. **組裝並驗證**：`assemble_dsl()` 把四段片段組成整份 DSL（`dsl_version` 固定 `"1.0"`，`app.code` 一律用 `applications.code`），再跑完整的 `jb_one_dsl.validate()`（含跨段落引用檢查）；不合格 → `AI_DSL_INVALID`。
+2. **建立應用版本**：`create_app_version`（狀態 `validated`），`services`、`git_commit_hash` 沿用目前測試版本。
+3. **檢查資料結構變更**：呼叫 runtime 內部介面的 dry-run；回 `rejected`（有破壞性變更，ADR-0015）→ 版本標 `rejected`、階段失敗（`APP_DEPLOY_REJECTED`，失敗原因 `deploy_rejected`），測試環境維持原版本。
+4. **部署到測試環境**：建 `deployments` 並在同一個 worker 程序內執行到結束；失敗 → `APP_DEPLOY_FAILED`（`deploy_failed`）。成功後對話回「已部署 vN」與測試環境連結 `/apps/{code}`。
+
+整個流程的錯誤代碼見 [API_SPEC.md](API_SPEC.md)「錯誤碼」。
+
+## runtime 實作範圍與已知限制
+
+Metadata Runtime（`apps/runtime`，ADR-0001、0011、0016）目前對各段落的處理：
+
+| 段落 | runtime 怎麼用 |
+|---|---|
+| `roles`、`permissions` | 解析使用者的應用角色（直接指派、部門指派、平台角色、`default`），依角色與資料列範圍決定可見性與可做的動作 |
+| `entities` | 部署時產生資料表與索引（只做加法，ADR-0015）；記錄的新增、修改、刪除、驗證與異動紀錄 |
+| `pages`、`menu` | 依 `roles` 過濾後放進 manifest；列表頁的 `columns`、`filters`、`search_fields`、`default_sort`、`page_size` 決定列表查詢的白名單與預設值。`service` 頁與頁面的 `actions` 原樣放在 manifest，runtime 不呼叫程式碼服務 |
+| `approvals` | 簽核引擎（transition、核准、退回、我的待簽、outbox 事件），規則見「簽核引擎的執行規則」 |
+| `dashboards` | `count`、`sum`、`group_by` 三種 widget，套用使用者的資料列範圍 |
+| `services` | runtime 不解讀這一段；程式碼服務由平台的部署與代理處理（見 CODE_SERVICES.md） |
+
+DSL 與 runtime 目前**沒有**的能力（要用就需要新的 `dsl_version` 或 ADR）：
+
+- widget 只有 `count`、`sum`、`group_by`，沒有折線、表格或自訂圖表；`sum` 只能加總 integer、decimal 欄位。
+- 條件只能「欄位 op 固定值」，沒有欄位對欄位比較、跨實體條件或運算式。
+- 權限是「角色 × 實體 × 動作 × 資料列範圍」，沒有欄位層級權限。
+- 每個實體最多一個簽核流程；同一個 transition 的簽核步驟依序執行，沒有平行的步驟；核准人在送出當下解析一次。
+- reference 欄位在資料庫沒有外鍵，由 runtime 在寫入時檢查。
+- outbox 事件只寫入資料表，發送程序（轉給 n8n）尚未實作。
+- `validate()` 目前只支援 `dsl_version` `"1.0"`。
 
 ## 版本與相容性
 
@@ -491,9 +555,11 @@ pnpm --filter @jb-one/shared-types typecheck              # 編譯期對齊（�
 pnpm --filter @jb-one/shared-types test                   # 執行期對齊（鍵清單與列舉常數比對 Schema、解析 fixture）
 ```
 
-- `packages/application-dsl/tests/test_dsl_validation.py`：MVP 範例通過驗證，每一類違規各有失敗案例，並斷言錯誤路徑。
+- `packages/application-dsl/tests/test_dsl_validation.py`：MVP 範例通過驗證，每一類違規各有失敗案例，並斷言錯誤路徑；`validate_sections()` 也在這裡。
 - `packages/application-dsl/tests/test_dsl_service_references.py`：`check_service_references()` 對照 manifest（引用存在、不存在、種類不符、manifest 不合格）。
 - `packages/application-dsl/tests/test_dsl_alignment.py`：Pydantic 模型的欄位、必填與列舉值必須和 Schema 一致。
+- `apps/agent-engine/tests/test_engine_generation.py`、`apps/api/tests/test_generation_flow.py`：生成流程（片段驗證與重交、組裝、`app_release`、`continue`）。
+- `apps/runtime/tests/test_runtime_approvals_unit.py`、`apps/api/tests/test_runtime_approvals.py`：簽核引擎與條件求值。
 - `packages/shared-types/test/application-dsl.test.ts`：TypeScript 介面的鍵與必填（編譯期綁定型別）、列舉常數必須和 Schema 一致，同一份 MVP fixture 在 TypeScript 這一側也要能解析。
 
 修改 Schema 時，要同步修改 Python 模型、TypeScript 型別、本文件，必要時也修改範例。少改任何一邊，對齊測試都會失敗。

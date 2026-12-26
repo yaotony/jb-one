@@ -2,7 +2,7 @@
 
 平台的 12 個 Agent（規格書 2.3，代碼 A01～A12）。Agent 的 prompt、工具與流程定義在程式碼（ADR-0005），資料庫 `agents` 表只存執行設定；清單的**唯一來源**是 [`integrations/llm/jb_one_llm/agents_catalog.py`](../integrations/llm/jb_one_llm/agents_catalog.py)，`database/seeds/seed.py` 依它同步 `agents` 表。規則與工具見 [AGENT_RULES.md](AGENT_RULES.md)，API 見 [API_SPEC.md](API_SPEC.md) 的 Agent 管理。
 
-**implemented**：程式碼是否已實作。`false` 的 Agent 會出現在清單與任務樹上，但資料庫 CHECK 與 API 都不允許啟用（啟用、調整回 409）。目前 A01～A08（#52、#53、#86）與 A12 為 `true`（A12 預設停用）；A09～A11 尚未實作（A11 在 #86 只有「產生版本與測試部署」階段，是平台邏輯、不呼叫模型，仍不可啟用）。
+**implemented**：程式碼是否已實作。`false` 的 Agent 會出現在清單與任務樹上，但資料庫 CHECK 與 API 都不允許啟用（啟用、調整回 409）。目前 A01～A08（#52、#53、#86）與 A12 為 `true`（A12 預設停用）；A09～A11 尚未實作（A11 掛在 `app_release`、`build`、`deployment` 三個任務樹階段，都是平台邏輯、不呼叫模型，仍不可啟用；A09、A10 在 Phase 5 以後）。
 
 ## 清單
 
@@ -20,14 +20,14 @@
 | A08 | Workflow Agent | 流程自動化 | **是** | `claude-sonnet-5-5` | 200,000 | 600 | 2 | 3（簽核流程 DSL，#86） |
 | A09 | QA Agent | 自動測試 | 否 | `claude-sonnet-5-5` | 200,000 | 600 | 2 | 5 |
 | A10 | Security Agent | 資安檢查 | 否 | `claude-sonnet-5-5` | 200,000 | 600 | 2 | 5 |
-| A11 | DevOps Agent | 建置及部署 | 否（`build`、`deployment` 階段是平台邏輯，見下） | `claude-sonnet-5-5` | 200,000 | 600 | 2 | 5 |
+| A11 | DevOps Agent | 建置及部署 | 否（`app_release`、`build`、`deployment` 階段是平台邏輯，見下） | `claude-sonnet-5-5` | 200,000 | 600 | 2 | 5 |
 | A12 | Maintenance Agent | 維運及修復 | **是**（預設停用） | `claude-sonnet-5-5` | 60,000 | 300 | 0 | 7 |
 
 - 預算＝一次執行可用的 Token（輸入＋輸出）；逾時＝階段逾時；重試＝「重新執行」的上限，**不是**階段自動重試（見 AGENT_RULES.md）。例外：A03 的重試是服務合約重交上限（＋1）；A03、A05、A04、A08 在 Metadata 階段（#86）的重試同時是 **DSL 片段重交上限（＋1）**；**A05～A07 在程式碼階段的重試是檢查失敗後的自動修正輪數上限**（預設 3，#53）。
 - 模型 provider 一律 `anthropic`（ADR-0014）；模型名稱限 `ANTHROPIC_PRICES_JSON` 的允許清單（預設 `claude-sonnet-5-5`、`claude-opus-5-5`）。
 - **A12 預設停用**：會自動執行修復動作，新安裝與既有環境都由 IT Admin 在 Agent 管理頁啟用（`agents_catalog.py` 的 `enabled_by_default=False`）；停用時異常紀錄照常建立，只是沒有自動診斷。A12 的重試是 0：診斷任務不能「重新執行」，要重新診斷請在異常紀錄按「重新診斷」。
 - **A01 的模型、Token 預算、逾時目前沒有作用**：Orchestrator 是純邏輯、不呼叫模型，父任務的預算與逾時是可執行子任務的加總；只有 A01 的「重試」被用來當整個任務的重新執行上限。
-- **所屬 Phase** 依規格書 v1.0 第九章：Architect、Database、Frontend、Backend 列在 Phase 4，QA、Security 與 DevOps（CI/CD、部署）在 Phase 5，Workflow 在 Phase 6，Maintenance 在 Phase 7。但 ADR-0001／0012 讓 Phase 3 先做 Application DSL 的生成，所以 A04、A05（介面、資料模型的 DSL 版本）在 Phase 3 的 #86 啟用：A05 在 `agents/database/dsl/` 加 DSL 子圖（資料模型），A03 在 `agents/architect/dsl/` 加 DSL 子圖（應用架構：app、roles、menu），A04 做頁面與儀表板，A08 做簽核流程；A03 的服務合約（#52）與 A05 的程式碼服務 migration（#53）仍是 Phase 4 的另一條線。確切歸屬以各 Phase 規劃時的 issue 為準，這一欄是目前的最佳推定。
+- **所屬 Phase** 依規格書 v1.0 第九章：Architect、Database、Frontend、Backend 列在 Phase 4，QA、Security 與 DevOps（CI/CD、部署）在 Phase 5，Workflow 在 Phase 6，Maintenance 在 Phase 7。但 ADR-0001／0012 讓 Phase 3 先做 Application DSL 的生成，所以 A04、A05（介面、資料模型的 DSL 版本）在 Phase 3 的 #86 啟用：A05 在 `agents/database/dsl/` 加 DSL 子圖（資料模型），A03 在 `agents/architect/dsl/` 加 DSL 子圖（應用架構：app、roles、menu），A04 做頁面與儀表板，A08 做簽核流程；A03 的服務合約（#52）與 A05 的程式碼服務 migration（#53）仍是 Phase 4 的另一條線。**A06、A07 不適用於 Metadata 應用**：Metadata 應用只由 A03／A05／A04／A08 產生的 DSL 組成（ADR-0001），沒有程式碼服務，這兩個 Agent 只在 Phase 4 的程式碼服務階段（`backend`、`frontend`）使用；A09、A10 與 A11 本身（模型版）在 Phase 5 以後。確切歸屬以各 Phase 規劃時的 issue 為準，這一欄是目前的最佳推定。
 
 ## 已實作
 
@@ -81,16 +81,16 @@
 | `ui` | A04 | `agents/ui/` | `submit_pages` | `pages`、`dashboards` | 頁面 |
 | `workflow` | A08 | `agents/workflow/` | `submit_approvals` | `approvals`（可為空陣列） | 簽核流程 |
 
-- **工具**：只有模型的提交工具與唯讀的 `read_dsl_schema`（`section` 為 `app`／`roles`／`menu`／`entities`／`fields`／`permissions`／`pages`／`dashboards`／`approvals`／`conditions`，回傳 `jb_one_dsl.json_schema()` 對應段落）。**沒有資料庫、HTTP、shell、repo 工具，輸入不含任何應用資料列**；工具邊界有測試固定。
+- **工具**：只有模型的提交工具與唯讀的 `read_dsl_schema`（`section` 為 `app`／`roles`／`menu`／`entities`／`fields`／`permissions`／`pages`／`dashboards`／`approvals`／`conditions`，回傳 `jb_one_dsl.json_schema()` 對應段落）。**沒有資料庫、HTTP、shell、repo 工具，輸入不含任何應用資料列**；工具邊界由 `apps/agent-engine/tests/test_engine_generation.py` 固定（每個階段 `tools ⊆ {read_dsl_schema}`、`GenerationInputs` 欄位固定）。
 - **輸入**：已確認的五份 Markdown 與 `REQUIREMENTS.json` 的 `structured`、專案摘要、前面階段的 `dsl_fragment`、應用代碼與名稱，以及（修改時）測試環境目前版本的 DSL。
 - **流程**：LangGraph `context → generate → finish`。`generate` 強制呼叫工具；提交後先過 Pydantic 與「段落驗證」（用 `jb_one_dsl.validate` 組一份暫時 DSL，只保留路徑落在本階段段落的錯誤，再加自訂檢查），不合格就回 `is_error` 的 tool_result（列出 JSON 路徑與訊息，最多 20 條）讓模型重交。提交次數上限＝`max(agents.max_retries, 0) + 1`，回合上限 12（含查 Schema）；超過 → `AI_DSL_INVALID`（任務失敗原因 `dsl_invalid`，訊息列出前 5 條路徑）；`max_tokens` 截斷 → `AI_OUTPUT_TRUNCATED`。
 - **修改（修改既有應用）**：有上一版 DSL 時 `mode=revision`，prompt 要求**保留既有 code 與欄位型別、只做加法**（ADR-0015）。
 - **子任務 `result`**：`summary`、`dsl_fragment`、`artifact`（產出卡，由程式從片段產生、不靠模型）、`attempts`、`mode`；片段不寫進 `specifications`、也不發訊息。
 - `max_tokens`：A03／A08 16,000、A05／A04 32,000。每次成功的階段至少 1 次模型呼叫。
 
-**`app_release`（A11，平台邏輯、不呼叫模型）**：`assemble_dsl` 把四個片段組成一份 DSL（`app.code` 一律用 `applications.code`、`services` 沿用上一版）→ `jb_one_dsl.validate` → 建 `app_versions`（`validated`）→ 呼叫 runtime dry-run → 建 `deployments`（`queued`）→ 在同一個 worker 程序內 `run_deployment`（不排 Celery，避免單一並行名額自己等自己）→ 在對話發訊息「應用「X」vN 已部署到測試環境…開啟測試環境：/apps/{code}」。步驟：組裝並驗證、建立應用版本、檢查資料結構變更、部署到測試環境。dry-run 回 `rejected`（有破壞性變更）→ 版本標 `rejected`、失敗原因 `deploy_rejected`；部署失敗或 runtime 連不上 → `deploy_failed`。因為 A11 的「建置及部署」程式碼階段（#54）尚未實作，A11 在 Agent 管理頁仍是未實作、不可啟用；`app_release` 不看 Agent 啟停（`AGENT_DEFINITIONS["app_release"].uses_model = False`）。
+**`app_release`（A11，平台邏輯、不呼叫模型）**：`assemble_dsl` 把四個片段組成一份 DSL（`app.code` 一律用 `applications.code`、`services` 沿用上一版）→ `jb_one_dsl.validate` → 建 `app_versions`（`validated`）→ 呼叫 runtime dry-run → 建 `deployments`（`queued`）→ 在同一個 worker 程序內 `run_deployment`（不排 Celery，避免單一並行名額自己等自己）→ 在對話發訊息「應用「X」vN 已部署到測試環境…開啟測試環境：/apps/{code}」。步驟：組裝並驗證、建立應用版本、檢查資料結構變更、部署到測試環境。dry-run 回 `rejected`（有破壞性變更）→ 版本標 `rejected`、失敗原因 `deploy_rejected`；部署失敗或 runtime 連不上 → `deploy_failed`。`app_release` 與 `build`、`deployment`（#53、P4-f #54）一樣沒有 prompt、不呼叫模型，所以 A11 在 Agent 管理頁仍是未實作、不可啟用；`app_release` 不看 Agent 啟停（`AGENT_DEFINITIONS["app_release"].uses_model = False`）。
 
-**A06／A07**：維持已實作、可在 Agent 管理頁啟停（Phase 4 的程式碼階段要用）。Metadata 應用的服務合約沒有服務，`backend`／`frontend` 子任務在畫面上顯示「Metadata 應用不需要（沒有程式碼服務）」（狀態 `skipped`）。
+**A06／A07**：不適用於 Metadata 應用，不參與 Metadata 階段（上表沒有它們），維持已實作、可在 Agent 管理頁啟停（只有 Phase 4 的程式碼階段要用；Agent 管理頁沒有「不適用」標示，#44 原先規劃的 `not_applicable` 任務狀態沒有做，改沿用 `skipped`）。Metadata 應用的服務合約沒有服務，`backend`／`frontend` 子任務在畫面上顯示「Metadata 應用不需要（沒有程式碼服務）」（狀態 `skipped`）。
 
 ### A05 Database Agent、A06 Backend Agent、A07 Frontend Agent（程式碼階段，#53）
 
@@ -105,9 +105,9 @@
 | 模型呼叫 | 每個服務：實作 1 次以上的工具迴圈（每輪 1 次呼叫，直到 `submit_work`）；每次修正再一個工具迴圈 |
 | 限制 | 自動修正輪數＝`agents.max_retries`（預設 3）；工具迴圈 `CODE_AGENT_MAX_TURNS`（25）；程式碼階段合計 `CODE_GENERATION_TOKEN_BUDGET`（2,000,000，每次派送重新計算）；建置合計 `CODE_BUILD_TOTAL_TIMEOUT_SECONDS`（3,600）。超過輪數 → 對話「需要人處理」、任務 failed、PR 保留不合併 |
 
-### A11 DevOps：`build`、`deployment` 階段（平台邏輯，Agent 本身未實作）
+### A11 DevOps：`app_release`、`build`、`deployment` 階段（平台邏輯，Agent 本身未實作）
 
-任務樹的 `build`（建置與檢查）與 `deployment`（測試環境部署）兩個階段掛 A11 的代碼，但**不呼叫模型、沒有 prompt**，也沒有交給模型的工具（`tools/__init__.py` 的 `BUILD_STAGE_TOOLS`、`DEPLOY_STAGE_TOOLS` 只記讀取建置結果），是 worker 內的平台邏輯，所以 `agents` 表的 A11 仍是「未實作」、不能啟用（設定的模型、Token 預算對這兩個階段沒有作用；階段逾時取 A11 的逾時＋建置總時限）。
+任務樹的 `app_release`（產生版本與測試部署，Metadata 應用，#86，說明見上一節）、`build`（建置與檢查）與 `deployment`（測試環境部署，程式碼服務）三個階段掛 A11 的代碼，但**不呼叫模型、沒有 prompt**，也沒有交給模型的工具（`tools/__init__.py` 的 `RELEASE_TOOLS` 是空的，`BUILD_STAGE_TOOLS`、`DEPLOY_STAGE_TOOLS` 只記讀取建置結果），是 worker 內的平台邏輯，所以 `agents` 表的 A11 仍是「未實作」、不能啟用（設定的模型、Token 預算對這些階段沒有作用；`build`、`deployment` 的階段逾時取 A11 的逾時＋建置總時限）。下表是程式碼服務的兩個階段。
 
 | 階段 | 位置 | 做什麼 |
 |---|---|---|
@@ -154,12 +154,12 @@ API 只能啟用／停用與調每小時上限（`PUT /ops/settings`），不能
 |---|---|---|---|
 | A09 QA | DSL 或程式碼、驗收條件 | 測試案例、測試報告、錯誤分析 | 只用合成資料（ADR-0004） |
 | A10 Security | DSL 或程式碼、相依套件 | 掃描報告與修正建議 | — |
-| A11 DevOps | 通過測試的版本 | 建置、測試環境部署紀錄 | 正式發布一律人工核准（ADR-0008）。任務樹上的 `build`、`deployment` 兩個階段掛 A11 的代碼，但都是平台邏輯（#53、P4-f #54），不呼叫模型；A11 本身（例如由模型分析部署失敗）仍未實作 |
+| A11 DevOps | 通過測試的版本 | 建置、測試環境部署紀錄 | 正式發布一律人工核准（ADR-0008）。任務樹上的 `app_release`、`build`、`deployment` 三個階段掛 A11 的代碼，但都是平台邏輯（#86、#53、P4-f #54），不呼叫模型；A11 本身（例如由模型分析部署失敗）仍未實作 |
 
 ## 新增或啟用一個 Agent 的步驟
 
 1. 開 issue（說明 Agent 的輸入、輸出、工具與驗收），不要直接改 `agents` 表——沒有 `POST /agents`。
 2. 在 `apps/agent-engine/jb_one_agents/agents/<名稱>/` 寫 prompt、輸出 schema、LangGraph 圖與工具；在 `agents/registry.py` 註冊階段；工具要列入 `tools/__init__.py` 的 `TOOLS`（宣告分類）與 `AGENT_TOOLS`。
 3. 用 `FakeProvider` 寫流程測試（一次到底、失敗、取消、預算用完）。
-4. 把 `agents_catalog.py` 與 `orchestrator/stages.py` 的 `implemented` 改為 `True`、補預設模型與預算；跑 seed（已存在的列只更新 `implemented`；剛從未實作變成已實作的 Agent，seed 會把它改成 `enabled`，之後 IT Admin 在 Agent 管理頁停用不會被 seed 覆寫）。
+4. 把 `agents_catalog.py` 的 `implemented` 改為 `True`、補預設模型與預算，並在 `orchestrator/stages.py` 把該階段加進 `STAGES`（`kind` 為 `agent` 或 `code`；`implemented` 由 `kind` 推導，佔位階段 `deferred` 放在 `DEFERRED_STAGES`）；跑 seed（已存在的列只更新 `implemented`；剛從未實作變成已實作的 Agent，seed 會把狀態與執行設定改成目錄的預設值〔`enabled`，A12 這類 `enabled_by_default=False` 的維持 `disabled`〕，之後 IT Admin 在 Agent 管理頁停用或調整不會被 seed 覆寫）。
 5. 更新本文件與 `AGENT_RULES.md` 的工具清單。
