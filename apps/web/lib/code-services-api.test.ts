@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { jsonResponse } from "@/test/helpers";
 import { clientOptions, ok } from "@/test/project-fixtures";
 import {
+  commentPullRequest,
   getBuild,
   getBuildDiff,
   getBuildLog,
@@ -31,6 +32,7 @@ describe("code-services-api", () => {
       { call: (f) => getBuild("b1", clientOptions(f)), method: "GET", path: "/api/v1/builds/b1" },
       { call: (f) => getBuildLog("b1", clientOptions(f)), method: "GET", path: "/api/v1/builds/b1/log" },
       { call: (f) => getBuildDiff("b1", clientOptions(f)), method: "GET", path: "/api/v1/builds/b1/diff" },
+      { call: (f) => commentPullRequest("s1", 7, "請改用分頁", clientOptions(f)), method: "POST", path: "/api/v1/services/s1/pull-requests/7/comments", body: { body: "請改用分頁" } },
       { call: (f) => retryBuild("b1", clientOptions(f)), method: "POST", path: "/api/v1/builds/b1/retry" },
     ];
     for (const { call, method, path, body } of cases) {

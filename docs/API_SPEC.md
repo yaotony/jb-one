@@ -251,6 +251,7 @@ AI Agent 中心 › 模型管理頁使用。所有回應都不含 API key。
 | Method | Path | 說明 | 權限 | 失敗 |
 |---|---|---|---|---|
 | GET | `/ai/usage` | 本月（UTC）用量：`month`、`calls`、`input_tokens`、`output_tokens`、`cost_twd`、`budget_twd`（`AI_MONTHLY_BUDGET_TWD`）、`budget_percent`、`unpriced_calls`（缺價格而無法計成本的成功呼叫數）。數字最多延遲 1 分鐘（Redis 快取，每次寫入 `llm_calls` 後會清快取） | `ai.usage.read` | 401、403 |
+| GET | `/ai/usage/stages` | 本月（UTC）依 `llm_calls.metadata.stage` 彙總的成本分項（#55，模型管理頁「成本分項」）：`month`、`stages[]`（`stage`、`calls`、`input_tokens`、`output_tokens`、`cost_twd`，依成本由大到小；沒有 stage 的呼叫不列入）。直接查 `llm_calls`，不經 Redis 快取 | `ai.usage.read` | 401、403 |
 | GET | `/ai/providers` | Provider 狀態：`name`（`anthropic`／`openai`／`local`）、`label`、`implemented`、`configured`（只表示伺服器端有沒有設定 key）、`default_model`、`circuit_open`、`circuit_retry_after_seconds` | `agents.read` | 401、403 |
 | POST | `/ai/providers/{provider}/test` | 送固定訊息「請回覆 OK」經 Gateway（遮罩、預算、熔斷、寫 `llm_calls`，`agent_code` 記為 `system.test`）。回 `provider`、`model`、`reply`（≤200 字）、`input_tokens`、`output_tokens`、`latency_ms`、`cost_twd`、`call_id`；寫稽核 `ai.provider.test` | `agents.manage` | 401、403、404（沒有這個 Provider）、402、429、501（OpenAI、Local 未實作）、502、503、504（Gateway 錯誤碼見「錯誤碼」） |
 

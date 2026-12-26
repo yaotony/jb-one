@@ -43,7 +43,7 @@ import { ProgressPanel } from "./progress-panel";
 import type { TaskActions } from "./task-controls";
 import { applyConfirmed } from "./document-preview";
 import { ProjectSummary } from "./project-summary";
-import { isContractConfirmed } from "./task-format";
+import { CODE_STAGES, isAwaitingMerge, isContractConfirmed } from "./task-format";
 import { TaskProgress, waitingContract, type TaskView } from "./task-progress";
 import { CONVERSATION_STATUS } from "./workspace-format";
 
@@ -266,7 +266,10 @@ export function Workspace({
   }, [selectedId, clientOptions, updateThread, loadProgress]);
 
   const setTask = useCallback((conversationId: string, task: AgentTask) => {
-    setTaskViews((current) => ({ ...current, [conversationId]: { task, lastStep: null } }));
+    setTaskViews((current) => ({
+      ...current,
+      [conversationId]: { ...current[conversationId], task, lastStep: null },
+    }));
   }, []);
 
   // ---- SSE：整個專案的任務事件 ----
@@ -342,7 +345,13 @@ export function Workspace({
             }));
             // 別人確認了服務合約（waiting_user → queued，#52）：事件不帶 result，重抓任務才知道
             // 合約已確認、這個任務不再算進行中
-            if (payload.status === "queued" && views[conversationId]?.task.status === "waiting_user") {
+            // 程式碼階段做完、建置通過待合併（running → queued，#53）：同樣事件不帶 result，重抓才有 PR 與建置清單
+            const before = views[conversationId]?.task;
+            const holdAfterCode =
+              payload.status === "queued" &&
+              before?.status === "running" &&
+              before.children.some((c) => CODE_STAGES.includes(c.stage ?? "") && c.implemented);
+            if ((payload.status === "queued" && before?.status === "waiting_user") || holdAfterCode) {
               void getTask(payload.task_id, clientOptions).then((result) => {
                 if (result.ok) setTask(conversationId, result.data);
               });
@@ -395,6 +404,19 @@ export function Workspace({
             lastStep: payload.step,
             task: {
               ...view.task,
+              // 這次呼叫的 Token 與成本加到該階段（右欄逐階段顯示）
+              children: view.task.children.map((c) =>
+                c.id === payload.task_id
+                  ? {
+                      ...c,
+                      usage: {
+                        input_tokens: c.usage.input_tokens + payload.input_tokens,
+                        output_tokens: c.usage.output_tokens + payload.output_tokens,
+                        cost_twd: c.usage.cost_twd + payload.cost_twd,
+                      },
+                    }
+                  : c,
+              ),
               usage: {
                 input_tokens: payload.total_input_tokens,
                 output_tokens: payload.total_output_tokens,
@@ -402,6 +424,51 @@ export function Workspace({
               },
             },
           }));
+          break;
+        }
+        case "pr.opened": {
+          const payload = event.payload;
+          updateView(conversationOfTask(payload.task_id), (view) => ({
+            ...view,
+            pullRequests: [
+              ...(view.pullRequests ?? []).filter((p) => p.service !== payload.service),
+              {
+                service: payload.service,
+                stage: payload.stage,
+                pr_number: payload.pr_number,
+                pr_url: payload.pr_url,
+                branch: payload.branch,
+              },
+            ],
+          }));
+          break;
+        }
+        case "build.started":
+        case "build.check":
+        case "build.completed":
+        case "build.failed": {
+          // 手動建置沒有 task_id，不屬於任何工單；Agent 觸發的帶後端／前端子任務 id
+          if (!event.task_id) break;
+          const build = event.payload.build;
+          const status =
+            event.event_type === "build.check" ? (build.status === "building" ? "checking" : build.status) : build.status;
+          updateView(conversationOfTask(event.task_id), (view) => {
+            const list = view.builds ?? [];
+            const next = {
+              build_id: build.build_id,
+              service_id: build.service_id,
+              service_name: build.service_name,
+              status,
+              attempt: build.attempt,
+              error_message: build.error_message,
+            };
+            return {
+              ...view,
+              builds: list.some((b) => b.build_id === build.build_id)
+                ? list.map((b) => (b.build_id === build.build_id ? next : b))
+                : [...list, next],
+            };
+          });
           break;
         }
         case "document.created": {
@@ -456,7 +523,7 @@ export function Workspace({
     // 這段對話已有進行中的任務：當成補充訊息；否則送出需求交給 Agent
     // 合約已確認、等待程式碼生成的任務不算進行中（#52）：新的需求照常送出，後端會取消那個舊任務
     const current = taskViewsRef.current[conversationId]?.task;
-    const busy = !!current && ACTIVE_TASK.has(current.status) && !isContractConfirmed(current);
+    const busy = !!current && ACTIVE_TASK.has(current.status) && !isContractConfirmed(current) && !isAwaitingMerge(current);
     const result = busy
       ? await sendMessage(
           conversationId,
@@ -673,6 +740,7 @@ export function Workspace({
           view={context.task}
           documents={context.documents}
           clientOptions={clientOptions}
+          projectId={context.project.id}
           actions={taskActions(context)}
           canConfirm={!archived && context.project.can_write}
           canConfirmContract={

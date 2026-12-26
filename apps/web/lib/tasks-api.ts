@@ -111,6 +111,12 @@ export const TASK_EVENT_TYPES: Exclude<TaskEventType, "heartbeat">[] = [
   "message.created",
   "document.created",
   "usage.updated",
+  "pr.opened",
+  "build.started",
+  "build.check",
+  "build.completed",
+  "build.failed",
+  // deploy.*（P4-f #54）：型別已預留，前端第二部分才處理
 ];
 
 export interface ProjectEventsOptions extends ApiClientOptions {

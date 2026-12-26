@@ -32,6 +32,12 @@ export function defaultSteps(stage: string | null | undefined): StepDefinition[]
 /** 程式碼階段：合約確認後排隊等待，這一版不會執行。 */
 export const CODE_STAGES = ["database", "backend", "frontend", "build", "deployment"];
 
+/** 工作區右欄「程式碼階段」清單的順序（P4-g）：架構設計→資料庫→後端→前端→建置與檢查→測試環境部署。 */
+export const CODE_PIPELINE = ["architecture", "database", "backend", "frontend", "build", "deployment"];
+
+export const AWAITING_MERGE_LABEL = "建置通過、待合併";
+export const NEEDS_HUMAN_LABEL = "需要人處理";
+
 export const CODE_PENDING_NOTE = "等待程式碼生成（後續版本提供）";
 export const SKIPPED_NOTE = "不需要程式碼服務";
 export const CONTRACT_CONFIRMED_LABEL = "合約已確認，等待程式碼生成";
@@ -46,6 +52,18 @@ export function notImplementedNote(stage: string | null | undefined): string {
 /** 父任務排隊中且服務合約已確認：等待程式碼生成（這一版不會執行）。 */
 export function isContractConfirmed(task: AgentTask): boolean {
   return task.status === "queued" && task.result?.contract_status === "confirmed";
+}
+
+/** 程式碼階段做完、建置通過，停在待合併（父任務 `result.code_status`，P4-e #53）。 */
+export function isAwaitingMerge(task: AgentTask): boolean {
+  return task.status === "queued" && task.result?.code_status === "awaiting_merge";
+}
+
+/** 會讓人需要介入的程式碼階段失敗（自動修正用完、平台問題…）。 */
+const HUMAN_STAGES = ["database", "backend", "frontend", "build"];
+
+export function needsHuman(child: AgentTask): boolean {
+  return child.status === "failed" && HUMAN_STAGES.includes(child.stage ?? "");
 }
 
 export const TASK_STATUS_LABEL: Record<TaskStatus, { label: string; tone: "ok" | "warn" | "bad" | "info" | "gray" }> = {
@@ -75,6 +93,7 @@ const ORDER_STAGE: Record<TaskStatus, OrderStage> = {
 function stageNote(task: AgentTask, child: AgentTask): string | undefined {
   if (child.status === "not_implemented") return notImplementedNote(child.stage);
   if (child.status === "skipped") return SKIPPED_NOTE;
+  if (child.status === "queued" && isAwaitingMerge(task) && child.stage === "deployment") return "待合併後部署";
   if (child.status === "queued" && isContractConfirmed(task) && CODE_STAGES.includes(child.stage ?? "")) {
     return CODE_PENDING_NOTE;
   }
