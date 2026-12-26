@@ -82,6 +82,8 @@ _SECRET_PATTERNS = (
     # 外部連線（#61）：Teams／Power Automate webhook URL（網址本身就是憑證）
     re.compile(r"https://[^\s\"']+\.webhook\.office\.com/[^\s\"']+"),
     re.compile(r"https://[^\s\"']+\.logic\.azure\.com[^\s\"']*sig=[^\s\"']+"),
+    # Power Automate「Post to a channel when a webhook request is received」的新網域（2025 起）
+    re.compile(r"https://[^\s\"']+\.powerplatform\.com[^\s\"']*sig=[^\s\"']+"),
     # URL 內嵌的密碼：scheme://user:password@host → 只遮密碼（group 1＝前綴、group 2＝@）
     _URL_USERINFO,
 )
