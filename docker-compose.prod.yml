@@ -19,7 +19,7 @@
 # - PostgreSQL、Redis、registry、n8n 不對主機開 port；api、web、gitea 只綁 127.0.0.1，由反向代理（Nginx，之後的票）對外
 # - 知識庫（#70）：api／worker 的 embedding 與 KNOWLEDGE_* 變數由基底 compose 轉進（共用 api-environment）；
 #   volume `knowledge` 也在基底宣告。要用 embedding 需在 .env 設 VOYAGE_API_KEY；AI_EMBEDDING_DIMENSIONS
-#   在第一次 `make migrate`（migration 0019）建立 vector(N) 時固定，之後改它必須新增 migration 並重新處理全部文件
+#   在第一次 `make migrate`（migration 0020）建立 vector(N) 時固定，之後改它必須新增 migration 並重新處理全部文件
 # - n8n（#69）：固定版本；N8N_ENCRYPTION_KEY、N8N_WEBHOOK_SECRET、N8N_DB_PASSWORD（基底 compose 強制）與
 #   N8N_EDITOR_BASE_URL（編輯器對外網址＝API 對外網址＋/api/v1/automation/n8n/）必填；
 #   編輯器只能經平台反向代理開啟（automation.manage），n8n 的 cookie 只走 HTTPS

@@ -1,6 +1,6 @@
 # 資料庫 ERD
 
-反映 Alembic migration `0001`～`0007`、`0009`、`0011`～`0016`、`0010`、`0017`～`0019`（`database/migrations/versions/`；套用順序 0009 → 0011～0016 → 0010 → 0017 → 0018 → 0019，`0008` 未使用；Phase 7 的四個 migration 整合時從 `0008`～`0011` 重編為 `0013`～`0016`，Phase 6 的 migration 接在 main 的 `0017` 之後從 `0018` 起編）與 ORM（`apps/api/app/models/`）。目前共 **40 張資料表**（不含 Alembic 自己的 `alembic_version`），以 PostgreSQL 實際 `alembic upgrade head` 後的結構核對過。改 schema 一律新增 migration，並同步本文件。
+反映 Alembic migration `0001`～`0007`、`0009`、`0011`～`0016`、`0010`、`0017`～`0020`（`database/migrations/versions/`；套用順序 0009 → 0011～0016 → 0010 → 0017 → 0018 → 0019 → 0020，`0008` 未使用；Phase 7 的四個 migration 整合時從 `0008`～`0011` 重編為 `0013`～`0016`，Phase 6 的 migration 接在 main 的 `0017` 之後從 `0018` 起編）與 ORM（`apps/api/app/models/`）。目前共 **42 張資料表**（不含 Alembic 自己的 `alembic_version`），以 PostgreSQL 實際 `alembic upgrade head` 後的結構核對過。改 schema 一律新增 migration，並同步本文件。
 
 | migration | 新增 |
 |---|---|
@@ -22,7 +22,7 @@
 | `0017` | `llm_calls.metadata`（stage、service 追溯標籤，P4-e #53） |
 | `0018` | `event_outbox`、`automation_delivery_state`（事件 → n8n，P6-a #69） |
 | `0019` | `external_connections`、`external_connection_projects`（外部連線，P6-d #61） |
-| `0011` | `CREATE EXTENSION vector`；`knowledge_documents`、`knowledge_chunks`；`llm_calls.call_type`（P6-f，#70） |
+| `0020` | `CREATE EXTENSION vector`；`knowledge_documents`、`knowledge_chunks`；`llm_calls.call_type`（P6-f，#70） |
 
 ```mermaid
 erDiagram
@@ -324,7 +324,7 @@ AI Gateway 每次 Provider 呼叫（含重試）一筆，成功與失敗都寫�
 | `project_id` | uuid | 可 NULL，FK → `projects.id`（SET NULL），索引 |
 | `user_id` | uuid | 可 NULL，FK → `users.id`（SET NULL） |
 | `metadata` | jsonb | NOT NULL，預設 `{}`（0017）：`stage`（任務階段）、`service`（程式碼服務名稱）等追溯標籤，不含 prompt 或回應 |
-| `call_type` | varchar(20) | NOT NULL，預設 `completion`，CHECK 只能是 `completion`／`embedding`（0011）；embedding 呼叫的 `output_tokens` 為 0 |
+| `call_type` | varchar(20) | NOT NULL，預設 `completion`，CHECK 只能是 `completion`／`embedding`（0020）；embedding 呼叫的 `output_tokens` 為 0 |
 
 ## agent_tasks（0006）
 
@@ -663,7 +663,7 @@ compose 的一次性服務 `n8n-db-init`（`integrations/n8n/db-init.sh`）建�
 `n8n` schema，給 n8n 放它自己的表（`DB_POSTGRESDB_SCHEMA=n8n`）。表由 n8n 管理，不在 ORM、migration
 與本文件內；Alembic 只比對 `public`。
 
-## knowledge_documents（0019，#70）
+## knowledge_documents（0020，#70）
 
 一份公司知識文件（原檔在 `KNOWLEDGE_ROOT`，段落與向量在 `knowledge_chunks`）。
 
@@ -690,7 +690,7 @@ compose 的一次性服務 `n8n-db-init`（`integrations/n8n/db-init.sh`）建�
 
 索引 `ix_knowledge_documents_department_id_status`（`department_id`, `status`）。
 
-## knowledge_chunks（0019，#70）
+## knowledge_chunks（0020，#70）
 
 文件的檢索段落（只有 `id` 與 `created_at`，沒有 `updated_at`）。每次處理新版本時整批換掉。
 
