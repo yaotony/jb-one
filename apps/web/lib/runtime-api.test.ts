@@ -4,7 +4,17 @@ import { apiFail, apiOk, jsonResponse } from "@/test/helpers";
 
 import { API_URL, RUNTIME_URL } from "./config";
 import { clearSession, getAccessToken, setAccessToken } from "./auth/session";
-import { getManifest } from "./runtime-api";
+import {
+  createRecord,
+  deleteRecord,
+  getManifest,
+  getRecord,
+  getRecordHistory,
+  listDirectoryDepartments,
+  listRecords,
+  searchDirectoryUsers,
+  updateRecord,
+} from "./runtime-api";
 
 beforeEach(() => {
   clearSession();
@@ -55,5 +65,159 @@ describe("runtime-api", () => {
       `${RUNTIME_URL}/runtime/apps/it_request/manifest?env=test`,
     ]);
     expect(getAccessToken()).toBe("new");
+  });
+});
+
+describe("runtime-api：資料列與名錄", () => {
+  const base = `${RUNTIME_URL}/runtime/apps/it_request`;
+
+  function call(index = 0, fetchImpl: ReturnType<typeof vi.fn>) {
+    const [url, init] = fetchImpl.mock.calls[index] as unknown as [string, RequestInit | undefined];
+    return { url: new URL(url), init: init ?? {} };
+  }
+  const makeFetch = (data: unknown = [], meta: Record<string, unknown> = {}) =>
+    vi.fn(async () => jsonResponse({ success: true, data, meta }));
+  const asFetch = (fn: ReturnType<typeof vi.fn>) => ({ fetchImpl: fn as unknown as typeof fetch });
+
+  it("listRecords：只有 env=test 時不帶其他參數；meta 轉成數字", async () => {
+    setAccessToken("tok");
+    const fetchImpl = makeFetch([{ id: "r-1" }], { page: 2, page_size: 10, total: 31 });
+    const result = await listRecords("it_request", "work_request", {}, asFetch(fetchImpl));
+    const { url, init } = call(0, fetchImpl);
+    expect(`${url.origin}${url.pathname}`).toBe(`${base}/entities/work_request/records`);
+    expect(url.search).toBe("?env=test");
+    expect(init.method).toBeUndefined();
+    expect((init.headers as Record<string, string>).Authorization).toBe("Bearer tok");
+    expect(result.ok && result.data).toEqual({ items: [{ id: "r-1" }], meta: { page: 2, page_size: 10, total: 31 } });
+  });
+
+  it("listRecords：組 list_page、q、sort、page、filter（可重複、gte／lte／contains）", async () => {
+    const fetchImpl = makeFetch();
+    await listRecords(
+      "it_request",
+      "work_request",
+      {
+        list_page: "request_list",
+        q: "  電腦 ",
+        sort: "-created_at",
+        page: 3,
+        page_size: 50,
+        filters: {
+          category: ["a", "b"],
+          estimated_hours: { gte: "1", lte: "9" },
+          title: { contains: "x" },
+          empty: { gte: "" },
+        },
+      },
+      asFetch(fetchImpl),
+    );
+    const { searchParams: p } = call(0, fetchImpl).url;
+    expect(p.get("env")).toBe("test");
+    expect(p.get("list_page")).toBe("request_list");
+    expect(p.get("q")).toBe("電腦");
+    expect(p.get("sort")).toBe("-created_at");
+    expect(p.get("page")).toBe("3");
+    expect(p.get("page_size")).toBe("50");
+    expect(p.getAll("filter[category]")).toEqual(["a", "b"]);
+    expect(p.get("filter[estimated_hours][gte]")).toBe("1");
+    expect(p.get("filter[estimated_hours][lte]")).toBe("9");
+    expect(p.get("filter[title][contains]")).toBe("x");
+    expect([...p.keys()].some((key) => key.startsWith("filter[empty]"))).toBe(false);
+  });
+
+  it("listRecords：空白的 q 不送", async () => {
+    const fetchImpl = makeFetch();
+    await listRecords("it_request", "work_request", { q: "   " }, asFetch(fetchImpl));
+    expect(call(0, fetchImpl).url.searchParams.has("q")).toBe(false);
+  });
+
+  it("listRecords：代碼會 URL 編碼；失敗原樣回傳", async () => {
+    const fetchImpl = vi.fn(async () => jsonResponse(apiFail("FORBIDDEN", "沒有權限"), 403));
+    const result = await listRecords("a/b", "c d", {}, asFetch(fetchImpl));
+    expect(call(0, fetchImpl).url.pathname).toBe("/runtime/apps/a%2Fb/entities/c%20d/records");
+    expect(result.ok).toBe(false);
+  });
+
+  it("getRecord：GET 單筆，帶 env=test", async () => {
+    const fetchImpl = makeFetch({ id: "r-1" });
+    await getRecord("it_request", "work_request", "r-1", asFetch(fetchImpl));
+    const { url, init } = call(0, fetchImpl);
+    expect(url.pathname).toBe("/runtime/apps/it_request/entities/work_request/records/r-1");
+    expect(url.search).toBe("?env=test");
+    expect(init.method).toBeUndefined();
+  });
+
+  it("createRecord：POST JSON", async () => {
+    const fetchImpl = makeFetch({ id: "r-1" });
+    await createRecord("it_request", "work_request", { title: "x", progress: 1, closed_at: null }, asFetch(fetchImpl));
+    const { url, init } = call(0, fetchImpl);
+    expect(url.pathname).toBe("/runtime/apps/it_request/entities/work_request/records");
+    expect(url.search).toBe("?env=test");
+    expect(init.method).toBe("POST");
+    expect((init.headers as Record<string, string>)["Content-Type"]).toBe("application/json");
+    expect(JSON.parse(init.body as string)).toEqual({ title: "x", progress: 1, closed_at: null });
+  });
+
+  it("updateRecord：PATCH JSON；deleteRecord：DELETE", async () => {
+    const fetchImpl = makeFetch({ id: "r-1" });
+    await updateRecord("it_request", "work_request", "r-1", { title: "y" }, asFetch(fetchImpl));
+    await deleteRecord("it_request", "work_request", "r-1", asFetch(fetchImpl));
+    const patch = call(0, fetchImpl);
+    expect(patch.url.pathname).toBe("/runtime/apps/it_request/entities/work_request/records/r-1");
+    expect(patch.init.method).toBe("PATCH");
+    expect(JSON.parse(patch.init.body as string)).toEqual({ title: "y" });
+    const del = call(1, fetchImpl);
+    expect(del.url.pathname).toBe("/runtime/apps/it_request/entities/work_request/records/r-1");
+    expect(del.url.search).toBe("?env=test");
+    expect(del.init.method).toBe("DELETE");
+    expect(del.init.body).toBeUndefined();
+  });
+
+  it("getRecordHistory：GET …/history", async () => {
+    const fetchImpl = makeFetch([]);
+    await getRecordHistory("it_request", "work_request", "r-1", asFetch(fetchImpl));
+    const { url } = call(0, fetchImpl);
+    expect(url.pathname).toBe("/runtime/apps/it_request/entities/work_request/records/r-1/history");
+    expect(url.search).toBe("?env=test");
+  });
+
+  it("searchDirectoryUsers：q、department_id、limit；沒有值就不送", async () => {
+    const fetchImpl = makeFetch([]);
+    await searchDirectoryUsers("it_request", { q: " wa ", department_id: "d-1", limit: 20 }, asFetch(fetchImpl));
+    await searchDirectoryUsers("it_request", {}, asFetch(fetchImpl));
+    const first = call(0, fetchImpl).url;
+    expect(first.pathname).toBe("/runtime/apps/it_request/directory/users");
+    expect(first.searchParams.get("env")).toBe("test");
+    expect(first.searchParams.get("q")).toBe("wa");
+    expect(first.searchParams.get("department_id")).toBe("d-1");
+    expect(first.searchParams.get("limit")).toBe("20");
+    expect(call(1, fetchImpl).url.search).toBe("?env=test");
+  });
+
+  it("listDirectoryDepartments：GET /directory/departments", async () => {
+    const fetchImpl = makeFetch([]);
+    await listDirectoryDepartments("it_request", asFetch(fetchImpl));
+    const { url } = call(0, fetchImpl);
+    expect(url.pathname).toBe("/runtime/apps/it_request/directory/departments");
+    expect(url.search).toBe("?env=test");
+  });
+
+  it("401 時 refresh 打平台 API，再重試 runtime", async () => {
+    setAccessToken("old");
+    const fetchImpl = vi.fn(async (url: string, init: RequestInit) => {
+      if (url === `${API_URL}/api/v1/auth/refresh`) {
+        return jsonResponse(apiOk({ access_token: "new", token_type: "bearer", expires_in: 900 }));
+      }
+      return (init.headers as Record<string, string>).Authorization === "Bearer new"
+        ? jsonResponse(apiOk([]))
+        : jsonResponse(apiFail("UNAUTHORIZED", "登入已失效"), 401);
+    });
+    const result = await listDirectoryDepartments("it_request", { ...asFetch(fetchImpl), onSessionExpired: vi.fn() });
+    expect(result.ok).toBe(true);
+    expect(fetchImpl.mock.calls.map(([url]) => String(url).split("?")[0])).toEqual([
+      `${base}/directory/departments`,
+      `${API_URL}/api/v1/auth/refresh`,
+      `${base}/directory/departments`,
+    ]);
   });
 });

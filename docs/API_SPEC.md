@@ -28,7 +28,7 @@
 | 程式碼服務與建置 | `/applications/{id}/services`、`/applications/{id}/services/sync`、`/services/{id}`、`/services/{id}/builds`、`/builds/{id}`（`/log`、`/diff`、`/retry`）、`/services/{id}/pull-requests/{n}/comments` | 程式碼服務與建置 |
 | 合併、回復、版本比較、發布與應用憑證 | `/applications/{id}/environments/test/rollback`、`/applications/{id}/versions/compare`、`/applications/{id}/publish`、`/applications/{id}/secrets` | 合併、回復、版本比較與應用憑證 |
 | 程式碼服務代理 | `/apps/{app_code}/svc/{service}/{path}`（暫放在 api，不在 OpenAPI） | 程式碼服務代理 |
-| Metadata Runtime | `/runtime/health*`、`/runtime/apps/{code}/manifest`、`/runtime/internal/*`（獨立服務，port 8001） | Metadata Runtime API |
+| Metadata Runtime | `/runtime/health*`、`/runtime/apps/{code}/manifest`、`/runtime/apps/{code}/entities/*`、`/runtime/apps/{code}/directory/*`、`/runtime/internal/*`（獨立服務，port 8001） | Metadata Runtime API |
 | 資料庫備份 | `/ops/backups` | 資料庫備份 |
 | 異常紀錄與告警 | `/ops/alerts/webhook`、`/ops/incidents`、`/ops/events/ticket`、`/ops/alert-rules`、`/ops/silences`、`/ops/overview` | 異常紀錄與告警 |
 | Maintenance Agent 與白名單修復 | `/ops/incidents/{id}/diagnose`、`/ops/incidents/{id}/actions`、`/ops/settings` | 異常紀錄與告警 › Maintenance Agent |
@@ -535,6 +535,14 @@ runtime（`apps/runtime/jb_one_runtime`）是另一個 FastAPI 程序，**不在
 | GET | `/runtime/health/live` | 存活，`{status: "ok"}` | — |
 | GET | `/runtime/health/ready` | `database`（`runtime` 角色可連線且**不是 superuser**）、`database_admin`（`runtime_admin` 可連線）、`redis`，`details` 列出每一項 | 503 `SERVICE_UNAVAILABLE` |
 | GET | `/runtime/apps/{code}/manifest?env=test` | 使用者在這個應用的畫面描述（見下） | 401、403 `APP_ACCESS_DENIED`、404 `APP_NOT_FOUND`／`APP_NOT_DEPLOYED`、422 |
+| GET | `/runtime/apps/{code}/entities/{entity}/records` | 記錄列表（`list_page`、`filter[...]`、`sort`、`q`、`page`、`page_size`，見下），`data: Record[]`、`meta: {page, page_size, total}` | 401、403 `APP_ACCESS_DENIED`／`FORBIDDEN`、404、422 |
+| POST | `/runtime/apps/{code}/entities/{entity}/records` | 新增，201 `Record` | 401、403、404、422 |
+| GET | `/runtime/apps/{code}/entities/{entity}/records/{id}` | 明細，200 `Record` | 401、403、404 |
+| PATCH | `/runtime/apps/{code}/entities/{entity}/records/{id}` | 修改（只送要改的欄位），200 `Record` | 401、403、404、409 `RECORD_NOT_EDITABLE`、422 |
+| DELETE | `/runtime/apps/{code}/entities/{entity}/records/{id}` | 刪除（軟刪除；`soft_delete: false` 的實體真的刪除），200 `{id, deleted_at}` | 401、403、404、409 `RECORD_NOT_EDITABLE` |
+| GET | `/runtime/apps/{code}/entities/{entity}/records/{id}/history` | 異動紀錄（舊到新），200 `HistoryEntry[]` | 401、403、404 |
+| GET | `/runtime/apps/{code}/directory/users?q=&department_id=&limit=` | 使用者名錄，200 `DirectoryUser[]` | 401、403 `APP_ACCESS_DENIED`、404、422 |
+| GET | `/runtime/apps/{code}/directory/departments` | 部門名錄（階層深度優先排序），200 `DirectoryDepartment[]` | 401、403 `APP_ACCESS_DENIED`、404 |
 | POST | `/runtime/internal/deployments` | **內部介面**：部署（worker 呼叫）。body `{application_id, app_version_id, dry_run?, deployment_id?}` | 401、404、422 `DSL_INVALID`、500 |
 | POST | `/runtime/internal/apps/{code}/test-data/reset` | **內部介面**：重設測試資料（api 呼叫） | 401、404 `APP_NOT_FOUND`、409 `APP_NOT_DEPLOYED` |
 
@@ -547,7 +555,8 @@ runtime（`apps/runtime/jb_one_runtime`）是另一個 FastAPI 程序，**不在
   "app": {"code": "...", "name": "...", "description": null},
   "environment": "test",
   "version": {"id": "...", "version": 3, "dsl_version": "1.0"},
-  "user": {"id": "...", "roles": [{"code": "applicant", "name": "申請人"}]},
+  "user": {"id": "...", "name": "wang", "department": {"id": "...", "name": "資訊部"},
+           "roles": [{"code": "applicant", "name": "申請人"}]},
   "menu": [
     {"type": "group", "name": "需求管理", "children": [{"type": "page", "name": "需求單", "page": "request_list"}]},
     {"type": "service_page", "name": "...", "service": "...", "page": "..."}
@@ -555,13 +564,79 @@ runtime（`apps/runtime/jb_one_runtime`）是另一個 FastAPI 程序，**不在
   "pages": ["DSL 原樣的 page 物件，只含看得到的"],
   "entities": [{"code": "...", "name": "...", "title_field": null, "soft_delete": true,
                 "fields": ["DSL 原樣"], "system_fields": [{"code": "id", "type": "id"}],
-                "actions": ["create", "read"], "scope": "own", "states": [],
+                "actions": ["create", "read"], "scope": "own", "initial_state": "draft", "states": [],
                 "transitions": [{"code": "...", "name": "...", "from": ["..."], "to": "..."}]}],
   "dashboards": ["只含看得到的 dashboard 頁引用到的 dashboard"]
 }
 ```
 
-可見性：`roles` 空陣列＝所有應用角色都看得到，否則要與使用者角色有交集。選單項目要本身通過**且**指到的頁面看得到才顯示（`service_page` 只看本身的 `roles`）；群組要本身通過且至少有一個看得到的子項。`actions` 是使用者各角色在該實體權限的聯集（依 create／read／update／delete 排序）、`scope` 取最寬（`all` > `department_tree` > `department` > `own`），沒有權限時 `actions: []`、`scope: null`；`transitions` 只列使用者角色可用的；`system_fields` 不含 `deleted_at`。
+可見性：`roles` 空陣列＝所有應用角色都看得到，否則要與使用者角色有交集。選單項目要本身通過**且**指到的頁面看得到才顯示（`service_page` 只看本身的 `roles`）；群組要本身通過且至少有一個看得到的子項。`actions` 是使用者各角色在該實體權限的聯集（依 create／read／update／delete 排序）、`scope` 取最寬（`all` > `department_tree` > `department` > `own`），沒有權限時 `actions: []`、`scope: null`；`transitions` 只列使用者角色可用的；`system_fields` 不含 `deleted_at`。`user.name` 是使用者的 `username`（平台沒有姓名欄位）、`user.department` 是目前的部門（查不到為 `null`）；每個實體的 `initial_state` 是簽核流程的初始狀態（沒有簽核流程為 `null`）。`scope` 只用來顯示，實際的資料列範圍規則見下。
+
+### 實體記錄與名錄（#83）
+
+前綴 `/runtime/apps/{code}`，全部帶 `?env=test`（其他值 422），全部要 Bearer access token。**錯誤順序**：401（token）→ 404 `APP_NOT_FOUND`／`APP_NOT_DEPLOYED` → 403 `APP_ACCESS_DENIED`（沒有任何應用角色）→ 404 `NOT_FOUND`「找不到這個資料類型」（實體不存在）→ 403 `FORBIDDEN`（對這個實體沒有 read；新增是沒有 create）→ 404 `NOT_FOUND`「找不到這筆資料」（記錄不存在、已刪除、不在讀取範圍內，**三種情況回應完全相同**；`{id}` 不是合法 UUID 也是 404，不是 422）→ 403 `FORBIDDEN`（看得到，但不在 update／delete 的範圍內，或根本沒有那個動作）→ 409 `RECORD_NOT_EDITABLE`（實體有簽核流程且記錄目前的狀態不是 `editable: true`；PATCH 與 DELETE 都適用，沒有簽核流程的實體不受限）→ 422 `VALIDATION_ERROR`。名錄只需要有任何應用角色。
+
+**Record**（列表、明細、新增、修改都回這個格式）：
+
+```json
+{
+  "id": "uuid",
+  "values": {
+    "title": "…", "estimated_hours": "12.5", "progress": 0, "expected_date": "2027-01-10",
+    "closed_at": null, "assignee": "uuid", "state": "draft",
+    "created_by": "uuid", "created_department_id": "uuid",
+    "created_at": "2026-12-26T03:00:00+00:00", "updated_at": "2026-12-26T03:00:00+00:00"
+  },
+  "display": {"assignee": "wang", "created_by": "lee", "created_department_id": "資訊部"},
+  "actions": ["update", "delete"]
+}
+```
+
+- `values`：DSL 宣告的**全部**自訂欄位，加上系統欄位 `state`、`created_by`、`created_department_id`、`created_at`、`updated_at`（不含 `id`、`deleted_at`）。型別：string／text／enum／state → 字串；integer → 數字；**decimal → 字串**（依 `scale` 補齊小數位，例如 scale 1 → `"12.5"`、`"3.0"`；沒寫 `scale` 為 2）；boolean → bool；date → `YYYY-MM-DD`；datetime → ISO 8601 UTC（`...+00:00`）；reference／user／department → uuid 字串；沒有值 → `null`。
+- `display`：只有 user、department、reference 欄位與 `created_by`、`created_department_id` 會出現。user 與 `created_by` 是 `username`、department 是部門名稱；reference 是被參照記錄的 `title_field`。**查不到或無權檢視時為 `null`**（欄位有值但 `display` 是 `null`，前端顯示「無法檢視」）：reference 的被參照記錄已刪除、不在使用者對被參照實體的讀取範圍內、使用者對被參照實體沒有 read、被參照實體沒有 `title_field`，都是 `null`。
+- `actions`：使用者對**這筆**記錄能做的動作（只會有 `update`、`delete`），已考慮資料列範圍與「不可編輯狀態」。
+
+**列表查詢參數**：
+
+| 參數 | 說明 |
+|---|---|
+| `list_page` | 選填，list 頁代碼。必須是使用者看得到的 list 頁，而且 `entity` 等於路徑上的實體，否則 422（`details: [{field: "list_page", code: "invalid_value"}]`） |
+| `filter[<field>]=v` | 相等；同一欄位可重複，多個值是 `IN` |
+| `filter[<field>][gte]=v`、`[lte]=v` | 範圍，只給 integer、decimal、date、datetime（含 `created_at`、`updated_at`） |
+| `filter[<field>][contains]=v` | 包含（不分大小寫），只給 string、text；`%`、`_`、`\` 會跳脫 |
+| `sort=<field>`／`sort=-<field>` | 一次只能一個欄位；一律再加上 `id` 當第二排序 |
+| `q` | 先 `strip()`，空字串視為沒帶；長度上限 200；對搜尋欄位做不分大小寫的包含比對，各欄位之間 OR |
+| `page`（≥ 1）、`page_size`（1 到 100） | 超出範圍 422 |
+
+**白名單**（使用者給的名稱只拿來在白名單裡查找，絕不會進到 SQL 識別字）：
+
+| | 有 `list_page` | 沒有 `list_page`（給 reference 選擇器用） |
+|---|---|---|
+| 可篩選欄位 | `page.filters` | 實體所有自訂欄位與系統欄位（不含 `id`、`deleted_at`；沒有簽核流程的實體不含 `state`） |
+| 可排序欄位 | `page.columns` ∪ `{default_sort.field}` | 同上 |
+| `q` 搜尋 | `page.search_fields`；清單是空的又帶了 `q` → 422 | 只搜 `title_field`；實體沒有 `title_field` 又帶了 `q` → 422 |
+| 預設排序 | `page.default_sort`，沒有就 `created_at desc` | `created_at desc` |
+| 預設每頁筆數 | `page.page_size`，沒有就 20 | 20 |
+
+篩選值：boolean 只接受 `true`／`false`；enum 與 `state` 必須是選項或狀態代碼；uuid 型別必須是合法 UUID；日期是 `YYYY-MM-DD`；datetime 必須帶時區（`Z` 或 `+08:00`）。**不合法的輸入一律 422，不會是 500**：欄位不在白名單、`filter[...]` 的 key 格式不對（例如 `filter[title;drop]`、`filter[a][b][c]`）→ `unknown_field`；運算子不合法或不適用於該型別 → `invalid_operator`；值不合法、`q` 太長、單一值的參數重複 → `invalid_value`。`details` 是 `[{field, code, message}]`，`field` 是原始參數名（截到 100 字）。未知的查詢參數（`env`、`list_page`、`q`、`sort`、`page`、`page_size`、`filter[...]` 以外）一律忽略。列表一律只含 `deleted_at IS NULL` 且在讀取範圍內的記錄。
+
+**寫入**：body 必須是 JSON object。系統欄位（`id`、`created_by`、`created_department_id`、`created_at`、`updated_at`、`deleted_at`）、`state` 與 DSL 沒宣告的欄位會被拒絕（`not_allowed`／`unknown_field`），不會默默忽略。新增時 `created_by` 是 token 使用者、`created_department_id` 是使用者目前的部門、`state` 是簽核流程的 `initial_state`（沒有簽核流程為 `null`）；即使使用者沒有 read 權限，新增仍回 201 加上剛建立的記錄。修改用 PATCH，只驗證與寫入有帶的欄位；值都沒變就不寫入、不寫異動紀錄、`updated_at` 不變。驗證失敗回 422 `VALIDATION_ERROR`，`details` 逐欄列出 `{field, code, message}`（一次回報所有錯誤），`code` 與判斷規則見 [APPLICATION_DSL.md](APPLICATION_DSL.md)「寫入時的驗證」：`unknown_field`、`not_allowed`、`required`、`invalid_type`、`too_short`、`too_long`、`out_of_range`、`scale`、`pattern`、`invalid_option`、`user_inactive`、`department_not_found`、`reference_not_found`、`unique`；body 不是 JSON object 時 `field` 是 `_record`、`code` 是 `invalid_type`。DELETE 回 `{id, deleted_at}`（軟刪除是刪除時間，硬刪除為 `null`）。寫入、檢查與異動紀錄在同一個資料庫交易內完成。
+
+**HistoryEntry**（`GET .../history`，由舊到新；已刪除的記錄 404）：
+
+```json
+{
+  "id": 12, "action": "create",
+  "actor": {"id": "uuid", "name": "lee"},
+  "from_state": null, "to_state": "draft",
+  "changes": [{"field": "title", "from": null, "to": "…", "from_display": null, "to_display": null}],
+  "comment": null, "created_at": "2026-12-26T03:00:00+00:00"
+}
+```
+
+`action` 是 `create`／`update`／`delete`（之後簽核引擎會加別的）；`actor` 為 `null` 表示系統；`changes` 依 DSL 欄位順序，`from`／`to` 是 `values` 的 JSON 格式（建立時列所有非 null 的自訂欄位、修改時只列有變的、刪除時是空陣列）；user、department 欄位的 `from_display`／`to_display` 是名稱，reference 欄位遵守讀取範圍（範圍外為 `null`），其他型別都是 `null`。
+
+**名錄**（只給 user、department 欄位的選擇器用，回傳欄位刻意很少）：`GET /directory/users?q=&department_id=&limit=` 回 `[{id, name, employee_no, department: {id, name}}]`（`name` 就是 `username`，**不回 email、狀態**；只含啟用中的使用者；`q` 比對 `username` 與 `employee_no`、不分大小寫、`%`／`_` 跳脫、先 `strip()`；`department_id` 不是 UUID 422；`limit` 預設 20、上限 50、超出 422；依 `username` 排序）。`GET /directory/departments` 回 `[{id, name, parent_id, depth}]`，依階層深度優先排序（同層依名稱）。
 
 **內部介面**一律要 `Authorization: Bearer <RUNTIME_INTERNAL_SECRET>`（常數時間比對）；沒帶、不符、runtime 沒有設定密鑰一律 401（使用者的登入 token 也是 401）。**不可經反向代理對外**，見 `SECURITY.md`。部署（`/runtime/internal/deployments`）回 `DeployResult`：`status`（`applied`／`noop`／`planned`／`rejected`）、`app_version_id`、`from_app_version_id`、`is_rollback`、`operations`、`destructive`、`retained`、`applied_at`；版本不存在或不屬於該應用 404 `NOT_FOUND`；DSL 驗證不過 422 `DSL_INVALID`；資料庫錯誤 500（整個交易 rollback）。`dry_run: true` 只回計畫（`planned`），不改任何東西。
 
@@ -780,8 +855,9 @@ waiting_human → diagnosing（重新診斷）／auto_fixing（執行建議的�
 | 429 | `RATE_LIMITED` | 登入、refresh、SSO 超過限流 |
 | 503 | `SERVICE_UNAVAILABLE` | 依賴服務不可用（健康檢查）；任務佇列不可用（`POST /ai/generate`，任務記為 failed；`POST /ops/backups/run`，備份紀錄記為 failed；`POST /applications/{id}/deployments`，部署記為 failed）；專案摘要重新整理時模型失敗 |
 | 422 | `DSL_INVALID` | Application DSL 驗證失敗（`create_app_version`，之後由 Agent 與匯入腳本使用）；`details` 是 `[{path, code, message}]`，`path` 為 JSON 路徑如 `$.entities[0].type`；`app.code` 與應用代碼不同時是 `$.app.code`、`app.code_mismatch` |
-| 403 | `APP_ACCESS_DENIED` | runtime manifest：使用者在這個應用沒有任何應用角色（#82） |
+| 403 | `APP_ACCESS_DENIED` | runtime（manifest、記錄、名錄）：使用者在這個應用沒有任何應用角色（#82、#83） |
 | 404 | `APP_NOT_FOUND` | runtime：找不到這個應用（manifest、重設測試資料，#82） |
+| 409 | `RECORD_NOT_EDITABLE` | runtime：實體有簽核流程，記錄目前的狀態不是 `editable: true`，不能修改或刪除（PATCH、DELETE，#83） |
 | 404／409 | `APP_NOT_DEPLOYED` | 還沒有部署到測試環境：runtime manifest 是 404；`POST /applications/{id}/test-data/reset` 沒有測試版本是 409 |
 | 409 | `DEPLOYMENT_IN_PROGRESS` | 這個應用有 `queued`／`running` 的部署：不能再部署、也不能重設測試資料 |
 | 503 | `RUNTIME_NOT_CONFIGURED` | 重設測試資料時 api 尚未設定 `RUNTIME_INTERNAL_SECRET` |

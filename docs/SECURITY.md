@@ -241,7 +241,7 @@ Metadata Runtime（#82）不用平台擁有者帳號連線，而是用兩個受�
 
 - **三層保證連線不帶著應用角色回到連線池**：`app_role_connection` 開交易後用 `set_config('role', :role, true)`、`set_config('search_path', ..., true)` 切換（等同 `SET LOCAL ROLE`，值用參數綁定，只在這個交易內有效，交易結束或 rollback 自動失效）；離開時（含例外）在新的交易執行 `RESET ROLE` 並 commit；連線池的 `checkin` 事件再 `RESET ROLE` 一次。任何一步失敗就丟棄該連線。測試（`test_runtime_isolation.py`）用 `pool_size=1` 的 engine 驗證：例外之後同一條連線查 `current_user` 是 `runtime`。
 - **應用 schema 不對 `public` 開放**：`has_schema_privilege('public', schema, 'USAGE')` 為 false；`runtime` 沒有 `SET ROLE` 就讀不到；非 superuser 的探測角色（模擬之後 api 的受限帳號）讀不到。
-- **Phase 3 的取捨（owner 決定）**：測試環境的 `app_<code>_test` **同時是表的擁有者與請求角色**（部署的 DDL 與處理請求用同一個角色）。風險：請求處理程式碼（之後 #83 的 CRUD）若有 SQL 注入，攻擊者能對該應用 schema 執行 DDL（`DROP TABLE` 等），而不只是改資料。緩解：影響範圍只限那一個應用的 schema（其他應用與平台表碰不到）、測試環境資料可重設、所有識別字都先 regex 驗證再加雙引號、值一律參數化。正式環境（Phase 5）預計拆成擁有者角色與只有 DML 權限的請求角色。
+- **Phase 3 的取捨（owner 決定）**：測試環境的 `app_<code>_test` **同時是表的擁有者與請求角色**（部署的 DDL 與處理請求用同一個角色）。風險：請求處理程式碼（#83 的 CRUD，防護見下方〈資料 CRUD 的查詢防護〉）若有 SQL 注入，攻擊者能對該應用 schema 執行 DDL（`DROP TABLE` 等），而不只是改資料。緩解：影響範圍只限那一個應用的 schema（其他應用與平台表碰不到）、測試環境資料可重設、所有識別字都先 regex 驗證再加雙引號、值一律參數化。正式環境（Phase 5）預計拆成擁有者角色與只有 DML 權限的請求角色。
 - **api 目前是 superuser 的限制（owner 決定）**：api、worker 仍用 `POSTGRES_USER`（image 建立的 superuser），superuser 本來就讀得到所有 schema，所以「api 連線角色讀不到應用表」無法直接驗收。替代驗收：新建**非 superuser** 的探測角色（模擬之後 api 的受限帳號）`SELECT` 應用表被拒、`has_schema_privilege('public', ...)` 為 false、平台帳號在 `pg_auth_members` 沒有應用角色的成員資格。拆出 api／worker 的受限帳號後，這層隔離才對 api 真正成立（見下方風險表）。
 
 **內部介面與密鑰**：
@@ -251,8 +251,17 @@ Metadata Runtime（#82）不用平台擁有者帳號連線，而是用兩個受�
 - 密鑰只在 api、worker、runtime 三個服務的環境變數；sandbox-worker 沒有。worker 與 api 呼叫 runtime 時日誌只記例外類別名稱，不記 URL 或密鑰；部署日誌與稽核不含密鑰。
 - runtime 的資料庫錯誤只回「部署時資料庫發生錯誤，變更已全部取消」（500），詳細內容只寫伺服器日誌。部署用 advisory lock、`statement_timeout`（`RUNTIME_DEPLOY_STATEMENT_TIMEOUT_SECONDS`，預設 60）、`lock_timeout`（10 秒）。
 - 重設測試資料要在 body 輸入應用代碼確認（`confirm_code`），成功與失敗都寫稽核 `application.test_data_reset`；有部署進行中時拒絕。
+
 - runtime 的設定錯誤訊息只列環境變數名稱與規則，不含值；production 關閉 `/docs`、`/openapi.json`；CORS 不開 `allow_credentials`（runtime 只用 Authorization header）。
 - 隔離驗證：`apps/runtime/tests/test_runtime_boundaries.py`（`jb_one_runtime` 不 import `app.*`）、`apps/api/tests/test_runtime_isolation.py`、`test_runtime_manifest_api.py`。
+
+**資料 CRUD 的查詢防護（#83）**：`/runtime/apps/{code}/entities/*` 與 `/directory/*`（API 見 `API_SPEC.md`）。
+
+- **查詢只用 DSL 白名單與參數綁定**：SQL 一律用 SQLAlchemy Core（`sa.table`／`select`／`insert`／`update`）組成。識別字（schema、實體、欄位）只來自 DSL（代碼已通過 `^[a-z][a-z0-9_]*$` 驗證），由 SQLAlchemy 自動加引號（`order`、`user` 等保留字也安全）；使用者給的篩選、排序、搜尋欄位名稱只拿來在白名單 dict 查找（有 `list_page` 時是該頁的 `filters`／`columns`／`search_fields`，沒有時是實體的欄位），查不到一律 422，不可能進到 SQL。所有值都是綁定參數；`ILIKE` 的 `%`、`_`、`\` 會跳脫（`ESCAPE '\'`）。**不用字串組 SQL**：Semgrep 規則 `py-sql-string-formatting`（`.semgrep/rules.yml`）擋 `text(f"...")`、`.format`、`%`；`test_runtime_records_query.py` 對注入字串（`title;DROP TABLE x`、`"title"`、`title--`、`../`、`filter[a][b][c]`、超長 key）斷言一律是 422，並檢查編譯後的 SQL 不含使用者字串。任何不合法的輸入都是 422，不會變成 500（也不會洩漏 SQL 錯誤）。
+- **範圍外回 404，不洩漏**：記錄不存在、已刪除、不在讀取範圍內，三種情況的回應完全相同（`找不到這筆資料`）；`{id}` 不是合法 UUID 也是 404。要先通過「看得到」（404）才會檢查 update／delete 範圍（403）與簽核狀態（409），所以看不到的記錄不會因為不同的錯誤碼被探測出來。資料列範圍用「各動作各自的聯集」計算（見 `APPLICATION_DSL.md`），範圍條件寫在 SQL 的 `WHERE` 裡，不是取回資料後再過濾。
+- **reference 的顯示名稱遵守範圍**：被參照的記錄不在使用者對被參照實體的讀取範圍內、已刪除、或使用者沒有該實體的 `read` 時，`display` 是 `null`（不回傳名稱）；新增、修改時要參照這樣的記錄也會被拒絕（`reference_not_found`）。異動紀錄的 `from_display`／`to_display` 同樣遵守。
+- **名錄只回最少的欄位**：`/directory/users` 只回 `id`、`name`（`username`）、`employee_no` 與部門，**不回 email、狀態或其他欄位**；排除停用的使用者；只有「有任何應用角色」的使用者能查（沒有 → 403 `APP_ACCESS_DENIED`），`limit` 上限 50。查詢走 `runtime` 角色在進入應用角色之前，`users` 只有欄位層級的 SELECT 權限（不可 `SELECT *`）。已知取捨：名錄讓同一個應用的任何成員查得到全公司啟用中的同仁姓名與員工編號（選擇負責人所需）；`unique` 的錯誤訊息也會讓人知道某個值已被別人（可能看不到的記錄）使用。
+- **寫入的信任邊界**：`created_by`、`created_department_id`、`state` 由伺服器決定，body 帶這些欄位與其他系統欄位一律 422（`not_allowed`），不會默默忽略；user 欄位只接受存在且啟用中的使用者（訊息不區分不存在或停用）；字串不接受 NUL 字元；數字、長度、`page_size` 都有上限。身分一律來自驗證過的 token 與每次請求查資料庫的應用角色。
 
 ### CI 與供應鏈
 

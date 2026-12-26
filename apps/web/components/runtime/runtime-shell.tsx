@@ -13,6 +13,11 @@ import { describeFailure } from "@/lib/projects-api";
 import { getManifest } from "@/lib/runtime-api";
 import { cn } from "@/lib/utils";
 
+import { PageHeading } from "./page-heading";
+import { RuntimeDetailPage } from "./runtime-detail";
+import { RuntimeFormPage } from "./runtime-form";
+import { RuntimeListPage } from "./runtime-list";
+
 /** 選單裡所有可點的頁面（攤平群組），依選單順序。 */
 function flattenLinks(manifest: RuntimeManifest): RuntimeMenuLink[] {
   return manifest.menu.flatMap((item) => (item.type === "group" ? item.children : [item]));
@@ -28,10 +33,13 @@ function pageTitle(manifest: RuntimeManifest, link: RuntimeMenuLink): string {
 export function RuntimeShell({
   code,
   pageCode,
+  recordId,
   clientOptions,
 }: {
   code: string;
   pageCode?: string;
+  /** 編輯（form 頁）或檢視（detail 頁）的記錄 id。 */
+  recordId?: string;
   clientOptions?: ApiClientOptions;
 }) {
   const { status } = useAuth();
@@ -41,7 +49,7 @@ export function RuntimeShell({
     <div className="flex min-h-screen flex-col" data-testid="runtime-shell">
       <TestEnvironmentBar />
       {ready ? (
-        <RuntimeContent code={code} pageCode={pageCode} clientOptions={clientOptions} />
+        <RuntimeContent code={code} pageCode={pageCode} recordId={recordId} clientOptions={clientOptions} />
       ) : (
         <main className="p-6">
           <LoadingState label="正在確認登入狀態…" />
@@ -70,10 +78,12 @@ function TestEnvironmentBar() {
 function RuntimeContent({
   code,
   pageCode,
+  recordId,
   clientOptions,
 }: {
   code: string;
   pageCode?: string;
+  recordId?: string;
   clientOptions?: ApiClientOptions;
 }) {
   const loader = useLoader(() => getManifest(code, clientOptions), [code]);
@@ -93,7 +103,7 @@ function RuntimeContent({
       </main>
     );
   }
-  return <RuntimeLayout code={code} pageCode={pageCode} manifest={state.data} />;
+  return <RuntimeLayout code={code} pageCode={pageCode} recordId={recordId} manifest={state.data} clientOptions={clientOptions} />;
 }
 
 function FailureMessage({ result }: { result: Extract<Awaited<ReturnType<typeof getManifest>>, { ok: false }> }) {
@@ -116,11 +126,15 @@ function FailureMessage({ result }: { result: Extract<Awaited<ReturnType<typeof 
 function RuntimeLayout({
   code,
   pageCode,
+  recordId,
   manifest,
+  clientOptions,
 }: {
   code: string;
   pageCode?: string;
+  recordId?: string;
   manifest: RuntimeManifest;
+  clientOptions?: ApiClientOptions;
 }) {
   const links = flattenLinks(manifest);
   const fallbackPage = manifest.pages[0];
@@ -133,6 +147,7 @@ function RuntimeLayout({
   else if (pageCode) title = manifest.pages.find((page) => page.code === pageCode)?.title ?? null;
   else if (fallbackPage) title = fallbackPage.title;
   const activePage = current?.page ?? pageCode ?? fallbackPage?.code;
+  const page = title ? manifest.pages.find((item) => item.code === activePage) : undefined;
 
   return (
     <div className="flex flex-1 max-tablet:flex-col">
@@ -162,12 +177,14 @@ function RuntimeLayout({
 
       <main className="min-w-0 flex-1 px-6 py-5 max-tablet:px-3">
         {title ? (
-          <>
-            <div className="mb-5 border-b border-dashed border-rule pb-3">
-              <h1>{title}</h1>
-            </div>
-            <p className="text-ink-3">此頁面將在後續版本提供</p>
-          </>
+          <PageContent
+            code={code}
+            manifest={manifest}
+            page={page}
+            title={title}
+            recordId={recordId}
+            clientOptions={clientOptions}
+          />
         ) : (
           <ErrorState title="找不到這個頁面">
             你的角色看不到這個頁面，或它不存在。請從左側選單選擇頁面。
@@ -190,5 +207,64 @@ function NavLink({ code, link, active }: { code: string; link: RuntimeMenuLink; 
     >
       {link.name}
     </Link>
+  );
+}
+
+/** 依 manifest 的 page type 分派：list／form／detail 各自的元件，其餘維持提示。 */
+function PageContent({
+  code,
+  manifest,
+  page,
+  title,
+  recordId,
+  clientOptions,
+}: {
+  code: string;
+  manifest: RuntimeManifest;
+  page: RuntimeManifest["pages"][number] | undefined;
+  title: string;
+  recordId?: string;
+  clientOptions?: ApiClientOptions;
+}) {
+  if (page?.type === "list") {
+    return <RuntimeListPage code={code} manifest={manifest} page={page} clientOptions={clientOptions} />;
+  }
+  if (page?.type === "form") {
+    return (
+      <RuntimeFormPage
+        key={`${page.code}/${recordId ?? ""}`}
+        code={code}
+        manifest={manifest}
+        page={page}
+        recordId={recordId}
+        clientOptions={clientOptions}
+      />
+    );
+  }
+  if (page?.type === "detail") {
+    if (!recordId) {
+      return (
+        <>
+          <PageHeading title={title} />
+          <ErrorState title="請從列表選擇一筆資料">這個頁面要指定一筆資料才能顯示。</ErrorState>
+        </>
+      );
+    }
+    return (
+      <RuntimeDetailPage
+        key={`${page.code}/${recordId}`}
+        code={code}
+        manifest={manifest}
+        page={page}
+        recordId={recordId}
+        clientOptions={clientOptions}
+      />
+    );
+  }
+  return (
+    <>
+      <PageHeading title={title} />
+      <p className="text-ink-3">此頁面將在後續版本提供</p>
+    </>
   );
 }

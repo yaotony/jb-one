@@ -27,6 +27,7 @@ from tests.runtime_helpers import (
     AppFixture,
     RuntimeDb,
     create_app_fixture,
+    fetch_all,
     runtime_client,
     runtime_db,
     user_token,
@@ -120,6 +121,15 @@ async def test_dsl_default_role_applies_to_every_active_user(world: World) -> No
     [entity] = data["entities"]
     assert entity["actions"] == ["create", "read", "update"] and entity["scope"] == "own"
     assert "deleted_at" not in [f["code"] for f in entity["system_fields"]]
+    assert entity["initial_state"] == "draft"
+    [row] = await fetch_all(
+        world.db.database_url,
+        "SELECT u.username, d.name FROM users u JOIN departments d ON d.id = u.department_id "
+        "WHERE u.id = $1",
+        user,
+    )
+    assert data["user"]["name"] == row["username"]  # D1：顯示名稱是 username
+    assert data["user"]["department"] == {"id": str(world.child), "name": row["name"]}
 
 
 async def test_ancestor_department_with_descendants_assignment(world: World) -> None:

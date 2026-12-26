@@ -1,0 +1,101 @@
+"""`/runtime/apps/{code}/entities/{entity}/records`：實體記錄的列表、明細、新增、修改、刪除與異動紀錄。
+
+共同前置流程（驗證 token、應用、應用角色）見 `records.context.load_request_context`。
+"""
+
+from __future__ import annotations
+
+from typing import Annotated, Any, Literal
+
+from fastapi import APIRouter, Query, Request
+
+from jb_one_runtime.records import service
+from jb_one_runtime.records.context import load_request_context
+from jb_one_runtime.responses import ErrorResponse, SuccessResponse
+
+router = APIRouter(prefix="/runtime/apps", tags=["records"])
+
+_ERRORS: dict[int | str, dict[str, Any]] = {
+    401: {"model": ErrorResponse},
+    403: {"model": ErrorResponse},
+    404: {"model": ErrorResponse},
+    409: {"model": ErrorResponse},
+    422: {"model": ErrorResponse},
+}
+_PREFIX = "/{code}/entities/{entity}/records"
+Env = Annotated[Literal["test"], Query()]
+_INVALID_JSON = object()
+
+
+async def _json_body(request: Request) -> Any:
+    """body 不是合法 JSON 時回傳非 dict 的哨兵值，讓驗證階段（錯誤順序的最後一步）回 422。"""
+    try:
+        return await request.json()
+    except ValueError:
+        return _INVALID_JSON
+
+
+@router.get(_PREFIX, response_model=SuccessResponse[list[dict[str, Any]]], responses=_ERRORS)
+async def list_records(
+    code: str, entity: str, request: Request, env: Env = "test"
+) -> SuccessResponse[list[dict[str, Any]]]:
+    ctx = await load_request_context(request, code)
+    records, meta = await service.list_records(ctx, entity, request.query_params.multi_items())
+    return SuccessResponse(data=records, meta=meta)
+
+
+@router.post(
+    _PREFIX,
+    status_code=201,
+    response_model=SuccessResponse[dict[str, Any]],
+    responses=_ERRORS,
+)
+async def create_record(
+    code: str, entity: str, request: Request, env: Env = "test"
+) -> SuccessResponse[dict[str, Any]]:
+    ctx = await load_request_context(request, code)
+    record = await service.create_record(ctx, entity, await _json_body(request))
+    return SuccessResponse(data=record)
+
+
+@router.get(
+    _PREFIX + "/{record_id}", response_model=SuccessResponse[dict[str, Any]], responses=_ERRORS
+)
+async def get_record(
+    code: str, entity: str, record_id: str, request: Request, env: Env = "test"
+) -> SuccessResponse[dict[str, Any]]:
+    ctx = await load_request_context(request, code)
+    return SuccessResponse(data=await service.get_record(ctx, entity, record_id))
+
+
+@router.patch(
+    _PREFIX + "/{record_id}", response_model=SuccessResponse[dict[str, Any]], responses=_ERRORS
+)
+async def update_record(
+    code: str, entity: str, record_id: str, request: Request, env: Env = "test"
+) -> SuccessResponse[dict[str, Any]]:
+    ctx = await load_request_context(request, code)
+    body = await _json_body(request)
+    return SuccessResponse(data=await service.update_record(ctx, entity, record_id, body))
+
+
+@router.delete(
+    _PREFIX + "/{record_id}", response_model=SuccessResponse[dict[str, Any]], responses=_ERRORS
+)
+async def delete_record(
+    code: str, entity: str, record_id: str, request: Request, env: Env = "test"
+) -> SuccessResponse[dict[str, Any]]:
+    ctx = await load_request_context(request, code)
+    return SuccessResponse(data=await service.delete_record(ctx, entity, record_id))
+
+
+@router.get(
+    _PREFIX + "/{record_id}/history",
+    response_model=SuccessResponse[list[dict[str, Any]]],
+    responses=_ERRORS,
+)
+async def get_history(
+    code: str, entity: str, record_id: str, request: Request, env: Env = "test"
+) -> SuccessResponse[list[dict[str, Any]]]:
+    ctx = await load_request_context(request, code)
+    return SuccessResponse(data=await service.record_history(ctx, entity, record_id))

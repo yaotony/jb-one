@@ -4,14 +4,14 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { apiFail, apiOk, jsonResponse } from "@/test/helpers";
 import { clientOptions } from "@/test/project-fixtures";
+import { listResponse, makeRecord, manifest as base, RT } from "@/test/runtime-fixtures";
 
 import { RuntimeShell } from "./runtime-shell";
 
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn(), replace: vi.fn() }) }));
+
 const manifest: RuntimeManifest = {
-  app: { code: "it_request", name: "IT 需求單", description: null },
-  environment: "test",
-  version: { id: "v-2", version: 2, dsl_version: "1.0" },
-  user: { id: "u-1", roles: [{ code: "applicant", name: "申請人" }] },
+  ...base,
   menu: [
     {
       type: "group",
@@ -23,18 +23,20 @@ const manifest: RuntimeManifest = {
     },
     { type: "page", name: "報表", page: "report" },
   ],
-  pages: [
-    { code: "request_list", type: "list", title: "需求單列表", entity: "request", columns: ["title"] },
-    { code: "request_form", type: "form", title: "新增需求單", entity: "request", sections: [] },
-    { code: "report", type: "dashboard", title: "統計報表", dashboard: "overview" },
-  ],
-  entities: [],
-  dashboards: [],
+  pages: [...base.pages, { code: "report", type: "dashboard", title: "統計報表", dashboard: "overview" }],
 };
 
-function render_(response: () => Response | Promise<Response>, pageCode?: string) {
-  const fetchImpl = vi.fn(async () => response()) as unknown as typeof fetch & ReturnType<typeof vi.fn>;
-  render(<RuntimeShell code="it_request" pageCode={pageCode} clientOptions={clientOptions(fetchImpl)} />);
+const RECORDS = `${RT}/entities/work_request/records`;
+
+/** manifest 用傳入的回應；其他請求（列表、記錄）依路徑回應。 */
+function render_(response: () => Response | Promise<Response>, pageCode?: string, recordId?: string) {
+  const fetchImpl = vi.fn(async (url: string) => {
+    if (url.includes("/manifest")) return response();
+    if (url.includes(`${RECORDS}/r-1/history`)) return jsonResponse(apiOk([]));
+    if (url.includes(`${RECORDS}/r-1`)) return jsonResponse(apiOk(makeRecord()));
+    return listResponse([]);
+  }) as unknown as typeof fetch & ReturnType<typeof vi.fn>;
+  render(<RuntimeShell code="it_request" pageCode={pageCode} recordId={recordId} clientOptions={clientOptions(fetchImpl)} />);
   return fetchImpl;
 }
 
@@ -58,12 +60,38 @@ describe("RuntimeShell", () => {
     expect(within(bar).getByRole("link", { name: "回到 JB One" })).toHaveAttribute("href", "/applications");
   });
 
-  it("沒有指定 page：顯示第一個可見頁的標題與「此頁面將在後續版本提供」", async () => {
+  it("沒有指定 page：顯示第一個可見頁（list 頁）的標題與內容", async () => {
     render_(() => jsonResponse(apiOk(manifest)));
     expect(await screen.findByRole("heading", { level: 1, name: "需求單列表" })).toBeInTheDocument();
-    expect(screen.getByText("此頁面將在後續版本提供")).toBeInTheDocument();
+    expect(await screen.findByText("目前沒有資料")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "需求單" })).toHaveAttribute("aria-current", "page");
     expect(screen.getByRole("link", { name: "報表" })).not.toHaveAttribute("aria-current");
+  });
+
+  it("form 頁：渲染新增表單", async () => {
+    render_(() => jsonResponse(apiOk(manifest)), "request_form");
+    expect(await screen.findByRole("heading", { level: 1, name: "提出需求" })).toBeInTheDocument();
+    expect(screen.getByRole("form", { name: "提出需求" })).toBeInTheDocument();
+    expect(screen.getByText(/申請人：王小明/)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "新增需求" })).toHaveAttribute("aria-current", "page");
+  });
+
+  it("form 頁帶記錄 id：編輯模式，載入該筆記錄", async () => {
+    const fetchImpl = render_(() => jsonResponse(apiOk(manifest)), "request_form", "r-1");
+    expect(await screen.findByDisplayValue("申請新電腦")).toBeInTheDocument();
+    expect(fetchImpl.mock.calls.some(([url]) => String(url).includes(`${RECORDS}/r-1?env=test`))).toBe(true);
+  });
+
+  it("detail 頁帶記錄 id：渲染明細；選單的 active 只看頁面代碼", async () => {
+    render_(() => jsonResponse(apiOk(manifest)), "request_detail", "r-1");
+    expect(await screen.findByRole("heading", { level: 1, name: /申請新電腦/ })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "基本資料" })).toBeInTheDocument();
+  });
+
+  it("detail 頁沒有 id：請從列表選擇一筆資料", async () => {
+    render_(() => jsonResponse(apiOk(manifest)), "request_detail");
+    expect(await screen.findByRole("alert")).toHaveTextContent("請從列表選擇一筆資料");
+    expect(screen.getByRole("heading", { level: 1, name: "需求單明細" })).toBeInTheDocument();
   });
 
   it("指定 page：顯示該頁，選單標示目前頁", async () => {

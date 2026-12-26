@@ -108,6 +108,10 @@ _避免使用_：Rollback（中文文件裡統一用「回復」，API 路徑維
 
 Application DSL 的 `roles` 宣告的角色，例如申請人、資訊部人員、主管。Project Owner 把應用角色指派給平台使用者、部門或平台角色（`app_role_assignments`），DSL 的 `permissions` 與簽核再依應用角色決定能做什麼、看得到哪些資料。標了 `default` 的應用角色所有人自動擁有。和平台角色（System Admin、IT Admin 等）是兩回事。
 
+## 資料列範圍
+
+DSL `permissions` 的 `scope`，決定使用者對某個實體「哪幾筆記錄」能做某個動作：`own`（自己建立的）、`department`（建立當下在自己目前的部門）、`department_tree`（自己部門與所有下層部門）、`all`。runtime 對每個動作分開計算，把使用者所有「有這個動作」的應用角色的範圍取**聯集**（不是只取最寬的）；讀取範圍外的記錄對使用者等於不存在（404），看得到但不在 update／delete 範圍內是 403。manifest 的 `scope` 只用來顯示。見 `docs/APPLICATION_DSL.md`〈資料列範圍的精確語意〉。
+
 ## 應用 schema
 
 Metadata Runtime 為每個應用、每個環境建立的 PostgreSQL schema（測試環境叫 `app_<code>_test`），裡面放實體資料表、簽核紀錄、異動紀錄與 outbox。只有該應用專屬的 DB Role 能存取。由 runtime 依 DSL 管理，不屬於 Alembic migration。見 ADR-0001、ADR-0016。

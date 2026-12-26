@@ -25,6 +25,7 @@ from jb_one_runtime.cache import AppCache, AppEntry, DslCache
 from jb_one_runtime.errors import ErrorCode, RuntimeAppError
 from jb_one_runtime.identity import resolve_app_roles
 from jb_one_runtime.manifest import build_manifest
+from jb_one_runtime.records import directory
 from jb_one_runtime.responses import ErrorResponse, SuccessResponse
 from jb_one_runtime.security import InvalidAccessTokenError, decode_access_token
 from jb_one_runtime.settings import RuntimeSettings
@@ -128,10 +129,13 @@ async def get_manifest(
         roles = await resolve_app_roles(
             conn, application_id=entry.application_id, user_id=user_id, dsl=dsl
         )
+        profile = await directory.user_profile(conn, user_id) if roles else None
     if roles is None:
         raise _unauthorized("登入已失效，請重新登入")
     if not roles:
         raise RuntimeAppError(403, ErrorCode.APP_ACCESS_DENIED, "你沒有這個應用的使用權限")
+    if profile is None:
+        raise _unauthorized("登入已失效，請重新登入")
     manifest = build_manifest(
         code=entry.code,
         name=entry.name,
@@ -140,6 +144,8 @@ async def get_manifest(
         dsl_version=entry.dsl_version,
         dsl=dsl,
         user_id=user_id,
+        user_name=profile.username,
+        department=profile.department,
         roles=roles,
     )
     return SuccessResponse(data=manifest)
