@@ -52,6 +52,12 @@ export interface Application {
   owner: UserRef;
   department: DepartmentRef;
   test_version_id: string | null;
+  /** 測試版本的版本號（`test_version_id` 對應）；沒有測試版本為 null。 */
+  test_version: number | null;
+  /** 該應用目前最大的版本號；還沒有任何版本為 null。 */
+  latest_version: number | null;
+  /** 測試環境最新一筆部署的狀態；沒有部署為 null。 */
+  test_environment_status: DeploymentStatus | null;
   /** 正式環境版本（Phase 5 才有）。 */
   current_version_id: string | null;
   /** Gitea 上的應用 repo（`owner/name`）；repo、分支保護、Agent token 都完成才有值。 */
@@ -99,4 +105,115 @@ export interface ApplicationListMeta {
   page: number;
   page_size: number;
   total: number;
+}
+
+/** `GET /applications` 的查詢參數（`mine` 為 true 才帶 `mine=true`）。 */
+export interface ListApplicationsParams {
+  page?: number;
+  pageSize?: number;
+  /** 名稱或代碼包含（不分大小寫）。 */
+  q?: string;
+  departmentId?: string;
+  status?: ApplicationStatus;
+  /** 只列出自己有應用角色指派的應用。 */
+  mine?: boolean;
+}
+
+/** `PATCH /applications/{id}` 的請求；只送有改的欄位。 */
+export interface UpdateApplicationRequest {
+  name?: string;
+  /** 新負責人的員工編號（找不到 422、停用 409）。 */
+  owner_employee_no?: string;
+}
+
+/** `GET /app-versions/{id}`：版本摘要加上 DSL 原文。 */
+export interface AppVersionDetail extends AppVersionSummary {
+  application_id: string;
+  dsl: Record<string, unknown>;
+}
+
+// ---- 應用角色指派（後端 schemas/application.py） ----
+
+export type AppRoleTargetType = "user" | "department" | "platform_role";
+
+/** DSL 裡宣告的應用角色。 */
+export interface AppRoleDefinition {
+  code: string;
+  name: string;
+  description: string | null;
+  default: boolean;
+}
+
+/** 角色定義取自哪個版本：有測試版本用 test，否則用最新版本 latest。 */
+export interface AppRoleSource {
+  version_id: string;
+  version: number;
+  kind: "test" | "latest";
+}
+
+export interface PlatformRoleRef {
+  code: string;
+  name: string;
+}
+
+/** 可指派的部門選項（依階層深度優先，`depth` 供縮排）。 */
+export interface DepartmentOption {
+  id: string;
+  code: string;
+  name: string;
+  depth: number;
+}
+
+export interface AppRoleAssignment {
+  id: string;
+  role_code: string;
+  /** 角色是否還在目前角色來源版本的 DSL 裡；false 代表 DSL 已無此角色。 */
+  role_known: boolean;
+  target_type: AppRoleTargetType;
+  user: UserRef | null;
+  department: DepartmentRef | null;
+  platform_role: PlatformRoleRef | null;
+  /** 只有部門指派可能為 true：含所有下層部門。 */
+  include_descendants: boolean;
+  created_at: string;
+}
+
+/** `GET|PUT /applications/{id}/role-assignments` 的 data。 */
+export interface AppRoleAssignmentsData {
+  /** 沒有任何版本時為 null（此時 `roles` 為空，無法指派）。 */
+  role_source: AppRoleSource | null;
+  roles: AppRoleDefinition[];
+  assignments: AppRoleAssignment[];
+  /** 只有 `can_manage` 才有內容，否則為空陣列。 */
+  department_options: DepartmentOption[];
+  platform_role_options: PlatformRoleRef[];
+  can_manage: boolean;
+}
+
+/** 整組取代時的一筆指派：對象恰好一個（user_id／employee_no 算使用者）。 */
+export interface AppRoleAssignmentInput {
+  role_code: string;
+  user_id?: string | null;
+  employee_no?: string | null;
+  department_id?: string | null;
+  platform_role_code?: string | null;
+  include_descendants?: boolean;
+}
+
+/** `PUT /applications/{id}/role-assignments` 的請求：整組取代。 */
+export interface ReplaceAppRoleAssignmentsRequest {
+  assignments: AppRoleAssignmentInput[];
+}
+
+/** `422 VALIDATION_ERROR` 的 `error.details` 項目（`path` 如 `assignments[0].role_code`）。 */
+export interface AppRoleAssignmentProblem {
+  path: string;
+  message: string;
+}
+
+/** `422 DSL_INVALID` 的 `error.details` 項目（`path` 是 DSL 的 JSON 路徑，如 `$.entities[0].type`）。 */
+export interface DslIssue {
+  path: string;
+  code: string;
+  message: string;
 }

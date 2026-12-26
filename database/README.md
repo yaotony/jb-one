@@ -4,6 +4,7 @@
 |---|---|
 | `alembic.ini`、`migrations/` | Alembic 設定與 migration（可升可降）。資料表定義在 `apps/api/app/models/` |
 | `seeds/seed.py` | 冪等 seed：1 個 organization（ADR-0009）、1 個預設部門、7 個角色、權限碼與角色權限對應（定義在 `apps/api/app/core/permissions.py`）、12 個 Agent（定義在 `integrations/llm/jb_one_llm/agents_catalog.py`；已存在時不覆寫模型、預算、逾時、重試與啟用狀態）、初始 System Admin（有設定環境變數時） |
+| `seeds/import_example_dsl.py` | 把範例 Application DSL 匯入成某個 Project 的應用版本（開發與驗收用，見 `docs/DEVELOPMENT.md`） |
 | `seeds/snapshot.sql` | 驗證 seed 冪等用的資料快照查詢 |
 | `init/` | PostgreSQL container 首次初始化時執行（只建立 `vector` 擴充） |
 | `schemas/` | schema 文件（之後） |
@@ -13,13 +14,14 @@
 應用程式啟動**不會**執行 migration，一律用獨立指令：
 
 ```bash
-make migrate     # docker compose run --rm api alembic -c /srv/database/alembic.ini upgrade head
+make migrate     # docker compose run --rm migrate（alembic upgrade head；只有這個服務拿得到 RUNTIME_DB_PASSWORD、RUNTIME_ADMIN_DB_PASSWORD）
 make seed        # docker compose run --rm api python /srv/database/seeds/seed.py
 
 # 不用 docker（需要 DATABASE_URL=postgresql+asyncpg://...）
 make migrate-local
 make seed-local
 make seed-verify # 執行兩次 seed 並比對（需要 psql）
+make import-example-dsl PROJECT_ID=<uuid>  # 把範例 DSL 匯入成某個 Project 的應用版本（-local 為主機版）
 ```
 
 ### 初始 System Admin

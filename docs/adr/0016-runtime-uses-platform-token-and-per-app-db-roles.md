@@ -24,6 +24,7 @@ Metadata Runtime（`apps/runtime`）是獨立的 FastAPI 程序與 container，�
 
 - runtime 要拿得到 JWT 簽章設定（與 api 共用環境變數）。token 過期、撤銷的行為和平台一致，前端的 refresh 流程可以直接沿用。
 - 連線池必須保證每次歸還連線前都 `RESET ROLE`，測試要驗證：用 api 的連線角色查應用表必須被拒絕、`SET ROLE` 真的生效。
-- `runtime_admin` 的權限只在部署流程使用，不可用於處理一般請求。
+- `runtime_admin` 的權限只在部署流程使用，不可用於處理一般請求。它要執行 `CREATE SCHEMA ... AUTHORIZATION app_<code>_test` 前，必須先取得該角色的 SET 權限（`GRANT app_<code>_test TO runtime_admin WITH SET TRUE`，或 `ALTER ROLE runtime_admin SET createrole_self_grant = 'set'`）。
+- `runtime` 是 NOINHERIT，`SET ROLE app_<code>_test` 之後讀不到平台表（users、roles、departments）。應用角色解析、簽核找部門主管等需要平台資料的步驟要在 `SET ROLE` 之前完成，或先 `RESET ROLE`。
 - 正式環境（Phase 5）比照建立 `app_<code>` schema 與角色。高敏感應用改放獨立 Database（ADR-0001），屆時再補連線方式。
 - `docs/SECURITY.md` 要補上 DB 角色矩陣（由實作 runtime 的票更新）。

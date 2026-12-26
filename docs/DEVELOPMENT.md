@@ -17,9 +17,9 @@
 ## 啟動
 
 ```bash
-cp .env.example .env   # 改密碼：POSTGRES_PASSWORD、REDIS_PASSWORD，以及 DATABASE_URL、REDIS_URL 裡的同一組密碼
+cp .env.example .env   # 改密碼：POSTGRES_PASSWORD、REDIS_PASSWORD（DATABASE_URL、REDIS_URL 裡同一組）、RUNTIME_DB_PASSWORD、RUNTIME_ADMIN_DB_PASSWORD
 make up                # docker compose up -d --build：postgres、redis、api、worker、sandbox-worker、ops-worker、web、gitea、registry（COMPOSE_PROFILES=monitoring 時連監控元件）
-make migrate           # alembic upgrade head（在 api container）
+make migrate           # alembic upgrade head（用 migrate 服務；只有它拿得到 RUNTIME_* 密碼）
 make seed              # 冪等 seed（含 12 個 Agent；有設定 SEED_ADMIN_* 時建立初始 System Admin）
 curl -s http://127.0.0.1:8000/health/ready
 ```
@@ -60,6 +60,28 @@ curl -s http://127.0.0.1:8000/health/ready
 | `SSE_TICKET_TTL_SECONDS`、`SSE_HEARTBEAT_SECONDS` | 60、15 | SSE ticket 與心跳 |
 
 驗證整條流程：`scripts/ai-smoke.py`（見下方「ai-smoke」）。
+
+### Metadata Runtime 資料庫角色與 migrate 服務（P3-b #81）
+
+migration 0010 建立資料庫角色 `runtime`、`runtime_admin`（權限見 `docs/ERD.md`「資料庫角色」與 `docs/SECURITY.md`）。密碼由兩個環境變數提供：
+
+| 變數 | 說明 |
+|---|---|
+| `RUNTIME_DB_PASSWORD`、`RUNTIME_ADMIN_DB_PASSWORD` | 只能英數與 `-_`（8～128 字元）；staging／production 必填且至少 16 字元；development 可以留空（migration 只會警告「沒有密碼的角色無法用密碼登入」，不會清掉既有密碼） |
+
+**只有 `migrate` 服務拿得到這兩個變數**（api、worker 都沒有），所以 `make migrate` 改成 `docker compose run --rm migrate`（compose profile `tools`，不隨 `make up` 啟動；開發時掛載原始碼，與 api 同一個 image）。改密碼後重跑 `make migrate` 即可。不用 docker 時，`make migrate-local` 直接讀目前 shell 的環境變數。
+
+### 匯入範例 DSL（P3-b #81）
+
+在還沒有 Agent 產生版本之前，可以把套件內附的範例 DSL（預設 `it_request`）匯入成某個 Project 的應用版本，用來看應用程式中心：
+
+```bash
+make import-example-dsl PROJECT_ID=<project uuid>          # 在 api container 執行
+make import-example-dsl-local PROJECT_ID=<project uuid>     # 在主機執行（需要 DATABASE_URL）
+# 已建立 it_request_a1b2c3 v1（app_versions.id=...）
+```
+
+腳本會把範例的 `app.code` 改成該應用的代碼、經 `jb_one_dsl.validate` 驗證後建立下一個版本；DSL 不合格時印出每個錯誤的路徑與說明並以 1 結束。進階參數：`--example <名稱>`、`--created-by <員工編號>`、`--change-summary <文字>`（直接執行 `database/seeds/import_example_dsl.py`）。匯入後用 `GET /api/v1/app-versions/{id}`（輸出的 `app_versions.id`）或應用程式中心的「版本」分頁查看 DSL 原文。
 
 ### Gitea 首次設定（應用 repo，P4-a #47）
 
@@ -291,10 +313,10 @@ uv run --frozen python ../../scripts/ai-smoke.py
 ```bash
 cd apps/api
 DATABASE_URL=postgresql+asyncpg://... uv run alembic -c ../../database/alembic.ini \
-  revision --autogenerate --rev-id 0010 -m "說明"
+  revision --autogenerate --rev-id 0017 -m "說明"
 ```
 
-目前最新是 `0016`（`0008` 保留給 #69、`0010` 保留給 #81；Phase 7 的四個 migration 整合時重編為 `0013`～`0016`），下一個用 `0017`。檢查產出的內容、把檔名改成英文 slug，更新 `docs/ERD.md`。應用啟動不會執行 migration。
+目前最新是 `0010`（#81；鏈為 `0009` → `0011`～`0016` → `0010`，`0010` 沿用先前保留的編號；`0008` 保留給 #69；Phase 7 的四個 migration 整合時重編為 `0013`～`0016`），下一個用 `0017`，`down_revision` 接 `0010`。檢查產出的內容、把檔名改成英文 slug，更新 `docs/ERD.md`。應用啟動不會執行 migration。
 
 ## CI
 

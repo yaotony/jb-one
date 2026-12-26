@@ -39,6 +39,11 @@ describe("filterNavByPermissions", () => {
     expect(labels(GENERAL_USER)).not.toContain("AI Agent 中心");
   });
 
+  it("應用程式中心沒有權限限制：沒有任何權限碼也看得到", () => {
+    expect(labels([])).toContain("應用程式中心");
+    expect(labels(GENERAL_USER)).toContain("應用程式中心");
+  });
+
   it("Auditor 看得到操作稽核；General User 看不到", () => {
     expect(labels(AUDITOR)).toContain("操作稽核");
     expect(labels(GENERAL_USER)).not.toContain("操作稽核");

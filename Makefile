@@ -3,14 +3,14 @@
 
 COMPOSE ?= docker compose
 API_DIR := apps/api
-ALEMBIC_INI_CONTAINER := /srv/database/alembic.ini
 UV_RUN := cd $(API_DIR) && uv run --frozen
 
 .DEFAULT_GOAL := help
 .PHONY: help up down logs ps migrate seed migrate-local seed-local seed-verify \
         install test test-templates test-unit lint format config gitea-admin-token \
         sandbox-images sandbox-images-push monitoring-up monitoring-down monitoring-check \
-        loadtest-up loadtest loadtest-down security-recheck
+        loadtest-up loadtest loadtest-down security-recheck \
+        import-example-dsl import-example-dsl-local
 
 help: ## 列出所有指令
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-16s %s\n", $$1, $$2}'
@@ -32,11 +32,14 @@ config: ## 驗證三份 compose 檔（開發與正式組合）
 	$(COMPOSE) config --quiet
 	$(COMPOSE) -f docker-compose.yml -f docker-compose.prod.yml config --quiet
 
-migrate: ## 在 api container 執行 alembic upgrade head（應用啟動不會自動 migrate）
-	$(COMPOSE) run --rm api alembic -c $(ALEMBIC_INI_CONTAINER) upgrade head
+migrate: ## 用 migrate 服務執行 alembic upgrade head（只有它拿得到 runtime 資料庫角色密碼；應用啟動不會自動 migrate）
+	$(COMPOSE) run --rm migrate
 
 seed: ## 在 api container 執行冪等 seed（可重複執行）
 	$(COMPOSE) run --rm api python /srv/database/seeds/seed.py
+
+import-example-dsl: ## 把 MVP 範例 DSL 匯入成某個 Project 的應用版本（PROJECT_ID=<uuid>）
+	$(COMPOSE) run --rm api python /srv/database/seeds/import_example_dsl.py --project-id $(PROJECT_ID)
 
 GITEA_ADMIN_USER ?= jb-one-admin
 GITEA_ADMIN_EMAIL ?= jb-one-admin@jb-one.local
@@ -110,6 +113,9 @@ migrate-local: ## 在主機執行 alembic upgrade head
 
 seed-local: ## 在主機執行 seed
 	$(UV_RUN) python ../../database/seeds/seed.py
+
+import-example-dsl-local: ## 在主機把 MVP 範例 DSL 匯入成應用版本（PROJECT_ID=<uuid>）
+	$(UV_RUN) python ../../database/seeds/import_example_dsl.py --project-id $(PROJECT_ID)
 
 seed-verify: ## 執行 seed 兩次並比對結果（驗證冪等，需要 psql）
 	./scripts/verify-seed-idempotent.sh

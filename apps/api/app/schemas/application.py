@@ -9,7 +9,7 @@ import uuid
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.schemas.project import DepartmentRef, UserRef
 
@@ -38,6 +38,11 @@ class ApplicationData(BaseModel):
     owner: UserRef
     department: DepartmentRef
     test_version_id: uuid.UUID | None
+    test_version: int | None = Field(description="`test_version_id` 對應的版本號")
+    latest_version: int | None = Field(description="這個應用目前最大的版本號；還沒有版本為 null")
+    test_environment_status: DeploymentStatus | None = Field(
+        description="測試環境最新一筆部署的狀態；還沒有部署為 null"
+    )
     current_version_id: uuid.UUID | None = Field(description="正式環境版本（Phase 5 才有）")
     gitea_repo: str | None = Field(
         description="Gitea 上的應用 repo（owner/name）；repo、分支保護、Agent token 都完成才有值"
@@ -79,3 +84,104 @@ class DeploymentData(BaseModel):
     started_at: datetime | None
     completed_at: datetime | None
     created_at: datetime
+
+
+class ApplicationUpdate(BaseModel):
+    """修改應用：名稱與負責人。沒帶的欄位不改；負責人用 id 或員工編號擇一指定。"""
+
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    owner_id: uuid.UUID | None = None
+    owner_employee_no: str | None = Field(default=None, min_length=1, max_length=50)
+
+    @field_validator("name")
+    @classmethod
+    def _name_not_blank(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("名稱不可只有空白")
+        return stripped
+
+    @model_validator(mode="after")
+    def _one_owner_field(self) -> ApplicationUpdate:
+        if self.owner_id is not None and self.owner_employee_no is not None:
+            raise ValueError("owner_id 與 owner_employee_no 只能擇一")
+        return self
+
+
+class AppVersionDetailData(AppVersionData):
+    """單一版本，含 DSL 原文。"""
+
+    application_id: uuid.UUID
+    dsl: dict[str, Any]
+
+
+AppRoleTargetType = Literal["user", "department", "platform_role"]
+
+
+class AppRoleDefinition(BaseModel):
+    """DSL 宣告的應用角色。"""
+
+    code: str
+    name: str
+    description: str | None
+    default: bool = Field(description="DSL 宣告的預設角色（不會產生指派紀錄）")
+
+
+class AppRoleSource(BaseModel):
+    """應用角色清單取自哪個版本：測試版本優先，沒有就用最新的有效版本。"""
+
+    version_id: uuid.UUID
+    version: int
+    kind: Literal["test", "latest"]
+
+
+class PlatformRoleRef(BaseModel):
+    code: str
+    name: str
+
+
+class DepartmentOption(BaseModel):
+    id: uuid.UUID
+    code: str
+    name: str
+    depth: int = Field(description="部門階層深度（頂層為 0）")
+
+
+class AppRoleAssignmentData(BaseModel):
+    id: uuid.UUID
+    role_code: str
+    role_known: bool = Field(description="角色是否還在目前角色來源版本的 DSL 裡")
+    target_type: AppRoleTargetType
+    user: UserRef | None
+    department: DepartmentRef | None
+    platform_role: PlatformRoleRef | None
+    include_descendants: bool
+    created_at: datetime
+
+
+class AppRoleAssignmentsData(BaseModel):
+    role_source: AppRoleSource | None
+    roles: list[AppRoleDefinition]
+    assignments: list[AppRoleAssignmentData]
+    department_options: list[DepartmentOption] = Field(description="只有 can_manage 才有內容")
+    platform_role_options: list[PlatformRoleRef] = Field(description="只有 can_manage 才有內容")
+    can_manage: bool
+
+
+class AppRoleAssignmentInput(BaseModel):
+    """一筆指派：使用者（user_id 或 employee_no）、部門、平台角色三選一。"""
+
+    role_code: str = Field(min_length=1, max_length=48)
+    user_id: uuid.UUID | None = None
+    employee_no: str | None = Field(default=None, min_length=1, max_length=50)
+    department_id: uuid.UUID | None = None
+    platform_role_code: str | None = Field(default=None, min_length=1, max_length=50)
+    include_descendants: bool = False
+
+
+class AppRoleAssignmentsReplace(BaseModel):
+    """整組取代應用角色指派。"""
+
+    assignments: list[AppRoleAssignmentInput] = Field(max_length=500)

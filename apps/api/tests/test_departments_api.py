@@ -170,3 +170,117 @@ async def test_department_admin_is_limited_to_own_tree(
         ]
     for response in denied:
         assert response.status_code == 403, response.text
+
+
+@pytest.mark.integration
+async def test_set_and_clear_department_manager_with_audit(
+    make_auth_client: ClientFactory, migrated_database: str
+) -> None:
+    tree = await create_tree(migrated_database)
+    admin = await create_account(migrated_database, tree.root, SYSTEM_ADMIN)
+    manager = await create_account(migrated_database, tree.child, GENERAL_USER)
+    path = f"{DEPARTMENTS}/{tree.child.id}"
+    async with make_auth_client() as client:
+        headers = await token_for(client, admin)
+        before = await client.get(DEPARTMENTS, headers=headers)
+        set_response = await client.patch(
+            path, headers=headers, json={"manager_user_id": str(manager.id)}
+        )
+        listing = await client.get(DEPARTMENTS, headers=headers)
+        same = await client.patch(path, headers=headers, json={"manager_user_id": str(manager.id)})
+        untouched = await client.patch(path, headers=headers, json={"name": "只改名"})
+        cleared = await client.patch(path, headers=headers, json={"manager_user_id": None})
+
+    assert {i["id"]: i["manager"] for i in before.json()["data"]}[str(tree.child.id)] is None
+    assert set_response.status_code == 200, set_response.text
+    assert set_response.json()["data"]["manager"] == {
+        "id": str(manager.id),
+        "employee_no": manager.employee_no,
+        "username": manager.username,
+    }
+    by_id = {i["id"]: i for i in listing.json()["data"]}
+    assert by_id[str(tree.child.id)]["manager"]["id"] == str(manager.id)
+    assert by_id[str(tree.root.id)]["manager"] is None
+    assert same.status_code == 200
+    # 沒帶 manager_user_id 不會動到主管
+    assert untouched.json()["data"]["manager"]["id"] == str(manager.id)
+    assert cleared.status_code == 200
+    assert cleared.json()["data"]["manager"] is None
+
+    rows = [
+        r
+        for r in await audit_rows(migrated_database, user_id=admin.id, action="department.updated")
+        if r.resource_id == str(tree.child.id)
+    ]
+    manager_changes = [
+        r.details["changes"]["manager_user_id"]
+        for r in rows
+        if "manager_user_id" in r.details["changes"]
+    ]
+    assert manager_changes == [
+        {"from": None, "to": str(manager.id)},
+        {"from": str(manager.id), "to": None},
+    ]
+
+
+@pytest.mark.integration
+async def test_department_manager_must_exist_and_be_active(
+    make_auth_client: ClientFactory, migrated_database: str
+) -> None:
+    tree = await create_tree(migrated_database)
+    admin = await create_account(migrated_database, tree.root, SYSTEM_ADMIN)
+    disabled = await create_account(migrated_database, tree.child, GENERAL_USER, status="disabled")
+    path = f"{DEPARTMENTS}/{tree.child.id}"
+    async with make_auth_client() as client:
+        headers = await token_for(client, admin)
+        inactive = await client.patch(
+            path, headers=headers, json={"manager_user_id": str(disabled.id)}
+        )
+        missing = await client.patch(
+            path, headers=headers, json={"manager_user_id": str(uuid.uuid4())}
+        )
+
+    assert inactive.status_code == 409
+    assert inactive.json()["error"]["message"] == "停用的使用者不能設為部門主管"
+    assert missing.status_code == 422
+    assert missing.json()["error"]["details"] == [{"field": "manager_user_id"}]
+
+
+@pytest.mark.integration
+async def test_department_admin_manager_is_limited_to_own_scope(
+    make_auth_client: ClientFactory, migrated_database: str
+) -> None:
+    tree = await create_tree(migrated_database)
+    dept_admin = await create_account(migrated_database, tree.child, DEPARTMENT_ADMIN)
+    inside = await create_account(migrated_database, tree.grandchild, GENERAL_USER)
+    outside = await create_account(migrated_database, tree.other, GENERAL_USER)
+    above = await create_account(migrated_database, tree.root, GENERAL_USER)
+    async with make_auth_client() as client:
+        headers = await token_for(client, dept_admin)
+        ok = await client.patch(
+            f"{DEPARTMENTS}/{tree.grandchild.id}",
+            headers=headers,
+            json={"manager_user_id": str(inside.id)},
+        )
+        outside_user = await client.patch(
+            f"{DEPARTMENTS}/{tree.grandchild.id}",
+            headers=headers,
+            json={"manager_user_id": str(outside.id)},
+        )
+        above_user = await client.patch(
+            f"{DEPARTMENTS}/{tree.grandchild.id}",
+            headers=headers,
+            json={"manager_user_id": str(above.id)},
+        )
+        outside_department = await client.patch(
+            f"{DEPARTMENTS}/{tree.other.id}",
+            headers=headers,
+            json={"manager_user_id": str(inside.id)},
+        )
+
+    assert ok.status_code == 200, ok.text
+    assert ok.json()["data"]["manager"]["id"] == str(inside.id)
+    assert outside_user.status_code == 403
+    assert outside_user.json()["error"]["message"] == "這位使用者不在你的部門範圍內"
+    assert above_user.status_code == 403
+    assert outside_department.status_code == 403

@@ -175,9 +175,9 @@ OIDC Authorization Code Flow + PKCE。兩個端點都是瀏覽器整頁導向，
 | PATCH | `/users/{id}` | 只更新有帶的欄位：`username`、`email`、`department_id`、`status`、`password_login_enabled`、`role_codes`（整組取代）、`password`（管理者重設）。停用或重設密碼會撤銷該使用者所有 refresh token；不能停用自己或改自己的角色 |
 | POST | `/users/import` | 本文直接是 CSV（`Content-Type: text/csv`，UTF-8，上限 1 MB／5000 筆）。欄位 `employee_no,username,email,department_code,roles`，`roles` 用分號分隔、留空為 `general_user`。整批成功或整批失敗：欄位缺漏、格式錯誤、找不到部門或角色回 422；員工編號、帳號名稱或 email 重複（含檔案內重複）回 409；`error.details` 為 `[{row, field, message}]`，`row` 是檔案行號（標題列為 1）。匯入的帳號沒有密碼且不能帳密登入，等 SSO 首次登入綁定（ADR-0013） |
 | POST | `/users/{id}/unbind-sso` | 解除 SSO 綁定並寫入稽核；未綁定回 409 |
-| GET | `/departments` | 依階層深度優先排序的扁平清單，每筆有 `depth`、`parent_id`、`user_count`、`child_count` |
+| GET | `/departments` | 依階層深度優先排序的扁平清單，每筆有 `depth`、`parent_id`、`user_count`、`child_count`、`manager`（`{id, employee_no, username}`，沒有設定為 `null`；沒有部門明細端點，主管資訊由列表提供） |
 | POST | `/departments` | `code`、`name`、`parent_id`（null 為頂層，只有不受限的角色可建） |
-| PATCH | `/departments/{id}` | `code`、`name`、`parent_id`；上層不能是自己或下層（409） |
+| PATCH | `/departments/{id}` | `code`、`name`、`parent_id`、`manager_user_id`（帶 `null` 清除主管，沒帶不動）；上層不能是自己或下層（409）。主管必須是存在（否則 422，`details: [{field: "manager_user_id"}]`）且啟用中（否則 409「停用的使用者不能設為部門主管」）的使用者；範圍受限者（Department Admin）只能指定自己部門範圍內的使用者（403）。主管變更併入 `department.updated` 稽核（`changes.manager_user_id: {from, to}`） |
 | GET | `/permissions` | 全部權限碼與說明 |
 | GET | `/roles` | 角色、`builtin`、權限碼、`user_count` |
 | POST | `/roles` | 自訂角色：`code`（小寫英數底線）、`name`、`permission_codes` |
@@ -374,19 +374,24 @@ ADR-0005：Agent 的 prompt、工具與流程在程式碼裡，**沒有 `POST /a
 
 一個 Project 一個 Application（ADR-0003），建立 Project 時自動建立；P4-a 之前就存在的 Project 由 migration 0009 回填。欄位依 Phase 3（#44）的定義，後端 `api/v1/applications.py`、`services/applications.py`，型別 `packages/shared-types/src/applications.ts`。
 
-**可見性**：有 `applications.read`（System Admin、IT Admin、Auditor）看全部；否則要有 `projects.read` 且看得到所屬 Project（ADR-0010 的同一個過濾器：成員、本部門樹的 Department Admin）。兩個權限碼都沒有回 403，看不到回 404。**管理**（目前只有重建應用 repo）：Project 的 owner 成員，或有 `applications.manage`（System Admin、IT Admin）；看得到但不能管理回 403。
+**可見性**：有 `applications.read`（System Admin、IT Admin、Auditor）看全部；否則要有 `projects.read`，且看得到所屬 Project（ADR-0010 的同一個過濾器：成員、本部門樹的 Department Admin），**或在這個應用有明確的應用角色指派**（指派給本人、本人所屬部門、本人上層部門且 `include_descendants=true`、或本人持有的平台角色；DSL 的 default 角色不算）。兩個權限碼都沒有回 403，看不到回 404。**管理**（修改應用、指派應用角色、重建應用 repo）：Project 的 owner 成員，或有 `applications.manage`（System Admin、IT Admin）；看得到但不能管理回 403（只有應用角色、Auditor 等只能看）。
 
 | Method | Path | 說明 | 失敗 |
 |---|---|---|---|
 | GET | `/projects/{id}/application` | Project 的 Application | 401、403、404 |
-| GET | `/applications/{id}` | 明細：`code`、`name`、`status`（`draft`／`testing`）、`owner`、`department`、`test_version_id`、`current_version_id`、`gitea_repo`、`repo`（`status` pending／ready／failed、`attempts`、`last_error_code`、`last_error`、`last_attempt_at`、`provisioned_at`）、`can_manage` | 401、403、404 |
-| GET | `/applications/{id}/versions` | 版本列表（`version` 新到舊），`page`、`page_size`（≤100）；每筆 `version`、`dsl_version`、`status`、`change_summary`、`source_task_id`、`source_specification_id`、`created_by`、`services`、`git_commit_hash`。不含 DSL 原文（之後由 `GET /app-versions/{id}` 提供，#81） | 401、403、404 |
+| GET | `/applications` | 應用程式中心列表（依 `updated_at` 新到舊）。Query：`page`、`page_size`（≤100，預設 20）、`q`（名稱或代碼，不分大小寫，≤100 字）、`department_id`、`status`（`draft`／`testing`）、`mine`（`true` 只列自己有應用角色指派的應用）。只列看得到的應用。`meta`：`page`、`page_size`、`total`。每筆同下方 ApplicationData | 401、403、422 |
+| GET | `/applications/{id}` | 明細（ApplicationData）：`code`、`name`、`status`（`draft`／`testing`）、`owner`、`department`、`test_version_id`、`test_version`（測試版本的版本號）、`latest_version`（最大版本號）、`test_environment_status`（測試環境最新一筆部署的 `queued`／`running`／`succeeded`／`failed`，沒有部署為 `null`）、`current_version_id`、`gitea_repo`、`repo`（`status` pending／ready／failed、`attempts`、`last_error_code`、`last_error`、`last_attempt_at`、`provisioned_at`）、`can_manage` | 401、403、404 |
+| GET | `/applications/{id}/versions` | 版本列表（`version` 新到舊），`page`、`page_size`（≤100）；每筆 `version`、`dsl_version`、`status`、`change_summary`、`source_task_id`、`source_specification_id`、`created_by`、`services`、`git_commit_hash`。不含 DSL 原文（用 `GET /app-versions/{id}`） | 401、403、404 |
 | GET | `/applications/{id}/deployments` | 部署紀錄（新到舊），`page`、`page_size`；每筆 `app_version_id`、`version`、`environment`（目前只有 `test`）、`status`、`deployed_by`、`rollback_from`、`started_at`、`completed_at`。環境狀態由部署紀錄推導，**沒有** `/environments` 端點（不建 `app_environments`，依 #44） | 401、403、404 |
+| PATCH | `/applications/{id}` | 修改 `name`（strip 後不可空）、負責人（`owner_id` 或 `owner_employee_no`，擇一，同時給 422）。順序：可見性（404）→ 管理權限（403「只有專案 owner 或應用管理者可以修改應用」）→ 專案已封存（409）→ 負責人不存在（422，`details: [{field: "owner_id"｜"owner_employee_no", message}]`）、負責人已停用（409）。有變更才寫入並記稽核 `application.updated`（`changes.name`、`changes.owner`）。回 ApplicationData | 401、403、404、409、422 |
+| GET | `/app-versions/{id}` | 單一版本，含 `application_id` 與 `dsl` 原文（其餘欄位同版本列表）。版本不存在或所屬應用看不到都回 404「找不到這個版本」 | 401、403、404 |
+| GET | `/applications/{id}/role-assignments` | 應用角色與指派。`role_source`：測試版本（`kind: "test"`），沒有則為狀態不是 `rejected` 的最大版本（`kind: "latest"`），都沒有為 `null`；`roles` 讀該版本 DSL 的 `roles`（`code`、`name`、`description`、`default`）；`assignments` 每筆 `role_code`、`role_known`（角色是否還在目前來源版本的 DSL 裡）、`target_type`（`user`／`department`／`platform_role`）、`user`／`department`／`platform_role`、`include_descendants`、`created_at`；`department_options`（階層深度優先，含 `depth`）與 `platform_role_options` 只有 `can_manage` 才有內容，否則 `[]`；`can_manage` | 401、403、404 |
+| PUT | `/applications/{id}/role-assignments` | 整組取代：body `{assignments: [{role_code, user_id｜employee_no｜department_id｜platform_role_code, include_descendants}]}`（≤500 筆）。順序：可見性（404）→ 管理權限（403）→ 專案已封存（409）→ 沒有角色來源 422「這個應用還沒有任何版本，無法指派應用角色」→ 逐筆檢查並收集全部錯誤，422 `VALIDATION_ERROR`「應用角色指派有誤」，`details: [{path: "assignments[i].欄位", message}]`：對象必須恰好一個（`assignments[i]`）、`include_descendants` 只能配部門、`role_code` 不在來源 DSL、使用者不存在（`.user_id`／`.employee_no`；停用的使用者只有「新增」時才擋，已存在的指派可保留）、部門不存在（`.department_id`）、平台角色不存在（`.platform_role_code`）、重複（`assignments[i]`）。以 `(role_code, 對象, include_descendants)` 比對：刪掉移除的、新增新的、不變的保留（含 `created_at`）。有新增或移除才記稽核 `application.role_assignments_changed`（`role_source_version`、`added`／`removed`，每筆 `role_code`、`target_type`、`target_id`、`target_label`、`include_descendants`）。回與 GET 相同的資料 | 401、403、404、409、422 |
 | POST | `/applications/{id}/repo/provision` | 重新建立應用 repo（建 repo → main 分支保護 → 限定 repo 的 Agent token），每一步冪等。已建立好的直接回 200、不重建。成功回 Application；失敗回 503（`GIT_PROVISION_FAILED`，或尚未設定 Gitea 的 `GIT_NOT_CONFIGURED`），原因同時寫進 `repo.last_error`。已封存的專案 409 | 401、403、404、409、503 |
 
 **應用 repo**（ADR-0006）：repo 建在 `GITEA_ORG`（預設 `jb-one-apps`）底下、名稱等於 `code`、私有；main 禁止直接 push、合併前必須通過 `GITEA_REQUIRED_STATUS_CONTEXT`（預設 `jb-one/checks`）；每個 repo 一個受限（restricted）Agent 帳號，只是該 repo 的 write 協作者，token scope 只有 `write:repository`、`write:issue`。token 加密存在 `app_repositories`，**不出現在任何 API 回應、日誌或稽核**。三步都成功才填 `gitea_repo`。
 
-**稽核**：`application.create`（`project_id`、`code`）、`application.repo.create`（`repo`、`protected_branch`、`required_status_contexts`、`attempt`）、`application.repo.token_create`（`repo`、`agent_username`、`credential_name`、`scopes`）、`application.repo.provision_failed`（`step`、`error_code`、`message`、`attempt`）。
+**稽核**：`application.updated`、`application.role_assignments_changed`（見上表）、`application.create`（`project_id`、`code`）、`application.repo.create`（`repo`、`protected_branch`、`required_status_contexts`、`attempt`）、`application.repo.token_create`（`repo`、`agent_username`、`credential_name`、`scopes`）、`application.repo.provision_failed`（`step`、`error_code`、`message`、`attempt`）。
 
 **應用代碼**：Project 名稱轉 slug（小寫英數，其他字元變 `_`；沒有英數字時用 `app`，不是英文字母開頭時前面加 `app_`），截到 33 字，再加 `_` 與 Project id 前 6 碼（已被使用時加長）；例如「IT Request 管理」→ `it_request_a1b2c3`、「設備報修」→ `app_a1b2c3`。符合 Application DSL 的 AppCode（`^[a-z][a-z0-9_]*$`，2～40 字）。
 
@@ -603,6 +608,7 @@ waiting_human → diagnosing（重新診斷）／auto_fixing（執行建議的�
 | 422 | `VALIDATION_ERROR` | 請求驗證失敗；`details` 是 `{loc, msg, type}`，不回傳輸入值；附件類型、大小、檔頭、解析失敗也是 422 |
 | 429 | `RATE_LIMITED` | 登入、refresh、SSO 超過限流 |
 | 503 | `SERVICE_UNAVAILABLE` | 依賴服務不可用（健康檢查）；任務佇列不可用（`POST /ai/generate`，任務記為 failed；`POST /ops/backups/run`，備份紀錄記為 failed）；專案摘要重新整理時模型失敗 |
+| 422 | `DSL_INVALID` | Application DSL 驗證失敗（`create_app_version`，之後由 Agent 與匯入腳本使用）；`details` 是 `[{path, code, message}]`，`path` 為 JSON 路徑如 `$.entities[0].type`；`app.code` 與應用代碼不同時是 `$.app.code`、`app.code_mismatch` |
 | 503 | `GIT_NOT_CONFIGURED` | 重建應用 repo 時尚未設定 Gitea（`GITEA_URL`、`GITEA_ADMIN_TOKEN`） |
 | 503 | `GIT_PROVISION_FAILED` | 重建應用 repo 失敗（Gitea 不可用、權限不足等），原因在 `message` 與 `repo.last_error_code`：`GIT_UNAVAILABLE`、`GIT_PERMISSION_DENIED`、`GIT_CONFLICT`、`GIT_NOT_FOUND`、`GIT_REQUEST_REJECTED`（`integrations/git/jb_one_git/errors.py`） |
 | 其他 4xx／5xx | `HTTP_ERROR` | 其他 `HTTPException` |

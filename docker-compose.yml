@@ -715,6 +715,30 @@ services:
     logging: *default-logging
     restart: unless-stopped
 
+  migrate:
+    # `make migrate` 專用：alembic upgrade head。runtime／runtime_admin 資料庫角色的密碼只給這個服務
+    # （api、worker 拿不到）。不隨 `up` 啟動（profile tools），用 `docker compose run --rm migrate`。
+    image: ${API_IMAGE:-jb-one-api}:${API_IMAGE_TAG:-dev}
+    profiles: ["tools"]
+    command: ["alembic", "-c", "/srv/database/alembic.ini", "upgrade", "head"]
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      RUNTIME_DB_PASSWORD: ${RUNTIME_DB_PASSWORD:-}
+      RUNTIME_ADMIN_DB_PASSWORD: ${RUNTIME_ADMIN_DB_PASSWORD:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    restart: "no"
+
 configs:
   # Prometheus 抓 api／worker 指標用的 bearer token（與 api、worker 的 METRICS_TOKEN 相同）
   metrics_token:

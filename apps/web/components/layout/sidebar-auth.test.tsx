@@ -65,6 +65,13 @@ describe("Sidebar 使用 AuthProvider 的權限碼", () => {
     expect(hrefs()).toContain("/settings");
   });
 
+  it("應用程式中心不需要權限：只有 projects.read 的登入者也看得到", () => {
+    auth.status = "authenticated";
+    auth.me = me(["projects.read"]);
+    render(<Sidebar />);
+    expect(hrefs()).toContain("/applications");
+  });
+
   it("AI Agent 中心依 agents.read 顯示", () => {
     auth.status = "authenticated";
     auth.me = me(["projects.read"]);

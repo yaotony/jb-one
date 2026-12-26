@@ -3,6 +3,7 @@
 - 只有一個 organization（ADR-0009），API 不帶 organization 參數。
 - 範圍：System Admin／IT Admin／Auditor 看全部；其他人只看自己部門含下層。
   Department Admin 只能在自己的部門樹內新增、修改，不能建立頂層部門，也不能把部門移出樹外。
+- 部門主管（`manager_user_id`）：必須是啟用中的使用者；範圍受限者只能指定自己範圍內的使用者。
 - 修改上層部門時檢查不能形成迴圈（不能移到自己或自己的下層底下）。
 """
 
@@ -19,8 +20,9 @@ from app.core.errors import AppError
 from app.models import Department, Organization, User
 from app.schemas.common import ErrorCode
 from app.schemas.departments import DepartmentCreate, DepartmentItem, DepartmentUpdate
+from app.schemas.project import UserRef
 from app.services.audit import AuditRecorder
-from app.services.department_tree import department_subtree_ids
+from app.services.department_tree import department_subtree_ids, order_departments
 from app.services.scope import DepartmentScope
 
 DEPARTMENT_RESOURCE = "department"
@@ -47,33 +49,28 @@ class DepartmentAdminService:
             select(User.department_id, func.count()).group_by(User.department_id)
         )
         user_counts = {department_id: int(count) for department_id, count in count_rows}
-        visible = {d.id for d in departments}
-        children: dict[uuid.UUID | None, list[Department]] = {}
-        for department in departments:
-            key = department.parent_id if department.parent_id in visible else None
-            children.setdefault(key, []).append(department)
-        for siblings in children.values():
-            siblings.sort(key=lambda d: (d.name, d.code))
-
-        items: list[DepartmentItem] = []
-
-        def walk(parent: uuid.UUID | None, depth: int) -> None:
-            for department in children.get(parent, []):
-                items.append(
-                    DepartmentItem(
-                        id=department.id,
-                        code=department.code,
-                        name=department.name,
-                        parent_id=department.parent_id,
-                        depth=depth,
-                        user_count=int(user_counts.get(department.id, 0)),
-                        child_count=len(children.get(department.id, [])),
-                    )
-                )
-                walk(department.id, depth + 1)
-
-        walk(None, 0)
-        return items
+        manager_ids = {d.manager_user_id for d in departments if d.manager_user_id is not None}
+        managers: dict[uuid.UUID, UserRef] = {}
+        if manager_ids:
+            rows = await self._session.scalars(select(User).where(User.id.in_(manager_ids)))
+            managers = {
+                u.id: UserRef(id=u.id, employee_no=u.employee_no, username=u.username) for u in rows
+            }
+        return [
+            DepartmentItem(
+                id=department.id,
+                code=department.code,
+                name=department.name,
+                parent_id=department.parent_id,
+                depth=depth,
+                user_count=int(user_counts.get(department.id, 0)),
+                child_count=child_count,
+                manager=managers.get(department.manager_user_id)
+                if department.manager_user_id
+                else None,
+            )
+            for department, depth, child_count in order_departments(departments)
+        ]
 
     async def create_department(self, payload: DepartmentCreate) -> DepartmentItem:
         if payload.parent_id is None:
@@ -144,6 +141,18 @@ class DepartmentAdminService:
             }
             department.parent_id = payload.parent_id
 
+        if "manager_user_id" in payload.model_fields_set and (
+            payload.manager_user_id != department.manager_user_id
+        ):
+            await self._check_manager(payload.manager_user_id)
+            changes["manager_user_id"] = {
+                "from": None
+                if department.manager_user_id is None
+                else str(department.manager_user_id),
+                "to": None if payload.manager_user_id is None else str(payload.manager_user_id),
+            }
+            department.manager_user_id = payload.manager_user_id
+
         try:
             await self._session.commit()
         except IntegrityError:
@@ -170,6 +179,21 @@ class DepartmentAdminService:
         self._scope.require(parent.id, "不能把部門移到你的範圍之外")
         if parent.id in await department_subtree_ids(self._session, department.id):
             raise _conflict("上層部門不能是自己或自己的下層部門")
+
+    async def _check_manager(self, user_id: uuid.UUID | None) -> None:
+        if user_id is None:
+            return
+        user = await self._session.get(User, user_id)
+        if user is None:
+            raise AppError(
+                422,
+                ErrorCode.VALIDATION_ERROR,
+                "找不到這位使用者",
+                details=[{"field": "manager_user_id"}],
+            )
+        self._scope.require(user.department_id, "這位使用者不在你的部門範圍內")
+        if user.status != "active":
+            raise _conflict("停用的使用者不能設為部門主管")
 
     async def _ensure_code_free(self, code: str, exclude_id: uuid.UUID | None = None) -> None:
         stmt = select(Department.id).where(func.lower(Department.code) == code.lower())

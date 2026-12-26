@@ -1,5 +1,6 @@
 import {
   AlertTriangle,
+  AppWindow,
   Bot,
   FileText,
   FolderKanban,
@@ -30,6 +31,8 @@ export const NAV_ITEMS: readonly NavItem[] = [
   { href: "/login", label: "登入", icon: LogIn },
   { href: "/dashboard", label: "儀表板", icon: LayoutDashboard },
   { href: "/projects", label: "專案", icon: FolderKanban, permission: "projects.read" },
+  // 應用程式中心（#81）：不設權限，所有登入者都看得到（列表只會出現他看得到的應用）。
+  { href: "/applications", label: "應用程式中心", icon: AppWindow },
   // AI Agent 中心（規格書 7.1）：預設進 Agent 管理，分頁有任務管理、模型管理（agent-center-tabs）。
   { href: "/agents", label: "AI Agent 中心", icon: Bot, permission: "agents.read" },
   // 維運中心（規格書 7.1，P7-d）：三個項目各依自己的權限碼顯示；一般成員三項都看不到，群組標題隨之消失。

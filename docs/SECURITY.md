@@ -181,6 +181,28 @@ AI 寫的程式碼只在用過即丟的 Sandbox 容器裡建置與執行（#40�
 - **權限**：重新診斷與執行動作需 `ops.incidents.manage`；修復紀錄需 `ops.incidents.read`；維運設定讀取需 `ops.incidents.read` 或 `ops.settings.manage`，修改需 `ops.settings.manage`（seed 給 System Admin、IT Admin）。沒有專案的診斷任務只有 `ai.tasks.manage`／`agents.read`／`ops.incidents.read` 看得到，只有 `ai.tasks.manage` 能取消，不能重新執行或接管。
 - **自己診斷自己**：A12 連續失敗、診斷任務卡住這兩種異常不會自動交給 A12，避免迴圈。
 
+### 資料庫角色矩陣（P3-b #81，migration 0010）
+
+Metadata Runtime（#82）不用平台擁有者帳號連線，而是用兩個受限的資料庫角色。矩陣如下（`R`＝SELECT；`—`＝沒有任何權限；欄位層級見括號）：
+
+| 對象 | 平台擁有者（`POSTGRES_USER`） | `runtime` | `runtime_admin` |
+|---|---|---|---|
+| `applications`、`app_versions`、`app_role_assignments` | 全部 | R | — |
+| `departments`、`user_roles`、`roles` | 全部 | R | — |
+| `users` | 全部 | R，僅限欄位 `id`、`employee_no`、`username`、`email`、`department_id`、`status`、`created_at`、`updated_at`（**不含** `password_hash`、`external_subject`、`auth_provider`、`password_login_enabled`、`last_login_at`） | — |
+| `app_repositories`（加密的 Agent token） | 全部 | — | — |
+| `audit_logs`、`llm_calls` | 全部 | — | — |
+| 其他平台表 | 全部 | — | — |
+| 寫入任何平台表 | 是 | 否 | 否 |
+| `CREATE SCHEMA`（資料庫層級 `CREATE`） | 是 | 否 | **是**（之後建 `app_<code>_test` schema） |
+| `CREATEROLE` | 是（superuser） | 否 | **是**（之後建應用角色） |
+| 屬性 | **superuser（已知風險）** | LOGIN、NOINHERIT，其餘皆無 | LOGIN、NOINHERIT、CREATEROLE，其餘皆無 |
+
+- **平台擁有者帳號**：目前 api、worker、migrate 共用 `POSTGRES_USER`（postgres image 建立的 superuser）。這是已知風險（見下方風險表），拆分 api／worker 專用的受限帳號留待之後。
+- **`runtime`／`runtime_admin` 不被 GRANT 給任何人**（包含平台擁有者、api、worker）。注意：api、worker 目前用的是 superuser，superuser 本來就能 `SET ROLE` 或 `ALTER ROLE` 任何角色，所以這層隔離要等拆出 api／worker 專用的受限帳號後才成立（見風險表）。兩者都是 NOINHERIT，之後 #82 把各應用的 NOLOGIN 角色 GRANT 給 `runtime` 時，只能靠 `SET ROLE` 取得，不會自動繼承全部應用的權限。
+- **密碼只給 migrate 服務**（以及之後的 runtime 服務）：`RUNTIME_DB_PASSWORD`、`RUNTIME_ADMIN_DB_PASSWORD` 只在 compose 的 `migrate` 服務環境變數裡，api、worker 沒有；設定類別 `RuntimeRoleSettings` 也不在 api 的 `Settings`。格式限制英數與 `-_`（8～128 字元），staging／production 必填且至少 16 字元；一般執行時 alembic 的輸出不含密碼；但 `alembic upgrade --sql`（offline 模式）會把 `ALTER ROLE ... PASSWORD` 明文印出，PostgreSQL 若設 `log_statement=ddl` 也會記進伺服器日誌，正式環境不要用 offline 模式產 SQL（改送 SCRAM 雜湊留待之後）。改密碼後重跑 `make migrate`（`ALTER ROLE` 冪等）。
+- 驗證：`tests/test_runtime_db_roles.py` 以這兩個角色實際連線，確認可讀與被拒的範圍、屬性與沒有 membership。
+
 ### CI 與供應鏈
 
 - 第三方 GitHub Actions 鎖完整 commit SHA；workflow 權限只有 `contents: read`；不用任何 secret。
@@ -211,7 +233,7 @@ AI 寫的程式碼只在用過即丟的 Sandbox 容器裡建置與執行（#40�
 | `/health` 公開版本與環境名稱 | 未認證即可讀 | Nginx 層限制或移除欄位 |
 | 沒有 HTTPS 與反向代理 | Nginx 尚未建立 | 部署前 |
 | 反向代理後的來源 IP | api 的 Dockerfile 以 `--proxy-headers` 啟動，但 uvicorn 預設只信任 `127.0.0.1` 的 `X-Forwarded-For`；Nginx 在另一個 container 時，rate limit 與稽核的 IP 會是 Nginx 的位址 | 建立 Nginx 時設定 `--forwarded-allow-ips`（限 Nginx 位址，不用 `*`）並驗證稽核 IP |
-| 平台用 PostgreSQL 超級使用者連線 | api 與 worker 使用 `POSTGRES_USER`（image 建立的是超級使用者），違反規格書 5.4「不得使用最高權限帳號」 | Phase 3 建立應用 schema 時一併建立受限 DB Role |
+| 平台用 PostgreSQL 超級使用者連線 | api、worker、migrate 使用 `POSTGRES_USER`（image 建立的是超級使用者），違反規格書 5.4「不得使用最高權限帳號」。migration 0010 已建立 `runtime`、`runtime_admin`（見上方資料庫角色矩陣），但那是給 Metadata Runtime 用的，api、worker 自己的連線帳號還沒拆 | 之後為 api、worker 建立專用的受限帳號（migrate 另用 owner 帳號） |
 | API key 在 api 與 worker 的環境變數 | 能進 container 或 `docker inspect` 的人看得到（`ANTHROPIC_API_KEY`、`GITEA_ADMIN_TOKEN`、`SECRETS_ENCRYPTION_KEY` 都是） | 改用 Secret Manager 或唯讀掛載的 secret 檔；至少限制誰能登入主機 |
 | `SECRETS_ENCRYPTION_KEY` 沒有輪替機制 | 換金鑰後既有 Agent token 解不開；金鑰外洩時要換金鑰並重建所有 token | 之後改用 `MultiFernet` 支援新舊金鑰並存；目前換金鑰後逐一呼叫 `POST /applications/{id}/repo/provision` 重新產生（現行程式對已 ready 的應用不會重建，需要先把 `app_repositories.status` 改回 `failed`） |
 | sandbox-worker 掛 Docker socket | 能控制主機 Docker 等於接近主機 root；sandbox-worker 被攻破（例如 Celery 反序列化、相依套件漏洞）就能在主機開任意容器。目前靠：獨立容器、最小憑證、非 root＋socket 群組、只吃 JSON 序列化的 Celery 任務、Redis 需要密碼 | 之後評估 Docker socket proxy（只開放 containers／images／networks／build 需要的 API）、rootless Docker 或 gVisor 等 runtime；正式環境建議 Sandbox 用獨立主機 |

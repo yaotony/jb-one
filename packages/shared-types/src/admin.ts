@@ -1,3 +1,5 @@
+import type { UserRef } from "./projects";
+
 /**
  * 使用者、部門、角色管理（規格書 6.3；任務 #6）。
  * 後端對應：apps/api/app/schemas/users.py、departments.py、roles.py。
@@ -97,6 +99,8 @@ export interface DepartmentItem {
   depth: number;
   user_count: number;
   child_count: number;
+  /** 部門主管；沒設定為 null。 */
+  manager: UserRef | null;
 }
 
 export interface DepartmentCreate {
@@ -110,6 +114,8 @@ export interface DepartmentUpdate {
   code?: string;
   name?: string;
   parent_id?: string | null;
+  /** 有帶才更新主管（null＝清除）；停用的使用者 409、找不到 422。 */
+  manager_user_id?: string | null;
 }
 
 export interface PermissionItem {

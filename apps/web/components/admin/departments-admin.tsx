@@ -1,13 +1,13 @@
 "use client";
 
-import type { DepartmentItem } from "@jb-one/shared-types";
+import type { DepartmentItem, UserItem } from "@jb-one/shared-types";
 import { Plus } from "lucide-react";
 import * as React from "react";
 
 import { Button } from "@/components/ui/button";
 import { Input, Label } from "@/components/ui/field";
 import { EmptyState, ErrorState, LoadingState } from "@/components/ui/state";
-import { createDepartment, describeFailure, listDepartments, updateDepartment } from "@/lib/admin-api";
+import { createDepartment, describeFailure, listDepartments, listUsers, updateDepartment } from "@/lib/admin-api";
 import type { ApiResult } from "@/lib/api-client";
 
 import { FailureNotice, Select } from "./form-bits";
@@ -65,6 +65,7 @@ export function DepartmentsAdmin() {
               <tr>
                 <Th>部門</Th>
                 <Th>代碼</Th>
+                <Th>主管</Th>
                 <Th numeric>人數</Th>
                 <Th numeric>下層</Th>
                 {canManage ? <Th className="text-right">操作</Th> : null}
@@ -84,6 +85,16 @@ export function DepartmentsAdmin() {
                     </span>
                   </Td>
                   <Td className="data">{department.code}</Td>
+                  <Td>
+                    {department.manager ? (
+                      <>
+                        {department.manager.username}
+                        <span className="data ml-2 text-[12px] text-ink-3">{department.manager.employee_no}</span>
+                      </>
+                    ) : (
+                      <span className="text-ink-3">—</span>
+                    )}
+                  </Td>
                   <Td numeric>{department.user_count}</Td>
                   <Td numeric>{department.child_count}</Td>
                   {canManage ? (
@@ -140,8 +151,38 @@ function DepartmentFormPanel({
   const [parentId, setParentId] = React.useState(
     department ? (department.parent_id ?? "") : panel.kind === "create" ? panel.parentId : "",
   );
+  const canReadUsers = useCan("users.read");
+  const [managerId, setManagerId] = React.useState(department?.manager?.id ?? "");
+  const [managerQ, setManagerQ] = React.useState("");
+  const [managerCandidates, setManagerCandidates] = React.useState<UserItem[]>([]);
   const [saving, setSaving] = React.useState(false);
   const [failure, setFailure] = React.useState<Extract<ApiResult<unknown>, { ok: false }> | null>(null);
+
+  // 主管候選：有 users.read 才查，輸入搜尋 300ms 後重查；停用的使用者不列入。
+  React.useEffect(() => {
+    if (!department || !canReadUsers) return;
+    let cancelled = false;
+    const timer = setTimeout(
+      () => {
+        void listUsers({ q: managerQ, pageSize: 100 }).then((result) => {
+          if (!cancelled && result.ok) setManagerCandidates(result.data.items.filter((u) => u.status === "active"));
+        });
+      },
+      managerQ ? 300 : 0,
+    );
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [department, canReadUsers, managerQ]);
+
+  const currentManager = department?.manager ?? null;
+  const managerOptions = managerCandidates.map((u) => ({ id: u.id, label: `${u.username}（${u.employee_no}）` }));
+  // 目前主管不在搜尋結果（或已停用）時仍保留為選項，避免選單看起來像「沒有主管」
+  if (currentManager && !managerOptions.some((o) => o.id === currentManager.id)) {
+    managerOptions.unshift({ id: currentManager.id, label: `${currentManager.username}（${currentManager.employee_no}）` });
+  }
+
   const hiddenParentId =
     department?.parent_id && !list.some((d) => d.id === department.parent_id) ? department.parent_id : null;
   const blocked = department ? selfAndDescendants(list, department.id) : new Set<string>();
@@ -156,6 +197,8 @@ function DepartmentFormPanel({
           name,
           // 上層沒改就不送（受限的管理者看不到自己部門的上層，不能誤送成「移到頂層」）
           ...(parentId !== (department.parent_id ?? "") ? { parent_id: parentId || null } : {}),
+          // 主管沒改就不送；清除送 null
+          ...(managerId !== (department.manager?.id ?? "") ? { manager_user_id: managerId || null } : {}),
         })
       : await createDepartment({ code, name, parent_id: parentId || null });
     setSaving(false);
@@ -202,6 +245,40 @@ function DepartmentFormPanel({
               ))}
           </Select>
         </div>
+        {department ? (
+          canReadUsers ? (
+            <div className="space-y-2">
+              <div>
+                <Label htmlFor="df-manager-q">搜尋主管</Label>
+                <Input
+                  id="df-manager-q"
+                  type="search"
+                  placeholder="姓名、員工編號、email"
+                  value={managerQ}
+                  onChange={(e) => setManagerQ(e.target.value)}
+                />
+              </div>
+              <div>
+                <Label htmlFor="df-manager">主管</Label>
+                <Select id="df-manager" value={managerId} onChange={(e) => setManagerId(e.target.value)}>
+                  <option value="">（不設定）</option>
+                  {managerOptions.map((option) => (
+                    <option key={option.id} value={option.id}>
+                      {option.label}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+            </div>
+          ) : (
+            <div>
+              <p className="mb-1 text-[12.5px] text-ink-2">主管</p>
+              <p>
+                {currentManager ? `${currentManager.username}（${currentManager.employee_no}）` : "—"}
+              </p>
+            </div>
+          )
+        ) : null}
         {failure ? <FailureNotice result={failure} /> : null}
         <div className="flex justify-end gap-2 border-t border-dashed border-rule pt-3">
           <Button variant="secondary" onClick={onClose}>

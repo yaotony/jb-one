@@ -2,6 +2,9 @@ import { render, screen, within } from "@testing-library/react";
 import type { ComponentType } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import ApplicationDetailPage from "@/app/applications/[id]/page";
+import MyApplicationsPage from "@/app/applications/mine/page";
+import ApplicationsPage from "@/app/applications/page";
 import DashboardPage from "@/app/dashboard/page";
 import HomePage from "@/app/page";
 import LoginPage from "@/app/login/page";
@@ -12,6 +15,7 @@ import ProjectsPage from "@/app/projects/page";
 import SettingsPage from "@/app/settings/page";
 import { AppShell } from "@/components/layout/app-shell";
 import { jsonResponse, readyOk } from "./helpers";
+import { makeApplication } from "./application-fixtures";
 import { errorBody, listBody, makeMember, makeProject, ok, summaryAdmin } from "./project-fixtures";
 
 let pathname = "/";
@@ -31,20 +35,26 @@ function routeFetch() {
     if (path === "/api/v1/projects") return jsonResponse(listBody([makeProject()]));
     if (path === "/api/v1/projects/p-1") return jsonResponse(ok(makeProject()));
     if (path === "/api/v1/projects/p-1/members") return jsonResponse(ok([makeMember()]));
+    if (path === "/api/v1/projects/p-1/application") return jsonResponse(ok(makeApplication()));
+    if (path === "/api/v1/applications") return jsonResponse({ success: true, data: [makeApplication()], meta: { page: 1, page_size: 20, total: 1 } });
+    if (path === "/api/v1/applications/a-1") return jsonResponse(ok(makeApplication()));
     if (path === "/api/v1/projects/p-1/conversations") return jsonResponse(listBody([]));
     return jsonResponse(errorBody("NOT_FOUND", "找不到請求的資源"), 404);
   });
 }
 
-const ROUTES: { path: string; Page: ComponentType; heading: string }[] = [
+const ROUTES: { path: string; Page: ComponentType; heading: string; sidebarHref?: string }[] = [
   { path: "/", Page: HomePage, heading: "JB One" },
   { path: "/login", Page: LoginPage, heading: "登入" },
   { path: "/dashboard", Page: DashboardPage, heading: "儀表板" },
   { path: "/projects", Page: ProjectsPage, heading: "專案" },
   { path: "/settings", Page: SettingsPage, heading: "設定" },
+  // 側欄 current 都是「應用程式中心」（/applications），所以 sidebarHref 指定
+  { path: "/applications", Page: ApplicationsPage, heading: "全部應用" },
+  { path: "/applications/mine", Page: MyApplicationsPage, heading: "我的應用", sidebarHref: "/applications" },
 ];
 
-describe.each(ROUTES)("路由 $path", ({ path, Page, heading }) => {
+describe.each(ROUTES)("路由 $path", ({ path, Page, heading, sidebarHref }) => {
   beforeEach(() => {
     vi.unstubAllEnvs();
     pathname = path;
@@ -65,7 +75,7 @@ describe.each(ROUTES)("路由 $path", ({ path, Page, heading }) => {
     expect(screen.getByRole("navigation", { name: "麵包屑" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "通知" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { level: 1, name: heading })).toBeInTheDocument();
-    expect(within(sidebar).getByRole("link", { current: "page" })).toHaveAttribute("href", path);
+    expect(within(sidebar).getByRole("link", { current: "page" })).toHaveAttribute("href", sidebarHref ?? path);
 
     // 會非同步載入資料的頁面，等它完成避免 act 警告
     if (path === "/dashboard") {
@@ -73,6 +83,7 @@ describe.each(ROUTES)("路由 $path", ({ path, Page, heading }) => {
       await screen.findByTestId("figure-projects");
     }
     if (path === "/projects") await screen.findByRole("link", { name: "請假系統" });
+    if (path.startsWith("/applications")) await screen.findByRole("link", { name: "IT 需求單" });
   });
 });
 
@@ -107,6 +118,22 @@ describe("路由 /projects/[id]", () => {
   });
 });
 
+describe("路由 /applications/[id]", () => {
+  it("掛載成功，側欄「應用程式中心」高亮，顯示應用名稱與四個分頁", async () => {
+    pathname = "/applications/a-1";
+    vi.stubGlobal("fetch", routeFetch());
+    render(
+      <AppShell>
+        {await ApplicationDetailPage({ params: Promise.resolve({ id: "a-1" }) })}
+      </AppShell>,
+    );
+    expect(await screen.findByRole("heading", { level: 1, name: "IT 需求單" })).toBeInTheDocument();
+    expect(screen.getAllByRole("tab")).toHaveLength(4);
+    const sidebar = screen.getByRole("complementary", { name: "側邊導覽" });
+    expect(within(sidebar).getByRole("link", { current: "page" })).toHaveAttribute("href", "/applications");
+  });
+});
+
 describe("路由 /projects/[id]/workspace", () => {
   it("掛載成功：三欄、麵包屑到 AI 開發工作區、側欄「專案」高亮", async () => {
     pathname = "/projects/p-1/workspace";
@@ -127,7 +154,7 @@ describe("路由 /projects/[id]/workspace", () => {
 });
 
 describe("側欄選單", () => {
-  it("未登入時列出全部十二個選項（登入後依權限過濾）", () => {
+  it("未登入時列出全部十三個選項（登入後依權限過濾）", () => {
     pathname = "/";
     render(<AppShell>{null}</AppShell>);
     const links = within(screen.getByRole("navigation", { name: "主選單" })).getAllByRole("link");
@@ -136,6 +163,7 @@ describe("側欄選單", () => {
       "/login",
       "/dashboard",
       "/projects",
+      "/applications",
       "/agents",
       "/ops/monitoring",
       "/ops/incidents",

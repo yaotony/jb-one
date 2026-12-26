@@ -1,15 +1,17 @@
 "use client";
 
-import type { Project, ProjectMember } from "@jb-one/shared-types";
+import type { Application, Project, ProjectMember } from "@jb-one/shared-types";
 import Link from "next/link";
 import { useEffect, useState, type FormEvent } from "react";
 
+import { DeploymentPill, versionLabel } from "@/components/applications/application-status";
 import { PageHeader } from "@/components/layout/page-header";
 import { Button } from "@/components/ui/button";
 import { Copy } from "@/components/ui/copy";
 import { Input, Label } from "@/components/ui/field";
 import { Pill } from "@/components/ui/pill";
 import { ErrorState, LoadingState } from "@/components/ui/state";
+import { getProjectApplication } from "@/lib/applications-api";
 import {
   addMember,
   archiveProject,
@@ -52,6 +54,8 @@ export function ProjectDetail({
   clientOptions?: AuthedClientOptions;
 }) {
   const [state, setState] = useState<LoadState>({ phase: "loading" });
+  // 專案對應的應用；取不到（404、403、其他）就不顯示「應用」區塊，不影響其他內容。
+  const [application, setApplication] = useState<Application | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -65,6 +69,16 @@ export function ProjectDetail({
     let cancelled = false;
     void fetchDetail(projectId, clientOptions).then((next) => {
       if (!cancelled) setState(next);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [projectId, clientOptions]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void getProjectApplication(projectId, clientOptions).then((result) => {
+      if (!cancelled) setApplication(result.ok ? result.data : null);
     });
     return () => {
       cancelled = true;
@@ -268,6 +282,30 @@ export function ProjectDetail({
               </div>
             ) : null}
           </Copy>
+
+          {application ? (
+            <Copy paper="white" aria-labelledby="project-application-title">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+                <h2 id="project-application-title">應用</h2>
+                <Link href={`/applications/${encodeURIComponent(application.id)}`} className="text-ink-2 underline">
+                  開啟應用
+                </Link>
+              </div>
+              <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2">
+                <dt className="text-ink-3">名稱</dt>
+                <dd>
+                  {application.name}
+                  <span className="data ml-2 text-ink-3">{application.code}</span>
+                </dd>
+                <dt className="text-ink-3">目前測試版本</dt>
+                <dd className="data">{versionLabel(application.test_version)}</dd>
+                <dt className="text-ink-3">測試環境狀態</dt>
+                <dd>
+                  <DeploymentPill status={application.test_environment_status} />
+                </dd>
+              </dl>
+            </Copy>
+          ) : null}
 
           <Copy paper="white" aria-labelledby="members-title">
             <h2 id="members-title" className="mb-3">

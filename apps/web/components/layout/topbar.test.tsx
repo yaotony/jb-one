@@ -29,6 +29,12 @@ describe("breadcrumbFor", () => {
     ]);
   });
 
+  it("應用程式中心：列表、我的應用、應用明細", () => {
+    expect(breadcrumbFor("/applications").map((c) => c.label)).toEqual(["首頁", "應用程式中心"]);
+    expect(breadcrumbFor("/applications/mine").map((c) => c.label)).toEqual(["首頁", "應用程式中心", "我的應用"]);
+    expect(breadcrumbFor("/applications/a-1").map((c) => c.label)).toEqual(["首頁", "應用程式中心", "應用明細"]);
+  });
+
   it("不認得的路徑只有首頁", () => {
     expect(breadcrumbFor("/projects/a/b").map((c) => c.label)).toEqual(["首頁"]);
     expect(breadcrumbFor("/unknown").map((c) => c.label)).toEqual(["首頁"]);
