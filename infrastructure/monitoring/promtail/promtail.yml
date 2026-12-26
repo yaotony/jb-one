@@ -1,0 +1,59 @@
+# promtail 設定（#45）：讀 Docker json-file 日誌檔送到 Loki，不掛 Docker socket。
+#
+# compose 對每個服務設定 logging.options.labels，Docker 會把 container 的
+# com.docker.compose.service／project 標籤寫進每行日誌的 attrs；這裡把它們變成 Loki 標籤：
+#   service：compose 服務名稱（api、worker、web、postgres…）
+#   project：只保留 jb-one（同一台主機的其他 container 一律丟掉）
+#   stream：stdout／stderr
+#   level：api／worker 的 JSON 日誌等級
+# request_id、task_id、agent_code 不做成標籤（基數太高），在 Grafana 用
+#   {service=~"api|worker"} | json | request_id="<id>"
+# 查詢。
+server:
+  http_listen_port: 9080
+  grpc_listen_port: 0
+  log_level: warn
+
+positions:
+  filename: /promtail/positions.yaml
+
+clients:
+  - url: http://loki:3100/loki/api/v1/push
+
+scrape_configs:
+  - job_name: docker
+    static_configs:
+      - targets: ["localhost"]
+        labels:
+          __path__: /var/lib/docker/containers/*/*-json.log
+    pipeline_stages:
+      - json:
+          expressions:
+            output: log
+            stream: stream
+            time: time
+            service: 'attrs."com.docker.compose.service"'
+            project: 'attrs."com.docker.compose.project"'
+      - labels:
+          service:
+          project:
+          stream:
+      - match:
+          selector: '{project!="jb-one"}'
+          action: drop
+          drop_counter_reason: not_jb_one
+      - timestamp:
+          source: time
+          format: RFC3339Nano
+      - output:
+          source: output
+      - match:
+          selector: '{service=~"api|worker"}'
+          stages:
+            - json:
+                expressions:
+                  level: level
+            - labels:
+                level:
+      - labeldrop:
+          - filename

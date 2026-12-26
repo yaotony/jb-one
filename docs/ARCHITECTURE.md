@@ -49,7 +49,7 @@ P4-c（#51）加入程式碼服務的建置與品質檢查：`code_services`／`
 | shared-types | `packages/shared-types` | 前後端共用型別（含 SSE 事件型別），對齊 `apps/api/app/schemas/` |
 | codegen | `apps/generator/code`（`jb_one_codegen`） | 程式碼服務模板（api＝FastAPI、page＝Next.js）、`jb-one.manifest.json` 的建置與驗證、代理簽章協定 v1（`signing.py` 只用標準函式庫，渲染 api 模板時原封不動複製進服務）、應用專屬衍生金鑰。api 以 path dependency 安裝。見 [CODE_SERVICES.md](CODE_SERVICES.md) |
 | application-dsl | `packages/application-dsl` | Python 套件 `jb_one_dsl`：Application DSL 的 JSON Schema（`dsl_version` 1.0）、Pydantic 模型、`validate()`／`load_dsl()`、MVP 範例 DSL；api 與 agent-engine 以 path dependency 安裝。TypeScript 型別在 `packages/shared-types`。見 [APPLICATION_DSL.md](APPLICATION_DSL.md) |
-| database | `database/` | Alembic migration `0001`～`0007`、`0009`、`0011`、冪等 seed（含 12 個 Agent）、`vector` 擴充初始化 |
+| database | `database/` | Alembic migration `0001`～`0007`、`0009`、`0011`～`0015`、冪等 seed（含 12 個 Agent）、`vector` 擴充初始化 |
 | postgres、redis | `docker-compose.yml` | 只在 compose 內部網路；開發 override 才綁 `127.0.0.1` |
 | gitea | `docker-compose.yml`（`gitea/gitea:28.5.0-rootless`） | 內部 Gitea（ADR-0006），每個 Application 一個私有 repo（org `jb-one-apps`）。SQLite，資料在 volume `gitea-data`、設定在 `gitea-config`；不開註冊、未登入看不到內容、沒有 SSH、不用 Gitea Actions。開發綁 `127.0.0.1:3001` |
 | registry | `docker-compose.yml`（`registry:3.1.5`） | 內部 image registry（`registry:5000`），資料在 volume `registry-data`；正式環境不對主機開 port，開發綁 `127.0.0.1:5001` |
@@ -176,6 +176,74 @@ middleware/   Request ID 與存取日誌
 ### 尚未建立的目錄
 
 `apps/generator` 只有 `code/`（程式碼服務模板，P4-b）；Metadata 生成還沒有。`apps/runtime` 只有 `sandbox/`（P4-c），Metadata Runtime 還沒有。`integrations/{entra-id,n8n,storage}`（Entra ID 的 SSO 實作在 `apps/api/app/services/sso.py`，不在這個目錄）、`packages/{ui-components,api-client,config}`、`infrastructure/*`（`docker/` 的 Sandbox base image 除外）目前只有 README。前端的 API client 在 `apps/web/lib/api-client.ts`，不在 `packages/api-client`。
+
+## 監控層（#45，Phase 7 P7-a）
+
+```mermaid
+flowchart LR
+    subgraph 平台
+      A["api<br/>GET /metrics"]
+      W["worker（Celery prefork）<br/>:9808/metrics"]
+    end
+    PE[postgres-exporter] --> P[("postgres")]
+    RE[redis-exporter] --> R[("redis")]
+    NE["node-exporter（主機）"]
+    PR[Prometheus] -->|"bearer token＋來源網段"| A
+    PR -->|"bearer token＋來源網段"| W
+    PR --> PE & RE & NE
+    PR --> AM["Alertmanager"]
+    AM -->|"告警 webhook（Bearer 共享密鑰，#48）"| A
+    A & W -->|"JSON 日誌（stdout）"| D[("Docker json-file")]
+    PT[promtail] -->|"讀檔，不掛 Docker socket"| D
+    PT --> L[Loki]
+    G["Grafana（IT Admin 獨立帳號）"] --> PR & L
+```
+
+| 項目 | 做法 |
+|---|---|
+| 指標 | api 的 `/metrics`：HTTP（路徑樣板、方法、狀態碼、延遲直方圖）、api 程序內的 AI Gateway、Celery 佇列長度與熔斷狀態（抓取時讀 Redis）。worker 主程序的指標 server（`WORKER_METRICS_PORT`，預設 9808）：Celery 任務數、耗時、等待時間、執行中數量、worker 程序內的 AI Gateway；prefork 子程序經 `PROMETHEUS_MULTIPROC_DIR` 彙總 |
+| AI Gateway 指標 | `jb_one_llm.metrics`：呼叫（provider、model、agent_code、結果）、失敗（錯誤代碼）、Token、成本（NT$）、耗時、熔斷開路／拒絕次數。只記數字與分類，不記內容 |
+| 指標權限 | 來源 IP 在 `METRICS_ALLOWED_CIDRS` 且帶 `Authorization: Bearer <METRICS_TOKEN>`，否則 403；不在 OpenAPI（見 `SECURITY.md`） |
+| 日誌 | api 與 worker 同一種 JSON（`app.core.logging`），帶 `request_id`；api 發佈 Celery 任務時把 request_id 放進訊息 header，worker 綁回日誌上下文，另帶 `task_id`、`agent_code`、`celery_task_id`。promtail 依 compose 服務名稱設 Loki 的 `service` 標籤 |
+| 部署 | compose profile `monitoring`（`.env.example` 預設啟用）：prometheus、alertmanager、grafana、loki、promtail、postgres-exporter、redis-exporter、node-exporter；prod 固定版本。設定與儀表板在 `infrastructure/monitoring/` |
+| 解耦 | api／worker 不 `depends_on` 監控服務、啟動時不連 Prometheus／Loki（指標被動讓人抓、日誌寫 stdout）；監控元件停掉平台照常運作 |
+| 儀表板 | Grafana provisioning：平台總覽、AI 任務、資料庫與 Redis、容量 |
+
+Maintenance Agent 讀 Prometheus／Loki 的查詢介面在 P7-d。
+
+## 異常紀錄（#48，Phase 7 P7-c）
+
+所有異常都是一筆 incident，不管來源：
+
+```mermaid
+flowchart LR
+    subgraph 來源
+      AM["Alertmanager<br/>（Prometheus 規則）"]
+      RUN["worker runner<br/>階段失敗後"]
+      SCAN["ops-worker beat<br/>每 60 秒掃描"]
+      BK["ops-worker 備份<br/>（與 api 的 503 路徑）"]
+    end
+    AM -->|"POST /ops/alerts/webhook"| RI
+    RUN -->|"Agent 連續失敗、熔斷"| RI
+    SCAN -->|"任務卡住、熔斷"| RI
+    BK -->|"備份失敗"| RI
+    RI["incidents.report_incident<br/>指紋＝規則＋目標<br/>未關閉就合併"] --> DB[("incidents<br/>incident_events")]
+    RI -->|"critical／high、不在靜音時段"| N[("notifications")]
+    DB -->|"commit 後 PUBLISH ops:incidents"| SSE["GET /ops/incidents/events（SSE）"]
+    UI["維運人員（API）"] -->|"確認、轉人工、解決、誤報、指派、備註"| ST["incidents.transition"] --> DB
+    RULES[(alert_rules)] --> SYNC["ops-worker<br/>產生 rules 檔＋reload"] --> PROM[Prometheus] --> AM
+```
+
+| 項目 | 做法 |
+|---|---|
+| 單一入口 | `app/services/incidents.py`：`report_incident`（建立或合併）、`mark_recovered`（來源恢復，不關閉）、`transition`（狀態機）、`assign`、`add_note`。api 與 worker 共用；內部事件的偵測在 `app/services/internal_incidents.py`（savepoint 包住，失敗不影響原本流程） |
+| 去重 | 指紋＝規則代碼＋目標；advisory lock 串行化同指紋，partial unique index 保證只有一筆未關閉；`occurrence_key`（Alertmanager 的 startsAt、內部事件的執行或備份 id）相同的重複訊號只更新 `last_seen` |
+| 狀態機 | `open → acknowledged → diagnosing → auto_fixing → resolved`；`diagnosing／auto_fixing → waiting_human → resolved`；`acknowledged → waiting_human`（人工直接接手）；任一 → `false_positive`。非法轉換 409。關閉後同指紋再觸發開新的一筆 |
+| 事件與 SSE | 每次建立、合併、恢復、轉換、指派、備註、通知都寫 `incident_events`，commit 後 PUBLISH `ops:incidents`；SSE 沿用 Phase 2 的格式、心跳與 Last-Event-ID，另外每 5 秒從資料庫補抓。ticket 改用不綁 Project 的範圍 ticket（`scope=ops`） |
+| 告警規則 | 規則集合固定在 `app/services/alert_rule_catalog.py`（12 條，8 條 Prometheus、4 條內部事件）；`alert_rules` 只存可調參數。ops-worker 依表產生 rules 檔到 volume `prometheus-rules` 並 `POST /-/reload`；API 改規則後立刻排一次，beat 也定期同步（reload 失敗會重試） |
+| 靜音 | 每條規則的靜音時段（`alert_rules.silence_windows`）；期間內照常記錄、不建立通知 |
+| 通知 | `app/services/notifications.py`：`NotificationChannel` 介面，目前只有平台內通知（`notifications` 表），Phase 6 加 Teams／Email |
+| 外部系統 | Prometheus、Alertmanager、備份狀態查詢是介面（`app/services/ops_clients.py`），有假實作（`ops_testing.py`）；查不到時系統監控彙總降級，不影響平台 |
 
 ## 二、目標架構（已決定，尚未全部實作）
 

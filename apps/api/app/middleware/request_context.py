@@ -2,7 +2,8 @@
 
 - 從 `X-Request-ID` 取得請求編號；沒有或格式不安全時產生 UUID。
 - 編號放進 structlog contextvars（之後同一請求的日誌都帶 request_id）與回應 header。
-- 請求結束寫一筆 JSON 存取日誌：方法、路徑、狀態碼、耗時。
+- 請求結束寫一筆 JSON 存取日誌：方法、路徑、狀態碼、耗時；同時記 Prometheus HTTP 指標
+  （路徑樣板、狀態碼、延遲直方圖，#45）。
 - 下游丟出未處理例外時，在這裡轉成 INTERNAL_ERROR 500（不含 stack trace），
   讓 500 回應同樣帶 `X-Request-ID`。
 """
@@ -18,6 +19,7 @@ from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.core.logging import get_logger
+from app.core.metrics import observe_http_request, route_template
 from app.core.responses import error_response
 from app.schemas.common import ErrorCode
 
@@ -82,6 +84,8 @@ class RequestContextMiddleware:
             )
             await response(scope, receive, send)
         finally:
-            duration_ms = round((time.perf_counter() - started) * 1000, 2)
+            elapsed = time.perf_counter() - started
+            duration_ms = round(elapsed * 1000, 2)
             logger.info("http_request", status_code=status_code, duration_ms=duration_ms)
+            observe_http_request(method, route_template(scope), status_code, elapsed)
             structlog.contextvars.clear_contextvars()

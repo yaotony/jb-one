@@ -127,7 +127,7 @@ describe("路由 /projects/[id]/workspace", () => {
 });
 
 describe("側欄選單", () => {
-  it("未登入時列出全部七個選項（登入後依權限過濾）", () => {
+  it("未登入時列出全部十二個選項（登入後依權限過濾）", () => {
     pathname = "/";
     render(<AppShell>{null}</AppShell>);
     const links = within(screen.getByRole("navigation", { name: "主選單" })).getAllByRole("link");
@@ -137,6 +137,11 @@ describe("側欄選單", () => {
       "/dashboard",
       "/projects",
       "/agents",
+      "/ops/monitoring",
+      "/ops/incidents",
+      "/ops/reports",
+      "/ops/rules",
+      "/ops/settings",
       "/settings",
       "/settings/audit",
     ]);

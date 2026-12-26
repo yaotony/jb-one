@@ -124,8 +124,11 @@ async def test_agent_seed_is_idempotent_and_keeps_admin_settings(scratch_databas
 
     rows = await _fetch(scratch_database, "SELECT * FROM agents ORDER BY code")
     assert [row["code"] for row in rows] == [f"A{n:02d}" for n in range(1, 13)]
-    assert [row["code"] for row in rows if row["implemented"]] == ["A01", "A02"]
-    assert {row["status"] for row in rows if row["implemented"]} == {"enabled"}
+    assert [row["code"] for row in rows if row["implemented"]] == ["A01", "A02", "A12"]
+    # A12 Maintenance Agent（#57）已實作但預設停用（會自動動手，由 IT Admin 決定何時打開）
+    status = {row["code"]: row["status"] for row in rows}
+    assert status["A01"] == status["A02"] == "enabled"
+    assert status["A12"] == "disabled"
     assert {row["status"] for row in rows if not row["implemented"]} == {"disabled"}
 
     # IT Admin 調整 A02 的模型、預算、逾時、重試並停用；有人改壞了名稱

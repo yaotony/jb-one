@@ -8,6 +8,9 @@ from typing import Literal, Self
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from app.schemas.incidents import IncidentCounts
+from app.schemas.ops import LastBackup
+
 ProjectStatus = Literal["active", "published", "archived"]
 MemberRole = Literal["owner", "member"]
 
@@ -117,4 +120,12 @@ class DashboardSummary(BaseModel):
     )
     ai_tasks_7d: AiTasks7d | None = Field(
         default=None, description="只有管理者的回應才有：近 7 日結束的任務（成功／失敗）"
+    )
+    last_backup: LastBackup | None = Field(
+        default=None,
+        description="有 ops.backups.read 且有備份紀錄才有：最後結束（成功或失敗）的一次備份",
+    )
+    open_incidents: IncidentCounts | None = Field(
+        default=None,
+        description="有 ops.incidents.read 才有：未關閉異常數（依嚴重度），0 筆也回",
     )

@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import * as React from "react";
 import { usePathname } from "next/navigation";
 
 import { useAuth } from "@/components/auth/auth-provider";
@@ -34,23 +35,30 @@ export function Sidebar({ permissionCodes }: { permissionCodes?: readonly string
       </div>
 
       <nav aria-label="主選單" className="flex flex-1 flex-col gap-0.5 p-2 max-tablet:flex-row max-tablet:p-1">
-        {items.map(({ href, label, icon: Icon }) => {
+        {items.map(({ href, label, icon: Icon, group }, index) => {
           const active = href === current;
+          const groupStart = group !== undefined && group !== items[index - 1]?.group;
           return (
-            <Link
-              key={href}
-              href={href}
-              aria-current={active ? "page" : undefined}
-              className={cn(
-                "flex items-center gap-2.5 rounded-[var(--radius)] px-3 py-2 whitespace-nowrap transition-colors",
-                active
-                  ? "bg-[var(--paper)] font-bold text-[var(--ink)]"
-                  : "text-[var(--on-ink)]/85 hover:bg-white/10",
-              )}
-            >
-              <Icon className="size-4 shrink-0" aria-hidden="true" />
-              {label}
-            </Link>
+            <React.Fragment key={href}>
+              {groupStart ? (
+                <p className="mt-2 px-3 pt-1 text-[12px] opacity-60 max-tablet:hidden" data-testid="nav-group">
+                  {group}
+                </p>
+              ) : null}
+              <Link
+                href={href}
+                aria-current={active ? "page" : undefined}
+                className={cn(
+                  "flex items-center gap-2.5 rounded-[var(--radius)] px-3 py-2 whitespace-nowrap transition-colors",
+                  active
+                    ? "bg-[var(--paper)] font-bold text-[var(--ink)]"
+                    : "text-[var(--on-ink)]/85 hover:bg-white/10",
+                )}
+              >
+                <Icon className="size-4 shrink-0" aria-hidden="true" />
+                {label}
+              </Link>
+            </React.Fragment>
           );
         })}
       </nav>

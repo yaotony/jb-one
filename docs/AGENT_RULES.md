@@ -3,7 +3,7 @@
 兩種「Agent」要分清楚：
 
 1. **開發 Agent**：開發本 repo 的 AI coding agent（autopilot 派工的 Claude Code）。
-2. **平台 Agent**：產品裡的 A01～A12（`GLOSSARY.md` 的「Agent」）。A01 Orchestrator 與 A02 Requirement Agent 已在 Phase 2 實作，其餘 10 個尚未實作；清單與狀態見 [AGENTS_CATALOG.md](AGENTS_CATALOG.md)。
+2. **平台 Agent**：產品裡的 A01～A12（`GLOSSARY.md` 的「Agent」）。A01 Orchestrator 與 A02 Requirement Agent 已在 Phase 2 實作，A12 Maintenance Agent 在 Phase 7（#57）實作，其餘 9 個尚未實作；清單與狀態見 [AGENTS_CATALOG.md](AGENTS_CATALOG.md)。
 
 ## 一、開發 Agent
 
@@ -46,7 +46,7 @@ Plan → Implement → Test → Review → Fix → Document → Commit。
 | seed 由程式碼同步 `agents`，不覆寫 IT Admin 調過的設定 | ADR-0005 | `agents_catalog.py` 是來源；已存在時只更新 `name`、`agent_type`、`implemented`；未實作的 Agent 一律維持 disabled（資料庫 CHECK 也擋） |
 | 模型呼叫只能經 AI Gateway | ADR-0004 | Agent 只拿得到 `AgentRuntime` 介面（`complete`／`stream_complete`），底層是 Gateway；agent-engine 的程式碼不 import `anthropic` 或任何 HTTP client（唯一讀的環境變數是 `ENGINE_VERSION`），key 只由 Gateway 的 `GatewaySettings` 讀取。注意這是程式碼層面的隔離：Gateway 與 Agent 在同一個 worker 程序內執行，程序的環境變數裡有 key（`anthropic` SDK 也是 `jb-one-llm` 帶進來的相依），目前沒有自動測試強制「agent-engine 不得讀 key」，靠 review 把關 |
 | 送出前遮罩並稽核 | ADR-0004 | Gateway 遮罩每一次請求，`llm_calls` 記錄命中類型與數量與遮罩後雜湊（不存原文）；細節見 `SECURITY.md` |
-| 沒有任何能讀應用正式資料的工具；診斷只用日誌、指標、合成資料 | ADR-0004 | 見下方「工具清單」：只有附件文字讀取與文件寫入，範圍限本任務的對話 |
+| 沒有任何能讀應用正式資料的工具；診斷只用日誌、指標、合成資料 | ADR-0004 | 見下方「工具清單」：A02 只有附件文字讀取與文件寫入（範圍限本任務的對話）；A12 只有唯讀的日誌、指標、任務中繼資料、部署紀錄查詢與白名單動作執行器，**沒有資料庫查詢工具**（註冊表測試斷言） |
 | 第一版只有 Anthropic Provider | ADR-0014 | `agents.model_provider` 只允許 `anthropic`；模型名稱限 `ANTHROPIC_PRICES_JSON` 的允許清單 |
 | 程式碼放內部 Gitea 的應用 repo，走 feature branch 與 PR | ADR-0006 | 尚未實作（Phase 4） |
 | 可自主部署到測試環境；正式發布要人工核准 | ADR-0008 | 尚未實作（Phase 5） |
@@ -64,6 +64,21 @@ Plan → Implement → Test → Review → Fix → Document → Commit。
 | `ask_clarification` | 交給模型的結構化輸出 | 提出 1～5 題釐清問題，任務進入 `waiting_user`；同一任務最多問兩輪，之後只給 `submit_requirements` 並強制呼叫 | — |
 
 A01 Orchestrator 目前是純邏輯（建任務樹、狀態機、彙總），**沒有呼叫模型**，也沒有工具。
+
+### 工具清單（A12 Maintenance Agent，#57）
+
+`AGENT_TOOLS["A12"]`；每個工具宣告分類（logs／metrics／task_records／deployments／remediation），**沒有 database 這個分類**。runtime 介面（`MaintenanceRuntime`）本身也沒有任何資料庫查詢或讀正式資料的方法——Agent 想做也做不到，邊界由介面決定，不是靠 prompt。
+
+| 工具 | 種類 | 作用 | 範圍 |
+|---|---|---|---|
+| `query_logs` | 交給模型（唯讀） | Loki：某個 compose 服務一段時間內的日誌行，可加關鍵字與等級 | 最近 6 小時、最多 200 行；service 只接受服務名稱字元，關鍵字以 JSON 字串跳脫進 LogQL |
+| `query_metrics` | 交給模型（唯讀） | Prometheus 即時查詢 | 一行、最多 300 字、回 50 筆 |
+| `query_task_records` | 交給模型（唯讀） | Agent 任務與執行紀錄的中繼資料（狀態、錯誤代碼與原因、重試、時間、Token、最近的步驟） | 不回 input／result、對話、需求或文件內容；最多 20 筆 |
+| `query_deployments` | 交給模型（唯讀） | 部署與版本紀錄 | Phase 5 前一律空清單 |
+| `submit_diagnosis` | 交給模型的結構化輸出 | 診斷結論與處置決定（見 AGENTS_CATALOG.md） | — |
+| `execute_remediation` | 內部（LangGraph 節點呼叫） | 執行第一個建議的白名單動作（只此一個）；白名單、啟用、總開關、每小時上限、前置檢查、驗證、稽核都在 `app.services.remediation`，人工與 Agent 同一條路徑 | 只有程式碼固定的三個動作；不在白名單回 refused |
+
+規格書 10.4 的高風險操作（改權限、刪正式資料、批次改資料、造成資料遺失的 schema 變更、存取敏感個資、改身分驗證或網路設定、部署高風險版本）A12 **沒有任何對應的工具**，只能寫成人工步驟的建議。
 
 ### 預算、逾時、重試
 
@@ -87,6 +102,7 @@ A01 的 `agents` 設定列（模型、`token_budget`、`timeout_seconds`）目�
 - 目前沒有任何應用，也沒有任何工具連到應用的 schema 或 Database；`DbAgentRuntime` 只讀寫本任務對話的訊息、附件、文件與專案摘要。
 - 對話與附件仍可能夾帶個資，所以進模型前一律經 Gateway 遮罩；圖片像素不能被遮罩，使用者要自己避免上傳含個資的截圖（`SECURITY.md`）。
 - 日後有應用之後：維運與 QA 類 Agent 只能用日誌、指標與合成資料（ADR-0004）；新增任何會讀應用資料的工具都違反 ADR-0004，不得合併。
+- A12 Maintenance Agent（#57）：`DbMaintenanceRuntime` 只讀 Loki、Prometheus、部署紀錄與任務中繼資料；判斷需要看實際資料時只能回 `decision=needs_data`，異常轉「待人工處置」且不執行任何動作。
 
 ### 修改 Agent 的流程
 

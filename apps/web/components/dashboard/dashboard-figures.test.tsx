@@ -102,4 +102,112 @@ describe("DashboardFigures", () => {
       expect(screen.queryByTestId(id)).not.toBeInTheDocument();
     }
   });
+
+  it("有備份紀錄：「最近一次備份」顯示狀態、時間與大小", async () => {
+    const finished = "2026-12-25T02:33:00+08:00";
+    const fetchImpl = asFetch(
+      vi.fn(async () =>
+        jsonResponse(
+          ok({
+            ...summaryAdmin,
+            last_backup: {
+              id: "b1",
+              kind: "postgres",
+              status: "succeeded",
+              started_at: "2026-12-25T02:30:00+08:00",
+              finished_at: finished,
+              size_bytes: 5 * 1024 * 1024,
+            },
+          }),
+        ),
+      ),
+    );
+    render(<DashboardFigures clientOptions={clientOptions(fetchImpl)} />);
+    const card = await screen.findByTestId("figure-last-backup");
+    expect(card).toHaveTextContent("最近一次備份");
+    expect(screen.getByTestId("last-backup-status")).toHaveTextContent("成功");
+    expect(screen.getByTestId("last-backup-status")).not.toHaveClass("text-bad");
+    expect(card).toHaveTextContent("5.0 MB");
+    const time = card.querySelector("time");
+    expect(time).toHaveAttribute("dateTime", finished);
+    const local = new Date(finished);
+    expect(time).toHaveTextContent(`${String(local.getHours()).padStart(2, "0")}:${String(local.getMinutes()).padStart(2, "0")}`);
+  });
+
+  it("最近一次備份失敗：狀態標紅、沒有大小", async () => {
+    const fetchImpl = asFetch(
+      vi.fn(async () =>
+        jsonResponse(
+          ok({
+            projects_count: 1,
+            last_backup: {
+              id: "b2",
+              kind: "postgres",
+              status: "failed",
+              started_at: null,
+              finished_at: "2026-12-25T02:31:00Z",
+              size_bytes: null,
+            },
+          }),
+        ),
+      ),
+    );
+    render(<DashboardFigures clientOptions={clientOptions(fetchImpl)} />);
+    const status = await screen.findByTestId("last-backup-status");
+    expect(status).toHaveTextContent("失敗");
+    expect(status).toHaveClass("text-bad");
+    expect(screen.getByTestId("figure-last-backup")).not.toHaveTextContent("MB");
+  });
+
+  it("沒有備份紀錄（後端沒回 last_backup）：不顯示備份卡片", async () => {
+    const fetchImpl = asFetch(vi.fn(async () => jsonResponse(ok(summaryAdmin))));
+    render(<DashboardFigures clientOptions={clientOptions(fetchImpl)} />);
+    await screen.findByTestId("figure-users");
+    expect(screen.queryByTestId("figure-last-backup")).not.toBeInTheDocument();
+    expect(screen.queryByText("最近一次備份")).not.toBeInTheDocument();
+  });
+
+  it("未關閉異常：依嚴重度顯示筆數並連到異常紀錄", async () => {
+    const fetchImpl = asFetch(
+      vi.fn(async () =>
+        jsonResponse(
+          ok({
+            projects_count: 3,
+            open_incidents: { open_total: 3, by_severity: { critical: 1, high: 0, medium: 2, low: 0 } },
+          }),
+        ),
+      ),
+    );
+    render(<DashboardFigures clientOptions={clientOptions(fetchImpl)} />);
+    const figure = await screen.findByTestId("figure-open-incidents");
+    expect(figure).toHaveTextContent("未關閉異常");
+    expect(screen.getByTestId("open-incidents-total")).toHaveTextContent("3");
+    expect(screen.getByTestId("open-incidents-total")).toHaveAttribute("href", "/ops/incidents");
+    expect(figure).toHaveTextContent("嚴重 1、中 2");
+    expect(screen.queryByTestId("open-incidents-none")).not.toBeInTheDocument();
+  });
+
+  it("未關閉異常 0 筆：顯示「無異常」（有資料的狀態），不是隱藏", async () => {
+    const fetchImpl = asFetch(
+      vi.fn(async () =>
+        jsonResponse(
+          ok({
+            projects_count: 3,
+            open_incidents: { open_total: 0, by_severity: { critical: 0, high: 0, medium: 0, low: 0 } },
+          }),
+        ),
+      ),
+    );
+    render(<DashboardFigures clientOptions={clientOptions(fetchImpl)} />);
+    expect(await screen.findByTestId("open-incidents-none")).toHaveTextContent("無異常");
+    expect(screen.getByTestId("figure-open-incidents")).toHaveTextContent("未關閉異常");
+  });
+
+  it("後端沒回 open_incidents（沒有 ops.incidents.read）：整格不顯示", async () => {
+    const fetchImpl = asFetch(vi.fn(async () => jsonResponse(ok({ projects_count: 3 }))));
+    render(<DashboardFigures clientOptions={clientOptions(fetchImpl)} />);
+    await screen.findByTestId("figure-projects");
+    expect(screen.queryByTestId("figure-open-incidents")).not.toBeInTheDocument();
+    expect(screen.queryByText("無異常")).not.toBeInTheDocument();
+  });
 });

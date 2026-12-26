@@ -14,11 +14,21 @@ from jb_one_agents.agents.base import (
     DocumentType,
     ProjectContext,
 )
-from jb_one_agents.agents.registry import AGENT_DEFINITIONS, AgentDefinition, agent_for_stage
+from jb_one_agents.agents.registry import (
+    AGENT_DEFINITIONS,
+    DIAGNOSE_TASK_TYPE,
+    MAINTENANCE_AGENT,
+    AgentDefinition,
+    MaintenanceAgentDefinition,
+    agent_for_stage,
+    agent_tools,
+)
 
 __all__ = [
     "AGENT_DEFINITIONS",
+    "DIAGNOSE_TASK_TYPE",
     "DOCUMENT_FILENAMES",
+    "MAINTENANCE_AGENT",
     "MARKDOWN_DOCUMENTS",
     "AgentDefinition",
     "AgentError",
@@ -30,6 +40,8 @@ __all__ = [
     "ConversationMessage",
     "DocumentRef",
     "DocumentType",
+    "MaintenanceAgentDefinition",
     "ProjectContext",
     "agent_for_stage",
+    "agent_tools",
 ]

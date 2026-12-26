@@ -6,12 +6,16 @@ gateway = make_test_gateway(providers=[FakeProvider([...])])
 runtime = InMemoryAgentRuntime(gateway, messages=[ConversationMessage("user", "幫我建…")])
 result = await run_requirement_agent(runtime)
 runtime.documents, runtime.posted, runtime.logs
+
+Maintenance Agent（A12）用 `InMemoryMaintenanceRuntime`：日誌、指標、任務、部署與白名單動作的
+結果都可以設定（`action_outcomes`），`reports`／`executed` 記錄 Agent 寫了什麼、要求執行了什麼。
 """
 
 from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
 from typing import Any
 
 from jb_one_agents.agents.base import (
@@ -21,8 +25,19 @@ from jb_one_agents.agents.base import (
     DocumentType,
     ProjectContext,
 )
+from jb_one_agents.agents.maintenance.base import (
+    ActionInfo,
+    ActionOutcome,
+    DeploymentRecord,
+    IncidentContext,
+    LogLine,
+    MetricPoint,
+    SourceUnavailableError,
+    TaskRecord,
+)
 from jb_one_llm import (
     AIGateway,
+    BudgetExceededError,
     GatewayRequest,
     GatewayResponse,
     MaskResult,
@@ -180,3 +195,206 @@ def sample_requirements(**overrides: Any) -> dict[str, Any]:
     }
     value.update(overrides)
     return value
+
+
+# ---- Maintenance Agent（A12，#57）----
+
+
+def sample_incident(**overrides: Any) -> IncidentContext:
+    moment = datetime(2026, 12, 25, 1, 0, tzinfo=UTC)
+    values: dict[str, Any] = {
+        "id": uuid.uuid4(),
+        "rule_code": "task_stuck",
+        "target": str(uuid.uuid4()),
+        "severity": "high",
+        "status": "diagnosing",
+        "source": "internal",
+        "service": "worker",
+        "application_id": None,
+        "title": "Agent 任務卡住：AI 生成",
+        "summary": "需求分析（A02）已執行 25 分鐘，超過逾時設定 600 秒的 2 倍",
+        "first_seen": moment,
+        "last_seen": moment,
+        "occurrence_count": 1,
+        "details": {},
+    }
+    values.update(overrides)
+    return IncidentContext(**values)
+
+
+def sample_actions(*, suggested_target: str | None = None) -> list[ActionInfo]:
+    return [
+        ActionInfo(
+            "rerun_task",
+            "重跑卡住或逾時的任務",
+            "把卡住或逾時失敗的 Agent 任務重新排入佇列（同一個任務最多一次）",
+            "agent_task",
+            "父任務 id",
+            True,
+            suggested_target,
+        ),
+        ActionInfo(
+            "purge_expired_queue",
+            "清除過期的佇列訊息",
+            "刪掉佇列裡已過期（expires 已過）的 Celery 訊息",
+            "queue",
+            "佇列名稱（agents、ops）",
+            True,
+        ),
+        ActionInfo(
+            "release_temp_attachments",
+            "釋放過期的附件暫存檔",
+            "刪掉上傳後沒有送出、超過保留時間的附件暫存檔",
+            "attachment_temp",
+            "固定為 attachments",
+            True,
+            "attachments",
+        ),
+    ]
+
+
+def sample_diagnosis(**overrides: Any) -> dict[str, Any]:
+    """一份合格的 `submit_diagnosis` 輸入（假 Provider 腳本用）。"""
+    value: dict[str, Any] = {
+        "diagnosis": {
+            "category": "platform",
+            "root_cause": "worker 在模型呼叫中途失去回應，任務停在 running 沒有結束",
+            "evidence": [
+                {"source": "logs", "detail": "01:00 起 worker 沒有任何 agent_stage_finished 日誌"},
+                {"source": "tasks", "detail": "任務 running 已 25 分鐘，逾時設定 600 秒"},
+            ],
+            "impact": "一個 AI 生成任務停住，使用者等不到需求文件",
+            "confidence": 0.8,
+            "summary": "worker 中途失去回應導致任務卡住，重跑一次即可",
+        },
+        "decision": "remediate",
+        "needs_data_reason": None,
+        "recommended_actions": [
+            {"action_code": "rerun_task", "target": None, "reason": "卡住的任務可以安全重跑一次"}
+        ],
+    }
+    value.update(overrides)
+    return value
+
+
+@dataclass
+class InMemoryMaintenanceRuntime:
+    gateway: AIGateway
+    incident: IncidentContext = field(default_factory=sample_incident)
+    actions: list[ActionInfo] = field(default_factory=sample_actions)
+    auto_enabled: bool = True
+    logs_by_service: dict[str, list[LogLine]] = field(default_factory=dict)
+    metrics: dict[str, list[MetricPoint]] = field(default_factory=dict)
+    task_records: list[TaskRecord] = field(default_factory=list)
+    deployments: list[DeploymentRecord] = field(default_factory=list)
+    unavailable: set[str] = field(default_factory=set)
+    """設定 `{"logs", "metrics", "tasks", "deployments"}` 中的來源查詢失敗。"""
+    action_outcomes: dict[str, ActionOutcome] = field(default_factory=dict)
+    task_id: uuid.UUID = field(default_factory=uuid.uuid4)
+    budget_tokens: int = 200_000
+    used_tokens: int = 0
+    reports: list[dict[str, Any]] = field(default_factory=list)
+    executed: list[tuple[str, str, str]] = field(default_factory=list)
+    queries: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
+    logs: list[dict[str, Any]] = field(default_factory=list)
+    calls: list[tuple[str, GatewayResponse]] = field(default_factory=list)
+
+    async def complete(self, request: GatewayRequest, *, step: str) -> GatewayResponse:
+        remaining = self.budget_tokens - self.used_tokens
+        if remaining <= 0:
+            raise BudgetExceededError(f"Token 預算（{self.budget_tokens}）已用完，任務停止")
+        prepared = request.model_copy(
+            update={
+                "max_tokens": min(request.max_tokens, remaining),
+                "metadata": RequestMetadata(
+                    task_id=self.task_id,
+                    agent_code="A12",
+                    task_budget_remaining_tokens=remaining,
+                ),
+            }
+        )
+        response = await self.gateway.complete(prepared)
+        self.used_tokens += response.usage.input_tokens + response.usage.output_tokens
+        self.calls.append((step, response))
+        if self.used_tokens > self.budget_tokens:
+            raise BudgetExceededError(
+                f"已用 {self.used_tokens} Token，超過預算 {self.budget_tokens}，任務停止"
+            )
+        return response
+
+    async def log(self, entry_type: str, **data: Any) -> None:
+        self.logs.append({"type": entry_type, **data})
+
+    async def load_incident(self) -> IncidentContext:
+        return self.incident
+
+    async def available_actions(self) -> list[ActionInfo]:
+        return list(self.actions)
+
+    async def auto_remediation_enabled(self) -> bool:
+        return self.auto_enabled
+
+    def _check(self, source: str) -> None:
+        if source in self.unavailable:
+            raise SourceUnavailableError(f"{source} 暫時無法連線（FakeError）")
+
+    async def query_logs(
+        self,
+        *,
+        service: str,
+        contains: str | None,
+        level: str | None,
+        start: datetime,
+        end: datetime,
+        limit: int,
+    ) -> list[LogLine]:
+        self.queries.append(("logs", {"service": service, "contains": contains, "level": level}))
+        self._check("logs")
+        lines = self.logs_by_service.get(service, [])
+        if contains:
+            lines = [line for line in lines if contains in line.line]
+        if level:
+            lines = [line for line in lines if line.level == level]
+        return lines[:limit]
+
+    async def query_metrics(self, promql: str) -> list[MetricPoint]:
+        self.queries.append(("metrics", {"promql": promql}))
+        self._check("metrics")
+        return list(self.metrics.get(promql, []))
+
+    async def query_task_records(
+        self, *, task_id: uuid.UUID | None, agent_code: str | None, limit: int
+    ) -> list[TaskRecord]:
+        self.queries.append(("tasks", {"task_id": task_id, "agent_code": agent_code}))
+        self._check("tasks")
+        rows = [
+            r
+            for r in self.task_records
+            if (task_id is None or task_id in (r.id, r.parent_task_id))
+            and (agent_code is None or r.agent_code == agent_code)
+        ]
+        return rows[:limit]
+
+    async def query_deployments(
+        self, *, service: str | None, application_id: str | None, limit: int
+    ) -> list[DeploymentRecord]:
+        self.queries.append(("deployments", {"service": service}))
+        self._check("deployments")
+        return self.deployments[:limit]
+
+    async def report_diagnosis(self, report: dict[str, Any]) -> None:
+        self.reports.append(report)
+
+    async def execute_action(self, code: str, target: str, reason: str) -> ActionOutcome:
+        self.executed.append((code, target, reason))
+        outcome = self.action_outcomes.get(code)
+        if outcome is not None:
+            return outcome
+        return ActionOutcome(
+            remediation_id=uuid.uuid4(),
+            action_code=code,
+            target=target,
+            status="succeeded",
+            summary="已執行並通過驗證",
+            incident_status="resolved",
+        )

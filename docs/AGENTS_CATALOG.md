@@ -21,10 +21,11 @@
 | A09 | QA Agent | 自動測試 | 否 | `claude-sonnet-5-5` | 200,000 | 600 | 2 | 5 |
 | A10 | Security Agent | 資安檢查 | 否 | `claude-sonnet-5-5` | 200,000 | 600 | 2 | 5 |
 | A11 | DevOps Agent | 建置及部署 | 否 | `claude-sonnet-5-5` | 200,000 | 600 | 2 | 5 |
-| A12 | Maintenance Agent | 維運及修復 | 否 | `claude-sonnet-5-5` | 200,000 | 600 | 2 | 7 |
+| A12 | Maintenance Agent | 維運及修復 | **是**（預設停用） | `claude-sonnet-5-5` | 60,000 | 300 | 0 | 7 |
 
 - 預算＝一次執行可用的 Token（輸入＋輸出）；逾時＝階段逾時；重試＝「重新執行」的上限，**不是**階段自動重試（見 AGENT_RULES.md）。
 - 模型 provider 一律 `anthropic`（ADR-0014）；模型名稱限 `ANTHROPIC_PRICES_JSON` 的允許清單（預設 `claude-sonnet-5-5`、`claude-opus-5-5`）。
+- **A12 預設停用**：會自動執行修復動作，新安裝與既有環境都由 IT Admin 在 Agent 管理頁啟用（`agents_catalog.py` 的 `enabled_by_default=False`）；停用時異常紀錄照常建立，只是沒有自動診斷。A12 的重試是 0：診斷任務不能「重新執行」，要重新診斷請在異常紀錄按「重新診斷」。
 - **A01 的模型、Token 預算、逾時目前沒有作用**：Orchestrator 是純邏輯、不呼叫模型，父任務的預算與逾時是可執行子任務的加總；只有 A01 的「重試」被用來當整個任務的重新執行上限。
 - **所屬 Phase** 依規格書 v1.0 第九章：Architect、Database、Frontend、Backend 列在 Phase 4，QA、Security 與 DevOps（CI/CD、部署）在 Phase 5，Workflow 在 Phase 6，Maintenance 在 Phase 7。但 ADR-0001／0012 讓 Phase 3 先做 Application DSL 的生成，所以 A03～A05（架構、介面、資料模型的 DSL 版本）很可能在 Phase 3 就要啟用；issue #24 也寫「其他 Agent 的實作（Phase 3 起）」。確切歸屬以 Phase 3 規劃時的 issue 為準，這一欄是目前的最佳推定。
 
@@ -55,7 +56,37 @@
 | 模型呼叫 | 一次成功的任務至少 2 次：`generate`（產生文件）與 `summary`（更新專案摘要，失敗只記警告）；有圖片附件每張多 1 次；上下文超過上限時多 1 次 `summarize` |
 | 限制 | 輸出不合格最多再試 3 次；同一任務最多問兩輪釐清；單次輸出受 Token 預算與 `AI_MAX_TOKENS_PER_CALL` 限制 |
 
-## 尚未實作（A03～A12）
+### A12 Maintenance Agent（#57）
+
+| 項目 | 內容 |
+|---|---|
+| 位置 | `apps/agent-engine/jb_one_agents/agents/maintenance/`（`base.py` 介面、`prompt.py`、`schema.py`、`graph.py`）；唯讀工具 `tools/ops.py`；白名單動作 `apps/api/app/services/remediation/`；診斷任務 `apps/api/app/services/maintenance.py`、`apps/worker/jb_one_worker/maintenance/` |
+| 觸發 | medium 以上的異常建立後自動排診斷（A12 啟用時；Alertmanager webhook 建立後立刻排，內部事件由 ops-worker 每 `OPS_MONITOR_INTERVAL_SECONDS` 秒補排，只排建立不超過 `OPS_AUTO_DIAGNOSE_WINDOW_SECONDS` 的）；維運人員在異常紀錄按「重新診斷」（可附補充資訊）。與 A12 自己有關的異常（A12 連續失敗、診斷任務卡住）不自動診斷 |
+| 任務 | 走 Phase 2 任務機制：`agent_tasks`（task_type `diagnose`、agent_code A12、沒有專案與對話、`input.incident_id`）＋`agent_executions`；Token 預算、逾時、取消、同時執行上限都沿用。`incidents.diagnosis_task_id` 與時間軸事件的 `task_id` 連回任務，任務管理頁可篩 A12 並連回異常 |
+| 輸入 | 異常紀錄（規則、目標、服務、次數、時間、告警 details）、重新診斷的補充資訊、上一次的診斷摘要、白名單動作清單（含啟用與建議的目標）、自動修復總開關；固定先查一輪證據：該服務最近的 error 日誌、`up{job=…}`、相關的 Agent 任務、最近的部署 |
+| 輸出 | `submit_diagnosis`（強制）：`diagnosis`（category：platform／application／data／external、root_cause、evidence[]（source＋detail）、impact、confidence 0～1、summary）、`decision`（remediate／manual／needs_data）、`needs_data_reason`、`recommended_actions[]`（action_code 或 manual_steps）；寫進 `incidents.diagnosis`，執行過的白名單動作附加在 `executed_actions[]` |
+| 工具 | 交給模型：`query_logs`（Loki）、`query_metrics`（Prometheus）、`query_task_records`（任務中繼資料）、`query_deployments`（部署紀錄，Phase 5 前為空），全部唯讀；LangGraph 節點呼叫：`execute_remediation`（白名單動作）。**沒有資料庫查詢工具**（`tests/test_engine_maintenance.py` 以註冊表斷言） |
+| 流程 | LangGraph：`context → collect → diagnose（最多 6 回合，每回合最多 4 個查詢，最後一回合只給 submit_diagnosis）→ report →（decision＝remediate 且總開關開）remediate → END` |
+| 處置 | remediate：執行第一個建議的白名單動作（一筆異常最多一個），前置檢查→執行→驗證，通過 → resolved；驗證失敗、超過每小時上限、動作停用、前置檢查沒過 → waiting_human 並通知。manual／needs_data／總開關關閉 → 只寫診斷，異常轉 waiting_human 並通知，不執行任何動作 |
+| 失敗 | 逾時、Token 預算用完、取消、模型錯誤 → 任務 failed／cancelled，異常寫「診斷未完成」（`diagnosis.status=incomplete`、`incomplete_reason`）並轉 waiting_human、通知 |
+| 限制 | 輸出不合格最多再試 3 次；action_code 不在白名單時回饋給模型重交；查詢輸入一律驗證與夾上限（日誌最近 6 小時、200 行；PromQL 300 字） |
+
+#### 白名單動作（程式碼固定，`app/services/remediation/registry.py`）
+
+API 只能啟用／停用與調每小時上限（`PUT /ops/settings`），不能新增；新增動作要寫模組、補測試、走 PR，並更新這張表。人工按「執行建議的修復」與 Agent 自動執行走同一條路徑（`remediation.service.run_action`）。
+
+| 代碼 | 名稱 | 目標 | 前置檢查 | 執行 | 驗證 |
+|---|---|---|---|---|---|
+| `rerun_task` | 重跑卡住或逾時的任務（最多一次） | 父任務 id（`task_stuck` 的 target） | AI 生成任務（不是診斷任務）；running 且這次執行超過逾時，或 failed 且原因是逾時；這個任務沒被這個動作重跑過；未達重試上限 | 卡住的先標成逾時失敗，再走 #29 的 `task_controls.prepare_retry`，釋放名額後排入 Celery | 任務回到 queued／running／waiting_user／succeeded 且 retry_count +1 |
+| `purge_expired_queue` | 清除過期的佇列訊息 | 佇列名稱（`OPS_REMEDIATION_QUEUES`，預設 agents、ops） | 佇列在允許清單、Redis 可用、有 `expires` 已過的訊息 | 逐筆 `LREM` 過期訊息（沒有 expires 的不動） | 重新掃描，過期訊息為 0 |
+| `release_temp_attachments` | 釋放過期的附件暫存檔 | 固定 `attachments` | 儲存目錄存在、有上傳後沒送出且超過 `OPS_TEMP_ATTACHMENT_MAX_AGE_HOURS`（24 小時）的附件 | 刪檔（原檔與縮圖，路徑限制在儲存根目錄）再刪資料列，一次最多 500 筆 | 過期暫存檔為 0、刪掉的檔案已不存在 |
+
+- **總開關**（`ops_settings.auto_remediation_enabled`，預設 `OPS_AUTO_REMEDIATION_ENABLED=true`）：關閉＝「暫停自動修復」，Agent 只診斷不動手；人工按的修復不受影響。
+- **每小時上限**：同一個 target 最近一小時實際執行過的次數（人工與 Agent 一起算；refused、precheck_failed 不算）達到上限（動作設定 → 動作模組預設 → `hourly_limit_default`，預設 `OPS_REMEDIATION_HOURLY_LIMIT=2`）時，下一次被拒絕（refused）並轉 waiting_human、通知。
+- **稽核**：每次動作結束寫一筆 `ops.remediation.<status>`（觸發者、目標、前置檢查、執行結果、驗證），`remediation_actions.audit_log_id` 指向它；時間軸有 `precheck_*`（動作前驗證）、`action_*`、`verification_*`（動作後驗證）。
+- 母單 #43 列的「重啟不健康的程式碼服務 container」「回復健康檢查失敗的正式發布」「回復測試環境的失敗部署」要等 Phase 5 的部署／回復服務，不在這張票。
+
+## 尚未實作（A03～A11）
 
 下列「輸入／輸出」是**規劃方向**（依規格書與 ADR 推導），不是已定案的介面；實作時以該 Phase 的 issue 為準。尚未實作的 Agent 在清單與任務樹上只是佔位：不可啟用、不會被排程、沒有 prompt 與工具。
 
@@ -70,12 +101,11 @@
 | A09 QA | DSL 或程式碼、驗收條件 | 測試案例、測試報告、錯誤分析 | 只用合成資料（ADR-0004） |
 | A10 Security | DSL 或程式碼、相依套件 | 掃描報告與修正建議 | — |
 | A11 DevOps | 通過測試的版本 | 建置、測試環境部署紀錄 | 正式發布一律人工核准（ADR-0008） |
-| A12 Maintenance | 日誌、指標、合成資料 | 診斷、低風險修復提案、維運報告 | 只看日誌與指標，看不到正式資料列（ADR-0004） |
 
 ## 新增或啟用一個 Agent 的步驟
 
 1. 開 issue（說明 Agent 的輸入、輸出、工具與驗收），不要直接改 `agents` 表——沒有 `POST /agents`。
-2. 在 `apps/agent-engine/jb_one_agents/agents/<名稱>/` 寫 prompt、輸出 schema、LangGraph 圖與工具；在 `agents/registry.py` 註冊階段；工具要列入 `tools/__init__.py` 的 `TOOLS`。
+2. 在 `apps/agent-engine/jb_one_agents/agents/<名稱>/` 寫 prompt、輸出 schema、LangGraph 圖與工具；在 `agents/registry.py` 註冊階段；工具要列入 `tools/__init__.py` 的 `TOOLS`（宣告分類）與 `AGENT_TOOLS`。
 3. 用 `FakeProvider` 寫流程測試（一次到底、失敗、取消、預算用完）。
 4. 把 `agents_catalog.py` 與 `orchestrator/stages.py` 的 `implemented` 改為 `True`、補預設模型與預算；跑 seed（已存在的列只更新 `implemented`，**不會**自動啟用，需要 IT Admin 在 Agent 管理頁啟用）。
 5. 更新本文件與 `AGENT_RULES.md` 的工具清單。

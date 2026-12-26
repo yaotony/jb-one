@@ -1,0 +1,184 @@
+"""維運設定（`ops_settings`，#57）：自動修復總開關、每小時上限預設、各白名單動作的啟用與上限。
+
+- key-value 表；沒有那一列時用程式碼的預設值（`OpsConfig`：`OPS_AUTO_REMEDIATION_ENABLED`、
+  `OPS_REMEDIATION_HOURLY_LIMIT`），所以新環境不用 seed。
+- `actions` 只存白名單裡有的動作：`{code: {"enabled": bool, "hourly_limit": int | null}}`；
+  白名單本身固定在程式碼（`app.services.remediation.registry`），這裡**不能新增動作**——
+  `update_settings` 遇到不認得的代碼丟 `UnknownActionError`（API 400）。
+- `hourly_limit` 為 null 表示沿用 `hourly_limit_default`（動作模組也可以宣告自己的預設）。
+"""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.ops_config import OpsConfig
+from app.models import OpsSetting
+from app.services.remediation.registry import ACTIONS
+
+AUTO_REMEDIATION_KEY = "auto_remediation_enabled"
+HOURLY_LIMIT_KEY = "hourly_limit_default"
+ACTIONS_KEY = "actions"
+HOURLY_LIMIT_MIN = 1
+HOURLY_LIMIT_MAX = 20
+
+
+class UnknownActionError(Exception):
+    def __init__(self, codes: list[str]) -> None:
+        super().__init__(f"不在白名單裡的動作：{', '.join(codes)}")
+        self.codes = codes
+
+
+@dataclass(frozen=True)
+class ActionSetting:
+    enabled: bool = True
+    hourly_limit: int | None = None
+
+
+@dataclass(frozen=True)
+class RemediationSettings:
+    auto_remediation_enabled: bool
+    hourly_limit_default: int
+    actions: dict[str, ActionSetting] = field(default_factory=dict)
+    updated_at: datetime | None = None
+    updated_by: uuid.UUID | None = None
+
+    def action(self, code: str) -> ActionSetting:
+        return self.actions.get(code, ActionSetting())
+
+    def enabled(self, code: str) -> bool:
+        return self.action(code).enabled
+
+    def limit_for(self, code: str) -> int:
+        """生效的每小時上限：設定值 → 動作模組宣告的預設 → 全域預設。"""
+        setting = self.action(code).hourly_limit
+        if setting is not None:
+            return setting
+        action = ACTIONS.get(code)
+        if action is not None and action.default_hourly_limit is not None:
+            return action.default_hourly_limit
+        return self.hourly_limit_default
+
+
+def _bool(value: Any, default: bool) -> bool:
+    return value if isinstance(value, bool) else default
+
+
+def _limit(value: Any) -> int | None:
+    if isinstance(value, int) and not isinstance(value, bool):
+        return min(max(value, HOURLY_LIMIT_MIN), HOURLY_LIMIT_MAX)
+    return None
+
+
+async def load_settings(session: AsyncSession, config: OpsConfig) -> RemediationSettings:
+    rows = {row.key: row for row in await session.scalars(select(OpsSetting))}
+    auto = rows.get(AUTO_REMEDIATION_KEY)
+    limit = rows.get(HOURLY_LIMIT_KEY)
+    raw_actions = rows.get(ACTIONS_KEY)
+    actions: dict[str, ActionSetting] = {}
+    stored = raw_actions.value if raw_actions is not None else {}
+    for code in ACTIONS:
+        item = stored.get(code) if isinstance(stored, dict) else None
+        item = item if isinstance(item, dict) else {}
+        actions[code] = ActionSetting(
+            enabled=_bool(item.get("enabled"), True), hourly_limit=_limit(item.get("hourly_limit"))
+        )
+    latest = max(rows.values(), key=lambda r: r.updated_at, default=None)
+    return RemediationSettings(
+        auto_remediation_enabled=_bool(
+            auto.value if auto else None, config.ops_auto_remediation_enabled
+        ),
+        hourly_limit_default=_limit(limit.value if limit else None)
+        or config.ops_remediation_hourly_limit,
+        actions=actions,
+        updated_at=None if latest is None else latest.updated_at,
+        updated_by=None if latest is None else latest.updated_by,
+    )
+
+
+@dataclass(frozen=True)
+class SettingsPatch:
+    auto_remediation_enabled: bool | None = None
+    hourly_limit_default: int | None = None
+    actions: Mapping[str, Mapping[str, Any]] | None = None
+
+
+async def _upsert(session: AsyncSession, key: str, value: Any, user_id: uuid.UUID | None) -> None:
+    stmt = insert(OpsSetting).values(key=key, value=value, updated_by=user_id)
+    await session.execute(
+        stmt.on_conflict_do_update(
+            index_elements=[OpsSetting.key],
+            set_={
+                "value": stmt.excluded.value,
+                "updated_by": user_id,
+                "updated_at": stmt.excluded.updated_at,
+            },
+        )
+    )
+
+
+async def update_settings(
+    session: AsyncSession,
+    config: OpsConfig,
+    patch: SettingsPatch,
+    *,
+    user_id: uuid.UUID | None,
+) -> tuple[RemediationSettings, list[dict[str, Any]]]:
+    """套用變更（在呼叫端的交易裡）；回傳新設定與 `[{field, from, to}]`（給稽核）。"""
+    if patch.actions:
+        unknown = sorted(set(patch.actions) - set(ACTIONS))
+        if unknown:
+            raise UnknownActionError(unknown)
+    current = await load_settings(session, config)
+    changes: list[dict[str, Any]] = []
+    if (
+        patch.auto_remediation_enabled is not None
+        and patch.auto_remediation_enabled != current.auto_remediation_enabled
+    ):
+        await _upsert(session, AUTO_REMEDIATION_KEY, patch.auto_remediation_enabled, user_id)
+        changes.append(
+            {
+                "field": AUTO_REMEDIATION_KEY,
+                "from": current.auto_remediation_enabled,
+                "to": patch.auto_remediation_enabled,
+            }
+        )
+    if (
+        patch.hourly_limit_default is not None
+        and patch.hourly_limit_default != current.hourly_limit_default
+    ):
+        await _upsert(session, HOURLY_LIMIT_KEY, patch.hourly_limit_default, user_id)
+        changes.append(
+            {
+                "field": HOURLY_LIMIT_KEY,
+                "from": current.hourly_limit_default,
+                "to": patch.hourly_limit_default,
+            }
+        )
+    if patch.actions:
+        merged = {
+            code: {"enabled": s.enabled, "hourly_limit": s.hourly_limit}
+            for code, s in current.actions.items()
+        }
+        for code, values in patch.actions.items():
+            for key in ("enabled", "hourly_limit"):
+                if key not in values:
+                    continue
+                before = merged[code][key]
+                after = values[key]
+                if before != after:
+                    merged[code][key] = after
+                    changes.append({"field": f"actions.{code}.{key}", "from": before, "to": after})
+        if any(c["field"].startswith(f"{ACTIONS_KEY}.") for c in changes):
+            await _upsert(session, ACTIONS_KEY, merged, user_id)
+    await session.flush()
+    session.expire_all()
+    return await load_settings(session, config), changes

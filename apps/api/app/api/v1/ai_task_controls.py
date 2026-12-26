@@ -16,6 +16,9 @@
   `agent_executions`（attempt+1）。
 - 人工接管：queued／running／waiting_user 直接轉 handed_over 並設 `cancel_requested`（worker
   停止），對話出現系統訊息「已由資訊中心接管」。
+- Maintenance Agent 的診斷任務（#57，沒有專案）：只有 `ai.tasks.manage` 看得到、取消得了
+  （其他人 404）；取消一律只設 `cancel_requested`，由 worker 停下並把異常轉「待人工處置」
+  （診斷未完成）。重新執行與接管回 409——要重新診斷請在異常紀錄按「重新診斷」。
 """
 
 from __future__ import annotations
@@ -53,6 +56,7 @@ AuditDep = Annotated[AuditRecorder, Depends(get_audit_recorder)]
 
 _TASK_NOT_FOUND = "找不到這個任務"
 _FORBIDDEN = "只有任務的發起人或資訊中心可以操作這個任務"
+_PLATFORM_TASK_CONFLICT = "異常診斷任務不能重新執行或接管；要重新診斷請在異常紀錄按「重新診斷」"
 
 
 def _errors(*codes: int) -> dict[int | str, dict[str, Any]]:
@@ -68,6 +72,15 @@ async def _locked_root(
         task = await session.get(AgentTask, task.parent_task_id)
     if task is None:
         raise not_found(_TASK_NOT_FOUND)
+    if task.project_id is None:
+        # 診斷任務（#57）不屬於任何專案：只有管理者看得到
+        if not current.has(MANAGE):
+            raise not_found(_TASK_NOT_FOUND)
+        locked_platform = await session.get(
+            AgentTask, task.id, with_for_update=True, populate_existing=True
+        )
+        assert locked_platform is not None  # noqa: S101
+        return locked_platform
     scope = await build_scope(session, current)
     visible = await session.scalar(
         visible_projects(scope).with_only_columns(Project.id).where(Project.id == task.project_id)
@@ -130,7 +143,10 @@ async def cancel_task(
         raise AppError(409, ErrorCode.CONFLICT, "任務已經結束，不能取消")
     children = await tasks.load_children(session, parent.id)
     events = []
-    if previous == "running":
+    if parent.project_id is None:
+        # 診斷任務：worker 在下一個步驟邊界（或接手時）停止，並把異常轉「待人工處置」
+        parent.cancel_requested = True
+    elif previous == "running":
         parent.cancel_requested = True
         for child in children:
             if child.status in controls.ACTIVE_STATUSES:
@@ -170,6 +186,8 @@ async def retry_task(
     """重新執行失敗的任務（同一個任務、新的執行紀錄）。"""
     parent = await _locked_root(session, current, task_id)
     as_manager = _ensure_owner_or_manager(current, parent)
+    if parent.project_id is None:
+        raise AppError(409, ErrorCode.CONFLICT, _PLATFORM_TASK_CONFLICT)
     if parent.status != "failed":
         raise AppError(409, ErrorCode.CONFLICT, "只有失敗的任務可以重新執行")
     if parent.retry_count >= parent.max_retries:
@@ -222,6 +240,8 @@ async def handover_task(
     """資訊中心人工接管：任務 handed_over、Agent 停止、對話出現系統訊息。"""
     parent = await _locked_root(session, current, task_id)
     previous = parent.status
+    if parent.project_id is None:
+        raise AppError(409, ErrorCode.CONFLICT, _PLATFORM_TASK_CONFLICT)
     if previous not in controls.ACTIVE_STATUSES:
         raise AppError(409, ErrorCode.CONFLICT, "任務已經結束，不能接管")
     children = await tasks.load_children(session, parent.id)

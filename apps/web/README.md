@@ -41,5 +41,14 @@ pnpm lint && pnpm typecheck && pnpm test && pnpm build
 | 變數 | 預設 | 說明 |
 |---|---|---|
 | `NEXT_PUBLIC_API_URL` | `http://127.0.0.1:8000` | 瀏覽器連後端的位址。build 時寫進前端，改了要重新 build |
+| `NEXT_PUBLIC_GRAFANA_URL` | 空 | 維運中心「系統監控」的 Grafana 連結備援網址。平常由後端 `OPS_GRAFANA_URL`（`/ops/overview` 的 `links.grafana`）提供，後端沒設定時才用這個；兩者都沒有就不顯示連結 |
 
 瀏覽器直接呼叫後端，所以後端必須允許前端來源的 CORS。
+
+## 維運中心（P7-d，#56）
+
+側欄「維運中心」群組：系統監控 `/ops/monitoring`（`ops.overview.read`）、異常紀錄 `/ops/incidents`（`ops.incidents.read`，詳情 `/ops/incidents/{id}`）、告警規則 `/ops/rules`（`ops.rules.manage`；只有 `ops.incidents.read` 的人直接開網址是唯讀）。處置動作（確認、轉人工、解決、誤報、指派、備註）需要 `ops.incidents.manage`，按鈕依後端回的 `allowed_transitions` 出現。異常列表與詳情用 SSE 即時更新：`POST /ops/events/ticket` 換一次性 ticket 連 `/ops/incidents/events`，斷線時換新 ticket、帶 `last_event_id` 以指數退避重連（`lib/ops-api.ts` 的 `subscribeIncidentEvents`）。Dashboard 的「未關閉異常」來自 `GET /dashboard/summary` 的 `open_incidents`，0 筆顯示「無異常」。
+
+## 維運報告（#59）
+
+`/ops/reports`（`components/ops/reports-page.tsx`）：報告列表、線上閱讀（react-markdown，沿用文件預覽的渲染方式）、下載 PDF（帶 Bearer 取回 blob，不能用 `<a href>`）、手動產生（有 `ops.reports.manage` 才顯示）。側欄與分頁籤依 `ops.reports.read` 顯示。測試：`test/ops-reports.test.tsx`。

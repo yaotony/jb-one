@@ -9,6 +9,26 @@ celery -A jb_one_worker.celery_app worker --loglevel=INFO --queues=agents
 
 - broker／result backend：Redis（`REDIS_URL`）；長任務狀態一律寫 PostgreSQL。
 - `tasks.run_agent_task(task_id)`：api 建完任務樹後 `delay()`。
+- `backups/`（#46）：平台資料庫每日備份。任務走 `ops` 佇列，只由 compose 服務 `ops-worker`
+  （`celery ... worker --beat --queues=ops --concurrency=1`，內嵌 beat、掛備份 volume）執行；
+  `commands.BackupCommands` 是外部命令介面（pg_dump、列檔、刪檔），測試用 `testing.FakeBackupCommands`
+  與 `service.override_backups(...)` 注入；`python -m jb_one_worker.backups run|drill` 立即備份／還原演練。
+  環境變數 `BACKUP_ENABLED`、`BACKUP_DIR`、`BACKUP_SCHEDULE`、`BACKUP_TIMEZONE`、`BACKUP_RETENTION_DAYS`、
+  `BACKUP_TIMEOUT_SECONDS`，說明見 `docs/OPERATIONS.md`〈備份與還原〉。備份失敗時同時建立異常紀錄（#48）。
+- `ops_monitor/`（#48）：異常紀錄的 worker 端，同樣走 `ops` 佇列（`ops-worker` 內嵌 beat）。
+  `monitor.scan_once`（每 `OPS_MONITOR_INTERVAL_SECONDS`）偵測 Agent 任務卡住（執行超過逾時 × 倍數）與
+  AI Gateway 熔斷；`monitor.after_stage_failure` 由 runner 在階段失敗後呼叫（同一個 Agent 連續失敗、熔斷）；
+  `rules_sync.sync_alert_rules`（每 `OPS_RULES_SYNC_INTERVAL_SECONDS`，以及 API 改規則後立即）依
+  `alert_rules` 產生 Prometheus rules 檔並 reload。規則檔寫入（`RulesWriter`）與 Prometheus
+  （`app.services.ops_clients.PrometheusClient`）都是介面，測試用 `testing.FakeRulesWriter`、
+  `app.services.ops_testing.FakePrometheus` 與 `tasks.override_ops_monitor(...)` 注入。
+- `maintenance/`（#57）：A12 Maintenance Agent 的診斷任務。`tasks.run_diagnosis_task`
+  （`jb_one.maintenance.run_diagnosis`，走 `agents` 佇列、共用同時執行上限）；`runner.DiagnosisRunner`
+  跑 A12 的 LangGraph 圖（逾時＝任務 `timeout_seconds`），結束後收尾異常（沒有自動修復就轉
+  waiting_human；逾時、預算用完、取消、錯誤寫「診斷未完成」）；`runtime.DbMaintenanceRuntime` 是
+  `MaintenanceRuntime` 的實作（Loki／Prometheus／部署紀錄經 `app.services.ops_clients`、任務中繼資料、
+  白名單動作經 `app.services.remediation`）。自動排診斷在 `ops_monitor.monitor.schedule_diagnoses`
+  （`scan_once` 最後一步）。測試用 `overrides.override_maintenance(clients=…, enqueue=…)` 注入假實作。
 - `runner.TaskRunner`：父任務 queued → running → 逐階段跑 Agent → 依子任務彙總成 succeeded／failed；
   每次轉換寫 `task_events` 並 `PUBLISH project:{id}`（SSE）。
 - `agent_runtime.DbAgentRuntime`：`AgentRuntime` 的資料庫實作；模型呼叫補上 metadata 與任務預算，
@@ -24,11 +44,16 @@ celery -A jb_one_worker.celery_app worker --loglevel=INFO --queues=agents
   `budget_exceeded`（每月上限 → `monthly_budget_exceeded`）；階段逾時＝子任務 `timeout_seconds`
   （runner 自己計時）→ failed `timeout`。重新執行後每次執行各有完整預算。
   失敗原因的人話與建議見 `app/services/task_failures.py`。
+- `observability`（#45）：worker 啟動時套用與 api 相同的 JSON 日誌；api 發佈任務時把 `request_id` 寫進
+  訊息 header，worker 執行時綁回日誌上下文（另帶 `celery_task_id`、`task_id`、`agent_code`）；Celery 指標
+  `jb_one_celery_*`；主程序在 `WORKER_METRICS_PORT`（預設 9808，0＝關閉）開指標 server，prefork 子程序經
+  `PROMETHEUS_MULTIPROC_DIR` 彙總，存取規則與 api 的 `/metrics` 相同（`METRICS_ALLOWED_CIDRS`＋`METRICS_TOKEN`）。
 - 測試：`CELERY_TASK_ALWAYS_EAGER=1`（或 `celery_app.conf.task_always_eager = True`）在呼叫端同步執行；
   `runtime.override_runtime(settings=…, gateway_factory=…)` 注入假 Provider（見 `apps/api/tests/task_helpers.py`）。
 
 環境變數：`DATABASE_URL`、`REDIS_URL`、`ATTACHMENT_ROOT`（讀圖片附件）、AI Gateway 的 `ANTHROPIC_*`／`AI_*`、
-`ENGINE_VERSION`（image build 時寫入）、`AI_MAX_CONCURRENT_TASKS`、`TASK_REDIS_KEY_PREFIX`（預設 `jb-one:tasks`）。
+`ENGINE_VERSION`（image build 時寫入）、`AI_MAX_CONCURRENT_TASKS`、`TASK_REDIS_KEY_PREFIX`（預設 `jb-one:tasks`）、
+`LOG_LEVEL`、`METRICS_TOKEN`、`METRICS_ALLOWED_CIDRS`、`WORKER_METRICS_PORT`、`PROMETHEUS_MULTIPROC_DIR`（compose 設成 tmpfs 底下的目錄）。
 
 ## sandbox-worker（P4-c #51）
 
@@ -48,3 +73,7 @@ celery -A jb_one_worker.celery_app worker --loglevel=INFO --queues=sandbox --hos
   Agent token（`default_git_factory`）。Sandbox 本身的設定在 `jb_one_sandbox.SandboxSettings`（`SANDBOX_*`）。
 - 測試：`build_runtime.override_build_runtime(settings=…, sandbox=…, git_factory=…, runner_factory=…)` 注入
   `FakeGitClient` 與 `jb_one_sandbox.testing.FakeSandbox`（見 `apps/api/tests/test_code_services.py`）。
+
+## 維運報告（#59）
+
+`ops_reports/`：每週一與每月 1 日 `OPS_REPORT_SCHEDULE` 產生上一個完整的週／月報告（任務 `jb_one.ops.report.weekly`／`monthly`，`ops` 佇列，`ops-worker` 內嵌 beat）。產生邏輯在 `app.services.ops_reports`（api 手動產生共用）；同一期間已有排程報告就回傳 `skipped`。測試用 `tasks.override_ops_reports(clients=…, config=…, sources=…, now=…)` 注入假外部來源與現在時間。說明見 `docs/OPERATIONS.md`〈維運報告〉。
