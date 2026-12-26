@@ -143,7 +143,8 @@ services:
       INTEGRATIONS_BLOCKED_HOSTS: ${INTEGRATIONS_BLOCKED_HOSTS:-localhost,postgres,redis,api,worker,web,n8n}
       # ---- Embedding（知識庫；ADR-0015，預設值與 integrations/llm/jb_one_llm/settings.py 一致）----
       # 未設定 key 時知識文件處理與檢索回 503（AI_PROVIDER_NOT_CONFIGURED）。
-      # AI_EMBEDDING_DIMENSIONS 也是 `make migrate`（api container 跑 alembic 0020）建立 vector(N) 的維度來源
+      # AI_EMBEDDING_DIMENSIONS 也是 `make migrate`（migrate 服務跑 alembic 0020）建立 vector(N) 的維度來源，
+      # migrate 服務另外傳同一個值（兩邊必須一致）
       # VOYAGE_BASE_URL（測試或內部 proxy）一般不設，所以不在這裡傳；要用時自行加一行
       VOYAGE_API_KEY: ${VOYAGE_API_KEY:-}
       AI_EMBEDDING_PROVIDER: ${AI_EMBEDDING_PROVIDER:-voyage}
@@ -930,6 +931,8 @@ services:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
       RUNTIME_DB_PASSWORD: ${RUNTIME_DB_PASSWORD:-}
       RUNTIME_ADMIN_DB_PASSWORD: ${RUNTIME_ADMIN_DB_PASSWORD:-}
+      # migration 0020 建立 knowledge_chunks.embedding vector(N) 的維度（#70；須與 api、worker 一致）
+      AI_EMBEDDING_DIMENSIONS: ${AI_EMBEDDING_DIMENSIONS:-1024}
     depends_on:
       postgres:
         condition: service_healthy
