@@ -34,6 +34,10 @@ class GitClient(Protocol):
         """遞迴列出 `ref`（分支名稱或 commit sha）的所有檔案與目錄。"""
         ...
 
+    async def resolve_ref(self, repo: str, ref: str) -> str:
+        """分支名稱或 commit sha → commit sha；不存在丟 `GitNotFoundError`（P4-c #51）。"""
+        ...
+
     async def read_file(self, repo: str, path: str, ref: str = "main") -> str:
         """讀取文字檔內容（UTF-8）；不存在丟 `GitNotFoundError`。"""
         ...

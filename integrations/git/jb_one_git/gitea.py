@@ -286,6 +286,17 @@ class GiteaClient:
             page += 1
 
     @_guard
+    async def resolve_ref(self, repo: str, ref: str) -> str:
+        owner, name = _split(repo)
+        sha = await self._branch_sha(owner, name, ref)
+        if sha is not None:
+            return sha
+        data = await self._json(
+            "GET", f"/repos/{_path(owner, name, 'git', 'commits', ref)}", "查詢 commit"
+        )
+        return str(data["sha"])
+
+    @_guard
     async def read_file(self, repo: str, path: str, ref: str = "main") -> str:
         owner, name = _split(repo)
         response = await self._send(
