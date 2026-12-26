@@ -7,10 +7,11 @@ import uuid
 from typing import Any
 
 from jb_one_dsl import load_dsl, mvp_example
-from jb_one_runtime.identity import RoleRef
+from jb_one_runtime.identity import DepartmentRef, RoleRef
 from jb_one_runtime.manifest import build_manifest
 
 USER_ID = uuid.UUID("11111111-1111-1111-1111-111111111111")
+DEPARTMENT = DepartmentRef(uuid.UUID("33333333-3333-3333-3333-333333333333"), "資訊部")
 VERSION_ID = uuid.UUID("22222222-2222-2222-2222-222222222222")
 
 APPLICANT = RoleRef("applicant", "申請人")
@@ -27,6 +28,8 @@ def manifest_for(dsl_json: dict[str, Any], *roles: RoleRef) -> dict[str, Any]:
         dsl_version="1.0",
         dsl=load_dsl(dsl_json),
         user_id=USER_ID,
+        user_name="wang",
+        department=DEPARTMENT,
         roles=list(roles),
     )
 
@@ -52,8 +55,27 @@ def test_header_and_user() -> None:
     assert manifest["version"] == {"id": str(VERSION_ID), "version": 3, "dsl_version": "1.0"}
     assert manifest["user"] == {
         "id": str(USER_ID),
+        "name": "wang",
+        "department": {"id": str(DEPARTMENT.id), "name": "資訊部"},
         "roles": [{"code": "applicant", "name": "申請人"}],
     }
+
+
+def test_user_without_department_has_null_department() -> None:
+    manifest = build_manifest(
+        code="it_request",
+        name="IT 工作需求管理系統",
+        version_id=VERSION_ID,
+        version=3,
+        dsl_version="1.0",
+        dsl=load_dsl(mvp_example()),
+        user_id=USER_ID,
+        user_name="wang",
+        department=None,
+        roles=[APPLICANT],
+    )
+
+    assert manifest["user"]["name"] == "wang" and manifest["user"]["department"] is None
 
 
 def test_menu_and_pages_are_filtered_by_roles() -> None:
@@ -202,6 +224,7 @@ def test_states_fields_and_entity_metadata_are_dsl_as_written() -> None:
     entity = entity_of(manifest_for(dsl, APPLICANT))
 
     assert entity["states"] == dsl["approvals"][0]["states"]
+    assert entity["initial_state"] == dsl["approvals"][0]["initial_state"] == "draft"
     assert entity["fields"] == dsl["entities"][0]["fields"]
     assert (entity["name"], entity["title_field"], entity["soft_delete"]) == (
         "需求單",
@@ -226,6 +249,7 @@ def test_entity_without_approval_has_empty_states_and_transitions() -> None:
     note = entity_of(manifest_for(dsl, APPLICANT), "note")
 
     assert note["states"] == [] and note["transitions"] == []
+    assert note["initial_state"] is None
     assert note["actions"] == ["read"] and note["scope"] == "all"
 
 

@@ -117,7 +117,7 @@ TypeScript 型別只描述結構，驗證一律在後端做。
 
 | `type` | 用途 | 型別專屬屬性 |
 |---|---|---|
-| `string` | 單行文字，建成 `varchar(max_length)`，沒寫 `max_length` 時是 `varchar(255)` | `min_length`、`max_length`（1～10000）、`pattern`（正規表示式，只比對） |
+| `string` | 單行文字，建成 `varchar(max_length)`，沒寫 `max_length` 時是 `varchar(255)` | `min_length`、`max_length`（1～10000）、`pattern`（正規表示式，只比對；最長 200 字，不可有巢狀量詞如 `(a+)+`、`(a*)*` 或量詞內的多字元分支如 `(a|aa)+`，違反時 `ref.invalid_value`） |
 | `text` | 多行文字，建成 `text`（長度只在寫入時檢查） | `min_length`、`max_length` |
 | `integer` | 整數 | `min`、`max` |
 | `decimal` | 小數 | `min`、`max`、`scale`（小數位數 0～6，預設 2） |
@@ -218,10 +218,50 @@ runtime 會為每個實體自動建立下列欄位。自訂欄位不能用這些
 | `scope` | 資料列範圍：`own`（`created_by` 是自己）、`department`（`created_department_id` 是自己的部門）、`department_tree`（自己的部門與所有下層部門）、`all` |
 
 - 同一個角色對同一個實體只能宣告一次。
-- 使用者有多個應用角色時，可見範圍取聯集。
 - 範圍同時套用到列表、明細與 Dashboard 的數字。
 - 實體有簽核流程時，`update` 只能在 `editable: true` 的狀態下直接修改記錄。其他狀態下的欄位異動一律透過 transition 的 `fields`。
 - `permissions` 是空陣列又沒有 `default` 角色時，沒有任何人能使用這個應用，會回 `ref.no_access`。
+
+### 資料列範圍的精確語意（runtime，#83）
+
+- **各動作分開計算，取聯集**：對某個動作，把使用者所有「有這個動作」的角色的範圍條件 OR 起來。不是只取最寬的一個，因為 `own` 與 `department` 互不包含：同時有 `own`（applicant）與 `department`（auditor）的 `read`，就看得到「自己建立、但在別的部門」與「本部門其他人建立」兩種記錄。`all` 加上任何範圍等於 `all`。沒有任何角色有的動作，一筆都看不到、也不能做。
+- **讀取範圍決定記錄存不存在**：列表、明細、異動紀錄都只含讀取範圍內、未刪除的記錄。範圍外的記錄與不存在的 id 回應完全相同（404），不洩漏是否存在。
+- **update、delete 只看有該動作的角色的範圍**：記錄在讀取範圍內、但不在 update（或 delete）範圍內 → 403 `FORBIDDEN`（例如主管看得到下層部門的需求，但他的角色沒有 `update`）。
+- **`department` 以使用者「目前」的部門判斷**：使用者轉調後，看得到的範圍跟著變。`created_department_id` 是記錄**建立當下**使用者的部門，之後不會變。`department_tree` 是使用者目前的部門與所有下層部門（含自己）。
+- **manifest 的 `scope` 只用來顯示**：它是各角色範圍裡最寬的一個，runtime 判斷資料一律用上面的聯集規則，不是用 manifest 的 `scope`。
+- **reference 的顯示名稱遵守讀取範圍**：被參照的記錄不在使用者對被參照實體的讀取範圍內、已刪除、或使用者對該實體沒有 `read` 時，顯示名稱是 `null`（前端顯示「無法檢視」），值（id）仍然回傳。
+- **簽核狀態**：實體有簽核流程時，記錄目前的狀態不是 `editable: true` → 修改與刪除都回 409 `RECORD_NOT_EDITABLE`（優先順序在 403 之後、驗證之前）；沒有簽核流程的實體不受這條限制。
+
+## 寫入時的驗證（runtime，#83）
+
+新增（POST）與修改（PATCH）時，runtime 依欄位宣告驗證 body，**一次回報所有錯誤**：422 `VALIDATION_ERROR`，`details: [{field, code, message}]`（見 [API_SPEC.md](API_SPEC.md)）。
+
+| `code` | 情況 |
+|---|---|
+| `unknown_field` | DSL 沒宣告的欄位 |
+| `not_allowed` | 系統欄位（`id`、`created_by`、`created_department_id`、`created_at`、`updated_at`、`deleted_at`）或 `state`：由系統管理，body 不可以帶（不會默默忽略） |
+| `required` | 必填欄位最後是 null 或沒帶（POST，已套用預設值之後）；PATCH 把必填欄位設成 null |
+| `invalid_type` | 型別不符：integer 收到 bool、小數或字串；decimal 收到非數字字串、NaN 或 Infinity；boolean 不是 bool；date 不是 `YYYY-MM-DD`；datetime 格式不對**或沒有時區**；uuid 格式不對；字串含 NUL 字元 |
+| `too_short`／`too_long` | 長度（依 Python `len`，也就是字元數）小於 `min_length`、超過 `max_length`；string 沒寫 `max_length` 時上限 255 |
+| `out_of_range` | integer、decimal 超出 `min`／`max`；integer 沒寫上下限時以 int64 為界；decimal 整數部分超過 18 位（欄位是 `numeric(24,6)`） |
+| `scale` | decimal 小數位數超過 `scale`（沒寫預設 2，尾端的 0 不算） |
+| `pattern` | string 不符合 `pattern`。用 `re.search`（和 JSON Schema 一樣，**錨點要自己寫在 pattern 裡**，`^[A-Z]+$` 才是整串符合），而且在長度檢查通過之後才比對 |
+| `invalid_option` | enum 的值不在選項裡 |
+| `user_inactive` | user 欄位的 id 不存在或使用者已停用（訊息統一，不區分是不存在還是停用） |
+| `department_not_found` | department 欄位的 id 不存在 |
+| `reference_not_found` | reference 的記錄不存在、已刪除、不在使用者對被參照實體的讀取範圍內，或使用者沒有被參照實體的 `read`（和「看得到」的規則一致） |
+| `unique` | 欄位 `unique: true` 或 `indexes[].unique` 組合，在未刪除的資料中重複（PATCH 排除自己）。組合索引時 `details` 的每個欄位各列一筆 |
+
+規則：
+
+- **`""` 視為 null**（前端的空輸入）；string、text **不做 trim**。
+- **預設值只在 POST、而且 key 完全沒出現時才套用**；key 有出現但值是 null，就不套用預設值（等於明確要求空值，必填欄位會是 `required`）。PATCH 不套用預設值。`now` 是目前時間，`today` 是 **Asia/Taipei** 的今天，`current_user`、`current_user_department` 是 token 使用者與他目前的部門。
+- **PATCH 只驗證有帶的欄位**，所以 DSL 改版後留下來的舊資料，只要不重送那個欄位，不會擋住其他欄位的修改。值都沒變的 PATCH 不寫入、不寫異動紀錄、不更新 `updated_at`。有帶 reference 但值沒變時不重新檢查範圍（參照的記錄之後被移出範圍，不會讓沒動它的修改失敗）。
+- **datetime 輸入必須帶時區**（ISO 8601 含 offset 或 `Z`，例如 `2027-01-10T08:00:00+08:00`），沒有時區是 `invalid_type`。輸出一律是 ISO 8601 UTC（`...+00:00`）。
+- **unique 只檢查未刪除的記錄**（與資料庫的部分唯一索引 `WHERE deleted_at IS NULL` 一致）：軟刪除之後同值可以再建。組合中任一欄位是 null 就不檢查（NULL 語意同資料庫）。檢查通過後並行寫入撞到資料庫的唯一索引時，同樣回 422 `unique`（欄位由索引名稱對回去；對不到時 `field` 是 `_record`）。
+- **不可編輯狀態（D3）**：實體有簽核流程且記錄目前的狀態不是 `editable: true`，PATCH 與 DELETE 都是 409 `RECORD_NOT_EDITABLE`，沒有簽核流程的實體不受限制。
+- **刪除**：`soft_delete: true`（預設）設 `deleted_at`，之後列表、明細、異動紀錄都 404，但 `record_history` 保留；`soft_delete: false` 真的刪除資料列，`record_history` 照寫。
+- 驗證在寫入的同一個資料庫交易內完成（檢查 → 寫入 → `record_history`），任何一步失敗整筆 rollback。
 
 ## approvals（簽核）
 
