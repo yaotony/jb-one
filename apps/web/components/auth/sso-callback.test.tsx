@@ -6,6 +6,11 @@ import { clearSession, getAccessToken, hasSessionMarker } from "@/lib/auth/sessi
 import { apiFail, apiOk, jsonResponse } from "@/test/helpers";
 
 const replace = vi.fn();
+const navigate = vi.fn();
+vi.mock("@/lib/auth/route-guard", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/auth/route-guard")>()),
+  navigateAfterLogin: (path: string) => navigate(path),
+}));
 let search = "";
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ replace }),
@@ -14,6 +19,7 @@ vi.mock("next/navigation", () => ({
 
 beforeEach(() => {
   replace.mockClear();
+  navigate.mockClear();
   search = "";
   clearSession();
 });
@@ -27,7 +33,7 @@ describe("/login/callback", () => {
     render(<LoginCallbackPage />);
     expect(screen.getByRole("status")).toHaveTextContent("正在完成登入");
 
-    await waitFor(() => expect(replace).toHaveBeenCalledWith("/projects"));
+    await waitFor(() => expect(navigate).toHaveBeenCalledWith("/projects"));
     expect(getAccessToken()).toBe("sso");
     expect(hasSessionMarker()).toBe(true);
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
@@ -38,13 +44,13 @@ describe("/login/callback", () => {
   it("沒有 next 導向 /dashboard", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => jsonResponse(apiOk({ access_token: "sso", token_type: "bearer", expires_in: 900 }))));
     render(<LoginCallbackPage />);
-    await waitFor(() => expect(replace).toHaveBeenCalledWith("/dashboard"));
+    await waitFor(() => expect(navigate).toHaveBeenCalledWith("/dashboard"));
   });
 
   it("refresh 失敗回登入頁並帶 error", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => jsonResponse(apiFail("UNAUTHORIZED", "登入已失效"), 401)));
     render(<LoginCallbackPage />);
-    await waitFor(() => expect(replace).toHaveBeenCalledWith("/login?error=SSO_FAILED"));
+    await waitFor(() => expect(navigate).toHaveBeenCalledWith("/login?error=SSO_FAILED"));
     expect(getAccessToken()).toBeNull();
   });
 });

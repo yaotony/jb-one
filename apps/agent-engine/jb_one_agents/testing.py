@@ -18,6 +18,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any
 
+from jb_one_agents.agents.architect.contract import SUBMIT_CONTRACT_TOOL_NAME
 from jb_one_agents.agents.base import (
     REQUIREMENT_DOCUMENTS,
     AttachmentInput,
@@ -470,7 +471,8 @@ class DemoProvider(FakeProvider):
     """展示用 Provider（CI 的 E2E 與本機 demo；worker 設 `AI_PROVIDER=demo`，P5-g #71）。
 
     不連任何模型：請求裡有 `submit_requirements` 工具就交出 `sample_requirements()` 的五份文件，
-    否則回一段固定的摘要文字。每次任務都會成功，用來驗證工作區 → 任務 → SSE → 文件的整條路。
+    有 `submit_service_contract` 工具就交出 `sample_contract()`（沒有程式碼服務，之後程式碼階段
+    跳過），否則回一段固定的摘要文字。每次任務都會成功，用來驗證工作區 → 任務 → SSE → 文件的整條路。
     """
 
     def __init__(self) -> None:
@@ -482,7 +484,14 @@ class DemoProvider(FakeProvider):
         timeout: float,  # noqa: ASYNC109  # 與 FakeProvider 介面一致
     ) -> FakeStep:
         names = {tool.name for tool in request.tools}
-        if SUBMIT_TOOL_NAME in names:
+        if SUBMIT_CONTRACT_TOOL_NAME in names:
+            step = FakeStep.reply(
+                "",
+                tool_calls=[("toolu_demo_contract", SUBMIT_CONTRACT_TOOL_NAME, sample_contract())],
+                input_tokens=2000,
+                output_tokens=800,
+            )
+        elif SUBMIT_TOOL_NAME in names:
             step = FakeStep.reply(
                 "",
                 tool_calls=[("toolu_demo_submit", SUBMIT_TOOL_NAME, sample_requirements())],
