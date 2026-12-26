@@ -73,6 +73,15 @@ _避免使用_：服務設定檔、service.yaml。
 Architect Agent（A03）讀完需求文件後產出、交給 Project Owner 確認的文件：哪些需求由 Application DSL（Metadata）涵蓋、哪些要拆成程式碼服務（api／page），以及每個服務的名稱、種類、端點或路由、需要的資料表與應用憑證名稱，並說明「為什麼 DSL 做不到」。存成 `specifications` 的 `service_contract`（Markdown 說明加結構化 JSON），狀態 `draft` → `confirmed`。**Project Owner 確認之後**（專案 owner 成員，或具 `contracts.confirm` 且可寫入該專案的管理者，`POST /specifications/{id}/confirm`），任務才會進入程式碼階段，程式碼只依確認過的合約產生；Owner 在對話給修改意見則產生新版（舊版保留）。合約沒有任何服務時，程式碼階段直接略過（`skipped`）。見 `docs/CODE_SERVICES.md`「服務合約」。
 
 _避免使用_：API 規格、設計文件（指這個概念時）。
+## 確認文件閘門
+
+需求分析完成後、開始生成應用之前的暫停點（#86）：父任務 `waiting_user`、`waiting_reason=confirm_documents`。專案 Owner 或任務發起人確認這一版六份需求文件，再按「開始生成應用」（`POST /ai/tasks/{id}/continue`），才會依序執行 Metadata 階段（應用架構、資料模型、UI 生成、流程、產生版本與測試部署）。閘門期間在對話說明＝修改需求，AI 會產生新版文件並再停回閘門。與「服務合約」的確認是先後兩道獨立的閘門。見 `docs/ARCHITECTURE.md`「任務狀態機」。
+
+## 產出卡
+
+Metadata 階段完成後，工單區顯示的該階段產出摘要（模組與選單、資料模型、頁面、簽核流程、應用版本）：標題、摘要、數量與逐項清單，由程式從 DSL 片段產生（不靠模型），存在子任務 `result.artifact` 並以 SSE `artifact.created` 推送；「應用版本」卡有開啟測試環境的連結。
+
+## Docker Sandbox 與建置
 
 ## 建置
 

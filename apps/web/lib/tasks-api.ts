@@ -40,6 +40,14 @@ export function retryTask(taskId: string, options?: ApiClientOptions) {
   return jsonFetch<AgentTask>(`/api/v1/ai/tasks/${enc(taskId)}/retry`, { method: "POST" }, options);
 }
 
+/**
+ * 確認需求文件後開始生成應用（#86）：任務停在 `waiting_user`／`confirm_documents` 時才可呼叫，
+ * 專案 Owner 或任務發起人；六份文件要全部已確認。
+ */
+export function continueTask(taskId: string, options?: ApiClientOptions) {
+  return jsonFetch<AgentTask>(`/api/v1/ai/tasks/${enc(taskId)}/continue`, { method: "POST" }, options);
+}
+
 /** 資訊中心人工接管（`ai.tasks.manage`）。 */
 export function handoverTask(taskId: string, options?: ApiClientOptions) {
   return jsonFetch<AgentTask>(`/api/v1/ai/tasks/${enc(taskId)}/handover`, { method: "POST" }, options);
@@ -111,6 +119,7 @@ export const TASK_EVENT_TYPES: Exclude<TaskEventType, "heartbeat">[] = [
   "message.created",
   "document.created",
   "usage.updated",
+  "artifact.created",
   "pr.opened",
   "build.started",
   "build.check",

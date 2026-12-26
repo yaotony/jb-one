@@ -41,7 +41,7 @@ Plan → Implement → Test → Review → Fix → Document → Commit。
 
 | 規則 | 依據 | 目前的落實（Phase 2～4） |
 |---|---|---|
-| prompt、工具清單、LangGraph 流程寫在 `apps/agent-engine`，改動走 PR | ADR-0005 | A02 的 system prompt、輸出 schema、LangGraph 圖在 `apps/agent-engine/jb_one_agents/agents/requirement/`，A03 的在 `agents/architect/contract/`；階段與狀態機在 `orchestrator/`；沒有任何 API 能建立 Agent 或改 prompt（沒有 `POST /agents`，`PATCH` 只收 4 個執行設定欄位，多送欄位回 422） |
+| prompt、工具清單、LangGraph 流程寫在 `apps/agent-engine`，改動走 PR | ADR-0005 | A02 的 system prompt、輸出 schema、LangGraph 圖在 `apps/agent-engine/jb_one_agents/agents/requirement/`，A03 的在 `agents/architect/contract/`（服務合約）與 `agents/architect/dsl/`（應用架構 DSL，#86）；A05／A04／A08 的 DSL 子圖在 `agents/database/dsl/`、`agents/ui/`、`agents/workflow/`；階段與狀態機在 `orchestrator/`；沒有任何 API 能建立 Agent 或改 prompt（沒有 `POST /agents`，`PATCH` 只收 4 個執行設定欄位，多送欄位回 422） |
 | `agents` 表只放啟用、模型、Token 預算、逾時、最大重試；`agent_executions` 記錄 agent-engine 的 commit | ADR-0005 | 表結構沒有 `system_prompt`、`tool_permissions`；每次執行寫 `engine_version`（image build 時帶 `ENGINE_VERSION`，沒有就 `git rev-parse HEAD`），任務明細頁與 `GET /ai/tasks/{id}/logs` 看得到 |
 | seed 由程式碼同步 `agents`，不覆寫 IT Admin 調過的設定 | ADR-0005 | `agents_catalog.py` 是來源；已存在時只更新 `name`、`agent_type`、`implemented`；剛從未實作變成已實作的 Agent（例如 A03）seed 會把它改成 enabled，之後 IT Admin 停用不會被覆寫；未實作的 Agent 一律維持 disabled（資料庫 CHECK 也擋） |
 | 模型呼叫只能經 AI Gateway | ADR-0004 | Agent 只拿得到 `AgentRuntime` 介面（`complete`／`stream_complete`），底層是 Gateway；agent-engine 的程式碼不 import `anthropic` 或任何 HTTP client（唯一讀的環境變數是 `ENGINE_VERSION`），key 只由 Gateway 的 `GatewaySettings` 讀取。注意這是程式碼層面的隔離：Gateway 與 Agent 在同一個 worker 程序內執行，程序的環境變數裡有 key（`anthropic` SDK 也是 `jb-one-llm` 帶進來的相依），目前沒有自動測試強制「agent-engine 不得讀 key」，靠 review 把關 |
@@ -75,6 +75,17 @@ A01 Orchestrator 目前是純邏輯（建任務樹、狀態機、彙總），**�
 | `submit_service_contract` | 交給模型的結構化輸出（強制呼叫） | 提交服務合約：Pydantic 驗證、codegen `parse_contract` 驗證每個服務、再對照既有服務（`existing` 必須是既有服務且種類相同、`new` 不能與既有同名、`api_service` 必須指向合約或既有的 api 服務）；不合格以 `tool_result(is_error)` 回饋模型重交，上限＝`agents.max_retries`＋1 次（預設 3 次） | — |
 
 A03 **沒有**資料庫、HTTP、shell 工具。既有程式碼服務清單由 `AgentRuntime.load_contract_inputs` 唯讀提供（worker 的 `DbAgentRuntime` 只讀 `code_services` 的名稱、種類、用途），Agent 看不到原始碼、設定或任何應用資料。
+
+### 工具清單（Metadata 階段：A03／A05／A04／A08 的 DSL 子圖，#86）
+
+階段 `app_skeleton`（A03）、`data_model`（A05）、`ui`（A04）、`workflow`（A08），定義在 `tools/__init__.py`（`GENERATION_TOOLS`）與 `agents/registry.py`；A03、A05 的 `AGENT_TOOLS` 在原有工具之外多一個 `read_dsl_schema`，A04、A08 只有它。
+
+| 工具 | 種類 | 作用 | 範圍 |
+|---|---|---|---|
+| `read_dsl_schema` | 交給模型（分類 `dsl_schema`，唯讀） | 輸入 `section`（`app`／`roles`／`menu`／`entities`／`fields`／`permissions`／`pages`／`dashboards`／`approvals`／`conditions`），回傳 `jb_one_dsl.json_schema()` 對應段落與它引用的 `$defs`；純函式、沒有 IO | 只有 DSL 的 JSON Schema，沒有任何應用資料 |
+| `submit_app_skeleton`／`submit_data_model`／`submit_pages`／`submit_approvals` | 結構化輸出（強制呼叫） | 提交自己負責的 DSL 片段：Pydantic 驗證＋段落驗證（路徑落在本階段段落的 `jb_one_dsl` 錯誤＋自訂檢查）；不合格以 `tool_result(is_error)`（列出 JSON 路徑）回饋模型重交，上限＝`agents.max_retries`＋1 次 | — |
+
+這四個階段**沒有**資料庫、HTTP、shell、repo、sandbox、日誌、指標、任務紀錄、部署、修復、文件與附件工具；輸入（`GenerationInputs`）只有已確認的需求文件、專案摘要、前面階段的片段與上一版 DSL，**沒有任何應用資料列**。工具邊界（每個階段 `tools ⊆ {read_dsl_schema}`、`model_tools` 只有提交工具與 `read_dsl_schema`、`GenerationInputs` 欄位固定）由 `apps/agent-engine/tests/` 的測試斷言。`app_release`（A11）是平台邏輯：沒有工具、不呼叫模型，只做組裝、驗證、建版本、dry-run 與測試環境部署；部署只在測試環境，且只接受新增欄位或資料表（ADR-0015），破壞性變更被 dry-run 擋下。
 
 ### 工具清單（A05 Database、A06 Backend、A07 Frontend Agent，#53）
 

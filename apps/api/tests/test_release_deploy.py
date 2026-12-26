@@ -69,7 +69,15 @@ from tests.project_helpers import (
     sign_in,
 )
 from tests.runtime_helpers import TEST_INTERNAL_SECRET, RuntimeDb, runtime_client, runtime_db
-from tests.task_helpers import GENERATE, TASKS, contract_step, submit_step, summary_step
+from tests.task_helpers import (
+    GENERATE,
+    TASKS,
+    confirm_and_continue,
+    contract_step,
+    generation_steps,
+    submit_step,
+    summary_step,
+)
 
 pytestmark = pytest.mark.integration
 
@@ -228,11 +236,13 @@ class World:
         return data
 
     async def generate_and_confirm(self, *, auto_merge: bool = True) -> str:
-        """需求分析 → 服務合約 → Owner 確認 → 程式碼階段 → 部署階段（eager 一路跑完）。"""
+        """需求分析 → 確認文件、continue → Metadata 階段（#86，產出與 v1 相同的 DSL）→ 服務合約
+        → Owner 確認 → 程式碼階段 → 部署階段（eager 一路跑完）。"""
         fake = FakeProvider(
             [
                 submit_step(),
                 summary_step(),
+                *generation_steps(self.code),
                 contract_step(sample_api_service()),
                 code_turn(sample_migration(), "建立 weekly_hours"),
                 code_turn(sample_api_code()),
@@ -244,10 +254,13 @@ class World:
             )
             assert response.status_code == 202, response.text
             data = response.json()["data"]
-            contract_id = data["task"]["result"]["contract_id"]
+            # 確認文件閘門（#86）：Metadata 階段（與 v1 相同的 DSL）部署完才進服務合約
+            await confirm_and_continue(self.owner, str(data["task_id"]))
+            task = await self.task(str(data["task_id"]))
+            contract_id = task["result"]["contract_id"]
             confirmed = await self.owner.post(f"{SPECS}/{contract_id}/confirm", {})
             assert confirmed.status_code == 200, confirmed.text
-        assert fake.calls == 5
+        assert fake.calls == 9
         return str(data["task_id"])
 
     async def task(self, task_id: str) -> dict[str, Any]:
@@ -396,10 +409,12 @@ async def test_merge_release_and_deploy_to_test_environment(world: World) -> Non
     [reference] = world.sandbox.pushed
     assert reference.startswith(f"registry.test:5000/jb-one-apps/{world.code}/{SERVICE}@sha256:")
 
-    # 新版本 v2：DSL 沿用 v1、services 鎖 digest、git_commit_hash＝main、validated → deployed
+    # v2 是 Metadata 階段（#86）產生的版本（DSL 與 v1 相同，只改 DSL、沒有服務）；
+    # 新版本 v3：DSL 沿用測試版本、services 鎖 digest、git_commit_hash＝main、validated → deployed
     application, versions, deployments = await world.load()
-    assert [v.version for v in versions] == [1, 2]
-    old, new = versions
+    assert [v.version for v in versions] == [1, 2, 3]
+    old, metadata, new = versions
+    assert metadata.dsl == old.dsl and metadata.services == {}
     assert new.dsl == old.dsl and new.dsl_version == old.dsl_version
     assert new.git_commit_hash == main.head
     assert new.source_task_id == uuid.UUID(task_id)
@@ -427,7 +442,7 @@ async def test_merge_release_and_deploy_to_test_environment(world: World) -> Non
     merged = [p for t, p in events if t == "pr.merged"]
     assert merged and merged[0]["service"] == SERVICE and merged[0]["pr_number"] == pull.number
     completed = [p for t, p in events if t == "deploy.completed"]
-    assert completed and completed[0]["version"] == 2
+    assert completed and completed[0]["version"] == 3  # v2 是 Metadata 階段的版本
     assert [t for t, _ in events if t == "deploy.completed"] == ["deploy.completed"]
 
     # 稽核：合併、部署
@@ -442,7 +457,8 @@ async def test_merge_release_and_deploy_to_test_environment(world: World) -> Non
         for row in await audit_rows(world.url, action="application.deployed")
         if row.resource_id == str(world.application_id)
     ]
-    assert [row.details["result"] for row in deployed] == ["succeeded", "succeeded"]
+    # v1、Metadata 階段（#86）的 v2、程式碼服務的 v3 各部署一次
+    assert [row.details["result"] for row in deployed] == ["succeeded"] * 3
 
 
 async def test_service_container_isolation_parameters(world: World) -> None:
@@ -507,23 +523,26 @@ async def test_health_check_failure_rolls_back_to_previous_version(world: World)
     world.containers.unhealthy[SERVICE] = "HTTP 500"
     task_id = await world.generate_and_confirm()
 
-    # 任務 failed，原因是人話（含版本、失敗原因、已退回哪一版）
+    # 任務 failed，原因是人話（含版本、失敗原因、已退回哪一版）。
+    # v2 是 Metadata 階段（#86）部署的版本，程式碼服務的新版本是 v3，失敗後退回 v2
     task = await world.task(task_id)
     assert task["status"] == "failed"
     message = task["error"]["message"]
-    assert "v2" in message and "健康檢查" in message and "已自動退回 v1" in message
+    assert "v3" in message and "健康檢查" in message and "已自動退回 v2" in message
     assert _stages(task)["deployment"]["status"] == "failed"
 
-    # 測試環境指標仍是 v1；失敗的部署 + 一筆 rollback_from＝v2 的回復部署
+    # 測試環境指標仍是部署前的版本（v2）；失敗的部署 + 一筆 rollback_from＝v3 的回復部署
     application, versions, deployments = await world.load()
-    assert application.test_version_id == v1
+    assert versions[0].id == v1
+    previous = versions[1].id
+    assert application.test_version_id == previous
     v2 = versions[-1]
     failed, rollback = deployments[-2], deployments[-1]
     assert failed.app_version_id == v2.id and failed.status == "failed"
     assert failed.log[-1]["event"] == "step_failed:services"
     assert failed.log[-1]["error_code"] == "SERVICE_HEALTH_CHECK_FAILED"
     assert failed.plan["services"][SERVICE]["status"] == "unhealthy"
-    assert rollback.app_version_id == v1 and rollback.rollback_from == v2.id
+    assert rollback.app_version_id == previous and rollback.rollback_from == v2.id
     assert rollback.status == "succeeded"
     assert v2.status == "validated"  # 沒有被標成 deployed
 
@@ -535,7 +554,7 @@ async def test_health_check_failure_rolls_back_to_previous_version(world: World)
     events = await world.events(task_id)
     rolled = [p for t, p in events if t == "deploy.rolled_back"]
     assert len(rolled) == 1
-    assert (rolled[0]["from_version"], rolled[0]["to_version"]) == (2, 1)
+    assert (rolled[0]["from_version"], rolled[0]["to_version"]) == (3, 2)
     assert rolled[0]["deployment_id"] == str(rollback.id)
     assert rolled[0]["result"] == "succeeded"
     assert not [t for t, _ in events if t == "deploy.completed"]
@@ -620,7 +639,8 @@ async def test_missing_secret_waits_then_it_admin_fills_and_deploys(
     application, versions, deployments = await world.load()
     waiting = deployments[-1]
     assert waiting.status == "waiting_secrets"
-    assert application.test_version_id == versions[0].id  # 還是 v1
+    # 還是程式碼部署前的版本（v2：Metadata 階段（#86）部署的版本）
+    assert application.test_version_id == versions[1].id
     assert world.containers.started == []
 
     # 專案 owner 看得到名稱與是否已設定，但不能改（只有 app_secrets.manage）
@@ -729,7 +749,8 @@ async def test_compare_versions_and_dsl_only_version_reuses_services(world: Worl
     response = await world.member.get(f"{compare}?from={v1}&to={v2.id}")
     assert response.status_code == 200, response.text
     data = response.json()["data"]
-    assert (data["from_version"]["version"], data["to_version"]["version"]) == (1, 2)
+    # v2 是 Metadata 階段（#86）的版本，程式碼服務的版本是 v3
+    assert (data["from_version"]["version"], data["to_version"]["version"]) == (1, 3)
     [service] = data["services"]
     assert service["name"] == SERVICE and service["status"] == "added"
     assert service["to_image_digest"] == v2.services[SERVICE]["image_digest"]

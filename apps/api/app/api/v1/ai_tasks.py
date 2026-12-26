@@ -70,6 +70,7 @@ from app.services.project_scope import ProjectScope, build_scope, visible_projec
 from app.services.sse_tickets import consume_ticket, issue_ticket
 from app.services.task_events import publish_events, record_event
 from app.services.task_failures import QUEUE_UNAVAILABLE, failure
+from jb_one_agents.agents import agent_for_stage
 from jb_one_agents.orchestrator import plan_generation
 from jb_one_llm import AIGateway
 
@@ -232,6 +233,9 @@ async def generate(
         session, [plan.agent_code, *(s.agent_code for s in plan.stages)]
     )
     for stage in plan.runnable_stages:
+        definition = agent_for_stage(stage.stage)
+        if definition is not None and not definition.uses_model:
+            continue  # 平台邏輯階段（app_release 的 A11）不呼叫模型，不看 Agent 啟停
         agent = agents.get(stage.agent_code)
         if agent is None or agent.status != "enabled":
             raise AppError(409, ErrorCode.CONFLICT, f"{stage.name} Agent 目前停用，請聯絡資訊中心")

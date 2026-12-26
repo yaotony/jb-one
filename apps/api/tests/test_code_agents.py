@@ -53,6 +53,7 @@ from jb_one_sandbox import SandboxSettings
 from jb_one_sandbox.testing import FakeSandbox, Script
 from jb_one_worker.build_runtime import BuildWorkerSettings, override_build_runtime
 from jb_one_worker.celery_app import celery_app
+from jb_one_worker.runner import run_task
 from jb_one_worker.runtime import override_runtime
 from jb_one_worker.settings import WorkerSettings
 from jb_one_worker.tasks import run_agent_task
@@ -69,8 +70,11 @@ from tests.task_helpers import (
     GENERATE,
     TASKS,
     TICKET,
+    confirm_and_continue,
     contract_step,
+    generation_steps,
     open_sse,
+    runtime_ok,
     submit_step,
     summary_step,
 )
@@ -161,19 +165,25 @@ class World:
                     git_factory=lambda token: self.fake_git,
                     runner_factory=self.sandbox.factory,
                 ),
+                # Metadata 階段的部署（#86）：假 runtime
+                runtime_ok(self.database_url, self.redis_url),
             ):
                 yield
         finally:
             celery_app.conf.task_always_eager = previous
 
     async def generate_and_confirm(self, fake: FakeProvider, **worker: Any) -> dict[str, Any]:
-        """需求分析 → 服務合約（等確認）→ Owner 確認 → 程式碼階段（eager 跑完）。"""
+        """需求分析 → 確認文件閘門（#86）→ Metadata 階段 → 服務合約（等確認）→ Owner 確認 →
+        程式碼階段（eager 跑完）。"""
         with self.worker(fake, **worker):
             response = await self.member.post(
                 GENERATE, {"project_id": self.project_id, "request": REQUEST}
             )
             assert response.status_code == 202, response.text
             data: dict[str, Any] = response.json()["data"]
+            assert data["task"]["result"]["waiting_reason"] == "confirm_documents"
+            await confirm_and_continue(self.owner, data["task_id"])
+            data["task"] = await self.task(data["task_id"])
             assert data["task"]["status"] == "waiting_user", data["task"]
             contract_id = data["task"]["result"]["contract_id"]
             confirmed = await self.owner.post(f"{SPECS}/{contract_id}/confirm", {})
@@ -311,6 +321,7 @@ def _script(*code_steps: FakeStep, service: dict[str, Any] | None = None) -> Fak
         [
             submit_step(),
             summary_step(),
+            *generation_steps(),
             contract_step(service or sample_api_service()),
             *code_steps,
         ]
@@ -388,7 +399,7 @@ async def test_api_service_flows_to_awaiting_merge(world: World) -> None:
     assert any(t == "build.completed" for t, _ in events)
     messages = await world.messages(conversation_id)
     assert "待合併" in messages[-1]["content"] and messages[-1]["role"] == "system"
-    assert fake.calls == 5
+    assert fake.calls == 9
 
     # 待合併不算進行中：同一段對話可以再送需求（舊任務取消，PR 保留）
     with world.worker(
@@ -480,7 +491,7 @@ async def test_checks_keep_failing_beyond_rounds_fails_task(world: World) -> Non
     stages = _stages(task)
     assert stages["backend"] == "failed" and stages["frontend"] == "queued"
     assert [(b.attempt, b.status) for b in await world.builds()] == [(1, "failed"), (2, "failed")]
-    assert fake.calls == 6  # 第 1 次＋修正 1 輪；沒有第 2 輪
+    assert fake.calls == 10  # 第 1 次＋修正 1 輪；沒有第 2 輪
 
     [pull] = world.fake_git.repo(world.repo).pulls.values()
     assert pull.state == "open" and not pull.merged  # PR 保留、不合併
@@ -554,7 +565,7 @@ async def test_code_token_budget_exhausted_fails_task(world: World) -> None:
     task = await world.task(data["task_id"])
     assert task["status"] == "failed"
     assert task["error"]["code"] == "budget_exceeded" and task["error"]["stage"] == "database"
-    assert fake.calls == 4  # 用完總預算後不再呼叫
+    assert fake.calls == 8  # 用完總預算後不再呼叫
     assert world.sandbox.calls == []
 
 
@@ -606,16 +617,19 @@ async def test_cancel_during_code_stage_stops_runner_and_provider(world: World) 
         data = response.json()["data"]
         background = BackgroundWorker()
         world.app.state.enqueue_agent_task = background
-        contract_id = data["task"]["result"]["contract_id"]
+        # 確認文件並 continue（#86）：背景執行 Metadata 階段與架構設計，停在等合約確認
+        await confirm_and_continue(world.owner, data["task_id"])
+        await background.join()
+        contract_id = (await world.task(data["task_id"]))["result"]["contract_id"]
         assert (await world.owner.post(f"{SPECS}/{contract_id}/confirm", {})).status_code == 200
-        await _until(lambda: fake.calls == 4)
+        await _until(lambda: fake.calls == 8)
         cancelled = await world.member.post(f"{TASKS}/{data['task_id']}/cancel", {})
         assert cancelled.status_code == 202, cancelled.text
         await background.join()
     task = await world.task(data["task_id"])
     assert task["status"] == "cancelled"
     assert {s for k, s in _stages(task).items() if k in CODE_STAGES} == {"cancelled"}
-    assert fake.calls == 4
+    assert fake.calls == 8
     assert world.sandbox.calls == []
     assert world.fake_git.repo(world.repo).pulls == {}
 
@@ -648,17 +662,26 @@ async def test_code_agents_are_implemented_and_disabled_agent_blocks_only_its_wo
     task = await world.task(data["task_id"])
     assert task["status"] == "queued" and task["result"]["code_status"] == "awaiting_merge"
 
-    # 停用要處理資料表的 A05：資料庫設計階段失敗，不呼叫模型（服務這時已是既有服務）
-    await _execute(
-        world.database_url, update(Agent).where(Agent.code == "A05").values(status="disabled")
-    )
+    # 停用要處理資料表的 A05：資料庫設計階段失敗，不呼叫模型（服務這時已是既有服務）。
+    # A05 也負責資料模型階段，送出需求與 continue 時 A05 必須啟用（否則 409），
+    # 所以先 continue（佇列換成空操作）、再停用 A05，之後由 worker 接手
     try:
         fake = _script(service=sample_api_service(change="existing"))
         with world.worker(fake):
             response = await world.member.post(
                 GENERATE, {"project_id": world.project_id, "request": REQUEST}
             )
+            assert response.status_code == 202, response.text
             second = response.json()["data"]
+            world.app.state.enqueue_agent_task = lambda task_id: None
+            await confirm_and_continue(world.owner, second["task_id"])
+            await _execute(
+                world.database_url,
+                update(Agent).where(Agent.code == "A05").values(status="disabled"),
+            )
+            await run_task(uuid.UUID(second["task_id"]))
+            del world.app.state.enqueue_agent_task
+            second["task"] = await world.task(second["task_id"])
             contract_id = second["task"]["result"]["contract_id"]
             assert (await world.owner.post(f"{SPECS}/{contract_id}/confirm", {})).status_code == 200
     finally:
@@ -667,4 +690,4 @@ async def test_code_agents_are_implemented_and_disabled_agent_blocks_only_its_wo
         )
     task = await world.task(second["task_id"])
     assert task["status"] == "failed" and task["error"]["detail_code"] == "AI_AGENT_DISABLED"
-    assert task["error"]["stage"] == "database" and fake.calls == 3
+    assert task["error"]["stage"] == "database" and fake.calls == 7

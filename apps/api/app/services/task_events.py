@@ -55,6 +55,7 @@ EventType = Literal[
     "pr.merged",
     "deploy.completed",
     "deploy.rolled_back",
+    "artifact.created",
     "heartbeat",
 ]
 EVENT_TYPES: tuple[str, ...] = (
@@ -73,6 +74,7 @@ EVENT_TYPES: tuple[str, ...] = (
     "pr.merged",
     "deploy.completed",
     "deploy.rolled_back",
+    "artifact.created",
     "heartbeat",
 )
 

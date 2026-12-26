@@ -9,6 +9,7 @@ import type { ApiClientOptions } from "@/lib/api-client";
 import { getSpecification } from "@/lib/tasks-api";
 import { describeFailure } from "@/lib/projects-api";
 import { Button } from "@/components/ui/button";
+import { ArtifactCards } from "./artifact-cards";
 import {
   CodeStages,
   SecretsLink,
@@ -20,17 +21,21 @@ import {
   type PullRequestRef,
 } from "./code-stages";
 import { DocumentPreview, SPEC_STATUS } from "./document-preview";
+import { GenerationGate } from "./generation-gate";
 import { FailureNotice, TaskControls, queuePosition, type TaskActions } from "./task-controls";
 import {
   CODE_STAGES,
   AWAITING_MERGE_LABEL,
   CONTRACT_CONFIRMED_LABEL,
+  DOCUMENTS_AWAITING_LABEL,
   TASK_STATUS_LABEL,
   defaultSteps,
   formatCost,
   formatTokens,
+  isAwaitingDocuments,
   isAwaitingMerge,
   isContractConfirmed,
+  METADATA_STAGES,
   orderSteps,
   stepStates,
   waitingSecrets,
@@ -69,7 +74,9 @@ export function TaskProgress({
   actions,
   canConfirm = false,
   canConfirmContract = false,
+  canContinue = false,
   onConfirmed,
+  onContinued,
   onRevise,
 }: {
   view: TaskView | null;
@@ -83,7 +90,11 @@ export function TaskProgress({
   canConfirm?: boolean;
   /** 專案 Owner，或有 contracts.confirm 且能寫入專案：服務合約預覽有「確認合約」（P4-d） */
   canConfirmContract?: boolean;
+  /** 專案 Owner 或任務發起人：確認文件後可以「開始生成應用」（#86） */
+  canContinue?: boolean;
   onConfirmed?: (spec: SpecificationItem) => void;
+  /** 開始生成成功：用回傳的任務更新畫面（#86） */
+  onContinued?: (task: AgentTask) => void;
   /** 合約修改意見：走對話回覆目前的任務；沒有進行中的任務就不給 */
   onRevise?: (text: string) => Promise<boolean>;
 }) {
@@ -123,9 +134,13 @@ export function TaskProgress({
     view.steps && (view.stepsStage == null || view.stepsStage === current?.stage)
       ? view.steps
       : defaultSteps(current?.stage);
-  // 細項進度的「文件已產出」：架構設計看合約，其他階段看需求文件
+  // 細項進度的「文件已產出」：架構設計看合約，Metadata 階段不產文件，其他階段看需求文件
   const stageDocs =
-    current?.stage === "architecture" ? contracts.length : markdown.length;
+    current?.stage === "architecture"
+      ? contracts.length
+      : METADATA_STAGES.includes(current?.stage ?? "")
+        ? 0
+        : markdown.length;
   // 等 Owner 確認合約時，Architect 的工作已經做完
   const stageStatus =
     current?.stage === "architecture" && current.status === "waiting_user" && stageDocs > 0
@@ -134,6 +149,7 @@ export function TaskProgress({
   const states = stepStates(steps, stageStatus, view.lastStep, stageDocs);
   const contractConfirmed = isContractConfirmed(task);
   const awaitingMerge = isAwaitingMerge(task);
+  const awaitingDocuments = isAwaitingDocuments(task);
   const showCode = hasCodeStages(task);
   const notices = showCode ? codeNotices(task, view.builds ?? [], view.deploys ?? []) : [];
   const failure = task.error ?? current?.error ?? null;
@@ -141,12 +157,26 @@ export function TaskProgress({
 
   return (
     <div className="task-progress" data-testid="task-progress" data-status={task.status}>
+      {awaitingDocuments ? (
+        <GenerationGate
+          task={task}
+          documents={documents}
+          clientOptions={clientOptions}
+          canConfirm={canConfirm}
+          canContinue={canContinue}
+          onConfirmed={onConfirmed}
+          onContinued={onContinued}
+          onOpen={setPreview}
+        />
+      ) : null}
       <div className="flex items-center gap-2">
         <span className="text-xs text-ink-2">工單</span>
         <Pill tone={status.tone}>
           {position
             ? `排隊中（第 ${position} 位）`
-            : awaitingMerge
+            : awaitingDocuments
+              ? DOCUMENTS_AWAITING_LABEL
+              : awaitingMerge
               ? AWAITING_MERGE_LABEL
               : contractConfirmed
                 ? CONTRACT_CONFIRMED_LABEL
@@ -160,7 +190,7 @@ export function TaskProgress({
       ) : null}
       <Order steps={orderSteps(task)} data-layout="grid" aria-label="任務階段" />
 
-      {task.status === "waiting_user" ? (
+      {task.status === "waiting_user" && !awaitingDocuments ? (
         <WaitingNotice task={task} documents={documents} clientOptions={clientOptions} onOpen={setPreview} />
       ) : null}
       {notices.length ? (
@@ -175,6 +205,8 @@ export function TaskProgress({
       ) : null}
       {failure && task.status === "failed" ? <FailureNotice error={failure} /> : null}
       {actions ? <TaskControls task={task} actions={actions} /> : null}
+
+      <ArtifactCards task={task} />
 
       {showCode ? (
         <CodeStages
@@ -264,6 +296,11 @@ function Outputs({ documents, onOpen }: { documents: SpecificationItem[]; onOpen
  * 排隊等後續版本的程式碼階段都不算；全部完成時落在最後一個做完的階段（通常是 architecture）。
  */
 export function currentStage(task: AgentTask): AgentTask | undefined {
+  // 確認文件閘門（#86）：需求分析已做完、後面的階段都還沒開始，目前階段就是需求分析
+  if (isAwaitingDocuments(task)) {
+    const requirement = task.children.find((c) => c.stage === "requirement");
+    if (requirement) return requirement;
+  }
   const confirmed = isContractConfirmed(task) || isAwaitingMerge(task);
   const runnable = (c: AgentTask) =>
     c.implemented &&

@@ -1,14 +1,19 @@
 """已實作 Agent 的註冊表。
 
 - `AGENT_DEFINITIONS`：階段 → Agent（Orchestrator 任務樹裡的階段，worker 依此決定要跑哪個 Agent）。
-  同一個 Agent 可以註冊多個階段（例如 A03 的服務合約子圖在 `architecture`，Phase 3 的 DSL 子圖
-  之後另外註冊一個階段 key），每個階段各自的工具清單與步驟。
+  同一個 Agent 可以註冊多個階段（例如 A03 的服務合約子圖在 `architecture`，DSL 子圖在
+  `app_skeleton`；A05 的 DSL 子圖在 `data_model`，程式碼階段在 `database`），每個階段各自的工具
+  清單與步驟。
 - 程式碼階段（#53）：`database`（A05）、`backend`（A06）、`frontend`（A07）、`build`（建置與檢查，
   平台邏輯、不呼叫模型）。它們需要 `CodeRuntime`（`code_stage=True`），由 worker 在合約確認後依序
   執行。
 - 測試環境部署（P4-f #54）：`deployment`（A11，平台邏輯、不呼叫模型）合併 PR、建正式 image、產生
   版本並部署；需要 `ReleaseRuntime`（worker 依階段 key 選 `DbReleaseRuntime`）。worker 設定
   `CODE_AUTO_MERGE_ENABLED=false` 時不執行它，停在「建置通過、待合併」。
+- Metadata 階段（#86）：`app_skeleton`（A03）、`data_model`（A05）、`ui`（A04）、`workflow`（A08）
+  是四個 DSL Agent（共用 `agents/generation/` 的生成子圖，工具只有提交工具與 `read_dsl_schema`）；
+  `app_release`（A11）是平台邏輯（組裝、驗證、建版本、dry-run、部署測試環境，`release_stage=True`
+  需要 `AppReleaseRuntime`（worker 的 `DbAppReleaseRuntime`）、`uses_model=False`、沒有任何工具）。
 - `MAINTENANCE_AGENT`：A12 Maintenance Agent（不在任務樹裡；異常紀錄觸發的診斷任務，#57）。
 - 每個 Agent 的工具清單在 `jb_one_agents.tools.AGENT_TOOLS`（資安邊界，ADR-0005）。
 """
@@ -25,6 +30,13 @@ from jb_one_agents.agents.architect import (
     run_contract_agent,
 )
 from jb_one_agents.agents.architect.contract.schema import SUBMIT_CONTRACT_TOOL_NAME
+from jb_one_agents.agents.architect.dsl import (
+    STEP_LABELS as APP_SKELETON_STEP_LABELS,
+)
+from jb_one_agents.agents.architect.dsl import (
+    SUBMIT_APP_SKELETON_TOOL_NAME,
+    run_app_skeleton_agent,
+)
 from jb_one_agents.agents.backend import BACKEND_AGENT_CODE, run_backend_agent
 from jb_one_agents.agents.base import AgentResult
 from jb_one_agents.agents.code.build_stage import STEP_LABELS as BUILD_STEP_LABELS
@@ -35,7 +47,16 @@ from jb_one_agents.agents.code.graph import STEP_LABELS as SERVICE_STEP_LABELS
 from jb_one_agents.agents.code.loop import SUBMIT_WORK_TOOL_NAME
 from jb_one_agents.agents.database import DATABASE_AGENT_CODE, run_database_agent
 from jb_one_agents.agents.database import STEP_LABELS as DATABASE_STEP_LABELS
+from jb_one_agents.agents.database.dsl import (
+    STEP_LABELS as DATA_MODEL_STEP_LABELS,
+)
+from jb_one_agents.agents.database.dsl import (
+    SUBMIT_DATA_MODEL_TOOL_NAME,
+    run_data_model_agent,
+)
 from jb_one_agents.agents.frontend import FRONTEND_AGENT_CODE, run_frontend_agent
+from jb_one_agents.agents.generation.release import RELEASE_STEP_LABELS, run_app_release
+from jb_one_agents.agents.generation.schema_tool import READ_DSL_SCHEMA_TOOL_NAME
 from jb_one_agents.agents.maintenance import (
     MAINTENANCE_AGENT_CODE,
     MaintenanceResult,
@@ -46,6 +67,12 @@ from jb_one_agents.agents.maintenance.prompt import STEP_LABELS as MAINTENANCE_S
 from jb_one_agents.agents.requirement import REQUIREMENT_AGENT_CODE, run_requirement_agent
 from jb_one_agents.agents.requirement.prompt import STEP_LABELS
 from jb_one_agents.agents.requirement.schema import ASK_TOOL_NAME, SUBMIT_TOOL_NAME
+from jb_one_agents.agents.ui import STEP_LABELS as UI_STEP_LABELS
+from jb_one_agents.agents.ui import UI_AGENT_CODE, run_ui_agent
+from jb_one_agents.agents.ui.schema import SUBMIT_PAGES_TOOL_NAME
+from jb_one_agents.agents.workflow import STEP_LABELS as WORKFLOW_STEP_LABELS
+from jb_one_agents.agents.workflow import WORKFLOW_AGENT_CODE, run_workflow_agent
+from jb_one_agents.agents.workflow.schema import SUBMIT_APPROVALS_TOOL_NAME
 from jb_one_agents.tools import (
     AGENT_TOOLS,
     ARCHITECT_CONTRACT_TOOLS,
@@ -54,12 +81,15 @@ from jb_one_agents.tools import (
     DATABASE_TOOLS,
     DEPLOY_STAGE_TOOLS,
     FRONTEND_TOOLS,
+    GENERATION_TOOLS,
     MAINTENANCE_TOOLS,
+    RELEASE_TOOLS,
     REQUIREMENT_TOOLS,
 )
 
 BUILD_STAGE_CODE = "A11"
 DEPLOY_STAGE = "deployment"
+RELEASE_STAGE_CODE = "A11"
 
 
 @dataclass(frozen=True)
@@ -77,6 +107,8 @@ class AgentDefinition:
     code_stage: bool = False
     # 會呼叫模型（False：平台邏輯，例如建置與檢查階段；不檢查 Agent 是否啟用）
     uses_model: bool = True
+    # 產生版本與測試部署階段（#86）：需要 AppReleaseRuntime（建版本、dry-run、部署）
+    release_stage: bool = False
 
 
 AGENT_DEFINITIONS: dict[str, AgentDefinition] = {
@@ -87,6 +119,47 @@ AGENT_DEFINITIONS: dict[str, AgentDefinition] = {
         steps=STEP_LABELS,
         run=run_requirement_agent,
         model_tools=(SUBMIT_TOOL_NAME, ASK_TOOL_NAME),
+    ),
+    "app_skeleton": AgentDefinition(
+        code=ARCHITECT_AGENT_CODE,
+        stage="app_skeleton",
+        tools=GENERATION_TOOLS,
+        steps=APP_SKELETON_STEP_LABELS,
+        run=run_app_skeleton_agent,
+        model_tools=(SUBMIT_APP_SKELETON_TOOL_NAME, READ_DSL_SCHEMA_TOOL_NAME),
+    ),
+    "data_model": AgentDefinition(
+        code=DATABASE_AGENT_CODE,
+        stage="data_model",
+        tools=GENERATION_TOOLS,
+        steps=DATA_MODEL_STEP_LABELS,
+        run=run_data_model_agent,
+        model_tools=(SUBMIT_DATA_MODEL_TOOL_NAME, READ_DSL_SCHEMA_TOOL_NAME),
+    ),
+    "ui": AgentDefinition(
+        code=UI_AGENT_CODE,
+        stage="ui",
+        tools=GENERATION_TOOLS,
+        steps=UI_STEP_LABELS,
+        run=run_ui_agent,
+        model_tools=(SUBMIT_PAGES_TOOL_NAME, READ_DSL_SCHEMA_TOOL_NAME),
+    ),
+    "workflow": AgentDefinition(
+        code=WORKFLOW_AGENT_CODE,
+        stage="workflow",
+        tools=GENERATION_TOOLS,
+        steps=WORKFLOW_STEP_LABELS,
+        run=run_workflow_agent,
+        model_tools=(SUBMIT_APPROVALS_TOOL_NAME, READ_DSL_SCHEMA_TOOL_NAME),
+    ),
+    "app_release": AgentDefinition(
+        code=RELEASE_STAGE_CODE,
+        stage="app_release",
+        tools=RELEASE_TOOLS,
+        steps=RELEASE_STEP_LABELS,
+        run=run_app_release,
+        uses_model=False,
+        release_stage=True,
     ),
     "architecture": AgentDefinition(
         code=ARCHITECT_AGENT_CODE,

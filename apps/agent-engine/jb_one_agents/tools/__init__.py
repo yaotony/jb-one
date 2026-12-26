@@ -18,19 +18,24 @@ Agent 能用的工具；測試以註冊表斷言 A12 沒有任何 `database` 類
 | `sandbox.run_checks` | sandbox | A06、A07 | 觸發 #51 的建置與品質檢查並等結果（流程呼叫，#53） |
 | `sandbox.read_result` | sandbox | A06、A07、建置與檢查 | 讀這個服務最近一次建置的結果（#53） |
 | `contract.read`、`dsl.read` | contract、dsl | A05～A07 | 讀已確認的合約與 DSL（#53） |
+| `read_dsl_schema` | dsl_schema | A03、A04、A05、A08 | 唯讀查 DSL 的 JSON Schema（#86） |
 
 A02 的兩個工具、A03 的 `write_document` 與 A12 的 `execute_remediation` 由 LangGraph 節點
 直接呼叫，不交給模型自由呼叫；交給模型的只有輸出用的結構化工具（A02 的 `submit_requirements`／
 `ask_clarification`、A03 的 `submit_service_contract`、A12 的 `submit_diagnosis`、A05～A07 的
 `submit_work`）、A12 的四個唯讀查詢，與 A05～A07 的程式碼工具（`repo.open_pr`、`sandbox.run_checks`
 由流程呼叫，不交給模型；細節見 `tools/code.py`）。
-沒有任何資料庫、HTTP（網路）、shell 或讀取應用 schema／資料的工具；Agent 需要的上下文（需求文件、
+沒有任何資料庫、HTTP（網路）、shell 或讀取應用 schema／資料的工具（`read_dsl_schema` 查的是
+DSL 的 JSON Schema，是純函式，不是應用的資料庫 schema）；Agent 需要的上下文（需求文件、
 既有服務清單、合約、DSL）一律由 worker 的 runtime 唯讀提供。
 
 | Agent／階段 | 內部工具 |
 |---|---|
 | A02 需求分析 | `read_attachment_text`、`write_document` |
 | A03 架構設計（服務合約，#52） | `write_document` |
+| A03 應用架構（DSL，#86） | `read_dsl_schema` |
+| A05 資料模型（DSL，#86）、A04 UI、A08 流程 | `read_dsl_schema` |
+| `app_release`（#86，平台邏輯、不呼叫模型） | 無 |
 | A12 維運（#57） | 四個 `query_*` 唯讀查詢、`execute_remediation` |
 | A05 資料庫設計（#53） | `repo.read_*`、`repo.write_files`、`contract.read`、`dsl.read` |
 | A06 後端、A07 前端（#53） | 8 個程式碼工具全部 |
@@ -82,8 +87,12 @@ ToolCategory = Literal[
     "sandbox",
     "contract",
     "dsl",
+    # Metadata 階段（#86）：DSL 的 JSON Schema（純函式）
+    "dsl_schema",
 ]
 EXECUTE_REMEDIATION = "execute_remediation"
+# 與 `agents.generation.schema_tool.READ_DSL_SCHEMA_TOOL_NAME` 同值（測試守住）
+READ_DSL_SCHEMA = "read_dsl_schema"
 
 
 @dataclass(frozen=True)
@@ -181,6 +190,14 @@ TOOLS: dict[str, ToolSpec] = {
         read_only=True,
         model_callable=True,
     ),
+    READ_DSL_SCHEMA: ToolSpec(
+        READ_DSL_SCHEMA,
+        "唯讀查 Application DSL 的 JSON Schema（某一段與它引用的型別）",
+        "dsl_schema",
+        internal=False,
+        read_only=True,
+        model_callable=True,
+    ),
 }
 if not all(name in TOOLS for name in CODE_TOOL_NAMES) or not all(
     TOOLS[name].internal and not TOOLS[name].model_callable for name in INTERNAL_CODE_TOOLS
@@ -204,6 +221,10 @@ DATABASE_TOOLS: tuple[str, ...] = (
     CONTRACT_READ,
     DSL_READ,
 )
+# Metadata 階段（#86）：四個 DSL Agent 只有提交工具（模型輸出）與唯讀的 DSL Schema 查詢
+GENERATION_TOOLS: tuple[str, ...] = (READ_DSL_SCHEMA,)
+# app_release 是平台邏輯，沒有任何工具
+RELEASE_TOOLS: tuple[str, ...] = ()
 BACKEND_TOOLS: tuple[str, ...] = CODE_TOOL_NAMES
 FRONTEND_TOOLS: tuple[str, ...] = CODE_TOOL_NAMES
 BUILD_STAGE_TOOLS: tuple[str, ...] = (SANDBOX_READ_RESULT,)
@@ -212,10 +233,12 @@ DEPLOY_STAGE_TOOLS: tuple[str, ...] = (SANDBOX_READ_RESULT,)
 
 AGENT_TOOLS: dict[str, tuple[str, ...]] = {
     "A02": REQUIREMENT_TOOLS,
-    "A03": ARCHITECT_CONTRACT_TOOLS,
-    "A05": DATABASE_TOOLS,
+    "A03": (*ARCHITECT_CONTRACT_TOOLS, READ_DSL_SCHEMA),
+    "A04": GENERATION_TOOLS,
+    "A05": (*DATABASE_TOOLS, READ_DSL_SCHEMA),
     "A06": BACKEND_TOOLS,
     "A07": FRONTEND_TOOLS,
+    "A08": GENERATION_TOOLS,
     "A12": MAINTENANCE_TOOLS,
 }
 
@@ -229,10 +252,13 @@ __all__ = [
     "DEPLOY_STAGE_TOOLS",
     "EXECUTE_REMEDIATION",
     "FRONTEND_TOOLS",
+    "GENERATION_TOOLS",
     "IMAGE_MAX_BYTES",
     "MAINTENANCE_TOOLS",
+    "READ_DSL_SCHEMA",
     "READ_ONLY_TOOL_DEFINITIONS",
     "READ_ONLY_TOOL_RUNNERS",
+    "RELEASE_TOOLS",
     "REQUIREMENT_TOOLS",
     "TOOLS",
     "AttachmentText",

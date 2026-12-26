@@ -9,12 +9,20 @@ import pytest
 from jb_one_agents.agents import agent_for_stage
 from jb_one_agents.orchestrator import (
     CODE_STAGE_KEYS,
+    CONTINUE_INPUT_KEY,
     DEFERRED_STAGES,
+    DOCUMENTS_WAITING_REASON,
+    GENERATION_STAGE_KEYS,
+    METADATA_STAGE_KEYS,
+    RELEASE_STAGE_KEY,
     STAGES,
     STAGES_BY_KEY,
     InvalidTransitionError,
     aggregate_status,
     check_transition,
+    documents_gate_pending,
+    has_metadata_stages,
+    is_continued,
     next_runnable,
     plan_generation,
 )
@@ -27,10 +35,30 @@ class Child:
     implemented: bool
 
 
-def test_plan_lists_phase4_stages() -> None:
+def test_plan_lists_metadata_then_code_stages() -> None:
+    """#86：需求分析後面插入 5 個 Metadata 階段，服務合約與程式碼階段整段往後移。"""
     plan = plan_generation()
+    assert [s.stage for s in plan.stages] == [
+        "requirement",
+        "app_skeleton",
+        "data_model",
+        "ui",
+        "workflow",
+        "app_release",
+        "architecture",
+        "database",
+        "backend",
+        "frontend",
+        "build",
+        "deployment",
+    ]
     assert [s.name for s in plan.stages] == [
         "需求分析",
+        "應用架構",
+        "資料模型",
+        "UI 生成",
+        "流程",
+        "產生版本與測試部署",
         "架構設計",
         "資料庫設計",
         "後端",
@@ -38,10 +66,29 @@ def test_plan_lists_phase4_stages() -> None:
         "建置與檢查",
         "測試環境部署",
     ]
-    assert [s.agent_code for s in plan.stages] == ["A02", "A03", "A05", "A06", "A07", "A11", "A11"]
+    assert [s.agent_code for s in plan.stages] == [
+        "A02",
+        "A03",
+        "A05",
+        "A04",
+        "A08",
+        "A11",
+        "A03",
+        "A05",
+        "A06",
+        "A07",
+        "A11",
+        "A11",
+    ]
     assert plan.agent_code == "A01"
-    # 建立任務時只要求需求分析與架構設計；程式碼階段在任務樹上 queued，等合約決定（#52）
-    assert [s.stage for s in plan.runnable_stages] == ["requirement", "architecture"]
+    # 建立任務時要求需求分析、五個 Metadata 階段與架構設計；程式碼階段在任務樹上 queued，
+    # 等服務合約決定（#52）
+    assert [s.stage for s in plan.runnable_stages] == [
+        "requirement",
+        *GENERATION_STAGE_KEYS,
+        RELEASE_STAGE_KEY,
+        "architecture",
+    ]
     assert {s.initial_status for s in plan.stages} == {"queued"}
     assert all(s.implemented for s in plan.stages)
     assert {s.stage for s in plan.stages if not s.runnable} == set(CODE_STAGE_KEYS)
@@ -58,23 +105,54 @@ def test_plan_lists_phase4_stages() -> None:
     deployment = agent_for_stage("deployment")
     assert deployment is not None and deployment.code == "A11"
     assert deployment.code_stage and not deployment.uses_model
-    assert len(STAGES) == 7
+    assert len(STAGES) == 12
+    # Metadata 階段的 Agent 與 registry 的階段代碼一致（同一個 Agent 代碼可以有多個階段）
+    for stage in plan.stages:
+        definition = agent_for_stage(stage.stage)
+        if definition is not None:
+            assert definition.code == stage.agent_code, stage.stage
+    release = agent_for_stage(RELEASE_STAGE_KEY)
+    assert release is not None and release.release_stage and not release.uses_model
+    assert {*GENERATION_STAGE_KEYS, RELEASE_STAGE_KEY} == METADATA_STAGE_KEYS
 
 
 def test_deferred_stages_keep_keys_for_old_task_trees() -> None:
-    """UI／流程（Phase 3 #86 接回）與測試／安全（Phase 5）不在新任務樹上，但 key 與名稱還查得到。"""
+    """測試／安全（Phase 5）不在新任務樹上，但 key 與名稱還查得到；UI／流程已由 #86 接回。"""
     planned = {s.stage for s in plan_generation().stages}
-    for key, note in [
-        ("ui", "Phase 3"),
-        ("workflow", "Phase 3"),
-        ("testing", "Phase 5"),
-        ("security", "Phase 5"),
-    ]:
+    for key, note in [("testing", "Phase 5"), ("security", "Phase 5")]:
         assert key not in planned
         stage = STAGES_BY_KEY[key]
         assert stage.note is not None and note in stage.note
         assert not stage.implemented
-    assert {s.key for s in DEFERRED_STAGES} == {"ui", "workflow", "testing", "security"}
+    assert {s.key for s in DEFERRED_STAGES} == {"testing", "security"}
+    for key in ("ui", "workflow"):
+        assert key in planned and STAGES_BY_KEY[key].implemented
+        assert STAGES_BY_KEY[key].kind == "agent"
+
+
+@dataclass
+class Staged:
+    stage: str | None
+
+
+def test_documents_gate_waits_for_continue_only_on_metadata_task_trees() -> None:
+    new_tree = [Staged(s.stage) for s in plan_generation().stages]
+    old_tree = [Staged(s) for s in ("requirement", "architecture", "database")]
+    assert has_metadata_stages(new_tree) and not has_metadata_stages(old_tree)
+    # 需求分析本身不擋；之後的階段在 continue 之前都擋
+    assert not documents_gate_pending({}, new_tree, new_tree[0])
+    assert documents_gate_pending({}, new_tree, new_tree[1])
+    assert documents_gate_pending(None, new_tree, new_tree[6])
+    assert not documents_gate_pending({}, new_tree, None)
+    # continue 之後（重新執行也一樣）不再擋
+    continued = {
+        CONTINUE_INPUT_KEY: {"at": "2026-12-26T00:00:00+00:00", "by": "u", "documents_version": 1}
+    }
+    assert is_continued(continued) and not is_continued({})
+    assert not documents_gate_pending(continued, new_tree, new_tree[1])
+    # 舊任務樹（沒有 Metadata 階段）不受影響
+    assert not documents_gate_pending({}, old_tree, old_tree[1])
+    assert DOCUMENTS_WAITING_REASON == "confirm_documents"
 
 
 def test_next_runnable_stops_after_failure() -> None:

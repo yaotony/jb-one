@@ -375,11 +375,13 @@ JB_ONE_CODE_SERVICE_SMOKE=1 JB_ONE_SMOKE_GITEA=1 JB_ONE_SMOKE_DOCKER=1 \
 
 ### ai-smoke：用真模型手動驗證
 
-`scripts/ai-smoke.py` 對「已啟動的本機 api＋worker」走一次「幫我建一套設備管理系統」並印出文件路徑、Token 與成本。**CI 不跑；真實模式會呼叫 Anthropic、花錢**，由 owner 或有授權的人手動執行。
+`scripts/ai-smoke.py` 對「已啟動的本機 api＋worker」走一次「幫我建一套設備管理系統」並印出文件路徑、Token 與成本。兩個情境（`--scenario`）：`requirement`（預設，到需求文件為止；任務停在確認文件閘門視為正常結束）與 `generate-deploy`（#86，確認文件、continue、生成應用並部署到測試環境）。**CI 不跑；真實模式會呼叫 Anthropic、花錢**，由 owner 或有授權的人手動執行。
 
 ```bash
 # 先確認參數與輸出格式（不連網路、不需要 key；用假 Provider 在程序內跑 Requirement Agent）
 cd apps/api && uv run --frozen python ../../scripts/ai-smoke.py --dry-run
+# #86：用假 Provider 跑四個 DSL Agent、組裝並驗證 DSL（不部署）
+uv run --frozen python ../../scripts/ai-smoke.py --dry-run --scenario generate-deploy
 
 # 真實模式：api 與 worker 已啟動、.env 已設 ANTHROPIC_API_KEY（由伺服器端讀，腳本不碰它）
 cd apps/api
@@ -390,16 +392,17 @@ uv run --frozen python ../../scripts/ai-smoke.py
 | 選項 | 說明 |
 |---|---|
 | `--dry-run` | 假 Provider、記憶體 runtime，不連 API、資料庫、Redis |
+| `--scenario` | `requirement`（預設）或 `generate-deploy`（#86）。後者真實模式需要 api、worker、runtime（`AI_SMOKE_RUNTIME_URL`，預設 `http://127.0.0.1:8001`）、部署相依（runtime 與測試環境資料庫）都已啟動；dry-run 不需要任何服務 |
 | `--request "…"` | 換需求（預設「幫我建一套設備管理系統」） |
 | `--base-url` | api 位址；預設 `AI_SMOKE_BASE_URL`，再不然 `http://127.0.0.1:${API_HOST_PORT:-8000}` |
-| `--env-file PATH` | 指向 `.env`；只讀 `SEED_ADMIN_EMAIL`、`SEED_ADMIN_PASSWORD`、`AI_SMOKE_BASE_URL`、`API_HOST_PORT`，已存在的環境變數優先，不印出也不寫出內容 |
+| `--env-file PATH` | 指向 `.env`；只讀 `SEED_ADMIN_EMAIL`、`SEED_ADMIN_PASSWORD`、`AI_SMOKE_BASE_URL`、`AI_SMOKE_RUNTIME_URL`、`API_HOST_PORT`，已存在的環境變數優先，不印出也不寫出內容 |
 | `--output-dir DIR` | 文件輸出目錄（預設在系統暫存目錄建新資料夾） |
 | `--timeout 秒` | 整體逾時（預設 900） |
 | `--auto-reply`、`--max-replies N` | Agent 回問釐清問題時自動回覆的內容與次數上限（預設 2 次；0＝遇到回問就停止） |
 | `--archive-project` | 結束後封存這次建立的 Project（預設保留，方便在畫面上看） |
 | `--json` | 最後多印一行 JSON 摘要 |
 
-真實模式的步驟：以 `SEED_ADMIN_*` 登入 → `GET /ai/providers` 確認伺服器已設定 key → 建 Project → `POST /ai/generate` → `POST /ai/events/ticket` 換 ticket 訂閱任務 SSE 直到結束（自動回覆釐清問題）→ 把五份 Markdown 與 `REQUIREMENTS.json` 存到輸出目錄 → 印 Token 與成本。結束碼：0 成功（且有 5 份以上文件）、1 失敗、2 參數或設定錯誤、3 逾時或等待回覆未回覆。
+真實模式的步驟：以 `SEED_ADMIN_*` 登入 → `GET /ai/providers` 確認伺服器已設定 key → 建 Project → `POST /ai/generate` → `POST /ai/events/ticket` 換 ticket 訂閱任務 SSE 直到結束（自動回覆釐清問題）→ 把五份 Markdown 與 `REQUIREMENTS.json` 存到輸出目錄 → 印 Token 與成本。`generate-deploy` 在需求完成停在閘門後，對 `result.documents` 逐一 `POST /specifications/{id}/confirm`、再 `POST /ai/tasks/{id}/continue`，訂閱 SSE 直到父任務 succeeded 或停在 `confirm_contract`，印出版本號、deployment 狀態與 `/apps/{code}`，再用登入 token 讀 runtime `GET /runtime/apps/{code}/manifest?env=test` 印出選單與頁面數；有部署成功的版本才算成功。結束碼：0 成功（且有 5 份以上文件）、1 失敗、2 參數或設定錯誤、3 逾時或等待回覆未回覆。
 
 ## Migration
 
