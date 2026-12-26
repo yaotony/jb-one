@@ -340,6 +340,13 @@ export function Workspace({
                 result: withQueuePosition(view.task, payload.queue_position),
               },
             }));
+            // 別人確認了服務合約（waiting_user → queued，#52）：事件不帶 result，重抓任務才知道
+            // 合約已確認、這個任務不再算進行中
+            if (payload.status === "queued" && views[conversationId]?.task.status === "waiting_user") {
+              void getTask(payload.task_id, clientOptions).then((result) => {
+                if (result.ok) setTask(conversationId, result.data);
+              });
+            }
           } else {
             void getTask(payload.task_id, clientOptions).then((result) => {
               if (result.ok) setTask(conversationId, result.data);

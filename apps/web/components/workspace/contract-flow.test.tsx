@@ -292,6 +292,37 @@ describe("服務合約待確認（P4-d）", () => {
     );
   });
 
+  it("SSE：別人確認合約（父任務 waiting_user → queued）時重抓任務，工單顯示合約已確認", async () => {
+    const { world, sources } = setup(contractWorld());
+    expect(await screen.findByTestId("waiting-contract")).toBeInTheDocument();
+    world.tasks["t-c"] = makeTask(
+      { id: "t-c", status: "queued", result: { contract_status: "confirmed", contract_id: "s-contract" } },
+      { status: "succeeded" },
+      { architecture: { status: "succeeded" } },
+    );
+    act(() => {
+      sources.latest()!.emit(
+        sse(
+          "task.status",
+          {
+            task_id: "t-c",
+            parent_task_id: null,
+            conversation_id: "c-1",
+            stage: null,
+            status: "queued",
+            error: null,
+            queue_position: null,
+          },
+          "t-c",
+        ),
+      );
+    });
+    await waitFor(() =>
+      expect(within(screen.getByTestId("task-progress")).getByText("合約已確認，等待程式碼生成")).toBeInTheDocument(),
+    );
+    expect(world.calls.filter((c) => c.method === "GET" && c.path === "/api/v1/ai/tasks/t-c").length).toBeGreaterThan(1);
+  });
+
   it("SSE：架構子任務 waiting_user 帶 waiting_reason／contract_id 就出現待確認區塊；合約不在清單時用 getSpecification 取", async () => {
     const world = contractWorld();
     world.specs = [];
