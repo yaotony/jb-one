@@ -1,6 +1,6 @@
 # 資料庫 ERD
 
-反映 Alembic migration `0001`～`0007`、`0009`、`0011`～`0016`、`0010`（`database/migrations/versions/`；套用順序 0009 → 0011～0016 → 0010，`0008` 保留給 #69 的 event_outbox；Phase 7 的四個 migration 整合時從 `0008`～`0011` 重編為 `0013`～`0016`）與 ORM（`apps/api/app/models/`）。目前共 **36 張資料表**（不含 Alembic 自己的 `alembic_version`），以 PostgreSQL 實際 `alembic upgrade head` 後的結構核對過。改 schema 一律新增 migration，並同步本文件。
+反映 Alembic migration `0001`～`0007`、`0009`、`0011`～`0016`、`0010`、`0017`～`0018`（`database/migrations/versions/`；套用順序 0009 → 0011～0016 → 0010 → 0017 → 0018，`0008` 未使用；Phase 7 的四個 migration 整合時從 `0008`～`0011` 重編為 `0013`～`0016`，Phase 6 的 migration 接在 main 的 `0017` 之後從 `0018` 起編）與 ORM（`apps/api/app/models/`）。目前共 **38 張資料表**（不含 Alembic 自己的 `alembic_version`），以 PostgreSQL 實際 `alembic upgrade head` 後的結構核對過。改 schema 一律新增 migration，並同步本文件。
 
 | migration | 新增 |
 |---|---|
@@ -20,7 +20,7 @@
 | `0016` | `ops_reports`（維運報告：週報、月報，Phase 7 #59） |
 | `0010` | 資料庫角色 `runtime`、`runtime_admin`（cluster 層級，不是資料表；P3-b #81，見下方「資料庫角色」） |
 | `0017` | `llm_calls.metadata`（stage、service 追溯標籤，P4-e #53） |
-| `0017` | `event_outbox`、`automation_delivery_state`（事件 → n8n，P6-a #69） |
+| `0018` | `event_outbox`、`automation_delivery_state`（事件 → n8n，P6-a #69） |
 
 ```mermaid
 erDiagram
@@ -588,7 +588,7 @@ CHECK：`user_id`、`department_id`、`platform_role_code` 恰好一個有值。
 
 `ops_settings` 另有 key `report_ai_summary_enabled`（bool）：報告是否加 AI 摘要，沒有那一列時用 `OPS_REPORT_AI_SUMMARY_ENABLED`。
 
-## event_outbox（0017，#69）
+## event_outbox（0018，#69）
 
 平台業務事件的 outbox：與觸發它的業務寫入在同一個交易新增（`app/services/events.py`），
 投遞程序（`event-dispatcher`）以 at-least-once 送到 n8n（`app/services/event_delivery.py`）。
@@ -611,7 +611,7 @@ CHECK：`user_id`、`department_id`、`platform_role_code` 恰好一個有值。
 
 索引 `(status, next_attempt_at)`（投遞程序撈到期的 pending）、`(project_id, occurred_at)`。
 
-## automation_delivery_state（0017，#69）
+## automation_delivery_state（0018，#69）
 
 每個投遞通道一筆（第一版只有 `n8n`）：`channel` varchar(50) PK、`consecutive_failures` int（>= 0）、
 `failing_since`、`alerting` bool（已寫 `automation.delivery_failed`、尚未恢復）、`last_error`、

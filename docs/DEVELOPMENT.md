@@ -319,10 +319,10 @@ uv run --frozen python ../../scripts/ai-smoke.py
 ```bash
 cd apps/api
 DATABASE_URL=postgresql+asyncpg://... uv run alembic -c ../../database/alembic.ini \
-  revision --autogenerate --rev-id 0017 -m "說明"
+  revision --autogenerate --rev-id 0019 -m "說明"
 ```
 
-目前最新是 `0010`（#81；鏈為 `0009` → `0011`～`0016` → `0010`，`0010` 沿用先前保留的編號；`0008` 保留給 #69；Phase 7 的四個 migration 整合時重編為 `0013`～`0016`），下一個用 `0017`，`down_revision` 接 `0010`。檢查產出的內容、把檔名改成英文 slug，更新 `docs/ERD.md`。應用啟動不會執行 migration。
+目前最新是 `0018`（鏈為 `0009` → `0011`～`0016` → `0010` → `0017` → `0018`；`0010` 沿用先前保留的編號（#81）、`0008` 未使用；Phase 7 的四個 migration 整合時重編為 `0013`～`0016`，Phase 6 從 `0018` 起編），下一個用 `0019`，`down_revision` 接 `0018`。檢查產出的內容、把檔名改成英文 slug，更新 `docs/ERD.md`。應用啟動不會執行 migration。
 
 ## CI
 
