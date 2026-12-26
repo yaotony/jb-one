@@ -66,6 +66,7 @@ def user_jwt() -> str:
 INTERNAL_REQUESTS = [
     ("POST", "/runtime/internal/deployments", DEPLOY),
     ("POST", f"/runtime/internal/apps/{'demo'}/test-data/reset", None),
+    ("GET", "/runtime/internal/users/00000000-0000-0000-0000-000000000001/inbox", None),
 ]
 
 

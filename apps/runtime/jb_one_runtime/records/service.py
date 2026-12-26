@@ -23,12 +23,13 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from sqlalchemy.sql import ColumnElement
 
 from jb_one_dsl.v1_0 import models as m
+from jb_one_runtime.approvals.access import is_approver
 from jb_one_runtime.db import app_role_connection
 from jb_one_runtime.ddl.sql import index_name
 from jb_one_runtime.errors import ErrorCode, RuntimeAppError
 from jb_one_runtime.records import directory
 from jb_one_runtime.records.access import action_scopes, record_allows, scope_condition
-from jb_one_runtime.records.context import RequestContext
+from jb_one_runtime.records.context import RequestContext, app_access_denied
 from jb_one_runtime.records.query import ListQuery, parse_list_query
 from jb_one_runtime.records.serialize import (
     DISPLAY_TYPES,
@@ -81,8 +82,44 @@ def _target_code(spec: FieldSpec) -> str:
 def entity_table(ctx: RequestContext, entity_code: str) -> EntityTable:
     et = build_entity_table(ctx.dsl, ctx.app_code, entity_code)
     if et is None:
-        raise _entity_not_found()
+        # 沒有應用角色的人（只可能是核准人）不透露實體是否存在
+        raise _entity_not_found() if ctx.has_roles else app_access_denied()
     return et
+
+
+def _maybe_uuid(record_id: str) -> uuid.UUID | None:
+    try:
+        return uuid.UUID(record_id)
+    except ValueError:
+        return None
+
+
+async def visible_record_conditions(
+    conn: AsyncConnection, ctx: RequestContext, et: EntityTable, record_id: str
+) -> tuple[uuid.UUID, list[ColumnElement[bool]], dict[str, frozenset[str]]]:
+    """明細、異動紀錄、簽核鏈共用的可見性：讀取範圍內，**或**是這筆記錄的核准人（#84）。
+
+    回傳（記錄 id、WHERE 條件、使用者的動作範圍）。錯誤順序和 #83 相同：沒有 read 而且不是核准人
+    → 403（沒有應用角色時 `APP_ACCESS_DENIED`）→ id 不合法、不存在、已刪除、不在範圍 → 404。
+    """
+    scopes = action_scopes(ctx.dsl, et.code, ctx.role_codes)
+    read = scopes.get("read")
+    rid = _maybe_uuid(record_id)
+    approver = (
+        rid is not None
+        and et.approval is not None
+        and await is_approver(conn, ctx.app_code, et.code, rid, ctx.user_id)
+    )
+    if read is None and not approver:
+        if not ctx.has_roles:
+            raise app_access_denied()
+        raise _forbidden("你沒有讀取這個資料類型的權限")
+    if rid is None:
+        raise record_not_found()
+    where: list[ColumnElement[bool]] = [et.col("id") == rid, et.col("deleted_at").is_(None)]
+    if not approver and read is not None:
+        where.append(scope_condition(et.table, read, ctx))
+    return rid, where, scopes
 
 
 def parse_record_id(record_id: str) -> uuid.UUID:
@@ -284,19 +321,9 @@ async def list_records(
 
 async def get_record(ctx: RequestContext, entity_code: str, record_id: str) -> dict[str, Any]:
     et = entity_table(ctx, entity_code)
-    scopes, read = require_scopes(ctx, entity_code, "read", "你沒有讀取這個資料類型的權限")
-    rid = parse_record_id(record_id)
     async with app_role_connection(ctx.engine, ctx.app_code) as conn:
-        rows = await fetch_rows(
-            conn,
-            ctx,
-            et,
-            [
-                et.col("id") == rid,
-                et.col("deleted_at").is_(None),
-                scope_condition(et.table, read, ctx),
-            ],
-        )
+        _, where, scopes = await visible_record_conditions(conn, ctx, et, record_id)
+        rows = await fetch_rows(conn, ctx, et, where)
     if not rows:
         raise record_not_found()
     return (await build_records(ctx, et, rows, scopes))[0]
@@ -427,6 +454,9 @@ async def write_history(
     from_state: str | None,
     to_state: str | None,
     changes: dict[str, Any],
+    comment: str | None = None,
+    transition: str | None = None,
+    step_code: str | None = None,
 ) -> None:
     history = history_table(ctx.app_code)
     await conn.execute(
@@ -438,6 +468,9 @@ async def write_history(
             from_state=from_state,
             to_state=to_state,
             changes=changes,
+            comment=comment,
+            transition=transition,
+            step_code=step_code,
         )
     )
 
@@ -637,17 +670,10 @@ async def record_history(
     ctx: RequestContext, entity_code: str, record_id: str
 ) -> list[dict[str, Any]]:
     et = entity_table(ctx, entity_code)
-    _, read = require_scopes(ctx, entity_code, "read", "你沒有讀取這個資料類型的權限")
-    rid = parse_record_id(record_id)
     history = history_table(ctx.app_code)
     async with app_role_connection(ctx.engine, ctx.app_code) as conn:
-        visible = await conn.scalar(
-            sa.select(et.col("id")).where(
-                et.col("id") == rid,
-                et.col("deleted_at").is_(None),
-                scope_condition(et.table, read, ctx),
-            )
-        )
+        rid, where, _ = await visible_record_conditions(conn, ctx, et, record_id)
+        visible = await conn.scalar(sa.select(et.col("id")).where(*where))
         if visible is None:
             raise record_not_found()
         stmt = (
@@ -660,6 +686,8 @@ async def record_history(
                 history.c.changes,
                 history.c.comment,
                 history.c.created_at,
+                history.c.transition,
+                history.c.step_code,
             )
             .where(history.c.entity == et.code, history.c.record_id == rid)
             .order_by(history.c.created_at, history.c.id)
@@ -722,10 +750,38 @@ async def record_history(
                 for code, change in _change_items(et, entry["changes"])
             ],
             "comment": entry["comment"],
+            "transition": _transition_ref(et, entry["transition"]),
+            "step": _step_ref(et, entry["transition"], entry["step_code"]),
             "created_at": to_json(et.system["created_at"], entry["created_at"]),
         }
         for entry in entries
     ]
+
+
+def _transition_ref(et: EntityTable, code: str | None) -> dict[str, str] | None:
+    """`{code, name}`；DSL 已經沒有這個 transition 時名稱用代碼。"""
+    if code is None:
+        return None
+    found = next(
+        (t for t in (et.approval.transitions if et.approval else []) if t.code == code), None
+    )
+    return {"code": code, "name": found.name if found else code}
+
+
+def _step_ref(et: EntityTable, transition: str | None, code: str | None) -> dict[str, str] | None:
+    if code is None:
+        return None
+    found = next(
+        (
+            step
+            for t in (et.approval.transitions if et.approval else [])
+            if t.code == transition
+            for step in t.steps
+            if step.code == code
+        ),
+        None,
+    )
+    return {"code": code, "name": found.name if found else code}
 
 
 def _change_items(et: EntityTable, changes: Any) -> list[tuple[str, dict[str, Any]]]:

@@ -246,7 +246,7 @@ Metadata Runtime（#82）不用平台擁有者帳號連線，而是用兩個受�
 
 **內部介面與密鑰**：
 
-- `/runtime/internal/*`（部署、重設測試資料）只給 api、worker 在 compose 內部網路呼叫，用共享密鑰 `RUNTIME_INTERNAL_SECRET`（至少 32 字元，`hmac.compare_digest` 比對）。沒帶、不符、runtime 沒設定密鑰一律 401，**使用者的登入 token 也是 401**。staging／production 必填；開發環境沒設定時內部介面一律 401（啟動記 warning）。
+- `/runtime/internal/*`（部署、重設測試資料、使用者跨應用待簽彙總 #84）只給 api、worker 在 compose 內部網路呼叫，用共享密鑰 `RUNTIME_INTERNAL_SECRET`（至少 32 字元，`hmac.compare_digest` 比對）。沒帶、不符、runtime 沒設定密鑰一律 401，**使用者的登入 token 也是 401**。staging／production 必填；開發環境沒設定時內部介面一律 401（啟動記 warning）。
 - **正式環境 runtime 綁 `127.0.0.1:8001`，由反向代理對外；反向代理必須擋下 `/runtime/internal/*`**（只轉送 `/runtime/health/*` 與 `/runtime/apps/*`）。密鑰是第二道防線，第一道是這條網路隔離。`docker-compose.prod.yml` 的註解也寫了這點。
 - 密鑰只在 api、worker、runtime 三個服務的環境變數；sandbox-worker 沒有。worker 與 api 呼叫 runtime 時日誌只記例外類別名稱，不記 URL 或密鑰；部署日誌與稽核不含密鑰。
 - runtime 的資料庫錯誤只回「部署時資料庫發生錯誤，變更已全部取消」（500），詳細內容只寫伺服器日誌。部署用 advisory lock、`statement_timeout`（`RUNTIME_DEPLOY_STATEMENT_TIMEOUT_SECONDS`，預設 60）、`lock_timeout`（10 秒）。

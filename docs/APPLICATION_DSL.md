@@ -322,6 +322,27 @@ runtime 會為每個實體自動建立下列欄位。自訂欄位不能用這些
 
 核准人在送出當下解析並記錄。之後的組織異動不影響進行中的單。
 
+### 簽核引擎的執行規則（runtime，#84）
+
+API 與回應格式見 [API_SPEC.md](API_SPEC.md)「簽核引擎、我的待簽、應用 Dashboard」。這裡是 DSL 語意在執行時的精確規則：
+
+- **發動 transition**：使用者要有 `roles` 裡的角色，而且記錄要在**這些角色**對實體的讀取範圍內（不是使用者所有角色的範圍）；不符合 403。記錄目前的 `state` 是 NULL（實體後來才加簽核流程的舊記錄）視為 `initial_state`。
+- **前提**：已有進行中的簽核、目前狀態不在 `from`、`condition` 對記錄**目前的值**不成立 → 409 `INVALID_TRANSITION`。
+- **`fields`**：執行時只能填 transition 宣告的欄位，其他自訂欄位一律 `not_allowed`。`required: true` 是「執行後必須有值」：body 沒帶但記錄原本就有值也算。簽核中（`state` 不是 `editable: true`）的記錄不能 PATCH，所以**簽核中能改的欄位只有之後某個 transition 的 `fields`**；核准、退回本身不能改欄位。
+- **`set_fields`**：在 `fields` 之後套用，同一欄位以 `set_fields` 為準。`now`、`today`、`current_user`、`current_user_department` 是執行者與執行當下的值。
+- **步驟條件**：送出當下，對「套用 `fields` 與 `set_fields` 之後」的記錄求值；不成立的步驟跳過（簽核鏈顯示為 `skipped`）。全部跳過時簽核直接完成，記錄進入 `to`。
+- **核准人解析**（送出當下一次解析完所有步驟，之後的組織異動不影響）：
+  - `role`：擁有該應用角色的所有**啟用中**使用者（直接指派、部門指派、上層部門含下層、平台角色；`default` 角色是所有啟用中的使用者）。一群最多 200 人，超過 422。
+  - `department_manager`：部門欄位（預設 `created_department_id`）的 `manager_user_id`；**沒有主管、主管已停用、或主管就是送出的人**時，沿上層部門往上找到為止。
+  - `record_user_field`：該 user 欄位的值；沒有值或使用者已停用 → 422。
+  - `user`：`employee_no` 對到的啟用中使用者；找不到 → 422。
+  - 任何一群解析不到人 → 422 `APPROVER_UNRESOLVED`，`message` 說明是哪一關、哪一群、為什麼。
+- **all／any**：同一群任一人簽就代表整群。`all` 每一群都同意才通過、任一群退回就退回；`any` 任一群同意就通過、全部群都退回才退回。同一人同時在多個群時，一次決定套用到他所有的群。
+- **停用的核准人**：`any` 時其他群仍可完成這一關；`all` 時只要有一群的核准人全部停用，核准回 409 `APPROVER_INACTIVE`（不寫入），只能退回、由申請人重新送出（重新解析核准人）。
+- **退回**：一律必填意見；記錄回到 `reject_to`，這張單（instance）結束為 `rejected`，還沒簽的人都取消。重新送出是新的一張，舊的保留在簽核鏈與異動紀錄。
+- **核准人的檢視權**：被指派簽核的人看得到該筆記錄的明細、異動紀錄與簽核鏈，即使不在讀取範圍內或沒有應用角色。
+- **異動紀錄**的 `action`：`transition`（沒有步驟）、`submit`（送簽）、`approve`、`reject`，並記下 transition 與步驟代碼。**outbox** 事件見 API_SPEC。
+
 ## dashboards
 
 ```json
@@ -340,7 +361,9 @@ runtime 會為每個實體自動建立下列欄位。自訂欄位不能用這些
 | `sum` | `entity`、`field`（integer／decimal） | `condition` |
 | `group_by` | `entity`、`group_by`、`aggregate`（`count`／`sum`） | `field`（`aggregate` 為 sum 時必填）、`condition` |
 
-`group_by` 只能用 enum、boolean、user、department、reference 欄位或 `state`。數字一律套用目前使用者的資料列範圍。沒有資料時顯示 0。
+`group_by` 只能用 enum、boolean、user、department、reference 欄位或 `state`。數字一律套用目前使用者的資料列範圍。沒有資料時顯示 0。widget 引用不存在的實體或欄位、加總非數字欄位、依不可分組的欄位分組，都在 DSL 驗證時擋下（`ref.unknown_entity`、`ref.unknown_field`、`ref.invalid_field_type`）。
+
+執行時（runtime，#84）：只有看得到的 dashboard 頁引用的 Dashboard 可以查；使用者對 widget 的實體沒有 read 時數字是 0；enum、`state`、boolean 分組會列出全部選項（沒資料的是 0），user、department、reference 只列有資料的群；`within` 以 Asia/Taipei 的日曆計算，`this_week` 從週一開始。回應格式見 API_SPEC。
 
 ## services（程式碼服務）
 

@@ -234,6 +234,11 @@ def _default_raw(source: m.ValueSource, ctx: DefaultContext) -> Any:
     return None  # pragma: no cover - Literal 已窮舉
 
 
+def source_value(source: m.ValueSource, ctx: DefaultContext) -> Any:
+    """ValueSource（`literal` 或 `from`）在執行當下的原始值（JSON 形式，之後再經欄位驗證）。"""
+    return _default_raw(source, ctx)
+
+
 def _is_empty(value: Any) -> bool:
     return value is None or value == ""
 

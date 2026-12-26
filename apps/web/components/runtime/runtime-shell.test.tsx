@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { apiFail, apiOk, jsonResponse } from "@/test/helpers";
 import { clientOptions } from "@/test/project-fixtures";
-import { listResponse, makeRecord, manifest as base, RT } from "@/test/runtime-fixtures";
+import { emptyApprovals, listResponse, makeRecord, manifest as base, RT } from "@/test/runtime-fixtures";
 
 import { RuntimeShell } from "./runtime-shell";
 
@@ -33,6 +33,17 @@ function render_(response: () => Response | Promise<Response>, pageCode?: string
   const fetchImpl = vi.fn(async (url: string) => {
     if (url.includes("/manifest")) return response();
     if (url.includes(`${RECORDS}/r-1/history`)) return jsonResponse(apiOk([]));
+    if (url.includes(`${RECORDS}/r-1/approvals`)) return jsonResponse(apiOk(emptyApprovals));
+    if (url.includes(`${RT}/dashboards/overview`)) {
+      return jsonResponse(
+        apiOk({
+          code: "overview",
+          name: "總覽",
+          generated_at: "2026-12-26T03:00:00+00:00",
+          widgets: [{ code: "total", type: "count", title: "需求總數", entity: "work_request", value: 0 }],
+        }),
+      );
+    }
     if (url.includes(`${RECORDS}/r-1`)) return jsonResponse(apiOk(makeRecord()));
     return listResponse([]);
   }) as unknown as typeof fetch & ReturnType<typeof vi.fn>;
@@ -94,10 +105,11 @@ describe("RuntimeShell", () => {
     expect(screen.getByRole("heading", { level: 1, name: "需求單明細" })).toBeInTheDocument();
   });
 
-  it("指定 page：顯示該頁，選單標示目前頁", async () => {
-    render_(() => jsonResponse(apiOk(manifest)), "report");
+  it("dashboard 頁：依 DSL 的 dashboard 代碼載入統計，選單標示目前頁", async () => {
+    const fetchImpl = render_(() => jsonResponse(apiOk(manifest)), "report");
     expect(await screen.findByRole("heading", { level: 1, name: "統計報表" })).toBeInTheDocument();
-    expect(screen.getByText("此頁面將在後續版本提供")).toBeInTheDocument();
+    expect(await screen.findByTestId("widget-total")).toHaveTextContent("0");
+    expect(fetchImpl.mock.calls.some(([url]) => String(url).includes(`${RT}/dashboards/overview?env=test`))).toBe(true);
     expect(screen.getByRole("link", { name: "報表" })).toHaveAttribute("aria-current", "page");
   });
 

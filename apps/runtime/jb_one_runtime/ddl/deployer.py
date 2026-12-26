@@ -31,7 +31,11 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 from jb_one_dsl import ApplicationDsl, DslValidationError, load_dsl
 from jb_one_runtime.contracts import DeployOperation, DeployRequest, DeployResult
 from jb_one_runtime.db import app_role_name, set_local_role
-from jb_one_runtime.ddl.fixed_tables import RUNTIME_SCHEMA_VERSION, fixed_table_operations
+from jb_one_runtime.ddl.fixed_tables import (
+    RUNTIME_SCHEMA_VERSION,
+    fixed_table_operations,
+    upgrade_operations,
+)
 from jb_one_runtime.ddl.planner import PlanResult, plan
 from jb_one_runtime.ddl.sql import create_role_script, create_schema_sql, qualified, quote
 from jb_one_runtime.ddl.types import Physical
@@ -118,16 +122,18 @@ class _Current:
         version: int | None = None,
         dsl: ApplicationDsl | None = None,
         physical: Physical | None = None,
+        runtime_schema_version: int = RUNTIME_SCHEMA_VERSION,
     ) -> None:
         self.app_version_id = app_version_id
         self.version = version
         self.dsl = dsl
         self.physical = physical or Physical()
+        self.runtime_schema_version = runtime_schema_version
 
 
 async def _read_current(conn: AsyncConnection, schema: str) -> _Current:
     sql = (
-        "SELECT app_version_id, version, dsl, physical "  # noqa: S608 - 識別字已驗證
+        "SELECT app_version_id, version, dsl, physical, runtime_schema_version "  # noqa: S608
         f"FROM {qualified(schema, 'schema_meta')} ORDER BY id DESC LIMIT 1"
     )
     row = (await conn.execute(text(sql))).first()
@@ -138,6 +144,7 @@ async def _read_current(conn: AsyncConnection, schema: str) -> _Current:
         version=int(row.version),
         dsl=load_dsl(row.dsl),
         physical=Physical.model_validate(row.physical),
+        runtime_schema_version=int(row.runtime_schema_version),
     )
 
 
@@ -264,7 +271,13 @@ async def _deploy_in_transaction(
         current = await _read_current(conn, schema)
         await conn.execute(text("RESET ROLE"))
 
-    if current.app_version_id == request.app_version_id:
+    # 固定表比這一版 runtime 舊（例如 #84 之前部署的 schema）：同版本重跑也要補上欄位
+    upgrades = (
+        upgrade_operations(schema, current.runtime_schema_version)
+        if not first_deploy and current.runtime_schema_version < RUNTIME_SCHEMA_VERSION
+        else []
+    )
+    if current.app_version_id == request.app_version_id and not upgrades:
         return _result("planned" if request.dry_run else "noop", request, current, False)
 
     is_rollback = current.version is not None and version < current.version
@@ -280,7 +293,7 @@ async def _deploy_in_transaction(
     )
     if not first_deploy:
         await conn.execute(text("RESET ROLE"))
-    operations = plan_result.operations
+    operations = [*upgrades, *plan_result.operations]
     if first_deploy:
         operations = [
             DeployOperation(kind="create_role", target=role, sql=create_role_script(role)),
