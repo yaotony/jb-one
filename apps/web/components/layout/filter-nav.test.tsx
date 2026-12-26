@@ -15,7 +15,7 @@ const AUDITOR = [
 const SYSTEM_ADMIN = [
   "users.read", "users.manage", "departments.read", "departments.manage", "roles.read", "roles.manage",
   "projects.read", "projects.create", "projects.manage", "audit_logs.read", "settings.manage", "system.health.read",
-  "agents.read", "agents.manage", "ai.usage.read", "integrations.manage", "knowledge.manage",
+  "agents.read", "agents.manage", "ai.usage.read", "integrations.manage", "knowledge.manage", "automation.read", "automation.manage",
   "ops.overview.read", "ops.incidents.read", "ops.incidents.manage", "ops.rules.manage", "ops.settings.manage",
   "ops.reports.read", "ops.reports.manage",
 ];
@@ -44,10 +44,11 @@ describe("filterNavByPermissions", () => {
     expect(labels(GENERAL_USER)).toContain("應用程式中心");
   });
 
-  it("IT Admin／System Admin 看得到自動化中心（integrations.manage）；Auditor、General User 看不到", () => {
-    expect(labels(SYSTEM_ADMIN)).toContain("自動化中心");
-    expect(labels(AUDITOR)).not.toContain("自動化中心");
+  it("有 automation.read 才看得到自動化中心", () => {
+    expect(labels([...GENERAL_USER, "automation.read"])).toContain("自動化中心");
     expect(labels(GENERAL_USER)).not.toContain("自動化中心");
+    const item = filterNavByPermissions(NAV_ITEMS, ["automation.read"]).find((entry) => entry.label === "自動化中心");
+    expect(item?.href).toBe("/automation/flows");
   });
 
   it("Auditor 看得到操作稽核；General User 看不到", () => {

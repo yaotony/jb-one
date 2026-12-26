@@ -7,8 +7,12 @@
    的事件（依發生時間），設 `locked_until`＝租約到期時間（整批送完的最長時間）後 commit。
    多個投遞程序同時跑不會拿到同一筆；送到一半程序掛掉，租約到期後會再送一次
    （所以是 at-least-once，n8n 要用事件 ID 去重）。
-2. **送出**：`POST N8N_WEBHOOK_URL`，body 是 `envelope_bytes()`（同一個事件每次重送 body
-   完全相同），header 帶 `X-JB-Event-Id`、`X-JB-Event-Type`、`X-JB-Timestamp`、`X-JB-Signature`。
+   流程副本（`target_flow_id` 有值，#62）若流程已不是 active，認領時直接改 failed
+   （`流程未啟用，未投遞`），不送出。
+2. **送出**：廣播事件 `POST N8N_WEBHOOK_URL`；流程副本
+   `POST {N8N_INTERNAL_URL}/webhook/jb-one-flows/{flow_id}`。
+   body 是 `envelope_bytes()`（同一個事件每次重送 body 完全相同），
+   header 帶 `X-JB-Event-Id`、`X-JB-Event-Type`、`X-JB-Timestamp`、`X-JB-Signature`。
 3. **結果**（每筆事件一個交易，先鎖通道狀態 `automation_delivery_state` 再鎖事件，
    鎖的順序固定，多副本不會死結；回寫時清掉 `locked_until`）：
    - 2xx → delivered；
@@ -46,9 +50,10 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import AutomationSettings
 from app.core.logging import get_logger
-from app.models import AutomationDeliveryState, EventOutbox
+from app.models import AutomationDeliveryState, AutomationFlow, EventOutbox
 from app.models.automation import N8N_CHANNEL
 from app.services.audit import system_entry
+from app.services.automation_flows import flow_webhook_path
 
 logger = get_logger(__name__)
 
@@ -225,8 +230,8 @@ class OutboxDispatcher:
             return DispatchReport(skipped=True)
         claimed = await self._claim()
         report = DispatchReport(claimed=len(claimed))
-        for event_id, body, event_type in claimed:
-            outcome = await self._send(event_id, event_type, body)
+        for event_id, body, event_type, target_flow_id in claimed:
+            outcome = await self._send(event_id, event_type, body, target_flow_id)
             await self._record(event_id, outcome)
             report.event_ids.append(event_id)
             if outcome.kind == "delivered":
@@ -237,7 +242,7 @@ class OutboxDispatcher:
                 report.failed += 1
         return report
 
-    async def _claim(self) -> list[tuple[uuid.UUID, bytes, str]]:
+    async def _claim(self) -> list[tuple[uuid.UUID, bytes, str, uuid.UUID | None]]:
         now = self._clock()
         async with self._factory() as session:
             rows = list(
@@ -253,17 +258,44 @@ class OutboxDispatcher:
                     .with_for_update(skip_locked=True)
                 )
             )
+            targets = {row.target_flow_id for row in rows if row.target_flow_id is not None}
+            active: set[uuid.UUID] = set()
+            if targets:
+                active = set(
+                    await session.scalars(
+                        select(AutomationFlow.id).where(
+                            AutomationFlow.id.in_(targets), AutomationFlow.status == "active"
+                        )
+                    )
+                )
             lease_until = now + timedelta(seconds=self.lease_seconds)
             claimed = []
             for row in rows:
+                if row.target_flow_id is not None and row.target_flow_id not in active:
+                    row.status = "failed"
+                    row.last_error = "流程未啟用，未投遞"
+                    row.locked_until = None
+                    continue
                 row.locked_until = lease_until
-                claimed.append((row.id, envelope_bytes(row), row.event_type))
+                claimed.append((row.id, envelope_bytes(row), row.event_type, row.target_flow_id))
             await session.commit()
         return claimed
 
-    async def _send(self, event_id: uuid.UUID, event_type: str, body: bytes) -> Outcome:
+    async def _send(
+        self,
+        event_id: uuid.UUID,
+        event_type: str,
+        body: bytes,
+        target_flow_id: uuid.UUID | None = None,
+    ) -> Outcome:
         settings = self._settings
         assert settings.n8n_webhook_url is not None  # noqa: S101 - delivery_enabled 已檢查
+        url = (
+            settings.n8n_webhook_url
+            if target_flow_id is None
+            else f"{settings.n8n_internal_url.rstrip('/')}/webhook/"
+            f"{flow_webhook_path(target_flow_id)}"
+        )
         headers = signed_headers(
             event_id,
             event_type,
@@ -273,7 +305,7 @@ class OutboxDispatcher:
         )
         try:
             response = await self._client.post(
-                settings.n8n_webhook_url,
+                url,
                 content=body,
                 headers=headers,
                 timeout=settings.automation_delivery_timeout_seconds,
