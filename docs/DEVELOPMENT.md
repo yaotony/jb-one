@@ -67,7 +67,8 @@ compose 缺值拒絕啟動。啟動順序：`n8n-db-init`（建 n8n 的受限 DB
 | `AI_CONTEXT_MAX_MESSAGES`、`AI_CONTEXT_MAX_TOKENS`、`AI_CONTEXT_SUMMARY_MAX_TOKENS` | 30、60000、800 | 專案上下文上限 |
 | `ATTACHMENT_ROOT`、`ATTACHMENT_MAX_BYTES` | `/data/attachments`、20 MB | 附件 volume 與單檔上限 |
 | `VOYAGE_API_KEY` | 空 | 知識庫 embedding 的供應商 key（Voyage AI，ADR-0015）；只有 Gateway 讀；沒設時知識文件處理失敗並標示原因 |
-| `AI_EMBEDDING_PROVIDER`、`AI_EMBEDDING_MODEL`、`AI_EMBEDDING_DIMENSIONS`、`AI_EMBEDDING_MAX_BATCH` | `voyage`、`voyage-3.5`、1024、64 | **維度要和資料庫 `vector(N)` 一致**：`make migrate` 跑 0020 時取這個值，之後改維度要新 migration 並重新處理全部文件 |
+| `OPENAI_API_KEY`、`OPENAI_BASE_URL` | 空 | `AI_EMBEDDING_PROVIDER=openai` 時的 embedding key 與選填相容端點（#115）；只有 Gateway 讀，對話仍只有 Anthropic |
+| `AI_EMBEDDING_PROVIDER`、`AI_EMBEDDING_MODEL`、`AI_EMBEDDING_DIMENSIONS`、`AI_EMBEDDING_MAX_BATCH` | `voyage`（或 `openai`）、空（依供應商：`voyage-3.5`／`text-embedding-3-small`）、1024、64 | **維度要和資料庫 `vector(N)` 一致**：`make migrate` 跑 0020 時取這個值，之後改維度要新 migration 並重新處理全部文件 |
 | `AI_EMBEDDING_PRICES_JSON` | 內建 | embedding 價格（USD／百萬 token），需 owner 確認後覆寫 |
 | `KNOWLEDGE_ROOT`、`KNOWLEDGE_MAX_BYTES` | `/data/knowledge`、20 MB | 知識文件 volume（api 可寫、worker 唯讀）與單檔上限 |
 | `KNOWLEDGE_CHUNK_TOKENS`、`KNOWLEDGE_CHUNK_OVERLAP` | 500、50 | 切段長度與重疊（重疊須小於段長） |

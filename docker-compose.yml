@@ -146,9 +146,13 @@ services:
       # AI_EMBEDDING_DIMENSIONS 也是 `make migrate`（migrate 服務跑 alembic 0020）建立 vector(N) 的維度來源，
       # migrate 服務另外傳同一個值（兩邊必須一致）
       # VOYAGE_BASE_URL（測試或內部 proxy）一般不設，所以不在這裡傳；要用時自行加一行
+      # OPENAI_API_KEY／OPENAI_BASE_URL 只在 AI_EMBEDDING_PROVIDER=openai 時用（#115）；key 和 Anthropic 一樣只有 Gateway 讀
       VOYAGE_API_KEY: ${VOYAGE_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
       AI_EMBEDDING_PROVIDER: ${AI_EMBEDDING_PROVIDER:-voyage}
-      AI_EMBEDDING_MODEL: ${AI_EMBEDDING_MODEL:-voyage-3.5}
+      # 空字串 = 依供應商預設（voyage → voyage-3.5、openai → text-embedding-3-small）
+      AI_EMBEDDING_MODEL: ${AI_EMBEDDING_MODEL:-}
       AI_EMBEDDING_DIMENSIONS: ${AI_EMBEDDING_DIMENSIONS:-1024}
       AI_EMBEDDING_MAX_BATCH: ${AI_EMBEDDING_MAX_BATCH:-64}
       # 空字串 = 用程式內建價格表；格式見 .env.example

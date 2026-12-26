@@ -930,8 +930,8 @@ cron 格式錯誤、觸發型別不在白名單是 422 `VALIDATION_ERROR`；回�
 |---|---|---|
 | 402 | `AI_BUDGET_EXCEEDED` | 單次呼叫會超過任務剩餘預算，或本月上限已達 |
 | 422 | `AI_MAX_TOKENS_EXCEEDED` | `max_tokens` 超過 `AI_MAX_TOKENS_PER_CALL` |
-| 503 | `AI_PROVIDER_NOT_CONFIGURED` | Provider 沒有設定（例如缺 `ANTHROPIC_API_KEY`、embedding 缺 `VOYAGE_API_KEY`） |
-| 501 | `AI_PROVIDER_NOT_IMPLEMENTED` | OpenAI、Local 只有骨架（embedding 的 OpenAI 也是） |
+| 503 | `AI_PROVIDER_NOT_CONFIGURED` | Provider 沒有設定（例如缺 `ANTHROPIC_API_KEY`、embedding 缺 `VOYAGE_API_KEY`／`OPENAI_API_KEY`） |
+| 501 | `AI_PROVIDER_NOT_IMPLEMENTED` | 對話的 OpenAI、Local 只有骨架 |
 | 503 | `AI_CIRCUIT_OPEN` | 熔斷中，回應帶 `Retry-After` |
 | 429 | `AI_PROVIDER_RATE_LIMITED` | 供應商 429 且重試耗盡 |
 | 502 | `AI_PROVIDER_UNAVAILABLE` | 供應商 5xx 或連線失敗且重試耗盡 |

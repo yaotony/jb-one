@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from app.models import KnowledgeChunk
 from app.services.llm_calls import SqlCallLogStore
 from jb_one_llm import AIGateway, RedisStateStore
+from jb_one_llm.providers.base import EmbeddingProvider
 from jb_one_llm.testing import FakeEmbeddingProvider, gateway_test_settings
 from jb_one_worker.celery_app import celery_app
 from jb_one_worker.runtime import override_runtime
@@ -38,18 +39,20 @@ BLOCKED = "confidential"
 
 @contextmanager
 def knowledge_worker(
-    fake: FakeEmbeddingProvider,
+    fake: EmbeddingProvider,
     *,
     database_url: str,
     redis_url: str,
     knowledge_root: Path,
     blocked: str = BLOCKED,
+    gateway_overrides: dict[str, Any] | None = None,
     **knowledge_settings: Any,
 ) -> Iterator[None]:
     def gateway_factory(factory: async_sessionmaker[AsyncSession], redis: Redis) -> AIGateway:
         settings = gateway_test_settings(
             voyage_api_key="pa-test-not-real",
             ai_redis_key_prefix=f"jb-one-test:ai:{uuid.uuid4().hex}",
+            **(gateway_overrides or {}),
         )
         return AIGateway(
             settings,

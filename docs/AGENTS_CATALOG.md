@@ -138,7 +138,7 @@ Agent 只透過 `AgentRuntime` 與 AI Gateway 取得下列能力，不直連任�
 | 限制 | 單次最多 `AI_EMBEDDING_MAX_BATCH`（預設 64）段，呼叫端自己分批；向量維度一定等於 `AI_EMBEDDING_DIMENSIONS`，不符拒絕且不重試 |
 | 資料保護 | 每段先遮罩，只送遮罩後文字（ADR-0004、0015）；每月成本上限、熔斷、逾時與退避重試同 `complete()` |
 | 紀錄 | 寫 `llm_calls`，`call_type = embedding`、`output_tokens = 0`；不存原文與向量 |
-| Provider | `voyage`（預設 `voyage-3.5`，已實作）、`openai`（骨架）；embedding Provider 與對話 Provider 分開註冊，不出現在 Agent 管理頁的對話 Provider 清單 |
+| Provider | `voyage`（預設 `voyage-3.5`，已實作）、`openai`（預設 `text-embedding-3-small`，已實作，#115，以 `AI_EMBEDDING_PROVIDER` 切換）；embedding Provider 與對話 Provider 分開註冊，不出現在 Agent 管理頁的對話 Provider 清單 |
 
 ### 知識庫檢索：`search_knowledge`
 

@@ -46,7 +46,7 @@
 
 ### AI Gateway 與 Agent 的資料保護（Phase 2，ADR-0004、0005、0014、0015）
 
-**模型呼叫只有一個出口。** 所有對模型的呼叫都經 `integrations/llm` 的 `AIGateway`；Agent 程式碼（`apps/agent-engine`）只能透過 `AgentRuntime.complete()`／`stream_complete()` 發請求，沒有任何 HTTP 或 SDK 直連。`openai`、`local` Provider 只有骨架（呼叫丟 `NotImplementedError`／回 501）。
+**模型呼叫只有一個出口。** 所有對模型的呼叫都經 `integrations/llm` 的 `AIGateway`；Agent 程式碼（`apps/agent-engine`）只能透過 `AgentRuntime.complete()`／`stream_complete()` 發請求，沒有任何 HTTP 或 SDK 直連。對話的 `openai`、`local` Provider 只有骨架（OpenAI 只用於 embedding）（呼叫丟 `NotImplementedError`／回 501）。
 
 **Gateway 遮罩（送出前）。** 規則式（正則＋檢查碼）遮罩 `system`、所有訊息文字與工具結果，再送給 Provider：
 
@@ -64,13 +64,13 @@
 - 統編與銀行帳號要求前面有關鍵字，避免誤殺訂單編號與一般 8 位數字；可用 `AI_MASK_EXTRA_RULES_JSON` 追加規則。
 - **限制**：遮罩是規則式，**不涵蓋姓名、地址、護照、生日、自由文字描述的個資**；**圖片附件的像素不會被遮罩**——圖片以 base64 經 Gateway 送給 Anthropic 辨識，只有辨識回傳的文字會再套同一套遮罩（`AIGateway.mask_text`）後才寫回資料庫或進入後續上下文。所以不要上傳含個資的截圖。
 - 工具定義與模型自己產生的 `tool_use` 不遮罩。
-- **embedding 同樣先遮罩**：`AIGateway.embed()`（ADR-0015）對每一段文字套同一套規則，只有遮罩後的文字會送到 embedding 供應商（Voyage）；查詢句也一樣。
+- **embedding 同樣先遮罩**：`AIGateway.embed()`（ADR-0015）對每一段文字套同一套規則，只有遮罩後的文字會送到 embedding 供應商（Voyage 或 OpenAI）；查詢句也一樣。
 
 **Gateway 紀錄不含原文。** 每次 Provider 呼叫（對話與 embedding；`call_type` 區分）寫一筆 `llm_calls`：provider、模型、Token、延遲、成本、任務與 Agent、遮罩命中的**類型與數量**、遮罩後內容的 SHA-256。不存 prompt、回應原文，也不存遮罩前的文字（embedding 呼叫同樣只存遮罩後內容的雜湊，不存送出的文字與向量）——稽核資料本身不成為新的外洩點。
 
 **API key 隔離。**
 
-- `ANTHROPIC_API_KEY`、`VOYAGE_API_KEY`（embedding，ADR-0015）只由 `GatewaySettings`（`SecretStr`）讀取；`repr`、序列化、日誌、錯誤訊息、稽核、任何 API 回應都只會看到遮蔽值。`GET /ai/providers` 只回 `configured`（有沒有設定）。
+- `ANTHROPIC_API_KEY`、`VOYAGE_API_KEY`、`OPENAI_API_KEY`（兩者為 embedding，ADR-0015；`OPENAI_API_KEY` 與 Anthropic key 同等隔離，只在 Gateway 的 Settings 讀）只由 `GatewaySettings`（`SecretStr`）讀取；`repr`、序列化、日誌、錯誤訊息、稽核、任何 API 回應都只會看到遮蔽值。`GET /ai/providers` 只回 `configured`（有沒有設定）。
 - agent-engine 的程式碼不讀這個變數、拿不到 key 的原文（程式碼層面的隔離：Gateway 與 Agent 在同一個 worker 程序內執行，程序環境變數裡有 key，沒有自動測試強制這點，靠 review 把關）。
 - **key 在哪些程序**：Gateway 在 `api` 程序與 `worker` 程序內執行（api：測試連線、專案摘要重新整理；worker：Agent 任務），所以這兩個 container 的環境變數都有它（compose 以 YAML anchor 共用同一組環境）。web、postgres、redis 沒有。已知限制：能進 api／worker container 或 `docker inspect` 的人看得到 key（見下方風險表）。
 - 測試用 `FakeProvider`，CI 不連真模型、不需要 key。
@@ -106,7 +106,7 @@
 - **管理範圍**：`knowledge.manage` 的 Department Admin 只能管本部門含下層的文件，不能指定全公司、也看不到全公司文件；範圍外的文件回 404（不洩漏是否存在）；每次上傳、改分級、改部門、停用、刪除都寫稽核（`knowledge_document.*`）。
 - **段落原文**（`knowledge_chunks.content`）以未遮罩的原文存在資料庫，因為檢索結果要回給有權限的使用者；只有送出的 embedding 請求被遮罩。因此資料庫與備份要當作含公司內部文件保護，真正機敏的文件要設成被封鎖的分級。
 - **檔案存放**：原檔放 compose volume `knowledge`（容器內 `KNOWLEDGE_ROOT`，預設 `/data/knowledge`），路徑 `<aa>/<bb>/<uuid>`，不用使用者提供的檔名，讀取前驗證路徑不離開根目錄；api 可寫、worker 唯讀。類型只收 PDF、docx、xlsx、txt、md、csv，副檔名＋檔頭核對，單檔上限 `KNOWLEDGE_MAX_BYTES`；**沒有病毒掃描**（同附件）。
-- **API key**：`VOYAGE_API_KEY` 只由 `GatewaySettings` 讀取，規則同 `ANTHROPIC_API_KEY`（不進回應、日誌、稽核）；未設定時知識庫處理失敗並標示原因，不會回退到其他供應商。
+- **API key**：`VOYAGE_API_KEY`、`OPENAI_API_KEY` 只由 `GatewaySettings` 讀取，規則同 `ANTHROPIC_API_KEY`（不進回應、日誌、稽核）；未設定時知識庫處理失敗並標示原因，不會回退到其他供應商。
 
 **附件。** 白名單（PDF、docx、xlsx、PNG、JPEG、WebP、txt、md、csv）以副檔名＋宣告 MIME＋檔頭三者核對，單檔上限 `ATTACHMENT_MAX_BYTES`（預設 20 MB）；檔名不用在儲存路徑（`<aa>/<bb>/<uuid>`）；下載一律 `Content-Disposition: attachment`。**沒有病毒掃描**（第一版刻意不做）。
 
@@ -418,7 +418,7 @@ Metadata Runtime（#82）不用平台擁有者帳號連線，而是用兩個受�
 - Agent 讀不到任何應用的正式資料；模型呼叫只能經 AI Gateway，送出前遮罩並稽核（ADR-0004；Phase 2 已落實，新增 Agent 與工具時要維持）。
 - n8n 只當受控執行器：流程定義與事件由平台掌控、n8n 不碰憑證；新增節點、放寬白名單或讓 n8n 直接接業務系統都要先更新 ADR-0016（ADR-0016）。
 - Agent 的工具權限定義在程式碼，不能用 API 放大（ADR-0005）。新增任何能讀取資料的工具都要先更新 `AGENT_RULES.md` 並經 review。
-- 第一版對話只有 Anthropic Provider、embedding 只有 Voyage；新增 Provider 要走同一個 Gateway、同一套遮罩與 `llm_calls`（ADR-0014、0015）。
+- 第一版對話只有 Anthropic Provider、embedding 有 Voyage 與 OpenAI（`AI_EMBEDDING_PROVIDER` 擇一）；新增 Provider 要走同一個 Gateway、同一套遮罩與 `llm_calls`（ADR-0014、0015）。
 - Agent 對 Gitea 的權限限縮到單一應用 repo，不能直接 push `main`（ADR-0006；#47 已落實在 token 與分支保護，之後新增 Agent 的 repo 工具時只能用該應用的 Agent token，不能用管理 token）。
 - 正式環境發布一律人工核准（ADR-0008）。
 - Project 相關 API（含 Agent 任務、日誌、SSE）套用同一套可見性檢查，且要有權限測試（ADR-0010）。
