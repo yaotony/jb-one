@@ -17,6 +17,7 @@ from app.api.v1 import (
     conversations,
     dashboard,
     departments,
+    integrations,
     me,
     notifications,
     ops_alerts,
@@ -45,6 +46,7 @@ router.include_router(users.router)
 router.include_router(departments.router)
 router.include_router(roles.router)
 router.include_router(audit_logs.router)
+router.include_router(integrations.router)
 router.include_router(ai.router)
 router.include_router(ai_tasks.router)
 router.include_router(ai_task_admin.router)

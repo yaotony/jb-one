@@ -37,6 +37,16 @@ _SECRET_KEYS = frozenset(
         "ticket",
         "cookie",
         "set_cookie",
+        # 外部連線（#61）：憑證、webhook URL、連線字串
+        "credentials",
+        "credential",
+        "encrypted_credentials",
+        "smtp_password",
+        "webhook_url",
+        "connection_string",
+        "dsn",
+        "internal_signature",
+        "x_jb_internal_signature",
     }
 )
 _ORIGINAL_KEYS = frozenset(
@@ -59,6 +69,7 @@ _ORIGINAL_KEYS = frozenset(
         "response_body",
     }
 )
+_URL_USERINFO = re.compile(r"(\b[a-z][a-z0-9+.-]*://[^:/\s@]+:)[^@\s]+(@)")
 _SECRET_PATTERNS = (
     re.compile(r"sk-ant-[A-Za-z0-9_\-]{6,}"),
     re.compile(r"\bsk-[A-Za-z0-9_\-]{16,}"),
@@ -68,6 +79,11 @@ _SECRET_PATTERNS = (
         r"(?i)\b(api[_-]?key|access[_-]?token|refresh[_-]?token|token|secret|password)"
         r"(\s*[=:]\s*)[\"']?[^\s\"',;]+[\"']?"
     ),
+    # 外部連線（#61）：Teams／Power Automate webhook URL（網址本身就是憑證）
+    re.compile(r"https://[^\s\"']+\.webhook\.office\.com/[^\s\"']+"),
+    re.compile(r"https://[^\s\"']+\.logic\.azure\.com[^\s\"']*sig=[^\s\"']+"),
+    # URL 內嵌的密碼：scheme://user:password@host → 只遮密碼（group 1＝前綴、group 2＝@）
+    _URL_USERINFO,
 )
 
 
@@ -75,18 +91,25 @@ def _normalize(key: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", key.lower()).strip("_")
 
 
-def _scrub_secrets(text: str) -> str:
+def scrub_secrets(text: str) -> str:
+    """把字串裡的金鑰、token、webhook URL、URL 密碼等片段換成 `[已遮蔽]`。"""
     for pattern in _SECRET_PATTERNS:
-        if pattern.groups:
+        if pattern is _URL_USERINFO:
+            text = pattern.sub(lambda m: f"{m.group(1)}{REDACTED}{m.group(2)}", text)
+        elif pattern.groups:
             text = pattern.sub(lambda m: f"{m.group(1)}{m.group(2)}{REDACTED}", text)
         else:
             text = pattern.sub(REDACTED, text)
     return text
 
 
+# 舊名稱保留（測試與其他模組可能還在用）
+_scrub_secrets = scrub_secrets
+
+
 def sanitize_value(value: Any, mask_text: Callable[[str], str]) -> Any:
     if isinstance(value, str):
-        return mask_text(_scrub_secrets(value))
+        return mask_text(scrub_secrets(value))
     if isinstance(value, list):
         return [sanitize_value(item, mask_text) for item in value]
     if isinstance(value, dict):

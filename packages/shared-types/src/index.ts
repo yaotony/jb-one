@@ -140,6 +140,7 @@ export * from "./conversations";
 export * from "./tasks";
 export * from "./applications";
 export * from "./code-services";
+export * from "./integrations";
 export * from "./runtime";
 
 // Application DSL（#87）：名稱較泛用（App、Role、Page…），以命名空間匯出避免和平台型別混淆
