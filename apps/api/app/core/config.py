@@ -137,6 +137,10 @@ class Settings(DatabaseSettings, AiContextSettings, MetricsSettings):
     log_level: LogLevel = "INFO"
     health_check_timeout_seconds: float = Field(default=2.0, gt=0, le=30)
 
+    # ---- 資料庫連線池（每個 api 程序；預設即 SQLAlchemy 預設，壓力測試調校用，#50）----
+    database_pool_size: int = Field(default=5, ge=1, le=200, description="常駐連線數")
+    database_max_overflow: int = Field(default=10, ge=0, le=200, description="尖峰時額外連線數")
+
     # ---- CORS（前端與 API 不同 origin 時；逗號分隔，不可用 *）----
     cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
 

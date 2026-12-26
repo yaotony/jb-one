@@ -1,0 +1,49 @@
+# 壓力測試用的本機 compose 疊加檔（#50）：只給拋棄式的測試環境，絕不用在正式環境。
+#   make loadtest-up   = docker compose -p jb-one-loadtest -f docker-compose.yml -f docker-compose.override.yml \
+#                        -f scripts/loadtest/docker-compose.loadtest.yml up -d --build
+# 與開發環境的差別：
+# - api、worker 啟用假 Provider（AI_FAKE_PROVIDER，只在非 production 生效），不呼叫任何外部模型
+# - 不用 --reload／watchfiles（輪詢檔案變動本身就吃 CPU，會污染量測），指令與正式 image 一致
+# - 登入與 refresh 的 rate limit 放寬（壓測從同一個 IP、用大量帳號登入）
+# - 每月 AI 預算調高，避免壓測途中被 429 擋掉
+# 所有值都可以用環境變數覆寫（預設值見下方）。
+
+x-loadtest-environment: &loadtest-environment
+  AI_FAKE_PROVIDER: "true"
+  AI_FAKE_PROVIDER_DELAY_SECONDS: ${LOADTEST_AI_DELAY_SECONDS:-1}
+  AI_MONTHLY_BUDGET_TWD: ${LOADTEST_AI_MONTHLY_BUDGET_TWD:-1000000}
+  LOGIN_RATE_LIMIT_IP_MAX: ${LOADTEST_LOGIN_RATE_LIMIT_IP_MAX:-1000000}
+  LOGIN_RATE_LIMIT_ACCOUNT_MAX: ${LOADTEST_LOGIN_RATE_LIMIT_ACCOUNT_MAX:-1000000}
+  REFRESH_RATE_LIMIT_IP_MAX: ${LOADTEST_REFRESH_RATE_LIMIT_IP_MAX:-1000000}
+  REFRESH_RATE_LIMIT_ACCOUNT_MAX: ${LOADTEST_REFRESH_RATE_LIMIT_ACCOUNT_MAX:-1000000}
+
+services:
+  api:
+    command:
+      - uvicorn
+      - app.main:create_app
+      - --factory
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8000"
+      - --proxy-headers
+      - --no-server-header
+      - --workers
+      - "${LOADTEST_API_WORKERS:-1}"
+    environment:
+      <<: *loadtest-environment
+      WATCHFILES_FORCE_POLLING: "false"
+
+  worker:
+    command:
+      - celery
+      - -A
+      - jb_one_worker.celery_app
+      - worker
+      - --loglevel=INFO
+      - --queues=agents
+      - --concurrency=${AI_WORKER_CONCURRENCY:-4}
+    environment:
+      <<: *loadtest-environment
+      WATCHFILES_FORCE_POLLING: "false"

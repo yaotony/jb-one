@@ -60,6 +60,11 @@
 - 相依套件鎖在 `uv.lock`、`pnpm-lock.yaml`；pnpm 只允許 `sharp`、`unrs-resolver` 執行 install script。
 - pip-audit 掃 Python 相依套件。
 
+### 壓測用假 Provider 與上線前複檢（#50）
+
+- `AI_FAKE_PROVIDER` 只在非 production 生效：`APP_ENV=production` 時設為 `true` 會讓 api、worker 啟動失敗，prod compose 另外固定寫死 `false`。壓測環境（`scripts/loadtest/docker-compose.loadtest.yml`）放寬的 rate limit 不可帶到正式環境。
+- `scripts/security-recheck.sh` 把權限矩陣、gitleaks、pip-audit、pnpm audit、暴露面檢查接成可重複執行的腳本；人工項目清單在 [`OPERATIONS.md`](OPERATIONS.md)「正式上線前資安複檢清單」。
+
 ## 尚未實作或已知風險
 
 | 風險 | 說明 | 預定處理 |

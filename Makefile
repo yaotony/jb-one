@@ -9,7 +9,8 @@ UV_RUN := cd $(API_DIR) && uv run --frozen
 .DEFAULT_GOAL := help
 .PHONY: help up down logs ps migrate seed migrate-local seed-local seed-verify \
         install test test-unit lint format config \
-        monitoring-up monitoring-down monitoring-check
+        monitoring-up monitoring-down monitoring-check \
+        loadtest-up loadtest loadtest-down security-recheck
 
 help: ## 列出所有指令
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-16s %s\n", $$1, $$2}'
@@ -48,6 +49,31 @@ monitoring-down: ## 只停止監控元件（平台照常運作）
 
 monitoring-check: ## promtool／amtool／loki 驗證監控設定、儀表板 JSON 格式（需要 docker）
 	./scripts/check-monitoring.sh
+
+# ---- 壓力測試與上線前資安複檢（#50；說明見 docs/OPERATIONS.md） ----
+LOADTEST_PROJECT ?= jb-one-loadtest
+LOADTEST_PROFILES ?=
+LOADTEST_ADMIN_IDENTIFIER ?= admin
+LOADTEST_ADMIN_PASSWORD ?= LoadTest-Admin-Passw0rd!
+LOADTEST_ADMIN_EMAIL ?= loadtest-admin@example.com
+LOADTEST_COMPOSE = COMPOSE_PROFILES=$(LOADTEST_PROFILES) $(COMPOSE) -p $(LOADTEST_PROJECT) \
+	-f docker-compose.yml -f docker-compose.override.yml -f scripts/loadtest/docker-compose.loadtest.yml
+
+loadtest-up: ## 啟動拋棄式壓測環境（專案 jb-one-loadtest：假 Provider、無 hot reload），migrate 並建立壓測管理員
+	ENGINE_VERSION=$$(git rev-parse HEAD 2>/dev/null || echo dev) $(LOADTEST_COMPOSE) up -d --build --wait
+	$(LOADTEST_COMPOSE) run --rm api alembic -c $(ALEMBIC_INI_CONTAINER) upgrade head
+	$(LOADTEST_COMPOSE) run --rm -e SEED_ADMIN_EMAIL=$(LOADTEST_ADMIN_EMAIL) \
+		-e SEED_ADMIN_PASSWORD='$(LOADTEST_ADMIN_PASSWORD)' api python /srv/database/seeds/seed.py
+
+loadtest: ## 壓力測試（k6）：LOADTEST_VUS、LOADTEST_DURATION 等參數見 docs/OPERATIONS.md；報告在 loadtest-results/
+	LOADTEST_ADMIN_IDENTIFIER='$(LOADTEST_ADMIN_IDENTIFIER)' LOADTEST_ADMIN_PASSWORD='$(LOADTEST_ADMIN_PASSWORD)' \
+	LOADTEST_COMPOSE_PROJECT=$(LOADTEST_PROJECT) ./scripts/loadtest/run.sh
+
+loadtest-down: ## 移除壓測環境的容器與資料 volume（-v）
+	$(LOADTEST_COMPOSE) down -v --remove-orphans
+
+security-recheck: ## 正式上線前資安複檢：權限矩陣、gitleaks、pip-audit、pnpm audit、端點暴露設定（清單見 docs/OPERATIONS.md）
+	./scripts/security-recheck.sh
 
 # ---- 不用 docker，直接在主機執行（需要 DATABASE_URL 等環境變數） ----
 install: ## 安裝後端相依套件（依 uv.lock）

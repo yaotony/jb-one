@@ -34,7 +34,19 @@ def default_gateway(factory: async_sessionmaker[AsyncSession], redis: Redis) -> 
         settings = load_gateway_settings()
     except GatewayConfigurationError as exc:
         raise ConfigurationError(str(exc)) from None
-    return build_gateway(settings, state=RedisStateStore(redis), call_log=SqlCallLogStore(factory))
+    fake_tool_inputs = None
+    if settings.ai_fake_provider:
+        # 壓力測試用假 Provider（#50，只在非 production）：Requirement Agent 的工具輸入用測試範例
+        from jb_one_agents.agents.requirement import SUBMIT_TOOL_NAME
+        from jb_one_agents.testing import sample_requirements
+
+        fake_tool_inputs = {SUBMIT_TOOL_NAME: sample_requirements()}
+    return build_gateway(
+        settings,
+        state=RedisStateStore(redis),
+        call_log=SqlCallLogStore(factory),
+        fake_tool_inputs=fake_tool_inputs,
+    )
 
 
 @dataclass

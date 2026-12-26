@@ -36,6 +36,8 @@ tests/               pytest（httpx AsyncClient 對 ASGI app 發請求）
 | `APP_VERSION` | 否 | 顯示在 `/health`，預設 `0.1.0` |
 | `LOG_LEVEL` | 否 | 預設 `INFO` |
 | `HEALTH_CHECK_TIMEOUT_SECONDS` | 否 | 每項依賴檢查逾時秒數，預設 2 |
+| `DATABASE_POOL_SIZE` | 否 | 每個 api 程序的常駐資料庫連線數，程式碼預設 5、compose 預設 20（1～200） |
+| `DATABASE_MAX_OVERFLOW` | 否 | 尖峰時額外連線數，程式碼預設 10、compose 預設 20（0～200）；總連線數 ≈ （兩者相加）× api 程序數，不可超過 PostgreSQL `max_connections` |
 | `CORS_ORIGINS` | 否 | 允許的前端 origin，逗號分隔，預設 `http://localhost:3000,http://127.0.0.1:3000`；不可用 `*` |
 | `JWT_SECRET` | staging／production 必填 | access token 簽章金鑰，至少 32 字元；development／test 未設定時每次啟動隨機產生 |
 | `JWT_ALGORITHM` | 否 | `HS256`（預設）／`HS384`／`HS512` |

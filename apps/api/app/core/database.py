@@ -18,10 +18,19 @@ from sqlalchemy.ext.asyncio import (
 )
 
 
-def create_engine(database_url: str, *, connect_timeout: float = 5.0) -> AsyncEngine:
+def create_engine(
+    database_url: str,
+    *,
+    connect_timeout: float = 5.0,
+    pool_size: int = 5,
+    max_overflow: int = 10,
+) -> AsyncEngine:
+    """連線池預設與 SQLAlchemy 相同（5＋10）；api 以 `DATABASE_POOL_SIZE` 等環境變數調整。"""
     return create_async_engine(
         database_url,
         pool_pre_ping=True,
+        pool_size=pool_size,
+        max_overflow=max_overflow,
         connect_args={"timeout": connect_timeout},
     )
 

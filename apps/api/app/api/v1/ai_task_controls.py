@@ -20,6 +20,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from typing import Annotated, Any
 
@@ -191,7 +192,8 @@ async def retry_task(
         {"project_id": parent.project_id, "retry_count": retry_count, "as_manager": as_manager},
     )
     try:
-        _enqueue(request, parent.id)
+        # Celery `delay()` 是同步的網路呼叫：丟到執行緒，不阻塞 event loop（#50 壓測）
+        await asyncio.to_thread(_enqueue, request, parent.id)
     except Exception:
         logger.exception("agent_task_enqueue_failed", task_id=str(parent.id))
         reason = "背景工作佇列暫時無法使用，任務沒有開始執行；請稍後重新送出"

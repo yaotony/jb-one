@@ -53,7 +53,7 @@ for label in dev prod; do
   json_var="${label}_json"
   for service in "${monitoring_services[@]}"; do
     jq -e --arg s "$service" '.services | has($s)' <<<"${!json_var}" >/dev/null \
-      || fail "$label 組合缺少監控服務 $service（.env 要有 COMPOSE_PROFILES=monitoring）"
+      || fail "$label 組合缺少監控服務 ${service}（.env 要有 COMPOSE_PROFILES=monitoring）"
   done
 done
 echo "監控服務（${monitoring_services[*]}）在開發與 prod 組合都存在"

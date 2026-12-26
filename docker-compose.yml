@@ -78,6 +78,9 @@ services:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
       REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
       HEALTH_CHECK_TIMEOUT_SECONDS: ${HEALTH_CHECK_TIMEOUT_SECONDS:-2}
+      # 資料庫連線池（每個 api 程序；compose 預設 20＋20，壓力測試調校結果見 docs/OPERATIONS.md「效能測試」；程式碼預設仍是 5＋10）
+      DATABASE_POOL_SIZE: ${DATABASE_POOL_SIZE:-20}
+      DATABASE_MAX_OVERFLOW: ${DATABASE_MAX_OVERFLOW:-20}
       # ---- CORS 與前端位址（JWT_SECRET 由 override／prod 各自給，prod 強制必填）----
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
       FRONTEND_URL: ${FRONTEND_URL:-http://127.0.0.1:3000}
@@ -128,6 +131,9 @@ services:
       AI_CIRCUIT_OPEN_SECONDS: ${AI_CIRCUIT_OPEN_SECONDS:-60}
       AI_USAGE_CACHE_SECONDS: ${AI_USAGE_CACHE_SECONDS:-60}
       AI_REDIS_KEY_PREFIX: ${AI_REDIS_KEY_PREFIX:-jb-one:ai}
+      # 壓力測試用假 Provider（#50）：只在非 production 生效，APP_ENV=production 時啟用會讓 api／worker 啟動失敗
+      AI_FAKE_PROVIDER: ${AI_FAKE_PROVIDER:-false}
+      AI_FAKE_PROVIDER_DELAY_SECONDS: ${AI_FAKE_PROVIDER_DELAY_SECONDS:-1}
       AI_MASK_EXTRA_RULES_JSON: ${AI_MASK_EXTRA_RULES_JSON:-}
       # ---- 對話附件（存在 volume `attachments`；單檔上限位元組，預設 20 MB）----
       ATTACHMENT_ROOT: /data/attachments

@@ -36,6 +36,8 @@ curl -s http://127.0.0.1:8000/health/ready
 
 監控元件屬於 compose profile `monitoring`，`.env` 的 `COMPOSE_PROFILES=monitoring`（`.env.example` 預設值）時 `make up` 會一起啟動；設成空字串就只跑平台。`make monitoring-up`／`monitoring-down` 單獨啟停監控，平台不受影響。
 
+壓力測試與上線前資安複檢：`make loadtest-up`／`loadtest`／`loadtest-down`、`make security-recheck`，說明見 [`OPERATIONS.md`](OPERATIONS.md)。
+
 `make down` 停止服務（保留資料 volume），`make logs`、`make ps` 看狀態，`make config` 驗證 compose 檔，`make help` 列出全部指令。
 
 ### 不用 docker 跑應用
@@ -90,7 +92,9 @@ DATABASE_URL=postgresql+asyncpg://... uv run alembic -c ../../database/alembic.i
 | backend | ruff、mypy、`alembic upgrade head`、`alembic check`、seed 兩次比對、pytest（含真實 PostgreSQL／Redis） |
 | infrastructure | `scripts/check-compose.sh`（含監控服務與解耦檢查）、`scripts/check-monitoring.sh`（promtool、amtool、loki、儀表板 JSON）、gitleaks、pip-audit |
 
-CI 不會 build Docker image，也不會啟動 compose。
+另有手動觸發的 `.github/workflows/loadtest.yml`（`workflow_dispatch`，不在必跑流程）：壓力測試與資安複檢，見 [`OPERATIONS.md`](OPERATIONS.md)。
+
+CI 不會 build Docker image，也不會啟動 compose（上述手動 workflow 除外）。
 
 > 截至 2026-12-25，三個 job 都因 GitHub 帳單問題沒有啟動，見 `PHASE_0_REPORT.md`。
 

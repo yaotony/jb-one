@@ -75,7 +75,10 @@ def create_app(
 
     app.state.settings = settings
     app.state.db_engine = create_engine(
-        settings.database_url, connect_timeout=settings.health_check_timeout_seconds
+        settings.database_url,
+        connect_timeout=settings.health_check_timeout_seconds,
+        pool_size=settings.database_pool_size,
+        max_overflow=settings.database_max_overflow,
     )
     app.state.session_factory = create_session_factory(app.state.db_engine)
     app.state.redis = RedisManager(
