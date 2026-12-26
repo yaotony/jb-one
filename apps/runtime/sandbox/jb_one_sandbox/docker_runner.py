@@ -62,6 +62,9 @@ MAX_DETAIL_LINES = 40
 DEFAULT_PORTS = {"api": 8000, "page": 3000}
 
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+# push 串流最後一行：`<tag>: digest: sha256:<hex> size: <n>`（經典 image store 另外有 aux.Digest，
+# containerd image store 只有這一行）
+_PUSH_DIGEST = re.compile(r"digest:\s*(sha256:[0-9a-f]{64})")
 _BEGIN = re.compile(r"^::jb-one-begin::(?P<name>[a-z_]+)$")
 _END = re.compile(r"^::jb-one-check::(?P<name>[a-z_]+)::(?P<code>\d+)$")
 _INSTALL_FAILED = "::jb-one-install-failed::"
@@ -665,6 +668,10 @@ class DockerSandboxRunner:
                 aux = chunk.get("aux") or {}
                 if isinstance(aux, dict) and str(aux.get("Digest", "")).startswith("sha256:"):
                     digest = str(aux["Digest"])
+                elif digest is None and (
+                    found := _PUSH_DIGEST.search(str(chunk.get("status", "")))
+                ):
+                    digest = found.group(1)
         except SandboxUnavailableError:
             raise
         except (APIError, DockerException, RequestException) as exc:
