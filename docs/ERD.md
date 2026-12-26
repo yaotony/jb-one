@@ -707,7 +707,7 @@ CHECK：`user_id`、`department_id`、`platform_role_code` 恰好一個有值。
 `id` PK、`flow_id`（FK CASCADE）、`flow_version` int（建立時的 `active_version`）、`event_id`（FK → event_outbox，SET NULL）、`n8n_execution_id` varchar(64)、`status`（CHECK queued／running／succeeded／failed）、`started_at`、`finished_at`、`error` text（存前 2000 字）、`rerun_of`（FK → 自己，SET NULL）、`created_by`（FK → users，SET NULL；重跑的人）、`created_at`、`updated_at`。
 索引 `(flow_id, created_at)`、`(event_id)`；部分 UNIQUE `uq_automation_flow_runs_flow_execution`（`(flow_id, n8n_execution_id) WHERE n8n_execution_id IS NOT NULL`，同一次 n8n 執行只有一筆）。
 
-## notification_preferences（0012，#63）
+## notification_preferences（0021，#63）
 
 使用者的通知偏好（使用者 × Project × 事件型別 × 管道）。**沒有任何一列＝全部開啟**；判斷時越具體越優先：
 (Project, 事件) > (Project, 全部事件) > (全部專案, 事件) > (全部專案, 全部事件) > 預設開
@@ -725,7 +725,7 @@ CHECK：`user_id`、`department_id`、`platform_role_code` 恰好一個有值。
 
 UNIQUE `uq_notification_preferences_scope`：`(user_id, project_id, event_type, channel)` **NULLS NOT DISTINCT**（PostgreSQL 15+），NULL 也算同一個值。`PUT /me/notification-preferences` 整份取代該使用者的列。
 
-## notification_deliveries（0012，#63）
+## notification_deliveries（0021，#63）
 
 平台每寄一封信（或送一則 Teams）一列（`app/services/notification_delivery.py`）。只記摘要，不存內文。
 
