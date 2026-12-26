@@ -26,10 +26,11 @@ import json
 import logging
 import time
 import uuid
-from collections.abc import AsyncGenerator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
+from typing import Any
 
 from jb_one_llm import metrics as gateway_metrics
 from jb_one_llm.errors import (
@@ -49,6 +50,7 @@ from jb_one_llm.masking import Masker, MaskResult, rules_from_json
 from jb_one_llm.pricing import PriceTable, parse_prices
 from jb_one_llm.providers.anthropic import AnthropicProvider
 from jb_one_llm.providers.base import Provider
+from jb_one_llm.providers.loadtest import LoadTestProvider
 from jb_one_llm.providers.placeholders import LocalProvider, OpenAIProvider
 from jb_one_llm.resilience import CircuitBreaker, backoff_delay
 from jb_one_llm.settings import GatewaySettings
@@ -568,12 +570,24 @@ def build_gateway(
     call_log: CallLogStore,
     clock: Callable[[], datetime] | None = None,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    fake_tool_inputs: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> AIGateway:
-    """正式組裝：Anthropic（依 key 決定是否已設定）＋ OpenAI／Local 佔位。"""
-    key = settings.anthropic_api_key
-    anthropic_provider = AnthropicProvider(
-        None if key is None else key.get_secret_value(), base_url=settings.anthropic_base_url
-    )
+    """正式組裝：Anthropic（依 key 決定是否已設定）＋ OpenAI／Local 佔位。
+
+    `AI_FAKE_PROVIDER=true`（只允許非 production，見 `GatewaySettings`）時，Anthropic 換成
+    `LoadTestProvider`（壓力測試用，不連外部）；`fake_tool_inputs` 是它遇到工具呼叫時的固定輸入
+    （工具名稱 → 輸入），由呼叫端（worker）提供，Gateway 本身不認識任何 Agent 的工具。
+    """
+    anthropic_provider: Provider
+    if settings.ai_fake_provider:
+        anthropic_provider = LoadTestProvider(
+            delay_seconds=settings.ai_fake_provider_delay_seconds, tool_inputs=fake_tool_inputs
+        )
+    else:
+        key = settings.anthropic_api_key
+        anthropic_provider = AnthropicProvider(
+            None if key is None else key.get_secret_value(), base_url=settings.anthropic_base_url
+        )
     return AIGateway(
         settings,
         state=state,

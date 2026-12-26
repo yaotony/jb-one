@@ -42,3 +42,4 @@ restore-drill-reports/
 # Playwright E2E（#P5-g）
 tests/e2e/test-results/
 tests/e2e/playwright-report/
+loadtest-results/

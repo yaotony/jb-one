@@ -1,0 +1,178 @@
+# 壓力測試與正式上線前資安複檢（#50）：只能手動觸發（Actions → Run workflow），不進 PR／main 的必跑流程。
+# - loadtest：在 runner 上用 compose 起拋棄式環境（假 Provider），跑 k6，報告當成 artifact 上傳
+# - security-recheck：scripts/security-recheck.sh（權限矩陣、gitleaks、pip-audit、pnpm audit、暴露設定）
+# 說明見 docs/OPERATIONS.md「效能測試」「正式上線前資安複檢清單」。
+# 第三方 action 鎖完整 commit SHA；只有 contents: read；不使用任何 secret。
+name: Loadtest and security recheck
+
+on:
+  workflow_dispatch:
+    inputs:
+      vus:
+        description: 同時使用者數（規格目標 100；GitHub 標準 runner 只有 4 vCPU，大規模結果僅供參考）
+        required: false
+        default: "20"
+        type: string
+      duration:
+        description: 持續時間（k6 格式，例如 2m、10m）
+        required: false
+        default: "2m"
+        type: string
+      run_loadtest:
+        description: 執行壓力測試
+        required: false
+        default: true
+        type: boolean
+      run_security_recheck:
+        description: 執行資安複檢
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+env:
+  UV_VERSION: "0.14.0"
+  PYTHON_VERSION: "3.13"
+
+jobs:
+  loadtest:
+    name: loadtest
+    if: ${{ inputs.run_loadtest }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      LOADTEST_VUS: ${{ inputs.vus }}
+      LOADTEST_DURATION: ${{ inputs.duration }}
+      # 拋棄式環境的壓測管理員（只存在於這個 runner 的容器，結束即銷毀）
+      LOADTEST_ADMIN_PASSWORD: ci-only-loadtest-admin-passw0rd
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: 準備 .env（範本的假值；關閉監控 profile 以節省資源）
+        run: |
+          cp .env.example .env
+          sed -i 's/^COMPOSE_PROFILES=.*/COMPOSE_PROFILES=/' .env
+
+      - name: 啟動壓測環境（build、migrate、建立壓測管理員）
+        run: make loadtest-up
+
+      - name: 壓力測試（k6）
+        id: run
+        run: make loadtest
+        continue-on-error: true
+
+      - name: 報告寫入 job summary
+        if: always()
+        run: |
+          if ls loadtest-results/*/report.md >/dev/null 2>&1; then
+            cat loadtest-results/*/report.md >>"$GITHUB_STEP_SUMMARY"
+          else
+            echo "沒有產生報告，請看 loadtest 步驟的輸出" >>"$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: 上傳報告
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: loadtest-report
+          path: loadtest-results/
+          if-no-files-found: warn
+
+      - name: 清掉壓測環境
+        if: always()
+        run: make loadtest-down
+
+      - name: 結果
+        if: steps.run.outcome == 'failure'
+        run: |
+          echo "壓力測試未達規格目標（或規模未達 100 人），細節見 job summary 的報告" >&2
+          exit 1
+
+  security-recheck:
+    name: security-recheck
+    if: ${{ inputs.run_security_recheck }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: pgvector/pgvector:0.8.7-pg18-trixie
+        env:
+          POSTGRES_DB: jb_one_ci
+          POSTGRES_USER: jb_one_ci
+          # CI 專用的拋棄式資料庫密碼，不是 secret
+          POSTGRES_PASSWORD: ci-only-not-secret
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U jb_one_ci -d jb_one_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+      redis:
+        image: redis:8.12.2-trixie
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+    env:
+      DATABASE_URL: postgresql+asyncpg://jb_one_ci:ci-only-not-secret@127.0.0.1:5432/jb_one_ci
+      REDIS_URL: redis://127.0.0.1:6379/0
+      APP_ENV: test
+      GITLEAKS_VERSION: "8.30.1"
+      GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+    steps:
+      - name: Checkout（完整歷史供 secret scanning）
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: ${{ env.PYTHON_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: apps/api/uv.lock
+
+      - name: Set up pnpm（版本取自根 package.json 的 packageManager）
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+
+      - name: Install dependencies
+        run: |
+          pnpm install --frozen-lockfile
+          (cd apps/api && uv sync --frozen)
+
+      - name: Migrate 測試資料庫
+        working-directory: apps/api
+        run: uv run --frozen alembic -c ../../database/alembic.ini upgrade head
+
+      - name: 安裝 gitleaks
+        run: |
+          curl -fsSL -o /tmp/gitleaks.tar.gz \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          echo "${GITLEAKS_SHA256}  /tmp/gitleaks.tar.gz" | sha256sum --check --strict
+          sudo tar -xzf /tmp/gitleaks.tar.gz -C /usr/local/bin gitleaks
+
+      - name: 資安複檢（scripts/security-recheck.sh）
+        run: ./scripts/security-recheck.sh --report security-recheck.md
+
+      - name: 清單寫入 job summary
+        if: always()
+        run: |
+          if [ -f security-recheck.md ]; then cat security-recheck.md >>"$GITHUB_STEP_SUMMARY"; fi

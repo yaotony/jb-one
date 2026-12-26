@@ -197,6 +197,11 @@ AI 寫的程式碼只在用過即丟的 Sandbox 容器裡建置與執行（#40�
 - Playwright E2E（`tests/e2e`，CI 的 `e2e` job）跑登入、建 Project、工作區送需求、列表頁；不連真模型（worker `AI_PROVIDER=demo`）、不用 secret。
 - worker 的 `AI_PROVIDER=demo` 在 `APP_ENV` 為 staging／production 時拒絕啟動，避免正式環境跑到假模型。
 
+### 壓測用假 Provider 與上線前複檢（#50）
+
+- `AI_FAKE_PROVIDER` 只在非 production 生效：`APP_ENV=production` 時設為 `true` 會讓 api、worker 啟動失敗，prod compose 另外固定寫死 `false`。壓測環境（`scripts/loadtest/docker-compose.loadtest.yml`）放寬的 rate limit 不可帶到正式環境。
+- `scripts/security-recheck.sh` 把權限矩陣、gitleaks、pip-audit、pnpm audit、暴露面檢查接成可重複執行的腳本；人工項目清單在 [`OPERATIONS.md`](OPERATIONS.md)「正式上線前資安複檢清單」。
+
 ## 尚未實作或已知風險
 
 | 風險 | 說明 | 預定處理 |

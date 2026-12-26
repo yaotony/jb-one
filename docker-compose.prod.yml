@@ -39,6 +39,8 @@ services:
       FRONTEND_URL: ${FRONTEND_URL:?請設定 FRONTEND_URL（前端對外網址）}
       # 正式環境一律只在 HTTPS 傳送 refresh cookie，不讀 .env
       AUTH_COOKIE_SECURE: "true"
+      # 假 Provider 只給壓力測試用，正式環境固定關閉（不讀 .env；開了也會因 APP_ENV=production 啟動失敗）
+      AI_FAKE_PROVIDER: "false"
       # SSO 其餘變數見基底 compose；這裡明確寫出讓 prod 組合一眼看得到（未設定即關閉）
       SSO_ENABLED: ${SSO_ENABLED:-false}
       SECRETS_ENCRYPTION_KEY: ${SECRETS_ENCRYPTION_KEY:?請設定 SECRETS_ENCRYPTION_KEY（至少 32 字元）}
@@ -54,6 +56,7 @@ services:
     pull_policy: missing
     environment:
       APP_ENV: production
+      AI_FAKE_PROVIDER: "false"
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       SECRETS_ENCRYPTION_KEY: ${SECRETS_ENCRYPTION_KEY:?請設定 SECRETS_ENCRYPTION_KEY（至少 32 字元）}
       SERVICE_SIGNING_SECRET: ${SERVICE_SIGNING_SECRET:?請設定 SERVICE_SIGNING_SECRET（至少 32 字元）}
@@ -90,6 +93,8 @@ services:
     pull_policy: missing
     environment:
       APP_ENV: production
+      # Maintenance Agent 也經 AI Gateway；假 Provider 正式環境固定關閉（#50）
+      AI_FAKE_PROVIDER: "false"
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
 
   restore-db:
