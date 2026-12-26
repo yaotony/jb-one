@@ -62,7 +62,7 @@ response.usage, response.cost_twd, response.masked_hits, response.dimensions, re
 - 單次最多 `AI_EMBEDDING_MAX_BATCH`（預設 64）段，呼叫端自己分批。
 - `EmbeddingProvider`（`providers/base.py`）和對話的 `Provider` 是不同介面，用 `gateway.set_embedding_provider()` 註冊；對話 Provider 清單（Agent 管理頁、`GET /ai/providers`）不會出現 voyage。
 - `VoyageProvider`：`Authorization: Bearer VOYAGE_API_KEY`，body 含 `input`、`model`、`truncation: true`、`input_type`、`output_dimension`（`output_dimension` 只對 voyage-3.5、voyage-3-large、voyage-code-3、voyage-4 系列送）。錯誤轉成 `ProviderError`，訊息不含 key 與內容。
-- 維度寫死在資料庫 `knowledge_chunks.embedding vector(N)`，N 是 migration 0011 執行當下的 `AI_EMBEDDING_DIMENSIONS`；換模型或維度要新 migration 並重新處理全部文件。
+- 維度寫死在資料庫 `knowledge_chunks.embedding vector(N)`，N 是 migration 0019 執行當下的 `AI_EMBEDDING_DIMENSIONS`；換模型或維度要新 migration 並重新處理全部文件。
 - 測試用 `FakeEmbeddingProvider`（`jb_one_llm.testing`）：以特徵雜湊產生確定性向量，共用詞越多越相近；`script` 可放 `FakeStep.error(...)`、`FakeStep.timeout()` 先失敗幾次，`dimensions` 可刻意回錯誤維度，`requests` 留下收到的（已遮罩）請求。
 
 ```python

@@ -64,7 +64,7 @@ compose 缺值拒絕啟動。啟動順序：`n8n-db-init`（建 n8n 的受限 DB
 | `AI_CONTEXT_MAX_MESSAGES`、`AI_CONTEXT_MAX_TOKENS`、`AI_CONTEXT_SUMMARY_MAX_TOKENS` | 30、60000、800 | 專案上下文上限 |
 | `ATTACHMENT_ROOT`、`ATTACHMENT_MAX_BYTES` | `/data/attachments`、20 MB | 附件 volume 與單檔上限 |
 | `VOYAGE_API_KEY` | 空 | 知識庫 embedding 的供應商 key（Voyage AI，ADR-0015）；只有 Gateway 讀；沒設時知識文件處理失敗並標示原因 |
-| `AI_EMBEDDING_PROVIDER`、`AI_EMBEDDING_MODEL`、`AI_EMBEDDING_DIMENSIONS`、`AI_EMBEDDING_MAX_BATCH` | `voyage`、`voyage-3.5`、1024、64 | **維度要和資料庫 `vector(N)` 一致**：`make migrate` 跑 0011 時取這個值，之後改維度要新 migration 並重新處理全部文件 |
+| `AI_EMBEDDING_PROVIDER`、`AI_EMBEDDING_MODEL`、`AI_EMBEDDING_DIMENSIONS`、`AI_EMBEDDING_MAX_BATCH` | `voyage`、`voyage-3.5`、1024、64 | **維度要和資料庫 `vector(N)` 一致**：`make migrate` 跑 0019 時取這個值，之後改維度要新 migration 並重新處理全部文件 |
 | `AI_EMBEDDING_PRICES_JSON` | 內建 | embedding 價格（USD／百萬 token），需 owner 確認後覆寫 |
 | `KNOWLEDGE_ROOT`、`KNOWLEDGE_MAX_BYTES` | `/data/knowledge`、20 MB | 知識文件 volume（api 可寫、worker 唯讀）與單檔上限 |
 | `KNOWLEDGE_CHUNK_TOKENS`、`KNOWLEDGE_CHUNK_OVERLAP` | 500、50 | 切段長度與重疊（重疊須小於段長） |
@@ -244,7 +244,7 @@ fake.requests                                       # 每次收到的（已遮�
 export PATH=/opt/homebrew/opt/postgresql@15/bin:$PATH
 SCRATCH=$(mktemp -d)            # 用完整個刪掉即可，不碰任何專案資料
 
-# 1. 臨時 PostgreSQL（CI 用 pg18＋pgvector；migration 0011 起會 `CREATE EXTENSION vector`，臨時資料庫也要裝 pgvector）
+# 1. 臨時 PostgreSQL（CI 用 pg18＋pgvector；migration 0019 起會 `CREATE EXTENSION vector`，臨時資料庫也要裝 pgvector）
 initdb -D "$SCRATCH/pg" -U jb_one_test --auth=trust -E UTF8
 # unix_socket_directories 設空：路徑太長（>103 bytes）會讓 postgres 起不來
 pg_ctl -D "$SCRATCH/pg" -o "-p 55472 -c unix_socket_directories= -c listen_addresses=127.0.0.1" -l "$SCRATCH/pg.log" start

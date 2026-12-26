@@ -663,7 +663,7 @@ compose 的一次性服務 `n8n-db-init`（`integrations/n8n/db-init.sh`）建�
 `n8n` schema，給 n8n 放它自己的表（`DB_POSTGRESDB_SCHEMA=n8n`）。表由 n8n 管理，不在 ORM、migration
 與本文件內；Alembic 只比對 `public`。
 
-## knowledge_documents（0011，#70）
+## knowledge_documents（0019，#70）
 
 一份公司知識文件（原檔在 `KNOWLEDGE_ROOT`，段落與向量在 `knowledge_chunks`）。
 
@@ -690,7 +690,7 @@ compose 的一次性服務 `n8n-db-init`（`integrations/n8n/db-init.sh`）建�
 
 索引 `ix_knowledge_documents_department_id_status`（`department_id`, `status`）。
 
-## knowledge_chunks（0011，#70）
+## knowledge_chunks（0019，#70）
 
 文件的檢索段落（只有 `id` 與 `created_at`，沒有 `updated_at`）。每次處理新版本時整批換掉。
 

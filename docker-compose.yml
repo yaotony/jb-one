@@ -143,7 +143,7 @@ services:
       INTEGRATIONS_BLOCKED_HOSTS: ${INTEGRATIONS_BLOCKED_HOSTS:-localhost,postgres,redis,api,worker,web,n8n}
       # ---- Embedding（知識庫；ADR-0015，預設值與 integrations/llm/jb_one_llm/settings.py 一致）----
       # 未設定 key 時知識文件處理與檢索回 503（AI_PROVIDER_NOT_CONFIGURED）。
-      # AI_EMBEDDING_DIMENSIONS 也是 `make migrate`（api container 跑 alembic 0011）建立 vector(N) 的維度來源
+      # AI_EMBEDDING_DIMENSIONS 也是 `make migrate`（api container 跑 alembic 0019）建立 vector(N) 的維度來源
       # VOYAGE_BASE_URL（測試或內部 proxy）一般不設，所以不在這裡傳；要用時自行加一行
       VOYAGE_API_KEY: ${VOYAGE_API_KEY:-}
       AI_EMBEDDING_PROVIDER: ${AI_EMBEDDING_PROVIDER:-voyage}

@@ -10,8 +10,8 @@
 - 降級：刪兩張表與 call_type 欄位；**不** DROP EXTENSION（同一個資料庫可能有其他用途，
   且移除 extension 需要超級使用者）。
 
-Revision ID: 0011
-Revises: 0009
+Revision ID: 0019
+Revises: 0018
 Create Date: 2026-12-25 12:00:00.000000+00:00
 """
 
@@ -22,8 +22,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision: str = "0011"
-down_revision: str | Sequence[str] | None = "0009"
+revision: str = "0019"
+down_revision: str | Sequence[str] | None = "0018"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

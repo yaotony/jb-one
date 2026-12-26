@@ -1,4 +1,4 @@
-"""migration 0011 可升可降：pgvector、知識庫兩張表、HNSW 與一般索引、llm_calls.call_type。"""
+"""migration 0019 可升可降：pgvector、知識庫兩張表、HNSW 與一般索引、llm_calls.call_type。"""
 
 from __future__ import annotations
 
@@ -21,9 +21,9 @@ async def _indexes(url: str, table: str) -> dict[str, str]:
     return {row["indexname"]: row["indexdef"] for row in rows}
 
 
-async def test_migration_0011_upgrades_and_downgrades(scratch_database: str) -> None:
+async def test_migration_0019_upgrades_and_downgrades(scratch_database: str) -> None:
     url = scratch_database
-    _ok(alembic_args("upgrade", "0009"), url)
+    _ok(alembic_args("upgrade", "0018"), url)
     assert "knowledge_documents" not in await _tables(url)
     _ok(alembic_args("upgrade", "head"), url)
 
@@ -60,7 +60,7 @@ async def test_migration_0011_upgrades_and_downgrades(scratch_database: str) -> 
             "mime_type, size_bytes) VALUES ('x', 'x.md', 'secret', 'a/b', 'text/plain', 1)",
         )
 
-    _ok(alembic_args("downgrade", "0009"), url)
+    _ok(alembic_args("downgrade", "0018"), url)
     tables = await _tables(url)
     assert "knowledge_documents" not in tables and "knowledge_chunks" not in tables
     assert not await _fetch(
@@ -71,7 +71,7 @@ async def test_migration_0011_upgrades_and_downgrades(scratch_database: str) -> 
     _ok(alembic_args("upgrade", "head"), url)
 
 
-async def test_migration_0011_uses_configured_dimensions(scratch_database: str) -> None:
+async def test_migration_0019_uses_configured_dimensions(scratch_database: str) -> None:
     url = scratch_database
     result = run_tool(alembic_args("upgrade", "head"), url, AI_EMBEDDING_DIMENSIONS="512")
     assert result.returncode == 0, result.stderr
