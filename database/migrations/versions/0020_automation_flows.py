@@ -9,8 +9,8 @@
 - 降級：先刪除流程副本事件（否則拿掉欄位後會被當成廣播事件再送一次）、拿掉
   `event_outbox.target_flow_id`，再刪三張表。
 
-Revision ID: 0010
-Revises: 0011
+Revision ID: 0020
+Revises: 0019
 Create Date: 2026-12-25 09:00:29.421833+00:00
 """
 
@@ -20,8 +20,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision: str = "0010"
-down_revision: str | Sequence[str] | None = "0011"
+revision: str = "0020"
+down_revision: str | Sequence[str] | None = "0019"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

@@ -625,7 +625,7 @@ CHECK：`user_id`、`department_id`、`platform_role_code` 恰好一個有值。
 | `locked_until` | timestamptz | 可 NULL；投遞程序認領後的租約到期時間，回寫結果時清掉（認領中的事件不會被別的副本再拿、恢復時也不會被重置） |
 | `last_error` | text | 可 NULL；最後一次失敗原因（`HTTP 503：…`、`逾時（ReadTimeout）`…） |
 | `delivered_at` | timestamptz | 可 NULL |
-| `target_flow_id` | uuid | 可 NULL，FK → `automation_flows.id`（CASCADE）；NULL＝廣播事件（送 `jb-one-events`），有值＝送給這條流程的副本（送 `jb-one-flows/{flow_id}`，0010） |
+| `target_flow_id` | uuid | 可 NULL，FK → `automation_flows.id`（CASCADE）；NULL＝廣播事件（送 `jb-one-events`），有值＝送給這條流程的副本（送 `jb-one-flows/{flow_id}`，0020） |
 | `created_at` | timestamptz | NOT NULL，預設 `now()` |
 
 索引 `(status, next_attempt_at)`（投遞程序撈到期的 pending）、`(project_id, occurred_at)`、
@@ -665,7 +665,7 @@ CHECK：`user_id`、`department_id`、`platform_role_code` 恰好一個有值。
 | `connection_id` | uuid | PK（複合），FK → `external_connections.id`（CASCADE） |
 | `project_id` | uuid | PK（複合），FK → `projects.id`（CASCADE），索引 |
 | `created_at` | timestamptz | NOT NULL，預設 `now()`（沒有 `id`、`updated_at`） |
-## automation_flows（0010，#62）
+## automation_flows（0020，#62）
 
 自動化流程：屬於一個 Project，由 n8n 執行（`app/services/automation_flows.py`）。
 
@@ -690,11 +690,11 @@ CHECK：`user_id`、`department_id`、`platform_role_code` 恰好一個有值。
 索引 `(project_id, status)`；部分索引 `ix_automation_flows_due`（`next_run_at`，`WHERE status = 'active' AND next_run_at IS NOT NULL`，平台排程撈到期）、`ix_automation_flows_subscription`（`(project_id, trigger_event_type)`，`WHERE status = 'active'`，事件分送）。
 刪除是硬刪除（只允許 draft／disabled），版本、執行紀錄、副本事件一起 CASCADE。
 
-## automation_flow_versions（0010，#62）
+## automation_flow_versions（0020，#62）
 
 `id` PK、`flow_id`（FK CASCADE）、`version` int、`definition` jsonb NOT NULL（正規化後的 n8n workflow：`nodes`、`connections`、`settings`；**不含 secret**，只有佔位字串）、`node_types` varchar[] NOT NULL（去重排序）、`note` varchar(500)、`created_by`（FK → users，SET NULL）、`created_at`。UNIQUE `(flow_id, version)`；舊版本不修改。
 
-## automation_flow_runs（0010，#62）
+## automation_flow_runs（0020，#62）
 
 執行紀錄：n8n 回報（`POST /automation/runs/report`）或重跑時建立。
 `id` PK、`flow_id`（FK CASCADE）、`flow_version` int（建立時的 `active_version`）、`event_id`（FK → event_outbox，SET NULL）、`n8n_execution_id` varchar(64)、`status`（CHECK queued／running／succeeded／failed）、`started_at`、`finished_at`、`error` text（存前 2000 字）、`rerun_of`（FK → 自己，SET NULL）、`created_by`（FK → users，SET NULL；重跑的人）、`created_at`、`updated_at`。
