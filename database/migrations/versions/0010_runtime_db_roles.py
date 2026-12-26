@@ -21,7 +21,7 @@
   若其他 PR 的 migration 先合併，改 down_revision 並重跑 alembic check。
 
 Revision ID: 0010
-Revises: 0012
+Revises: 0016
 Create Date: 2026-12-25 18:00:00.000000+00:00
 """
 
@@ -34,8 +34,8 @@ from alembic import op
 from app.core.config import load_runtime_role_settings
 
 revision: str = "0010"
-# #51 的 0011、#52 的 0012 先合併進 main，所以接在 0012 之後（編號 0010 沿用先前的保留號）
-down_revision: str | Sequence[str] | None = "0012"
+# 0011～0016 先合併進 main，所以接在 0016 之後（編號 0010 沿用先前的保留號）
+down_revision: str | Sequence[str] | None = "0016"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
