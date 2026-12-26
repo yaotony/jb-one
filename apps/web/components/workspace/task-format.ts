@@ -59,6 +59,26 @@ export function isAwaitingMerge(task: AgentTask): boolean {
   return task.status === "queued" && task.result?.code_status === "awaiting_merge";
 }
 
+export const WAITING_SECRETS_LABEL = "等待憑證";
+
+/**
+ * 部署階段在等應用憑證（P4-f #54）：子任務 `waiting_user` 且 `result.waiting_reason=secrets`，
+ * 父任務彙總後同樣帶 `waiting_reason`／`missing_secrets`。不是這種等待就回 null。
+ */
+export function waitingSecrets(task: AgentTask): { missing: string[] } | null {
+  const child = task.children.find((c) => c.status === "waiting_user" && c.result?.waiting_reason === "secrets");
+  const parent = task.status === "waiting_user" && task.result?.waiting_reason === "secrets" ? task.result : null;
+  const source = child?.result ?? parent;
+  if (!source) return null;
+  const names = source.missing_secrets ?? parent?.missing_secrets;
+  return { missing: Array.isArray(names) ? names.map(String) : [] };
+}
+
+/** 子任務是不是在等應用憑證。 */
+export function isWaitingSecrets(child: AgentTask): boolean {
+  return child.status === "waiting_user" && child.result?.waiting_reason === "secrets";
+}
+
 /** 會讓人需要介入的程式碼階段失敗（自動修正用完、平台問題…）。 */
 const HUMAN_STAGES = ["database", "backend", "frontend", "build"];
 
@@ -94,6 +114,7 @@ function stageNote(task: AgentTask, child: AgentTask): string | undefined {
   if (child.status === "not_implemented") return notImplementedNote(child.stage);
   if (child.status === "skipped") return SKIPPED_NOTE;
   if (child.status === "queued" && isAwaitingMerge(task) && child.stage === "deployment") return "待合併後部署";
+  if (isWaitingSecrets(child)) return WAITING_SECRETS_LABEL;
   if (child.status === "queued" && isContractConfirmed(task) && CODE_STAGES.includes(child.stage ?? "")) {
     return CODE_PENDING_NOTE;
   }

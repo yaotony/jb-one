@@ -9,7 +9,16 @@ import type { ApiClientOptions } from "@/lib/api-client";
 import { getSpecification } from "@/lib/tasks-api";
 import { describeFailure } from "@/lib/projects-api";
 import { Button } from "@/components/ui/button";
-import { CodeStages, codeNotices, hasCodeStages, type BuildRef, type PullRequestRef } from "./code-stages";
+import {
+  CodeStages,
+  SecretsLink,
+  codeNotices,
+  hasCodeStages,
+  type BuildRef,
+  type DeployEventRef,
+  type MergedPullRequestRef,
+  type PullRequestRef,
+} from "./code-stages";
 import { DocumentPreview, SPEC_STATUS } from "./document-preview";
 import { FailureNotice, TaskControls, queuePosition, type TaskActions } from "./task-controls";
 import {
@@ -24,6 +33,7 @@ import {
   isContractConfirmed,
   orderSteps,
   stepStates,
+  waitingSecrets,
   type StepDefinition,
 } from "./task-format";
 
@@ -42,6 +52,10 @@ export interface TaskView {
   pullRequests?: PullRequestRef[];
   /** `build.*` 事件帶來的建置進度，依第一次出現的順序（P4-g） */
   builds?: BuildRef[];
+  /** `pr.merged` 事件帶來的已合併 PR（P4-g 第二部分） */
+  mergedPullRequests?: MergedPullRequestRef[];
+  /** `deploy.completed`／`deploy.rolled_back` 事件帶來的部署結果（通知用） */
+  deploys?: DeployEventRef[];
 }
 
 /**
@@ -121,7 +135,7 @@ export function TaskProgress({
   const contractConfirmed = isContractConfirmed(task);
   const awaitingMerge = isAwaitingMerge(task);
   const showCode = hasCodeStages(task);
-  const notices = showCode ? codeNotices(task, view.builds ?? []) : [];
+  const notices = showCode ? codeNotices(task, view.builds ?? [], view.deploys ?? []) : [];
   const failure = task.error ?? current?.error ?? null;
   const position = queuePosition(task);
 
@@ -154,6 +168,7 @@ export function TaskProgress({
           {notices.map((notice) => (
             <p key={notice.key} role="status" className="code-notice" data-tone={notice.tone}>
               <strong>{notice.title}</strong>　{notice.text}
+              {notice.key === "waiting-secrets" ? <SecretsLink projectId={projectId} /> : null}
             </p>
           ))}
         </div>
@@ -168,6 +183,7 @@ export function TaskProgress({
           contract={contracts[0]}
           pullRequests={view.pullRequests ?? []}
           builds={view.builds ?? []}
+          mergedPullRequests={view.mergedPullRequests ?? []}
           onOpenDocument={setPreview}
         />
       ) : null}
@@ -292,6 +308,8 @@ function WaitingNotice({
   clientOptions?: ApiClientOptions;
   onOpen: (doc: SpecificationItem) => void;
 }) {
+  // 等應用憑證（P4-g 第二部分）：不需要使用者回覆，提示在程式碼階段通知與清單
+  if (waitingSecrets(task)) return null;
   const contract = waitingContract(task);
   if (contract) {
     return <ContractNotice contract={contract} documents={documents} clientOptions={clientOptions} onOpen={onOpen} />;

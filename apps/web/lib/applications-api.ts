@@ -1,5 +1,6 @@
 import type {
   AppRoleAssignmentsData,
+  AppSecretsData,
   AppVersionDetail,
   AppVersionSummary,
   Application,
@@ -8,9 +9,12 @@ import type {
   DeploymentSummary,
   ListApplicationsParams,
   ReplaceAppRoleAssignmentsRequest,
+  RollbackRequest,
   TestDataResetRequest,
   TestDataResetResult,
+  UpdateAppSecretsRequest,
   UpdateApplicationRequest,
+  VersionCompareData,
 } from "@jb-one/shared-types";
 
 import { authFetch, type ApiClientOptions, type ApiResult } from "./api-client";
@@ -100,6 +104,39 @@ export function resetTestData(id: string, body: TestDataResetRequest, options?: 
   return request<TestDataResetResult>(
     `/api/v1/applications/${enc(id)}/test-data/reset`,
     { method: "POST", body: JSON.stringify(body) },
+    options,
+  );
+}
+
+/** 把測試環境切回指定版本（202）：回的是 queued 的部署摘要，之後用 `getDeployment` 輪詢結果。 */
+export function rollbackTestEnvironment(id: string, body: RollbackRequest, options?: ApiClientOptions) {
+  return request<DeploymentSummary>(
+    `/api/v1/applications/${enc(id)}/environments/test/rollback`,
+    { method: "POST", body: JSON.stringify(body) },
+    options,
+  );
+}
+
+/** 兩個版本的比較：每個服務的 image digest／檔案差異，以及 DSL 差異。 */
+export function compareVersions(id: string, from: string, to: string, options?: ApiClientOptions) {
+  const query = new URLSearchParams({ from, to });
+  return request<VersionCompareData>(
+    `/api/v1/applications/${enc(id)}/versions/compare?${query.toString()}`,
+    {},
+    options,
+  );
+}
+
+/** 應用憑證的名稱與是否已設定（不回值）。 */
+export function getAppSecrets(id: string, options?: ApiClientOptions) {
+  return request<AppSecretsData>(`/api/v1/applications/${enc(id)}/secrets`, {}, options);
+}
+
+/** 設定或刪除（值為 null）應用憑證；只有列出的名稱會變動，回與 GET 相同的資料。 */
+export function updateAppSecrets(id: string, body: UpdateAppSecretsRequest, options?: ApiClientOptions) {
+  return request<AppSecretsData>(
+    `/api/v1/applications/${enc(id)}/secrets`,
+    { method: "PUT", body: JSON.stringify(body) },
     options,
   );
 }

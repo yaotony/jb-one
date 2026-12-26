@@ -1,12 +1,13 @@
 "use client";
 
 import type { DeploymentDetail, DeploymentLogEntry } from "@jb-one/shared-types";
+import Link from "next/link";
 import * as React from "react";
 
 import { Button } from "@/components/ui/button";
 import { Copy } from "@/components/ui/copy";
 import { ErrorState } from "@/components/ui/state";
-import { createDeployment, getDeployment } from "@/lib/applications-api";
+import { createDeployment, getDeployment, rollbackTestEnvironment } from "@/lib/applications-api";
 import { describeFailure } from "@/lib/projects-api";
 
 /** 部署的前端狀態：送出中 → 輪詢中 → 成功／失敗；送出本身被拒（409 等）是 `error`。 */
@@ -22,7 +23,7 @@ export type DeployState =
 const DEFAULT_POLL_MS = 2000;
 
 /**
- * 建立部署並輪詢到結束（`GET /deployments/{id}` 直到 succeeded／failed）。
+ * 建立部署（或回復）並輪詢到結束（`GET /deployments/{id}` 直到 succeeded／failed）。
  * 成功時呼叫一次 `onDeployed`；元件卸載時停止輪詢。
  */
 export function useDeploy({
@@ -48,9 +49,12 @@ export function useDeploy({
   }, []);
 
   const start = React.useCallback(
-    async (appVersionId: string, version: number) => {
+    async (appVersionId: string, version: number, options: { rollback?: boolean } = {}) => {
       setState({ phase: "submitting", version });
-      const created = await createDeployment(applicationId, { app_version_id: appVersionId, environment: "test" });
+      // 回復走專用端點（P4-f #54）：重新啟動該版本的服務、健康檢查通過才切換
+      const created = options.rollback
+        ? await rollbackTestEnvironment(applicationId, { app_version_id: appVersionId })
+        : await createDeployment(applicationId, { app_version_id: appVersionId, environment: "test" });
       if (!alive.current) return;
       if (!created.ok) {
         setState({ phase: "error", version, message: describeFailure(created) });
@@ -113,7 +117,16 @@ function lastErrorMessage(log: DeploymentLogEntry[]): string | null {
 }
 
 /** 部署進度與結果面板（放在版本表格下方）。 */
-export function DeployStatus({ state, onDismiss }: { state: DeployState; onDismiss: () => void }) {
+export function DeployStatus({
+  state,
+  onDismiss,
+  secretsHref,
+}: {
+  state: DeployState;
+  onDismiss: () => void;
+  /** 應用憑證設定頁；等待憑證時顯示連結（只有 `app_secrets.manage` 進得去，其他人看到說明即可）。 */
+  secretsHref?: string;
+}) {
   const label = `v${state.version}`;
 
   if (state.phase === "submitting" || state.phase === "polling") {
@@ -148,6 +161,14 @@ export function DeployStatus({ state, onDismiss }: { state: DeployState; onDismi
       <Copy paper="yellow" aria-label="部署狀態" className="mt-4 flex items-center justify-between gap-3 p-3">
         <p role="status">
           {label} 等待應用憑證：{state.message}
+          {secretsHref ? (
+            <>
+              {" "}
+              <Link href={secretsHref} className="text-ink-2 underline">
+                前往憑證設定
+              </Link>
+            </>
+          ) : null}
         </p>
         <Button variant="text" onClick={onDismiss}>
           關閉

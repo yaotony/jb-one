@@ -695,3 +695,4 @@
   font-size: 13px;
 }
 .code-notice[data-tone="warn"] { border-color: var(--warn); background: var(--warn-bg); }
+.code-notice[data-tone="ok"] { border-color: var(--ok); background: var(--ok-bg); }

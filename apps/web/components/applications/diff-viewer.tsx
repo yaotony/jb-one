@@ -49,7 +49,7 @@ export function splitDiff(diff: string): DiffFile[] {
   return files;
 }
 
-function lineClass(line: string, inHunk: boolean): string {
+export function lineClass(line: string, inHunk: boolean): string {
   if (!inHunk) return "text-ink-3";
   if (line.startsWith("@@")) return "text-ink-3";
   if (line.startsWith("+")) return "bg-ok-bg text-ok";

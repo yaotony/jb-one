@@ -145,6 +145,27 @@ export interface RetainedItem {
   message: string;
 }
 
+/** 部署後各服務的狀態（`plan.services[name]`；環境變數與憑證值不會出現）。 */
+export type DeploymentServiceState =
+  | "healthy"
+  | "reused"
+  | "unhealthy"
+  | "start_failed"
+  | "not_started"
+  | (string & {});
+
+/** `plan.services` 的一筆（P4-f #54）：服務在 `code-services` 內部網路的位址與健康狀態。 */
+export interface DeploymentServicePlan {
+  kind: string;
+  image_digest: string;
+  /** 內部網路位址，瀏覽器連不到；使用者走平台代理 `/api/v1/apps/{code}/svc/{service}/`。 */
+  base_url: string;
+  port: number;
+  health_path: string;
+  status: DeploymentServiceState;
+  detail: string | null;
+}
+
 /** `GET /deployments/{id}` 的 `plan`；部署在算出計畫前就失敗時可能是 `{}`，所以欄位都可缺少。 */
 export interface DeploymentPlan {
   status?: "applied" | "noop" | "planned" | "rejected";
@@ -153,6 +174,8 @@ export interface DeploymentPlan {
   retained?: RetainedItem[];
   is_rollback?: boolean;
   from_app_version_id?: string | null;
+  /** 程式碼服務的部署結果（成功與步驟失敗時才有）。 */
+  services?: Record<string, DeploymentServicePlan>;
 }
 
 export interface DeploymentLogEntry {
@@ -161,6 +184,8 @@ export interface DeploymentLogEntry {
   event: string;
   message: string;
   fields?: Record<string, unknown> | unknown[];
+  /** `event` 為 `waiting_secrets` 時：還沒設定的憑證名稱（P4-f #54） */
+  missing_secrets?: string[];
 }
 
 /** `GET /deployments/{id}`：部署摘要加上計畫與紀錄。 */
@@ -174,6 +199,11 @@ export interface DeploymentDetail extends DeploymentSummary {
 export interface CreateDeploymentRequest {
   app_version_id: string;
   environment?: DeploymentEnvironment;
+}
+
+/** `POST /applications/{id}/environments/test/rollback` 的請求（回 202 `DeploymentSummary`）。 */
+export interface RollbackRequest {
+  app_version_id: string;
 }
 
 /** `POST /applications/{id}/test-data/reset` 的請求；`confirm_code` 必須等於應用代碼。 */
@@ -308,4 +338,76 @@ export interface DslIssue {
   path: string;
   code: string;
   message: string;
+}
+
+// ---- 版本比較（`GET /applications/{id}/versions/compare?from=&to=`，P4-f #54） ----
+
+export interface VersionCompareRef {
+  id: string;
+  version: number;
+  git_commit_hash: string | null;
+  dsl_version: string;
+}
+
+export type ServiceCompareStatus = "added" | "removed" | "changed" | "unchanged";
+
+export type FileChangeStatus = "added" | "modified" | "deleted";
+
+export interface FileDiff {
+  path: string;
+  status: FileChangeStatus;
+  /** unified diff；單檔太大時只有狀態（`truncated`）。 */
+  diff: string | null;
+  truncated: boolean;
+}
+
+export interface ServiceCompare {
+  name: string;
+  status: ServiceCompareStatus;
+  from_image_digest: string | null;
+  to_image_digest: string | null;
+  files: FileDiff[];
+  truncated: boolean;
+}
+
+export type DslChangeKind = "added" | "removed" | "changed";
+
+export interface DslChange {
+  /** JSON 路徑，例如 `$.entities[0].fields[2].label`。 */
+  path: string;
+  change: DslChangeKind;
+  before: unknown;
+  after: unknown;
+}
+
+export interface VersionCompareData {
+  from_version: VersionCompareRef;
+  to_version: VersionCompareRef;
+  services: ServiceCompare[];
+  dsl_changes: DslChange[];
+  dsl_changes_truncated: boolean;
+}
+
+// ---- 應用憑證（`GET|PUT /applications/{id}/secrets`，P4-f #54；任何回應都只有名稱） ----
+
+export interface AppSecretItem {
+  name: string;
+  /** 哪些服務的 manifest 宣告需要這個憑證。 */
+  required_by: string[];
+  is_set: boolean;
+  updated_at: string | null;
+  updated_by: UserRef | null;
+}
+
+export interface AppSecretsData {
+  items: AppSecretItem[];
+  /** 需要但還沒設定的名稱。 */
+  missing: string[];
+  /** 有 `app_secrets.manage`（IT Admin、System Admin）才能改。 */
+  can_edit: boolean;
+}
+
+/** `PUT /applications/{id}/secrets`：值為 null 表示刪除；只有列出的名稱會變動。 */
+export interface UpdateAppSecretsRequest {
+  secrets: Record<string, string | null>;
 }

@@ -54,7 +54,7 @@ describe("版本分頁的部署操作", () => {
   it("can_manage=false：沒有任何部署按鈕", async () => {
     mockApi(versionRoutes());
     await renderVersions({ can_manage: false });
-    expect(screen.queryByRole("button", { name: /部署到測試環境|切回這一版/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /部署到測試環境|回復到這一版/ })).not.toBeInTheDocument();
   });
 
   it("三種狀況：目前測試版本無按鈕、較舊版本切回、較新版本部署；rejected 無按鈕", async () => {
@@ -62,11 +62,11 @@ describe("版本分頁的部署操作", () => {
     const { row } = await renderVersions();
 
     expect(within(row(2)).getByText("目前測試版本")).toBeInTheDocument();
-    expect(within(row(2)).queryByRole("button", { name: /部署到測試環境|切回這一版/ })).not.toBeInTheDocument();
+    expect(within(row(2)).queryByRole("button", { name: /部署到測試環境|回復到這一版/ })).not.toBeInTheDocument();
 
-    expect(within(row(1)).getByRole("button", { name: /切回這一版/ })).toBeInTheDocument();
+    expect(within(row(1)).getByRole("button", { name: /回復到這一版/ })).toBeInTheDocument();
     expect(within(row(3)).getByRole("button", { name: /部署到測試環境/ })).toBeInTheDocument();
-    expect(within(row(4)).queryByRole("button", { name: /部署到測試環境|切回這一版/ })).not.toBeInTheDocument();
+    expect(within(row(4)).queryByRole("button", { name: /部署到測試環境|回復到這一版/ })).not.toBeInTheDocument();
   });
 
   it("沒有測試版本時所有（非 rejected）版本都是「部署到測試環境」", async () => {
@@ -94,7 +94,7 @@ describe("版本分頁的部署操作", () => {
     mockApi(versionRoutes());
     const u = userEvent.setup();
     const { row } = await renderVersions();
-    await u.click(within(row(1)).getByRole("button", { name: /切回這一版/ }));
+    await u.click(within(row(1)).getByRole("button", { name: /回復到這一版/ }));
     expect(screen.getByRole("group", { name: "確認部署" })).toHaveTextContent(
       "確定把測試環境切回 v1？資料不會變動。",
     );
@@ -120,7 +120,7 @@ describe("版本分頁的部署操作", () => {
 
     // 進行中：所有部署按鈕停用
     await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent(/排入佇列|正在/));
-    for (const button of screen.getAllByRole("button", { name: /部署到測試環境|切回這一版/ })) {
+    for (const button of screen.getAllByRole("button", { name: /部署到測試環境|回復到這一版/ })) {
       expect(button).toBeDisabled();
     }
 
