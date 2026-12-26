@@ -14,7 +14,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from redis.asyncio import Redis
 
-from jb_one_runtime.api import apps, health, internal
+from jb_one_runtime.api import apps, directory, health, internal, records
 from jb_one_runtime.cache import AppCache, DslCache, InvalidationSubscriber
 from jb_one_runtime.db import create_admin_engine, create_runtime_engine
 from jb_one_runtime.errors import register_exception_handlers
@@ -98,5 +98,7 @@ def create_app(settings: RuntimeSettings | None = None) -> FastAPI:
 
     app.include_router(health.router)
     app.include_router(apps.router)
+    app.include_router(records.router)
+    app.include_router(directory.router)
     app.include_router(internal.router)
     return app

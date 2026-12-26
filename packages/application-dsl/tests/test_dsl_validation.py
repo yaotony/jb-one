@@ -745,3 +745,57 @@ def test_validate_sections_checks_structure_only() -> None:
     assert issues and issues[0].path.startswith("$.roles[0]")
     with pytest.raises(KeyError):
         validate_sections({"nope": []})
+# ---- pattern 的 ReDoS 防護 ----
+
+
+def _set_title_pattern(pattern: str) -> Mutation:
+    def mutate(d: Dsl) -> None:
+        d["entities"][0]["fields"][0]["pattern"] = pattern
+
+    return mutate
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        "(a+)+",
+        "(a*)*",
+        "(a|aa)+",
+        "^(\\d{4})+$",
+        "((ab)*c)*",
+        "(?:x+y?)+z",
+        "(?=(a+)+)b",
+        "x" * 201,
+        "(",
+    ],
+)
+def test_dangerous_or_invalid_pattern_is_rejected(pattern: str) -> None:
+    assert ("$.entities[0].fields[0].pattern", "ref.invalid_value") in _issues(
+        _set_title_pattern(pattern)
+    )
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        "^WR-[0-9]{4}$",
+        "^[A-Z]+$",
+        "(a|b)+",
+        "^(foo|bar)$",
+        "(?:ab)+",
+        "^[a-z0-9._%+-]+@[a-z0-9.-]+\\.[a-z]{2,}$",
+        "x" * 200,
+    ],
+)
+def test_safe_pattern_passes(pattern: str) -> None:
+    dsl = mvp_example()
+    _set_title_pattern(pattern)(dsl)
+    result = validate(dsl)
+    assert result.ok, result.issues
+
+
+def test_dangerous_pattern_message_explains_how_to_fix() -> None:
+    dsl = mvp_example()
+    _set_title_pattern("(a+)+")(dsl)
+    [issue] = [i for i in validate(dsl).issues if i.path.endswith(".pattern")]
+    assert "巢狀量詞" in issue.message

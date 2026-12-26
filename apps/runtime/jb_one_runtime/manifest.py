@@ -18,7 +18,7 @@ from typing import Any
 
 from jb_one_dsl import SYSTEM_FIELD_TYPES, ApplicationDsl
 from jb_one_dsl.v1_0 import models as m
-from jb_one_runtime.identity import RoleRef
+from jb_one_runtime.identity import DepartmentRef, RoleRef
 
 _ACTION_ORDER = ("create", "read", "update", "delete")
 # 由寬到窄
@@ -104,6 +104,7 @@ def _entities(dsl: ApplicationDsl, user_roles: Collection[str]) -> list[dict[str
                 "system_fields": system_fields,
                 "actions": actions,
                 "scope": scope,
+                "initial_state": approval.initial_state if approval else None,
                 "states": [_dump(state) for state in approval.states] if approval else [],
                 "transitions": [
                     {"code": t.code, "name": t.name, "from": list(t.from_), "to": t.to}
@@ -124,6 +125,8 @@ def build_manifest(
     dsl_version: str,
     dsl: ApplicationDsl,
     user_id: uuid.UUID,
+    user_name: str,
+    department: DepartmentRef | None,
     roles: Sequence[RoleRef],
 ) -> dict[str, Any]:
     user_roles = {role.code for role in roles}
@@ -138,6 +141,10 @@ def build_manifest(
         "version": {"id": str(version_id), "version": version, "dsl_version": dsl_version},
         "user": {
             "id": str(user_id),
+            "name": user_name,
+            "department": {"id": str(department.id), "name": department.name}
+            if department
+            else None,
             "roles": [{"code": role.code, "name": role.name} for role in roles],
         },
         "menu": _menu(dsl, user_roles, visible_page_codes),

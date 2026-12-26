@@ -1,4 +1,14 @@
-import type { RuntimeManifest } from "@jb-one/shared-types";
+import type {
+  RuntimeDeleteResult,
+  RuntimeDirectoryDepartment,
+  RuntimeDirectoryUser,
+  RuntimeHistoryEntry,
+  RuntimeListMeta,
+  RuntimeListQuery,
+  RuntimeManifest,
+  RuntimeRecord,
+  RuntimeRecordValue,
+} from "@jb-one/shared-types";
 
 import { authFetch, type ApiClientOptions, type ApiResult } from "./api-client";
 import { API_URL, RUNTIME_URL } from "./config";
@@ -12,5 +22,166 @@ export function getManifest(code: string, options?: ApiClientOptions): Promise<A
     `/runtime/apps/${encodeURIComponent(code)}/manifest?env=test`,
     {},
     { baseUrl: RUNTIME_URL, refreshBaseUrl: API_URL, ...options },
+  );
+}
+
+function runtimeOptions(options?: ApiClientOptions): ApiClientOptions {
+  return { baseUrl: RUNTIME_URL, refreshBaseUrl: API_URL, ...options };
+}
+
+function appPath(code: string): string {
+  return `/runtime/apps/${encodeURIComponent(code)}`;
+}
+
+function recordsPath(code: string, entity: string): string {
+  return `${appPath(code)}/entities/${encodeURIComponent(entity)}/records`;
+}
+
+function jsonBody(method: string, body: unknown): RequestInit {
+  return { method, body: JSON.stringify(body), headers: { "Content-Type": "application/json" } };
+}
+
+export type RecordBody = Record<string, RuntimeRecordValue>;
+export type RecordsPage = { items: RuntimeRecord[]; meta: RuntimeListMeta };
+
+/** 組列表的 query string：`filter[f]` 可重複，範圍與包含用 `filter[f][gte|lte|contains]`。 */
+export function buildListParams(query: RuntimeListQuery): URLSearchParams {
+  const params = new URLSearchParams({ env: "test" });
+  if (query.list_page) params.set("list_page", query.list_page);
+  const q = query.q?.trim();
+  if (q) params.set("q", q);
+  if (query.sort) params.set("sort", query.sort);
+  if (query.page) params.set("page", String(query.page));
+  if (query.page_size) params.set("page_size", String(query.page_size));
+  for (const [field, filter] of Object.entries(query.filters ?? {})) {
+    if (Array.isArray(filter)) {
+      for (const value of filter) params.append(`filter[${field}]`, value);
+      continue;
+    }
+    for (const op of ["gte", "lte", "contains"] as const) {
+      const value = filter[op];
+      if (value !== undefined && value !== "") params.append(`filter[${field}][${op}]`, value);
+    }
+  }
+  return params;
+}
+
+export async function listRecords(
+  code: string,
+  entity: string,
+  query: RuntimeListQuery = {},
+  options?: ApiClientOptions,
+): Promise<ApiResult<RecordsPage>> {
+  const result = await authFetch<RuntimeRecord[]>(
+    `${recordsPath(code, entity)}?${buildListParams(query)}`,
+    {},
+    runtimeOptions(options),
+  );
+  if (!result.ok) return result;
+  const meta = result.meta;
+  return {
+    ...result,
+    data: {
+      items: result.data,
+      meta: {
+        page: Number(meta.page ?? 1),
+        page_size: Number(meta.page_size ?? 20),
+        total: Number(meta.total ?? 0),
+      },
+    },
+  };
+}
+
+export function getRecord(
+  code: string,
+  entity: string,
+  id: string,
+  options?: ApiClientOptions,
+): Promise<ApiResult<RuntimeRecord>> {
+  return authFetch<RuntimeRecord>(
+    `${recordsPath(code, entity)}/${encodeURIComponent(id)}?env=test`,
+    {},
+    runtimeOptions(options),
+  );
+}
+
+export function createRecord(
+  code: string,
+  entity: string,
+  body: RecordBody,
+  options?: ApiClientOptions,
+): Promise<ApiResult<RuntimeRecord>> {
+  return authFetch<RuntimeRecord>(
+    `${recordsPath(code, entity)}?env=test`,
+    jsonBody("POST", body),
+    runtimeOptions(options),
+  );
+}
+
+export function updateRecord(
+  code: string,
+  entity: string,
+  id: string,
+  body: RecordBody,
+  options?: ApiClientOptions,
+): Promise<ApiResult<RuntimeRecord>> {
+  return authFetch<RuntimeRecord>(
+    `${recordsPath(code, entity)}/${encodeURIComponent(id)}?env=test`,
+    jsonBody("PATCH", body),
+    runtimeOptions(options),
+  );
+}
+
+export function deleteRecord(
+  code: string,
+  entity: string,
+  id: string,
+  options?: ApiClientOptions,
+): Promise<ApiResult<RuntimeDeleteResult>> {
+  return authFetch<RuntimeDeleteResult>(
+    `${recordsPath(code, entity)}/${encodeURIComponent(id)}?env=test`,
+    { method: "DELETE" },
+    runtimeOptions(options),
+  );
+}
+
+export function getRecordHistory(
+  code: string,
+  entity: string,
+  id: string,
+  options?: ApiClientOptions,
+): Promise<ApiResult<RuntimeHistoryEntry[]>> {
+  return authFetch<RuntimeHistoryEntry[]>(
+    `${recordsPath(code, entity)}/${encodeURIComponent(id)}/history?env=test`,
+    {},
+    runtimeOptions(options),
+  );
+}
+
+export function searchDirectoryUsers(
+  code: string,
+  query: { q?: string; department_id?: string; limit?: number } = {},
+  options?: ApiClientOptions,
+): Promise<ApiResult<RuntimeDirectoryUser[]>> {
+  const params = new URLSearchParams({ env: "test" });
+  const q = query.q?.trim();
+  if (q) params.set("q", q);
+  if (query.department_id) params.set("department_id", query.department_id);
+  if (query.limit) params.set("limit", String(query.limit));
+  return authFetch<RuntimeDirectoryUser[]>(
+    `${appPath(code)}/directory/users?${params}`,
+    {},
+    runtimeOptions(options),
+  );
+}
+
+export function listDirectoryDepartments(
+  code: string,
+  options?: ApiClientOptions,
+): Promise<ApiResult<RuntimeDirectoryDepartment[]>> {
+  return authFetch<RuntimeDirectoryDepartment[]>(
+    `${appPath(code)}/directory/departments?env=test`,
+    {},
+    runtimeOptions(options),
   );
 }

@@ -27,6 +27,12 @@ class RoleRef:
     name: str
 
 
+@dataclass(frozen=True)
+class DepartmentRef:
+    id: uuid.UUID
+    name: str
+
+
 _USER_SQL = text("SELECT id, department_id, status FROM users WHERE id = :uid")
 
 _PLATFORM_ROLES_SQL = text(
