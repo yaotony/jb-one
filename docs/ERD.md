@@ -623,7 +623,7 @@ CHECK：`user_id`、`department_id`、`platform_role_code` 恰好一個有值。
 `failing_since`、`alerting` bool（已寫 `automation.delivery_failed`、尚未恢復）、`last_error`、
 `last_failure_at`、`last_success_at`、`updated_at`。投遞程序在更新 outbox 的同一個交易裡以列鎖更新。
 
-## external_connections（0009，#61）
+## external_connections（0018，#61）
 
 外部系統連線（HTTP、SMTP、Teams Webhook、資料庫）。`id` 在 Python 端先產生，因為加密時要綁進 AAD。
 
@@ -642,7 +642,7 @@ CHECK：`user_id`、`department_id`、`platform_role_code` 恰好一個有值。
 
 降級（`alembic downgrade 0008`）會刪除兩張表，**已加密儲存的憑證會遺失**。刪除連線是硬刪除。
 
-## external_connection_projects（0009，#61）
+## external_connection_projects（0018，#61）
 
 允許使用某條連線的 Project。**沒有任何一列＝沒有任何 Project 可以使用這條連線。**
 

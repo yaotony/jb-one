@@ -7,8 +7,8 @@
   刪除連線或 Project 時 CASCADE。
 - 降級：刪除兩張表，**已加密儲存的憑證會遺失**（降級後要重新建立連線）。
 
-Revision ID: 0009
-Revises: 0008
+Revision ID: 0018
+Revises: 0017
 Create Date: 2026-12-25 12:00:00.000000+00:00
 """
 
@@ -18,8 +18,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision: str = "0009"
-down_revision: str | Sequence[str] | None = "0008"
+revision: str = "0018"
+down_revision: str | Sequence[str] | None = "0017"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
