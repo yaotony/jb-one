@@ -41,6 +41,7 @@ class SqlCallLogStore:
             project_id=record.project_id,
             user_id=record.user_id,
             call_metadata=dict(record.metadata),
+            call_type=record.call_type,
         )
         async with self._factory() as session:
             session.add(row)

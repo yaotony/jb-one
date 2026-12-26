@@ -170,12 +170,20 @@ def test_role_mapping_matches_decisions() -> None:
         "conversations.read",
         "conversations.write",
         "automation.read",
+        "knowledge.read",
     }
     # 自動化（#69）：七個角色都能讀，只有 System Admin、IT Admin 能管理（開 n8n 編輯器）
     for code in (DEPARTMENT_ADMIN, PROJECT_OWNER, DEVELOPER, GENERAL_USER, AUDITOR):
         assert "automation.read" in ROLES_BY_CODE[code].permissions
         assert "automation.manage" not in ROLES_BY_CODE[code].permissions
     assert "automation.manage" in it_admin
+    # 知識庫（#70）：七個角色都能檢索；管理只有 System Admin、IT Admin、Department Admin（本部門）
+    for role in ROLES:
+        assert "knowledge.read" in role.permissions
+    for code in (SYSTEM_ADMIN, IT_ADMIN, DEPARTMENT_ADMIN):
+        assert "knowledge.manage" in ROLES_BY_CODE[code].permissions
+    for code in (PROJECT_OWNER, DEVELOPER, GENERAL_USER, AUDITOR):
+        assert "knowledge.manage" not in ROLES_BY_CODE[code].permissions
     for code in (DEPARTMENT_ADMIN, PROJECT_OWNER, DEVELOPER, GENERAL_USER):
         assert "settings.manage" not in ROLES_BY_CODE[code].permissions
         # 專案成員都能在對話發言；能進哪些專案由可見性過濾器決定（ADR-0010）

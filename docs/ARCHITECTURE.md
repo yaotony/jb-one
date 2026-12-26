@@ -63,17 +63,18 @@ P4-e（#53）加入程式碼階段：服務合約確認後，`worker` 依序執�
 | deploy 任務 | `apps/worker`（`jb_one_worker.deploys`、`deploy_tasks`、`deploy_runtime`） | 任務 `jb_one.run_app_deployment`，走預設 `agents` 佇列（一般 worker 只消費它，不另開 worker）：呼叫 runtime 內部介面、更新 `deployments`／`applications`／`app_versions`、寫稽核、publish 快取失效通知。`DeployWorkerSettings` 只有 `RUNTIME_INTERNAL_SECRET` 等，不含 runtime 角色的密碼 |
 | sandbox | `apps/runtime/sandbox`（`jb_one_sandbox`） | Sandbox runner 介面（`build`、`run_checks`、`start_preview`、`stop_preview`、`release`）、Docker 實作 `DockerSandboxRunner`（docker SDK）、假實作 `testing.FakeSandbox`、秘密掃描與 Dockerfile 檢查（`static_checks`）。base image 在 `infrastructure/docker` |
 | agent-engine | `apps/agent-engine`（`jb_one_agents`） | A01 Orchestrator 的階段與狀態機（純邏輯，`orchestrator/`）、A02 Requirement Agent（`agents/requirement/`）、A03 Architect Agent 的服務合約子圖（`agents/architect/contract/`，#52）與應用架構 DSL 子圖（`agents/architect/dsl/`，#86）、A05／A04／A08 的 DSL 子圖（`agents/database/dsl/`、`agents/ui/`、`agents/workflow/`）、共用的生成迴圈與 `app_release` 平台邏輯（`agents/generation/`，#86）、A05 Database／A06 Backend／A07 Frontend Agent（`agents/{database,backend,frontend}/`，共用流程在 `agents/code/`：工作區與 PR、工具迴圈、自動修正迴圈、建置與檢查階段、測試環境部署階段 `deploy_stage.py`；工具在 `tools/code.py`，#53）；各有 prompt、工具、LangGraph 圖；不碰資料庫，只依賴 `AgentRuntime`／`CodeRuntime`／`ReleaseRuntime`／`AppReleaseRuntime` 介面 |
-| AI Gateway | `integrations/llm`（`jb_one_llm`） | 唯一能呼叫模型的出口：遮罩、預算、熔斷、重試、`llm_calls`、成本；Provider：Anthropic 已實作，OpenAI 與本地模型只有骨架（ADR-0014） |
+| AI Gateway | `integrations/llm`（`jb_one_llm`） | 唯一能呼叫模型的出口：遮罩、預算、熔斷、重試、`llm_calls`、成本；Provider：Anthropic 已實作，OpenAI 與本地模型只有骨架（ADR-0014）；`embed()` 的 embedding Provider：Voyage 已實作、OpenAI 骨架（ADR-0018） |
 | Gitea client | `integrations/git`（`jb_one_git`） | `GitClient` 介面（`create_repo`、`get_tree`、`resolve_ref`、`read_file`、`commit_files`、`open_pr`、`get_diff`、`comment_pr`、`merge_pr`、`set_status`、`protect_branch`、`create_repo_token`）、HTTP 實作 `GiteaClient`（Gitea API v1）、記憶體假實作 `testing.FakeGitClient`（測試注入 `app.state.git_client`） |
 | shared-types | `packages/shared-types` | 前後端共用型別（含 SSE 事件型別），對齊 `apps/api/app/schemas/` |
 | codegen | `apps/generator/code`（`jb_one_codegen`） | 程式碼服務模板（api＝FastAPI、page＝Next.js）、`jb-one.manifest.json` 的建置與驗證、代理簽章協定 v1（`signing.py` 只用標準函式庫，渲染 api 模板時原封不動複製進服務）、應用專屬衍生金鑰。api 以 path dependency 安裝。見 [CODE_SERVICES.md](CODE_SERVICES.md) |
 | application-dsl | `packages/application-dsl` | Python 套件 `jb_one_dsl`：Application DSL 的 JSON Schema（`dsl_version` 1.0）、Pydantic 模型、`validate()`／`load_dsl()`、MVP 範例 DSL；api 與 agent-engine 以 path dependency 安裝。TypeScript 型別在 `packages/shared-types`。見 [APPLICATION_DSL.md](APPLICATION_DSL.md) |
-| database | `database/` | Alembic migration `0001`～`0007`、`0009`～`0019`（鏈：0009 → 0011～0016 → 0010 → 0017 → 0018 → 0019）、冪等 seed（含 12 個 Agent）、`vector` 擴充初始化 |
+| database | `database/` | Alembic migration `0001`～`0007`、`0009`～`0021`（鏈：0009 → 0011～0016 → 0010 → 0017 → 0018 → 0019 → 0020 → 0021；`0019`～`0021` 是 Phase 6 的事件 outbox、外部連線、知識庫）、冪等 seed（含 12 個 Agent）、`vector` 擴充初始化 |
 | postgres、redis | `docker-compose.yml` | 只在 compose 內部網路；開發 override 才綁 `127.0.0.1` |
 | gitea | `docker-compose.yml`（`gitea/gitea:28.5.0-rootless`） | 內部 Gitea（ADR-0006），每個 Application 一個私有 repo（org `jb-one-apps`）。SQLite，資料在 volume `gitea-data`、設定在 `gitea-config`；不開註冊、未登入看不到內容、沒有 SSH、不用 Gitea Actions。開發綁 `127.0.0.1:3001` |
 | registry | `docker-compose.yml`（`registry:3.1.5`） | 內部 image registry（`registry:5000`），資料在 volume `registry-data`；正式環境不對主機開 port，開發綁 `127.0.0.1:5001` |
 | attachments volume | compose volume `attachments` | 對話附件原檔；api 可寫，worker 唯讀（讀圖片附件辨識） |
 | build-logs volume | compose volume `build-logs` | 建置日誌（`<service_id>/<build_id>.log`，已遮掉秘密）；sandbox-worker 可寫，api 唯讀 |
+| knowledge volume | compose volume `knowledge` | 知識文件原檔（`KNOWLEDGE_ROOT`，`/data/knowledge`）；api 可寫，worker 唯讀（讀檔切段）。段落與向量在 PostgreSQL 的 `knowledge_chunks` |
 
 ### 依賴方向
 
@@ -123,7 +124,9 @@ flowchart LR
     LOG --> RES["GatewayResponse<br/>（content、tool_calls、usage、cost_twd）"]
 ```
 
-規則細節見 `SECURITY.md`（遮罩、金鑰）與 `integrations/llm/README.md`（呼叫方式、環境變數）。
+Gateway 另有 `embed()`（P6-f，#70；ADR-0018）：每段文字先遮罩，只把遮罩後文字送 embedding Provider（Voyage），一樣經每月上限、熔斷、重試，寫 `llm_calls`（`call_type = embedding`）。知識庫用它產生文件段落與查詢句的向量，存在 PostgreSQL（pgvector）；上傳與檢索由 api 處理，切段與 embedding 由 worker 任務 `jb_one.process_knowledge_document` 執行，檢索 service `search_knowledge` 也供 Agent 代使用者呼叫（#64）。
+
+規則細節見 `SECURITY.md`（遮罩、金鑰、知識庫分級）與 `integrations/llm/README.md`（呼叫方式、環境變數）。
 
 ### SSE 與任務流程
 
@@ -454,6 +457,7 @@ flowchart TB
 | [ADR-0015](adr/0015-test-deployments-apply-additive-schema-changes-only.md) | 應用版本部署到測試環境只做加法變更 | 刪欄位、改型別等破壞性變更部署失敗；欄位代碼不可改作他用；**已實作**（#82 planner） |
 | [ADR-0016](adr/0016-runtime-uses-platform-token-and-per-app-db-roles.md) | runtime 以平台 access token 認證，切換應用專屬 DB Role 隔離 | `runtime`／`runtime_admin` 角色；每個應用一個 schema 與 NOLOGIN 角色，請求時 `SET ROLE`；**已實作**（#81 角色、#82 runtime） |
 | [ADR-0017](adr/0017-department-manager-on-departments.md) | 部門主管記在 `departments.manager_user_id` | 簽核的「申請人部門主管」從這裡解析；空缺時沿上層部門往上找（找不到才送出失敗）；**已實作**（#81 欄位與 API、#84 解析） |
+| [ADR-0018](adr/0018-embedding-provider.md) | embedding 走 AI Gateway 的 `embed()`，第一版用 Voyage AI（voyage-3.5、1024 維） | 只送遮罩後文字；維度寫死在 migration；OpenAI 只有骨架、本地 embedding 不做；**已實作**（P6-f，#70） |
 
 ## 事件管線與 n8n 邊界（已實作，#69）
 
@@ -485,6 +489,34 @@ flowchart LR
 - 一般使用者不接觸 n8n 介面；只有 `automation.manage` 經平台反向代理開啟編輯器。
 
 事件格式、簽章、重試規則與匯入方式：`integrations/n8n/README.md`。
+
+## 知識庫處理與檢索流程（已實作，P6-f，#70）
+
+```mermaid
+flowchart LR
+    UP["IT／Department Admin<br/>上傳、換版"] -->|"POST /knowledge/documents<br/>knowledge.manage"| API["api：驗類型與大小、存 volume `knowledge`、<br/>寫 knowledge_documents（pending）＋稽核"]
+    API -->|"Celery<br/>jb_one.process_knowledge_document"| WK["worker：抽文字 → 切段<br/>（KNOWLEDGE_CHUNK_TOKENS／OVERLAP）"]
+    WK -->|"分批 embed(input_type=document)"| GW["AI Gateway<br/>遮罩 → Voyage → llm_calls"]
+    GW --> WK
+    WK -->|"同一個交易：刪舊段落、寫新段落、<br/>indexed_version = version"| PG[("PostgreSQL<br/>knowledge_chunks（pgvector＋HNSW）")]
+    Q["使用者／Agent 代使用者"] -->|"POST /knowledge/search<br/>knowledge.read"| S["search_knowledge"]
+    S -->|"embed(input_type=query)"| GW
+    S -->|"cosine 排序，SQL 層過濾部門、狀態、<br/>cloud_allowed、indexed_version"| PG
+```
+
+**處理（非同步）**：
+
+1. api 收檔、檢查類型與大小、存到 `KNOWLEDGE_ROOT`（volume `knowledge`），建立 `knowledge_documents`（`processing_status = pending`）並排入 worker；排程失敗只記日誌，文件停在 `pending`，可用 reprocess 重試。
+2. worker 任務 `jb_one.process_knowledge_document`（`services/knowledge_processing.py`）認領文件（`processing`）、依目前設定重算 `cloud_allowed`。分級被設為不送雲端 → 刪除段落、`indexed_version = NULL`、標 `ready`（不可被 AI 使用），**不呼叫 embedding**。
+3. 否則讀檔抽文字、切段（`services/knowledge_chunking.py`），每批最多 `AI_EMBEDDING_MAX_BATCH` 段呼叫 `gateway.embed()`；處理前會檢查資料庫 `vector(N)` 與 `AI_EMBEDDING_DIMENSIONS` 一致。
+4. 全部向量到手後，**同一個交易**刪除這份文件所有段落、寫入新段落、設 `indexed_version = version`、標 `ready`。處理期間文件若被刪除、換版或改成不送雲端，結果丟棄。
+5. 任何失敗標 `failed` 並寫給人看的原因（不含檔案內容），不留半套段落。
+
+**版本切換**：上傳新版本時 `version` +1、狀態回 `pending`，但 `indexed_version` 仍指向舊版——新版處理完成（步驟 4）前檢索照舊版回答，完成後才換版，不會有「查不到」的空窗；新版失敗時舊版段落繼續可用。
+
+**檢索（同步）**：`search_knowledge`（`services/knowledge_search.py`）先把查詢句經 `embed()` 轉向量（同樣遮罩、記 `llm_calls` 與 `user_id`），再在**一條 SQL** 裡以 cosine 距離排序並過濾：文件啟用中、`cloud_allowed`、分級未被封鎖、段落版本等於 `indexed_version`、部門為全公司或在使用者部門含下層（System Admin、IT Admin 不限）。命中的文件累加 `hit_count`、更新 `last_hit_at`。停用、刪除（軟刪除並清向量）與改分級在下一次查詢就生效。Agent 代使用者檢索走同一個函式與範圍（#64 接上）。
+
+規則與風險見 `SECURITY.md`，端點見 `API_SPEC.md` 的知識庫，選型理由見 ADR-0018。
 
 ## 部署原則
 

@@ -23,3 +23,28 @@ def run_agent_task(task_id: str) -> str:
 
 def enqueue_agent_task(task_id: uuid.UUID) -> None:
     run_agent_task.delay(str(task_id))
+
+
+# ---- 知識庫（P6-f，#70）----
+
+PROCESS_KNOWLEDGE_DOCUMENT = "jb_one.process_knowledge_document"
+
+
+async def _process_knowledge_document(document_id: uuid.UUID, version: int) -> str:
+    from app.services.knowledge_processing import process_document
+    from jb_one_worker.runtime import open_resources
+
+    async with open_resources() as resources:
+        return await process_document(
+            resources.session_factory, resources.gateway, resources.settings, document_id, version
+        )
+
+
+@celery_app.task(name=PROCESS_KNOWLEDGE_DOCUMENT)
+def process_knowledge_document(document_id: str, version: int) -> str:
+    """抽文字 → 切段 → embedding → 寫入段落；回傳 ready／failed／skipped（版本已過期或已刪除）。"""
+    return run_sync(_process_knowledge_document(uuid.UUID(document_id), int(version)))
+
+
+def enqueue_knowledge_document(document_id: uuid.UUID, version: int) -> None:
+    process_knowledge_document.delay(str(document_id), version)

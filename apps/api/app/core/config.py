@@ -337,8 +337,63 @@ def load_integrations_settings() -> IntegrationsSettings:
         raise ConfigurationError(_describe(exc)) from None
 
 
+KNOWLEDGE_CLASSIFICATIONS = ("public", "internal", "confidential")
+
+
+class KnowledgeSettings(BaseSettings):
+    """知識庫（P6-f，#70）；api（上傳、檢索）與 worker（切段、embedding）共用。"""
+
+    model_config = SettingsConfigDict(case_sensitive=False, extra="ignore")
+
+    knowledge_root: str = Field(
+        default="/data/knowledge",
+        description="知識文件存放目錄（compose volume `knowledge`）；路徑用 uuid 分層，不用原檔名",
+    )
+    knowledge_max_bytes: int = Field(default=20 * 1024 * 1024, ge=1, le=200 * 1024 * 1024)
+    knowledge_chunk_tokens: int = Field(
+        default=500, ge=50, le=8000, description="每段的 token 估計上限"
+    )
+    knowledge_chunk_overlap: int = Field(
+        default=50, ge=0, le=2000, description="相鄰段落重疊的 token 估計量（必須小於段長）"
+    )
+    knowledge_cloud_blocked_classifications: str = Field(
+        default="",
+        description="逗號分隔；這些分級不送雲端 embedding（例：confidential）",
+    )
+    knowledge_search_max_limit: int = Field(default=20, ge=1, le=100)
+
+    @field_validator("knowledge_cloud_blocked_classifications")
+    @classmethod
+    def _known_classifications(cls, value: str) -> str:
+        items = [item.strip().lower() for item in value.split(",") if item.strip()]
+        unknown = sorted(set(items) - set(KNOWLEDGE_CLASSIFICATIONS))
+        if unknown:
+            raise ValueError("只能是 public、internal、confidential（逗號分隔）")
+        return ",".join(items)
+
+    @model_validator(mode="after")
+    def _overlap_smaller_than_chunk(self) -> Self:
+        if self.knowledge_chunk_overlap >= self.knowledge_chunk_tokens:
+            raise ValueError("KNOWLEDGE_CHUNK_OVERLAP 必須小於 KNOWLEDGE_CHUNK_TOKENS")
+        return self
+
+    @property
+    def cloud_blocked_classifications(self) -> frozenset[str]:
+        return frozenset(
+            item for item in self.knowledge_cloud_blocked_classifications.split(",") if item
+        )
+
+    def cloud_allowed(self, classification: str) -> bool:
+        return classification not in self.cloud_blocked_classifications
+
+
 class Settings(
-    DatabaseSettings, AiContextSettings, MetricsSettings, AutomationSettings, IntegrationsSettings
+    DatabaseSettings,
+    AiContextSettings,
+    MetricsSettings,
+    AutomationSettings,
+    IntegrationsSettings,
+    KnowledgeSettings,
 ):
     """後端 API 的完整設定。"""
 

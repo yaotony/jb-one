@@ -15,7 +15,7 @@ const AUDITOR = [
 const SYSTEM_ADMIN = [
   "users.read", "users.manage", "departments.read", "departments.manage", "roles.read", "roles.manage",
   "projects.read", "projects.create", "projects.manage", "audit_logs.read", "settings.manage", "system.health.read",
-  "agents.read", "agents.manage", "ai.usage.read", "integrations.manage",
+  "agents.read", "agents.manage", "ai.usage.read", "integrations.manage", "knowledge.manage",
   "ops.overview.read", "ops.incidents.read", "ops.incidents.manage", "ops.rules.manage", "ops.settings.manage",
   "ops.reports.read", "ops.reports.manage",
 ];
@@ -53,6 +53,13 @@ describe("filterNavByPermissions", () => {
   it("Auditor 看得到操作稽核；General User 看不到", () => {
     expect(labels(AUDITOR)).toContain("操作稽核");
     expect(labels(GENERAL_USER)).not.toContain("操作稽核");
+  });
+
+  it("有 knowledge.manage 才看得到知識庫（Department Admin 沒有 settings.manage 也看得到）", () => {
+    expect(labels(["knowledge.manage"])).toContain("知識庫");
+    expect(labels(["knowledge.manage"])).not.toContain("設定");
+    expect(labels(AUDITOR)).not.toContain("知識庫");
+    expect(labels(GENERAL_USER)).not.toContain("知識庫");
   });
 
   it("System Admin 看得到全部", () => {

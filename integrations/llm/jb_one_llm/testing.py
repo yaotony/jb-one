@@ -12,11 +12,18 @@ FakeProvider 依序消耗「腳本」裡的步驟，用完後重複 `default`：
 `delay`（先睡再回覆，用來觸發 Gateway 的逾時）。`fake.requests` 留下每次收到的（已遮罩）請求。
 
 注入 api：`app.state.ai_gateway.set_provider(fake)`（見 apps/api/tests/test_ai_api.py）。
+
+Embedding（#70）：`FakeEmbeddingProvider` 以「特徵雜湊」產生確定性向量：英數字詞與中文的
+單字＋雙字詞各自雜湊到某一維並累加，最後正規化。共用越多詞的兩段文字 cosine 越高，
+所以「相近文字排前面」可以在測試裡斷言。注入：`gateway.set_embedding_provider(fake)`。
 """
 
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import math
+import re
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
@@ -29,8 +36,10 @@ from jb_one_llm.gateway import AIGateway
 from jb_one_llm.settings import GatewaySettings
 from jb_one_llm.store import LlmCallRecord, MonthlyUsage
 from jb_one_llm.types import (
+    EmbeddingRequest,
     GatewayRequest,
     OutputBlock,
+    ProviderEmbeddingResponse,
     ProviderResponse,
     ProviderStreamDone,
     ProviderStreamEvent,
@@ -162,6 +171,78 @@ class FakeProvider:
         yield ProviderStreamDone(response=self._response(request, step))
 
 
+_WORD = re.compile(r"[A-Za-z0-9]+")
+_CJK = re.compile(r"[\u3400-\u9fff\uf900-\ufaff]+")
+
+
+def _features(text: str) -> list[str]:
+    lowered = text.lower()
+    features = [f"w:{word}" for word in _WORD.findall(lowered)]
+    for run in _CJK.findall(lowered):
+        features.extend(f"c:{ch}" for ch in run)
+        features.extend(f"b:{run[i : i + 2]}" for i in range(len(run) - 1))
+    return features
+
+
+def deterministic_embedding(text: str, dimensions: int) -> list[float]:
+    """同一段文字永遠得到同一個單位向量；共用詞越多的文字越相近。沒有任何特徵時回固定的單位向量。"""
+    vector = [0.0] * dimensions
+    for feature in _features(text):
+        digest = hashlib.sha256(feature.encode("utf-8")).digest()
+        index = int.from_bytes(digest[:4], "big") % dimensions
+        weight = 2.0 if feature.startswith("b:") else 1.0
+        vector[index] += weight
+    norm = math.sqrt(sum(value * value for value in vector))
+    if norm == 0:
+        vector[0] = 1.0
+        return vector
+    return [value / norm for value in vector]
+
+
+@dataclass
+class FakeEmbeddingProvider:
+    """embedding 的假 Provider：`script` 可放 `FakeStep.error(...)`／`FakeStep.timeout()`
+    先失敗幾次；之後一律回 `deterministic_embedding`。`requests` 留下收到的（已遮罩）請求。
+    `dimensions` 不為 None 時刻意回這個維度（測試維度不符的情況）。"""
+
+    script: list[FakeStep] = field(default_factory=list)
+    name: str = "voyage"
+    implemented: bool = True
+    is_configured: bool = True
+    dimensions: int | None = None
+    requests: list[EmbeddingRequest] = field(default_factory=list)
+
+    @property
+    def configured(self) -> bool:
+        return self.is_configured
+
+    @property
+    def calls(self) -> int:
+        return len(self.requests)
+
+    @property
+    def texts(self) -> list[str]:
+        """所有收到的文字（已遮罩），方便斷言原文沒有送出去。"""
+        return [text for request in self.requests for text in request.texts]
+
+    async def embed(
+        self, request: EmbeddingRequest, *, timeout: float
+    ) -> ProviderEmbeddingResponse:
+        self.requests.append(request)
+        if self.script:
+            step = self.script.pop(0)
+            if step.kind == "error":
+                raise _error_for(step)
+            if step.kind == "timeout":
+                raise ProviderError("timeout", "假 Provider：逾時")
+        dims = self.dimensions or request.dimensions
+        vectors = [deterministic_embedding(text, dims) for text in request.texts]
+        tokens = sum(max(1, len(text) // 2) for text in request.texts)
+        return ProviderEmbeddingResponse(
+            model=request.model, vectors=vectors, usage=Usage(input_tokens=tokens)
+        )
+
+
 class InMemoryStateStore:
     """`StateStore` 的記憶體實作（支援 TTL）。"""
 
@@ -235,6 +316,7 @@ def gateway_test_settings(**overrides: object) -> GatewaySettings:
     """測試用設定：不讀環境變數裡的 key、重試不等待。"""
     values: dict[str, object] = {
         "anthropic_api_key": None,
+        "voyage_api_key": None,
         "ai_retry_base_delay_seconds": 0.0,
         "ai_retry_max_delay_seconds": 0.0,
         "ai_request_timeout_seconds": 5.0,
@@ -247,18 +329,23 @@ def gateway_test_settings(**overrides: object) -> GatewaySettings:
 def make_test_gateway(
     *,
     providers: list[Any] | None = None,
+    embedding_providers: list[Any] | None = None,
     settings: GatewaySettings | None = None,
     state: InMemoryStateStore | None = None,
     call_log: InMemoryCallLogStore | None = None,
     clock: Callable[[], datetime] | None = None,
     sleep: Callable[[float], Awaitable[None]] = _no_sleep,
 ) -> AIGateway:
-    """全部用記憶體實作組出的 Gateway；預設注入一個總是回 "OK" 的 FakeProvider。"""
+    """全部用記憶體實作組出的 Gateway；預設注入一個總是回 "OK" 的 FakeProvider
+    與一個 `FakeEmbeddingProvider`。"""
     return AIGateway(
         settings or gateway_test_settings(),
         state=state or InMemoryStateStore(),
         call_log=call_log or InMemoryCallLogStore(),
         providers=providers if providers is not None else [FakeProvider()],
+        embedding_providers=(
+            embedding_providers if embedding_providers is not None else [FakeEmbeddingProvider()]
+        ),
         clock=clock,
         sleep=sleep,
     )

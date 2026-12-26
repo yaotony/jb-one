@@ -7,6 +7,7 @@ API key 只在這裡讀（ADR-0004）：其他模組、agent-engine 都拿不到
 from __future__ import annotations
 
 from decimal import Decimal
+from typing import Literal
 
 from pydantic import Field, SecretStr, ValidationError, ValidationInfo, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -19,6 +20,18 @@ DEFAULT_ANTHROPIC_PRICES_JSON = (
     '{"claude-sonnet-5-5": {"input": 2.0, "output": 10.0},'
     ' "claude-opus-5-5": {"input": 4.0, "output": 20.0}}'
 )
+
+# Embedding 預設價格（USD／每百萬 token；embedding 只有 input）。以 AI_EMBEDDING_PRICES_JSON 覆寫。
+DEFAULT_EMBEDDING_PRICES_JSON = (
+    '{"voyage-3.5": {"input": 0.06, "output": 0},'
+    ' "voyage-3.5-lite": {"input": 0.02, "output": 0},'
+    ' "voyage-3-large": {"input": 0.18, "output": 0},'
+    ' "voyage-3": {"input": 0.06, "output": 0}}'
+)
+# pgvector 的 HNSW 索引只支援 2000 維以內的 vector
+EMBEDDING_MAX_DIMENSIONS = 2000
+
+EmbeddingProviderName = Literal["voyage", "openai"]
 
 
 class GatewayConfigurationError(RuntimeError):
@@ -63,7 +76,27 @@ class GatewaySettings(BaseSettings):
             raise ValueError("AI_FAKE_PROVIDER 不可在 production 啟用")
         return value
 
-    @field_validator("anthropic_api_key", mode="before")
+    # ---- Embedding（P6-f，#70；ADR-0018）----
+    ai_embedding_provider: EmbeddingProviderName = Field(
+        default="voyage", description="產生知識庫向量的供應商（voyage；openai 只有骨架）"
+    )
+    ai_embedding_model: str = "voyage-3.5"
+    ai_embedding_dimensions: int = Field(
+        default=1024,
+        ge=1,
+        le=EMBEDDING_MAX_DIMENSIONS,
+        description="向量維度；必須和 migration 建立的 knowledge_chunks.embedding vector(N) 一致",
+    )
+    ai_embedding_max_batch: int = Field(
+        default=64, ge=1, le=1000, description="單次 embed() 最多幾段文字"
+    )
+    ai_embedding_prices_json: str = DEFAULT_EMBEDDING_PRICES_JSON
+    voyage_api_key: SecretStr | None = Field(
+        default=None, description="Voyage AI API key；未設定時知識庫處理會失敗並標示原因"
+    )
+    voyage_base_url: str | None = Field(default=None, description="一般不用設；測試或內部 proxy")
+
+    @field_validator("anthropic_api_key", "voyage_api_key", mode="before")
     @classmethod
     def _empty_key_is_unset(cls, value: object) -> object:
         return None if isinstance(value, str) and not value.strip() else value
@@ -75,7 +108,14 @@ class GatewaySettings(BaseSettings):
             return DEFAULT_ANTHROPIC_PRICES_JSON
         return value
 
-    @field_validator("anthropic_prices_json")
+    @field_validator("ai_embedding_prices_json", mode="before")
+    @classmethod
+    def _empty_embedding_prices_use_default(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            return DEFAULT_EMBEDDING_PRICES_JSON
+        return value
+
+    @field_validator("anthropic_prices_json", "ai_embedding_prices_json")
     @classmethod
     def _validate_prices(cls, value: str) -> str:
         try:
@@ -96,6 +136,10 @@ class GatewaySettings(BaseSettings):
     @property
     def anthropic_configured(self) -> bool:
         return self.anthropic_api_key is not None
+
+    @property
+    def voyage_configured(self) -> bool:
+        return self.voyage_api_key is not None
 
 
 def load_gateway_settings(**overrides: object) -> GatewaySettings:
