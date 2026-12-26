@@ -162,7 +162,7 @@ pnpm lint && pnpm typecheck && pnpm test && pnpm build
 
 前端用 `NEXT_PUBLIC_API_URL`（預設 `http://127.0.0.1:8000`）呼叫後端；它在 build 時寫進前端，改了要重新 build。主要頁面：`/login`、`/dashboard`、`/projects`（含 `/projects/[id]/workspace` AI 工作區）、`/agents`（AI Agent 中心：Agent 管理、任務管理、模型管理）、`/automation`（自動化中心：工作流程、排程管理、API 整合）、`/settings`（使用者、部門、角色、稽核、知識庫、通知偏好）。細節見 `apps/web/README.md`。
 
-CI（`.github/workflows/ci.yml`）在每個 PR 與 push 到 main 時執行 frontend、backend 與 infrastructure 三個 job，整合測試一定會真的連 PostgreSQL 與 Redis（`REQUIRE_SERVICES=1`）。目前 GitHub Actions 因帳戶計費問題沒有實際執行（見 PHASE_2_REPORT.md）；沒有 docker 時可用臨時 PostgreSQL 與 fakeredis 在本機跑整合測試，做法見 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)（**資料庫要裝 pgvector**：migration `0011` 起會建立 `vector` 擴充；compose 的 postgres 已是 pgvector 映像）。平台節點套件 `integrations/n8n/nodes` 沒有 CI job，要在本機跑 `npm ci && npm run lint && npm run build && npm test`。
+CI（`.github/workflows/ci.yml`）在每個 PR 與 push 到 main 時執行 frontend、backend 與 infrastructure 三個 job，整合測試一定會真的連 PostgreSQL 與 Redis（`REQUIRE_SERVICES=1`）。目前 GitHub Actions 因帳戶計費問題沒有實際執行（見 PHASE_2_REPORT.md）；沒有 docker 時可用臨時 PostgreSQL 與 fakeredis 在本機跑整合測試，做法見 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)（**資料庫要裝 pgvector**：migration `0020` 起會建立 `vector` 擴充；compose 的 postgres 已是 pgvector 映像）。平台節點套件 `integrations/n8n/nodes` 沒有 CI job，要在本機跑 `npm ci && npm run lint && npm run build && npm test`。
 
 ## 分支與合併
 
@@ -200,7 +200,7 @@ CI（`.github/workflows/ci.yml`）在每個 PR 與 push 到 main 時執行 front
 **密碼有特殊字元連不上**
 密碼會直接組進連線 URL，請只用英數字與 `-`、`_`。
 
-**migration 在 `0019` 失敗（`extension "vector" is not available`）**
+**migration 在 `0020` 失敗（`extension "vector" is not available`）**
 資料庫沒有 pgvector。用 compose 的 `postgres`（pgvector 映像），或在主機的 PostgreSQL 安裝 pgvector 0.8 以上。
 
 **整合測試都被 skip**

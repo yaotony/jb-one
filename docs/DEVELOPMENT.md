@@ -13,7 +13,7 @@
 | Node.js | 24（`.nvmrc`） | 主機上跑前端 |
 | pnpm | 10.15.0（`package.json` 的 `packageManager`） | 主機上跑前端 |
 | psql | — | `make seed-verify`、臨時 PostgreSQL 的檢查 |
-| PostgreSQL 18＋pgvector | compose 的 `postgres` 已是 `pgvector/pgvector:0.8.7-pg18-trixie`，CI 也用它 | 在主機直接跑後端測試或 migration 時，資料庫**一定要裝 pgvector**（migration `0019` 會 `CREATE EXTENSION vector`），見下方「臨時 PostgreSQL」 |
+| PostgreSQL 18＋pgvector | compose 的 `postgres` 已是 `pgvector/pgvector:0.8.7-pg18-trixie`，CI 也用它 | 在主機直接跑後端測試或 migration 時，資料庫**一定要裝 pgvector**（migration `0020` 會 `CREATE EXTENSION vector`），見下方「臨時 PostgreSQL」 |
 
 ## 啟動
 

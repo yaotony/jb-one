@@ -15,7 +15,7 @@ Phase 6 母票（#41）要讓 AI 生成的應用長成「完整的企業管理�
 3. **GitHub Actions 一次都沒有實際執行**（帳單問題），Phase 6 的 6 個 PR 都在 CI 紅燈（job 沒啟動）下開出，**而且 PR 尚未合併**（全部是堆疊的 PR，見第 1 節）；平台節點套件（`integrations/n8n/nodes`）連 CI job 都沒有。
 4. **Docker image 沒有 build 過、compose 的新服務（`event-dispatcher`、`n8n`、三個一次性服務）沒有啟動過。**
 5. **本票（#65）發現 `make lint` 在這條分支的尾端是紅的**（`apps/worker/jb_one_worker/settings.py` 一行過長與格式、`integrations/llm/README.md` 的程式碼區塊格式），不是本票造成，見第 4 節。
-6. **migration 已重新編號**：原本 `0008`～`0012` 與 `main`、其他分支撞號；2026-12-26 rebase 到合併 Phase 7 後的 `main`（head `0016`）時改為 `0017`～`0021`，見第 9 節。
+6. **migration 已重新編號**：原本 `0008`～`0012` 與 `main`、其他分支撞號；2026-12-26 rebase 到合併 Phase 7 後的 `main`（head `0016`）時先改為 `0017`～`0021`，同日 `main` 又合併 P3-b（`0010`）與 P4-e（`0017_llm_call_metadata`），再順延為 `0018`～`0022`，見第 9 節。
 
 ## 1. 已完成
 
@@ -23,12 +23,12 @@ Phase 6 母票（#41）要讓 AI 生成的應用長成「完整的企業管理�
 
 | 票 | PR | 內容 | migration | 後端 pytest | 前端 vitest |
 |---|---|---|---|---|---|
-| #69 P6-a | #98 | 事件 outbox（`event_outbox`、`automation_delivery_state`）、投遞程序 `event-dispatcher`（HMAC、`FOR UPDATE SKIP LOCKED`、退避、告警稽核）、n8n 進 compose（`n8n-db-init`、`n8n-import`、受限 DB Role）、驗章範例流程、n8n 編輯器反向代理、權限碼 `automation.read／manage` | 0017（原 0008） | 426 | （PR 描述沒有列） |
-| #61 P6-d | #100 | 外部連線（HTTP、SMTP、Teams Webhook、PostgreSQL；MSSQL 只能登錄）、AES-256-GCM 憑證加密與換金鑰腳本、測試連線與 SSRF 防護、內部 resolve 端點（HMAC）、API 整合頁、權限碼 `integrations.manage` | 0018（原 0009） | 574 | 275（30 files） |
-| #70 P6-f | #102 | Gateway `embed()`（ADR-0015、Voyage `voyage-3.5` 1024 維）、知識庫（`knowledge_documents`、`knowledge_chunks`、HNSW）、上傳／切段／embedding（worker）、版本切換、資料分級與雲端封鎖、SQL 層過濾的檢索與 `POST /knowledge/search`、知識庫頁、權限碼 `knowledge.read／manage` | 0019（原 0011；`CREATE EXTENSION vector`） | 607 | 292（32 files） |
-| #62 P6-b | #103 | 自動化流程定義（版本、白名單驗證）、啟用／停用同步 n8n、事件分送（每條流程獨立 webhook）、平台排程（cron、Asia/Taipei）、執行回報與重跑、自動化中心前端（工作流程、排程管理、分頁） | 0020（原 0010） | 655 | 330（37 files） |
+| #69 P6-a | #98 | 事件 outbox（`event_outbox`、`automation_delivery_state`）、投遞程序 `event-dispatcher`（HMAC、`FOR UPDATE SKIP LOCKED`、退避、告警稽核）、n8n 進 compose（`n8n-db-init`、`n8n-import`、受限 DB Role）、驗章範例流程、n8n 編輯器反向代理、權限碼 `automation.read／manage` | 0018（原 0008） | 426 | （PR 描述沒有列） |
+| #61 P6-d | #100 | 外部連線（HTTP、SMTP、Teams Webhook、PostgreSQL；MSSQL 只能登錄）、AES-256-GCM 憑證加密與換金鑰腳本、測試連線與 SSRF 防護、內部 resolve 端點（HMAC）、API 整合頁、權限碼 `integrations.manage` | 0019（原 0009） | 574 | 275（30 files） |
+| #70 P6-f | #102 | Gateway `embed()`（ADR-0015、Voyage `voyage-3.5` 1024 維）、知識庫（`knowledge_documents`、`knowledge_chunks`、HNSW）、上傳／切段／embedding（worker）、版本切換、資料分級與雲端封鎖、SQL 層過濾的檢索與 `POST /knowledge/search`、知識庫頁、權限碼 `knowledge.read／manage` | 0020（原 0011；`CREATE EXTENSION vector`） | 607 | 292（32 files） |
+| #62 P6-b | #103 | 自動化流程定義（版本、白名單驗證）、啟用／停用同步 n8n、事件分送（每條流程獨立 webhook）、平台排程（cron、Asia/Taipei）、執行回報與重跑、自動化中心前端（工作流程、排程管理、分頁） | 0021（原 0010） | 655 | 330（37 files） |
 | #64 P6-g1 | #104 | `knowledge_search` 工具、Requirement Agent 檢索節點、引用來源（程式產生）、純問答 `answer_question`、`min_score` 門檻、執行日誌的檢索文件、任務明細與文件預覽的引用顯示 | 無 | 678 | 342（39 files） |
-| #63 P6-c | #109 | n8n 平台節點套件 `n8n-nodes-jb-one`（六個節點）與 `n8n-nodes-build` 安裝、內部服務簽章、收件人解析、通知偏好、Email／Teams 渲染與寄送、測試環境改寄、外部連線代呼叫、投遞告警接上、示範流程 | 0021（原 0012） | 734 | 353（41 files）；節點套件 Jest 38 |
+| #63 P6-c | #109 | n8n 平台節點套件 `n8n-nodes-jb-one`（六個節點）與 `n8n-nodes-build` 安裝、內部服務簽章、收件人解析、通知偏好、Email／Teams 渲染與寄送、測試環境改寄、外部連線代呼叫、投遞告警接上、示範流程 | 0022（原 0012） | 734 | 353（41 files）；節點套件 Jest 38 |
 | #65 P6-h | 本 PR（未開） | 文件對齊、ADR-0016、`scripts/phase6-smoke.py`、本報告 | — | — | — |
 
 數字來源：各 PR 描述（各 PR 在自己那一層的測試數，含鏈上前面的票；本機 PostgreSQL 15／18＋pgvector＋fakeredis）。**最終數字：後端 734、前端 353、節點套件 38**，引用 PR #109 描述，並已由本票在 #109 的尾端重跑（見第 3 節）。前端測試數在 #98 的描述中沒有列。
@@ -42,7 +42,7 @@ apps/agent-engine              Requirement Agent 接知識庫（retrieve 節點�
 apps/worker                    事件投遞程序 dispatcher.py、知識文件處理任務
 integrations/llm               Gateway embed()、Voyage Provider、FakeEmbeddingProvider
 integrations/n8n               驗章範例流程、示範流程、nodes/（平台節點套件）、匯入與安裝腳本
-database                       migration 0017～0021（鏈順序 0016→0017→0018→0019→0020→0021；重新編號前是 0008～0012）
+database                       migration 0018～0022（鏈順序 0016→0010→0017→0018→0019→0020→0021→0022，0010、0017 是 main；重新編號前是 0008～0012）
 scripts/                       新增 phase6-smoke.py、integrations-rekey.py
 docs/adr/                      新增 0015（embedding）、0016（n8n 受控執行器）
 ```
@@ -92,7 +92,7 @@ Phase 6 各 PR 分支最新一次 run（每個 run 的三個 job（frontend、ba
 
 | 項目 | 結果 |
 |---|---|
-| `alembic upgrade head`（空資料庫） | 通過：`0001→…→0007→0008→0009→0011→0010→0012`（重新編號前的舊編號；現為 `…→0016→0017→0018→0019→0020→0021`） |
+| `alembic upgrade head`（空資料庫） | 通過：`0001→…→0007→0008→0009→0011→0010→0012`（重新編號前的舊編號；現為 `…→0016→0010→0017→0018→0019→0020→0021→0022`） |
 | `alembic check` | 通過（No new upgrade operations detected） |
 | `uv run pytest -q -rs` | **734 passed**（約 6 分鐘），與 #109 描述相同 |
 | `integrations/n8n/nodes`：`npm ci`、lint（`tsc --noEmit`）、build、Jest | 通過；**3 suites、38 tests** |
@@ -225,7 +225,7 @@ Phase 6 各 PR 分支最新一次 run（每個 run 的三個 job（frontend、ba
 7. **Code 節點白名單**：保留、移除，或只允許 IT Admin 啟用含 Code 節點的流程；是否為每條流程各自衍生金鑰（#103、ADR-0016）。Workflow Agent 產出的流程已規定不得用 Code 節點。
 8. **embedding 費用是否計入任務 Token 預算**：目前只記在 `llm_calls`、受每月上限約束，不受單一任務預算約束（#104）。
 9. **n8n 2.x 升級**：目前固定 1.123.112；2.x 已到 2.50 並有破壞性變更，是否另開票評估（#98）。
-10. ~~migration 編號衝突的處理方式與合併順序~~：已處理，Phase 6 接在 `main` 之後重編為 `0017`～`0021`（第 9 節）。
+10. ~~migration 編號衝突的處理方式與合併順序~~：已處理，Phase 6 接在 `main` 之後重編為 `0018`～`0022`（第 9 節）。
 
 ## 7. 已知限制
 
@@ -260,24 +260,26 @@ Phase 6 各 PR 分支最新一次 run（每個 run 的三個 job（frontend、ba
 Phase 6 的 migration 接在 `main`（Phase 3／4／5／7）之後，**實際鏈**（`alembic heads` 只有一個 head）：
 
 ```
-0001 → … → 0007 → 0009 → 0011 → 0012 → 0013 → 0014 → 0015 → 0016（以上是 main）
-     → 0017（P6-a：事件 outbox）→ 0018（P6-d：外部連線）→ 0019（P6-f：知識庫）→ 0020（P6-b：自動化流程）→ 0021（P6-c：通知）
+0001 → … → 0007 → 0009 → 0011 → 0012 → 0013 → 0014 → 0015 → 0016 → 0010 → 0017（以上是 main）
+     → 0018（P6-a：事件 outbox）→ 0019（P6-d：外部連線）→ 0020（P6-f：知識庫）→ 0021（P6-b：自動化流程）→ 0022（P6-c：通知）
 ```
 
 **重新編號（2026-12-26）**：Phase 6 原本用 `0008`～`0012`（鏈順序 `0008 → 0009 → 0011 → 0010 → 0012`），與 `main` 的
-`0009_applications_versions_gitea` 及 Phase 7 的 migration 撞號。rebase 到合併 Phase 7 後的 `main`（head `0016`）時依堆疊順序重編，
-檔名、`revision`／`down_revision`、docstring、測試的 upgrade／downgrade 目標與 `docs/ERD.md` 一起改：
+`0009_applications_versions_gitea` 及 Phase 7 的 migration 撞號。rebase 到合併 Phase 7 後的 `main`（head `0016`）時依堆疊順序重編為
+`0017`～`0021`；同日 `main` 又合併 P3-b（`0010_runtime_db_roles`，接在 `0016` 之後）與 P4-e（`0017_llm_call_metadata`，head），
+第二次 rebase 時整體順延一號。檔名、`revision`／`down_revision`、docstring、測試的 upgrade／downgrade 目標與 `docs/ERD.md` 一起改：
 
 | 原編號 | 新編號 | 內容 |
 |---|---|---|
-| `0008` | `0017` | `event_outbox`、`automation_delivery_state`（P6-a） |
-| `0009` | `0018` | `external_connections`、`external_connection_projects`（P6-d） |
-| `0011` | `0019` | pgvector、`knowledge_documents`、`knowledge_chunks`、`llm_calls.call_type`（P6-f） |
-| `0010` | `0020` | `automation_flows`、`automation_flow_versions`、`automation_flow_runs`、`event_outbox.target_flow_id`（P6-b） |
-| `0012` | `0021` | `notification_preferences`、`notification_deliveries`（P6-c） |
+| `0008` | `0018` | `event_outbox`、`automation_delivery_state`（P6-a） |
+| `0009` | `0019` | `external_connections`、`external_connection_projects`（P6-d） |
+| `0011` | `0020` | pgvector、`knowledge_documents`、`knowledge_chunks`、`llm_calls.call_type`（P6-f） |
+| `0010` | `0021` | `automation_flows`、`automation_flow_versions`、`automation_flow_runs`、`event_outbox.target_flow_id`（P6-b） |
+| `0012` | `0022` | `notification_preferences`、`notification_deliveries`（P6-c） |
 
-資料表數量：`main` 到 `0016` 共 36 張，`0017` +2、`0018` +2、`0019` +2、`0020` +3、`0021` +2 = 47 張。`0019` 要求資料庫有
-pgvector（compose 與 CI 的 postgres 已是 pgvector 映像）。`main` 的 `0008`、`0010` 未使用（`0010` 保留給 #81）。
+資料表數量：`main` 到 `0017` 共 36 張（`0010` 只建資料庫角色、`0017` 只加欄位），`0018` +2、`0019` +2、`0020` +2、`0021` +3、
+`0022` +2 = 47 張。`0020` 要求資料庫有 pgvector（compose 與 CI 的 postgres 已是 pgvector 映像），維度取 `make migrate`（`migrate` 服務）
+當下的 `AI_EMBEDDING_DIMENSIONS`。`0008` 未使用。
 
 ## 10. Phase 6 驗收（#41）對照
 
