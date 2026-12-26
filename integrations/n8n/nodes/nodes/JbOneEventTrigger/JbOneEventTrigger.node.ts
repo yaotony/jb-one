@@ -25,6 +25,9 @@ export class JbOneEventTrigger implements INodeType {
         name: 'default',
         httpMethod: 'POST',
         responseMode: 'onReceived',
+        // n8n 對 responseData 的預設值是 'firstEntryJson'，會原樣當回應 body 蓋過 webhookResponse；
+        // 明確給空字串才會用 webhook() 回傳的 webhookResponse（實測 1.123.112）。
+        responseData: '',
         path: '={{$parameter["path"]}}',
         // 有 webhookId 的節點若不是 isFullPath，n8n 會把路徑註冊成 `{webhookId}/{path}`；
         // 平台投遞程序送的是 /webhook/jb-one-flows/{flow_id}，所以要用完整路徑（同內建 Webhook 節點）。
