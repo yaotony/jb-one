@@ -127,6 +127,32 @@ Phase 6 各 PR 分支最新一次 run（每個 run 的三個 job（frontend、ba
 5. **規格書的 `/applications/{id}/workflows` 在實作中是 `/projects/{pid}/automation-flows` 與 `/automation-flows/{id}`**（ADR-0003 一個 Project 一個 Application，Phase 3 之前沒有 `applications`）；Phase 3 之後要不要補 `/applications/{id}/…` 的別名，等 P6-g2 與 Phase 3 規劃時決定。
 6. **#109 的描述說「CI 沒有加節點套件的 job（`.github` 不在本票影響範圍，P6-h 處理）」**，但 `.github/` 同樣不在本票（#65）的範圍，所以 job 沒人加，已列入第 3 節請 owner 處理。
 
+## 4b. 本機以真 n8n 驗證的結果（2026-12-26）
+
+驗證環境：拋棄式容器 `n8nio/n8n:1.123.112`（compose 釘的版本；`NODE_FUNCTION_ALLOW_BUILTIN=crypto`、`N8N_BLOCK_ENV_ACCESS_IN_NODE=true`、`--add-host api:host-gateway`）、api 以 uvicorn 跑在主機（port 8010）、`event-dispatcher` 以 `python -m jb_one_worker.dispatcher` 跑在主機、PostgreSQL 18＋pgvector、fakeredis、假 SMTP（aiosmtpd，綁 LAN IP 以通過 SSRF 檢查）、`NOTIFICATIONS_REDIRECT_TO` 開啟。用 `scripts/phase6-smoke.py notify` 跑。
+
+| 項目 | 結果 |
+|---|---|
+| 驗章範例流程（`jb-one-event-receiver.json`）經 CLI 匯入並啟用 | 通過：不帶簽章 401、正確簽章 200、同事件重送 `duplicate:true`、過期時間戳 401、錯誤 secret 401 |
+| 節點套件安裝到 `~/.n8n/nodes/node_modules/n8n-nodes-jb-one`（package.json＋dist） | 通過：六個 `n8n-nodes-jb-one.*` 型別在 `/types/nodes.json` 出現 |
+| 平台啟用流程 → n8n REST API 建立／PUT／activate | 通過：`automation.flow.activate` 稽核、n8n 有 workflow 且 active |
+| 觸發節點改寫成 `jb-one-flows/{flow_id}` 後 n8n 確實註冊（`isFullPath`） | 通過 |
+| 文件確認 → outbox → dispatcher → n8n → `jbOneRecipients` → `jbOneSendEmail` → 假 SMTP → `jbOneReportRun` | 通過：`notification_deliveries` status=sent（原收件人記在 `original_address`）、`automation_flow_runs` succeeded、outbox 兩筆（廣播與副本）delivered；信件主旨「[jb-one] <Project>｜規格文件確認」、頂部標示「【測試環境改寄】原收件人」、開啟連結正確 |
+| 同事件直接重送到流程 webhook | 通過：第二次 `duplicate:true`、不再寄信 |
+| n8n 停機時確認文件 | 通過：事件 pending、attempts 累加、`last_error` 連線失敗；n8n 恢復後自動補投、流程成功、信件寄出 |
+| n8n 執行資料與工作流程定義是否含金鑰 | 執行資料不含 `INTERNAL_SERVICE_SECRET`、`N8N_WEBHOOK_SECRET`；工作流程定義含內部簽章金鑰（設計如此：啟用時由平台注入到節點參數，見 ADR-0016） |
+| `helpers.httpRequest` 送字串 body 的簽章、`$execution.id` 型別、webhook `rawBody` | 通過（回報 API 收到 n8n execution id 並寫入 run） |
+
+驗證中修掉的問題（已在 PR #109 補 commit）：
+- `jbOneEventTrigger` 首次觸發的回應 body 原本是字串 `firstEntryJson`：n8n 對 webhook 描述的 `responseData` 預設 `firstEntryJson` 會蓋過 `webhookResponse`，明確設 `responseData: ''` 後回 `{received, duplicate:false, event_id}`。
+
+另外在本機原有的 n8n **2.40.5**（SQLite）上的觀察：
+- Code 節點 `require('crypto')` 預設被擋（`Module 'crypto' is disallowed`），必須設 `NODE_FUNCTION_ALLOW_BUILTIN=crypto`；compose 已設，自行架的實例要補。
+- 在已啟動的實例用 CLI `import:workflow`／`update:workflow --active=true` 後要重啟 n8n 才會註冊 webhook（compose 的 `n8n-import` 在 n8n 啟動前執行，不受影響）。
+- 節點套件沒有在 2.x 上安裝測試（需要重啟 owner 的實例）；n8n 2.x 已把 Code 節點改走 task runner，升級評估仍列待決定。
+
+沒有驗證的仍是：真 SMTP／Teams、真 Voyage／Anthropic、`make up` 全套 compose（含 `n8n-nodes-build`、`n8n-db-init`）、CI。
+
 ## 5. 尚未驗證項目（共 35 項）
 
 依「要什麼才能驗證」分類。**這些項目在報告日都沒有任何真環境證據**；括號是來源（PR 或文件）。
