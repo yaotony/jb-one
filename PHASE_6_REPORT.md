@@ -155,7 +155,9 @@ Phase 6 各 PR 分支最新一次 run（每個 run 的三個 job（frontend、ba
 
 **真 Teams（2026-12-26）**：owner 以 Teams「工作流程」的「Post to a channel when a webhook request is received」建立 webhook（網域是 `*.environment.api.powerplatform.com`，舊版 `webhook.office.com` 連接器已停用）→ 建 `teams_webhook` 外部連線（回應只顯示 `****` 末 4 碼）→ 「測試連線」回 ok（HTTP 202）→ 把示範流程的 `送 Email` 換成 `jbOneSendTeams`、收件人管道改 `teams` → 確認文件 → n8n 執行 succeeded、`notification_deliveries` status=sent（Power Automate 回 202）。頻道是否真的出現 Adaptive Card、「開啟」按鈕是否可按，需 owner 在 Teams 確認；純文字的測試訊息在 Workflows 範本下可能不會顯示（範本只貼 Adaptive Card）。順手修正：日誌遮罩原本只認 `webhook.office.com` 與 `logic.azure.com`，已補 `*.powerplatform.com…sig=`（PR #109）。
 
-沒有驗證的仍是：真 Voyage／Anthropic、`make up` 全套 compose（含 `n8n-nodes-build`、`n8n-db-init`）、CI。
+**真 OpenAI embedding（2026-12-26，#115）**：`AI_EMBEDDING_PROVIDER=openai`＋owner 的 `OPENAI_API_KEY`，api＋Celery worker（真 Redis）跑 `phase6-smoke.py knowledge`：上傳範例文件 → worker 切段 → OpenAI `text-embedding-3-small`（dimensions=1024）→ 文件 ready（1 段）→ 檢索「出差住宿費用上限是多少」命中，分數 0.522。`llm_calls` 三筆 embedding（文件 392 token、查詢 15 token、Agent 檢索 77 token；成本 NT$0.0003／0.0000／0.0000，四位小數四捨五入），遮罩命中 0。需求分析那段因沒有 Anthropic API key 以 `provider_unavailable` 失敗，屬預期。另一個觀察：fakeredis 不支援 Celery 需要的 `EVALSHA`，worker 的本機測試要用真 Redis。
+
+沒有驗證的仍是：真 Voyage、真 Anthropic（需求分析引用知識庫）、`make up` 全套 compose（含 `n8n-nodes-build`、`n8n-db-init`）、CI。
 
 ## 5. 尚未驗證項目（共 35 項）
 
