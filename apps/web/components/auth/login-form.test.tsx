@@ -7,6 +7,11 @@ import { clearSession, getAccessToken } from "@/lib/auth/session";
 import { apiFail, apiOk, jsonResponse } from "@/test/helpers";
 
 const replace = vi.fn();
+const navigate = vi.fn();
+vi.mock("@/lib/auth/route-guard", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/auth/route-guard")>()),
+  navigateAfterLogin: (path: string) => navigate(path),
+}));
 let search = "";
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ replace }),
@@ -24,6 +29,7 @@ async function submit(identifier = "E001", password = "secret") {
 beforeEach(() => {
   vi.unstubAllEnvs();
   replace.mockClear();
+  navigate.mockClear();
   search = "";
   clearSession();
 });
@@ -38,7 +44,7 @@ describe("登入頁", () => {
 
     await submit();
 
-    await waitFor(() => expect(replace).toHaveBeenCalledWith("/dashboard"));
+    await waitFor(() => expect(navigate).toHaveBeenCalledWith("/dashboard"));
     expect(getAccessToken()).toBe("tok");
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toMatch(/\/api\/v1\/auth\/login$/);
@@ -50,7 +56,7 @@ describe("登入頁", () => {
     vi.stubGlobal("fetch", vi.fn(async () => jsonResponse(apiOk({ access_token: "t", token_type: "bearer", expires_in: 900 }))));
     render(<LoginPage />);
     await submit();
-    await waitFor(() => expect(replace).toHaveBeenCalledWith("/projects"));
+    await waitFor(() => expect(navigate).toHaveBeenCalledWith("/projects"));
   });
 
   it("next 指向外部網址時退回 /dashboard", async () => {
@@ -58,7 +64,7 @@ describe("登入頁", () => {
     vi.stubGlobal("fetch", vi.fn(async () => jsonResponse(apiOk({ access_token: "t", token_type: "bearer", expires_in: 900 }))));
     render(<LoginPage />);
     await submit();
-    await waitFor(() => expect(replace).toHaveBeenCalledWith("/dashboard"));
+    await waitFor(() => expect(navigate).toHaveBeenCalledWith("/dashboard"));
   });
 
   it("401 顯示後端訊息，不導向、不存 token", async () => {
@@ -71,7 +77,7 @@ describe("登入頁", () => {
     render(<LoginPage />);
     await submit("E001", "bad");
     expect(await screen.findByRole("alert")).toHaveTextContent("密碼錯誤。再錯 2 次會暫時鎖定 15 分鐘。");
-    expect(replace).not.toHaveBeenCalled();
+    expect(navigate).not.toHaveBeenCalled();
     expect(getAccessToken()).toBeNull();
   });
 

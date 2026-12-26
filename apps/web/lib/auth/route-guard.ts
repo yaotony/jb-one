@@ -25,3 +25,13 @@ export function resolveGuardRedirect(pathname: string, search: string, hasSessio
   if (hasSession || isPublicPath(pathname)) return null;
   return loginPath(`${pathname}${search}`);
 }
+
+/**
+ * 登入（或 SSO 完成）後的導向。一定要整頁導向，不能用 `router.replace`：
+ * 登入頁的側邊選單 `<Link>` 會預先抓取受保護頁面，未登入時拿到的是 middleware 的
+ * 307 → `/login?next=…`，Next 的 client router 會把這個結果留在快取；之後 `router.replace(next)`
+ * 直接用快取的導向，使用者就被彈回登入頁（dev 模式不 prefetch，所以本機看不到，`next start` 才會）。
+ */
+export function navigateAfterLogin(path: string): void {
+  window.location.assign(path);
+}

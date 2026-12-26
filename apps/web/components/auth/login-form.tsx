@@ -1,6 +1,6 @@
 "use client";
 
-import { useRouter, useSearchParams } from "next/navigation";
+import { useSearchParams } from "next/navigation";
 import * as React from "react";
 
 import { Button } from "@/components/ui/button";
@@ -9,7 +9,7 @@ import { Input, Label } from "@/components/ui/field";
 import { ErrorState } from "@/components/ui/state";
 import { login } from "@/lib/api-client";
 import { loginErrorMessage, ssoErrorMessage } from "@/lib/auth/messages";
-import { safeNextPath } from "@/lib/auth/route-guard";
+import { safeNextPath, navigateAfterLogin } from "@/lib/auth/route-guard";
 import { API_URL } from "@/lib/config";
 
 /** `NEXT_PUBLIC_SSO_ENABLED` 在 build 時寫進前端；只有字串 "true" 才啟用。 */
@@ -18,7 +18,6 @@ function isSsoEnabled(): boolean {
 }
 
 export function LoginForm() {
-  const router = useRouter();
   const params = useSearchParams();
   const next = safeNextPath(params.get("next"));
   const ssoError = ssoErrorMessage(params.get("error"));
@@ -34,7 +33,7 @@ export function LoginForm() {
     setError(null);
     const result = await login(identifier.trim(), password);
     if (result.ok) {
-      router.replace(next);
+      navigateAfterLogin(next);
       return;
     }
     setError(loginErrorMessage(result));
