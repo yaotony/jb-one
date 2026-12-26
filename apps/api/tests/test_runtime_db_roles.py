@@ -139,7 +139,7 @@ async def test_downgrade_revokes_privileges_and_upgrade_is_repeatable(
     scratch_database: str,
 ) -> None:
     _upgrade(scratch_database)
-    _ok(alembic_args("downgrade", "0011"), scratch_database)
+    _ok(alembic_args("downgrade", "0012"), scratch_database)
     exists = await _fetch(scratch_database, "SELECT 1 FROM pg_roles WHERE rolname = 'runtime'")
     if exists:  # 其他資料庫仍有權限時角色會保留，但這個資料庫的權限一定被收回
         [priv] = await _fetch(

@@ -21,7 +21,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision: str = "0011"
-# #81（PR #106）的 0010 接在本 migration 之後（0010 的 down_revision 是 "0011"）
+# 之後的 migration：#52 的 0012 接在本 migration 之後，#81（PR #106）的 0010 再接在 0012 之後
 down_revision: str | Sequence[str] | None = "0009"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
