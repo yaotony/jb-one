@@ -1,0 +1,23 @@
+// 文件檢查（P3-g #85）：npx markdownlint-cli2
+// 關掉的規則：中文長行（MD013）、內嵌 HTML（MD033）、第一行不是標題（MD041）、重複標題（MD024，
+// 各 Phase 的章節常用同名小節）、粗體當標題（MD036）、多個 H1（MD025）、fenced code 沒標語言（MD040）、
+// 編號清單格式（MD029）、裸 URL（MD034）、連結錨點片段（MD051，中文標題的錨點產生規則與 GitHub 不同；
+// 連結改由 scripts/check-doc-links.py 檢查）、表格樣式（MD060）。
+{
+  "config": {
+    "default": true,
+    "MD013": false,
+    "MD024": false,
+    "MD025": false,
+    "MD029": false,
+    "MD033": false,
+    "MD034": false,
+    "MD036": false,
+    "MD040": false,
+    "MD041": false,
+    "MD051": false,
+    "MD060": false
+  },
+  "globs": ["README.md", "GLOSSARY.md", "PHASE_*.md", "docs/**/*.md"],
+  "ignores": ["node_modules/**", "**/node_modules/**"]
+}

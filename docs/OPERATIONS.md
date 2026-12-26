@@ -83,16 +83,20 @@ COMPOSE="docker compose -f docker-compose.yml -f docker-compose.prod.yml" ./infr
 2. **停止寫入**：`docker compose stop web api worker ops-worker`（PostgreSQL 保持運作）。
 3. **保留現況**（可選，但強烈建議）：`make backup-now`（一次性 container，不需要 ops-worker 在跑）留一份還原前的備份。
 4. **重建資料庫**（在 postgres container 內執行，`POSTGRES_USER`、`POSTGRES_DB` 取自 container 的環境變數）：
+
    ```bash
    docker compose exec postgres sh -c \
      'psql -U "$POSTGRES_USER" -d postgres -c "DROP DATABASE \"$POSTGRES_DB\" WITH (FORCE);" -c "CREATE DATABASE \"$POSTGRES_DB\";"'
    ```
+
 5. **還原**：備份檔在 volume `backups` 裡，用 ops-worker 的 image（內含 pg_restore 18）執行：
+
    ```bash
    docker compose run --rm --no-deps ops-worker sh -c \
      'pg_restore --no-owner --no-privileges --exit-on-error \
         --dbname="$(echo "$DATABASE_URL" | sed "s/+asyncpg//")" /data/backups/<檔名>'
    ```
+
 6. **驗證**：`docker compose run --rm api alembic -c /srv/database/alembic.ini current` 應為備份當時的版本；若映像比備份新，再跑 `make migrate`。抽查幾張表的筆數與 manifest（`<備份檔>.manifest.json`）一致。
 7. **恢復服務**：`docker compose up -d`，確認 `/health/ready` 正常、可以登入、Dashboard 數字合理。
 8. **記錄**：在稽核或維運紀錄寫下還原的備份檔、原因、執行人與時間。
@@ -321,7 +325,6 @@ Prometheus 查不到（監控元件沒開或位址 `OPS_PROMETHEUS_URL` 不對�
 **PDF 的中文變成方塊**
 
 閱讀器缺少繁體中文系統字型；改用 Acrobat／Chrome，或設定 `OPS_REPORT_PDF_FONT_PATH` 內嵌字型。
-
 
 ## 效能測試
 
@@ -594,4 +597,3 @@ make security-recheck
 | 日期 | 版本（git tag／commit） | 自動檢查結果（附 `--report` 檔） | 人工項目 | 簽核人 |
 |---|---|---|---|---|
 | | | | | |
-

@@ -5,6 +5,7 @@
 """
 
 from jb_one_git.client import GitClient
+from jb_one_git.diff import CommitDiff, FileDiff, diff_commits
 from jb_one_git.errors import (
     GitConflictError,
     GitError,
@@ -45,7 +46,9 @@ __all__ = [
     "AGENT_TOKEN_SCOPES",
     "DEFAULT_STATUS_CONTEXT",
     "BranchProtection",
+    "CommitDiff",
     "CommitInfo",
+    "FileDiff",
     "GitClient",
     "GitConfigurationError",
     "GitConflictError",
@@ -66,5 +69,6 @@ __all__ = [
     "TreeEntry",
     "agent_username",
     "build_git_client",
+    "diff_commits",
     "load_gitea_settings",
 ]

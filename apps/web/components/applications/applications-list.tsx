@@ -34,7 +34,7 @@ async function loadPage(params: Parameters<typeof listApplications>[0]): Promise
   return { ...result, data: { items: result.data, total } };
 }
 
-/** 應用列表：搜尋（名稱或代碼）、狀態、部門篩選，表格與分頁。`mine` 只列有應用角色的應用。 */
+/** 應用列表：搜尋（名稱或代碼）、狀態、部門篩選，表格與分頁。`mine` 只列有應用角色的應用，已部署的可直接開啟測試環境。 */
 export function ApplicationsList({ mine }: { mine: boolean }) {
   const canReadDepartments = useCan("departments.read");
   const [q, setQ] = React.useState("");
@@ -179,6 +179,11 @@ export function ApplicationsList({ mine }: { mine: boolean }) {
               <Th numeric>目前測試版本</Th>
               <Th>測試環境狀態</Th>
               <Th>最後更新</Th>
+              {mine ? (
+                <Th>
+                  <span className="sr-only">操作</span>
+                </Th>
+              ) : null}
             </tr>
           </thead>
           <tbody>
@@ -203,6 +208,19 @@ export function ApplicationsList({ mine }: { mine: boolean }) {
                   <DeploymentPill status={application.test_environment_status} />
                 </Td>
                 <Td className="data whitespace-nowrap">{formatDateTime(application.updated_at)}</Td>
+                {mine ? (
+                  <Td className="whitespace-nowrap">
+                    {application.test_version_id ? (
+                      <Link
+                        href={`/apps/${encodeURIComponent(application.code)}`}
+                        className="text-ink-2 underline"
+                        aria-label={`開啟測試環境：${application.name}`}
+                      >
+                        開啟測試環境
+                      </Link>
+                    ) : null}
+                  </Td>
+                ) : null}
               </Tr>
             ))}
           </tbody>

@@ -1,6 +1,6 @@
 # 資料庫 ERD
 
-反映 Alembic migration `0001`～`0007`、`0009`、`0011`～`0016`、`0010`、`0017`～`0022`（`database/migrations/versions/`；套用順序 0009 → 0011～0016 → 0010 → 0017 → 0018 → 0019 → 0020 → 0021 → 0022，`0008` 未使用；Phase 7 的四個 migration 整合時從 `0008`～`0011` 重編為 `0013`～`0016`，Phase 6 的 migration 接在 main 的 `0017` 之後從 `0018` 起編）與 ORM（`apps/api/app/models/`）。目前共 **47 張資料表**（不含 Alembic 自己的 `alembic_version`），以 PostgreSQL 實際 `alembic upgrade head` 後的結構核對過。改 schema 一律新增 migration，並同步本文件。
+反映 Alembic migration `0001`～`0007`、`0009`～`0023`（`database/migrations/versions/`；套用順序 0001～0007 → 0009 → 0011～0016 → 0010 → 0017 → 0018 → 0019 → 0020 → 0021 → 0022 → 0023，`0008` 未使用（原本保留給 #69 的 event_outbox，最後接在 main 之後編為 `0019`）；Phase 7 的四個 migration 整合時從 `0008`～`0011` 重編為 `0013`～`0016`）與 ORM（`apps/api/app/models/`）。目前共 **48 張資料表**（不含 Alembic 自己的 `alembic_version`），以 PostgreSQL 實際 `alembic upgrade head` 後的結構核對過。改 schema 一律新增 migration，並同步本文件。
 
 | migration | 新增 |
 |---|---|
@@ -20,11 +20,12 @@
 | `0016` | `ops_reports`（維運報告：週報、月報，Phase 7 #59） |
 | `0010` | 資料庫角色 `runtime`、`runtime_admin`（cluster 層級，不是資料表；P3-b #81，見下方「資料庫角色」） |
 | `0017` | `llm_calls.metadata`（stage、service 追溯標籤，P4-e #53） |
-| `0018` | `event_outbox`、`automation_delivery_state`（事件 → n8n，P6-a #69） |
-| `0019` | `external_connections`、`external_connection_projects`（外部連線，P6-d #61） |
-| `0020` | `CREATE EXTENSION vector`；`knowledge_documents`、`knowledge_chunks`；`llm_calls.call_type`（P6-f，#70） |
-| `0021` | `automation_flows`、`automation_flow_versions`、`automation_flow_runs`；`event_outbox.target_flow_id`（自動化流程，P6-b #62） |
-| `0022` | `notification_preferences`、`notification_deliveries`（通知偏好與寄送紀錄，P6-c #63） |
+| `0018` | `app_secrets`（應用憑證，加密存放）；`deployments.status` 加 `waiting_secrets`（P4-f #54） |
+| `0019` | `event_outbox`、`automation_delivery_state`（事件 → n8n，P6-a #69） |
+| `0020` | `external_connections`、`external_connection_projects`（外部連線，P6-d #61） |
+| `0021` | `CREATE EXTENSION vector`；`knowledge_documents`、`knowledge_chunks`；`llm_calls.call_type`（P6-f，#70） |
+| `0022` | `automation_flows`、`automation_flow_versions`、`automation_flow_runs`；`event_outbox.target_flow_id`（自動化流程，P6-b #62） |
+| `0023` | `notification_preferences`、`notification_deliveries`（通知偏好與寄送紀錄，P6-c #63） |
 
 ```mermaid
 erDiagram
@@ -81,6 +82,11 @@ erDiagram
     departments |o--o{ app_role_assignments : "department_id"
     roles |o--o{ app_role_assignments : "platform_role_code"
     applications ||--|| app_repositories : "application_id"
+    applications ||--o{ app_secrets : "application_id"
+    users |o--o{ app_secrets : "updated_by"
+    users |o--o{ app_versions : "created_by"
+    users |o--o{ deployments : "deployed_by"
+    app_versions |o--o{ deployments : "rollback_from"
     applications ||--o{ code_services : "application_id"
     code_services ||--o{ code_service_builds : "service_id"
     code_service_builds |o--o| code_services : "current_build_id"
@@ -183,7 +189,7 @@ seed 的內建角色代碼：`system_admin`、`it_admin`、`department_admin`、
 | `code` | varchar(100) | NOT NULL，unique，格式 `<資源>.<動作>` |
 | `description` | text | 可 NULL |
 
-seed 的 **36 個**權限碼（定義在 `apps/api/app/core/permissions.py`）：`users.read`、`users.manage`、`departments.read`、`departments.manage`、`roles.read`、`roles.manage`、`projects.read`、`projects.create`、`projects.manage`、`conversations.read`、`conversations.write`、`audit_logs.read`、`settings.manage`、`system.health.read`，Phase 2 的 `agents.read`、`agents.manage`、`ai.usage.read`、`ai.tasks.manage`，P4-a（#47）的 `applications.read`、`applications.manage`、`contracts.confirm`、`gitea.admin`（#40 的 `code_services.read` 併入 `applications.read`；`code_services.manage` 依 #44 改用 `applications.manage`），以及 Phase 7 的 `ops.backups.read`、`ops.backups.manage`、`ops.incidents.read`、`ops.incidents.manage`、`ops.rules.manage`、`ops.overview.read`、`ops.settings.manage`（#57）、`ops.reports.read`、`ops.reports.manage`（#59），Phase 6 的 `automation.read`、`automation.manage`（#69）、`integrations.manage`（#61）、`knowledge.read`、`knowledge.manage`（#70）。
+seed 的 **37 個**權限碼（定義在 `apps/api/app/core/permissions.py`）：`users.read`、`users.manage`、`departments.read`、`departments.manage`、`roles.read`、`roles.manage`、`projects.read`、`projects.create`、`projects.manage`、`conversations.read`、`conversations.write`、`audit_logs.read`、`settings.manage`、`system.health.read`，Phase 2 的 `agents.read`、`agents.manage`、`ai.usage.read`、`ai.tasks.manage`，Phase 4 的 `applications.read`、`applications.manage`、`contracts.confirm`、`gitea.admin`（P4-a #47；#40 的 `code_services.read` 併入 `applications.read`，`code_services.manage` 依 #44 改用 `applications.manage`）、`app_secrets.manage`（P4-f #54），Phase 7 的 `ops.backups.read`、`ops.backups.manage`、`ops.incidents.read`、`ops.incidents.manage`、`ops.rules.manage`、`ops.overview.read`、`ops.settings.manage`（#57）、`ops.reports.read`、`ops.reports.manage`（#59），以及 Phase 6 的 `automation.read`、`automation.manage`（#69）、`integrations.manage`（#61）、`knowledge.read`、`knowledge.manage`（#70）。
 
 ## user_roles
 
@@ -338,7 +344,7 @@ AI Gateway 每次 Provider 呼叫（含重試）一筆，成功與失敗都寫�
 | `project_id` | uuid | 可 NULL，FK → `projects.id`（SET NULL），索引 |
 | `user_id` | uuid | 可 NULL，FK → `users.id`（SET NULL） |
 | `metadata` | jsonb | NOT NULL，預設 `{}`（0017）：`stage`（任務階段）、`service`（程式碼服務名稱）等追溯標籤，不含 prompt 或回應 |
-| `call_type` | varchar(20) | NOT NULL，預設 `completion`，CHECK 只能是 `completion`／`embedding`（0020）；embedding 呼叫的 `output_tokens` 為 0 |
+| `call_type` | varchar(20) | NOT NULL，預設 `completion`，CHECK 只能是 `completion`／`embedding`（0021）；embedding 呼叫的 `output_tokens` 為 0 |
 
 ## agent_tasks（0006）
 
@@ -414,8 +420,10 @@ SSE 的來源（事件先寫這張表、commit 後才經 Redis 推播）；沒�
 | `source_task_id` | uuid | 可 NULL，FK → `agent_tasks.id`（SET NULL），索引 |
 | `source_specification_id` | uuid | 可 NULL，FK → `specifications.id`（SET NULL），索引 |
 | `created_by` | uuid | 可 NULL，FK → `users.id`（SET NULL），索引 |
-| `services` | jsonb | NOT NULL，預設 `{}`；程式碼服務名稱 → image digest |
-| `git_commit_hash` | varchar(64) | 可 NULL；應用 repo 的 commit |
+| `services` | jsonb | NOT NULL，預設 `{}`；程式碼服務名稱 → `{kind, image, image_digest, port, health_path, required_secrets, api_service?, build_id}`（P4-f #54：`image` 是以 digest 鎖定的 `repository@sha256:…`，部署一律用它拉取） |
+| `git_commit_hash` | varchar(64) | 可 NULL；應用 repo 的 main commit（合併 PR 後建正式 image 的那一個） |
+
+版本怎麼產生（P4-f #54）：AI 任務的測試環境部署階段合併 PR 後，以 main commit 建正式 image，產生新版本（`dsl`／`dsl_version` 沿用目前測試版本、`services` 鎖每個服務的 digest、`git_commit_hash`、`source_task_id`）。**只改 DSL 的版本不重新 build**：`create_app_version` 沒有帶 `services` 時，`services` 與 `git_commit_hash` 沿用**目前的測試版本**（還沒有測試版本時用最大版本號的那一版），不會沿用到部署失敗被退回的 image。
 
 ## deployments（0009）
 
@@ -424,10 +432,10 @@ SSE 的來源（事件先寫這張表、commit 後才經 Redis 推播）；沒�
 | `application_id` | uuid | NOT NULL，FK → `applications.id`（CASCADE）；索引 `(application_id, created_at)` |
 | `app_version_id` | uuid | NOT NULL，FK → `app_versions.id`（RESTRICT），索引 |
 | `environment` | varchar(20) | NOT NULL，預設 `test`，目前只能是 `test`（正式環境 Phase 5 再擴充） |
-| `status` | varchar(20) | NOT NULL，預設 `queued`，只能是 `queued`／`running`／`succeeded`／`failed` |
-| `plan`、`log` | jsonb | NOT NULL，預設 `{}`、`[]`；DDL 計畫與執行結果。`plan.services` 是程式碼服務代理讀的位址表，格式見 [CODE_SERVICES.md](CODE_SERVICES.md)「`deployments.plan.services` 的格式」 |
+| `status` | varchar(20) | NOT NULL，預設 `queued`，只能是 `queued`／`running`／`succeeded`／`failed`／`waiting_secrets`（0018：版本缺應用憑證，補齊後改回 `queued`） |
+| `plan`、`log` | jsonb | NOT NULL，預設 `{}`、`[]`；DDL 計畫與執行結果（#82 起 `plan` 是 `{status, operations, destructive, retained, is_rollback, from_app_version_id}`，`log` 每筆 `{at, level, event, message}`，見 `API_SPEC.md`〈部署到測試環境與重設測試資料〉）。`plan.services` 是程式碼服務代理讀的位址表，格式見 [CODE_SERVICES.md](CODE_SERVICES.md)「`deployments.plan.services` 的格式」（P4-f #54 起由部署步驟寫入：`{服務: {kind, image_digest, base_url, port, health_path, status, detail}}`，不含任何環境變數或憑證） |
 | `deployed_by` | uuid | 可 NULL，FK → `users.id`（SET NULL），索引 |
-| `rollback_from` | uuid | 可 NULL，FK → `app_versions.id`（SET NULL）；回復部署時從哪個版本切回來 |
+| `rollback_from` | uuid | 可 NULL，FK → `app_versions.id`（SET NULL）；切回舊版與手動回復（`POST …/environments/test/rollback`）時存「**目前測試版本**的 id」（部署當下的 `applications.test_version_id`）；健康檢查失敗的自動退回存「**失敗的那個版本**」（P4-f #54）；一般部署為 NULL |
 | `started_at`、`completed_at` | timestamptz | 可 NULL |
 
 不建 `app_environments`：環境目前指向哪個版本看 `applications.test_version_id`，部署歷程看這張表（#44）。
@@ -449,7 +457,7 @@ CHECK：`user_id`、`department_id`、`platform_role_code` 恰好一個有值。
 
 ## app_repositories（0009）
 
-應用 repo 的建立狀態與加密的 Agent token（ADR-0006）。和 `applications` 分開，讓之後只給 worker 讀（Phase 3 的 `runtime` 資料庫角色只 GRANT `applications`）。
+應用 repo 的建立狀態與加密的 Agent token（ADR-0006）。和 `applications` 分開，讓只有平台擁有者帳號（api、worker）讀得到；`runtime` 資料庫角色沒有這張表的權限（見〈資料庫角色〉）。
 
 | 欄位 | 型別 | 限制 |
 |---|---|---|
@@ -462,6 +470,17 @@ CHECK：`user_id`、`department_id`、`platform_role_code` 恰好一個有值。
 | `token_name` | varchar(100) | 可 NULL |
 | `token_ciphertext` | text | 可 NULL；Agent token 的 Fernet 密文（金鑰 `SECRETS_ENCRYPTION_KEY`），只有 worker 解密 |
 | `token_created_at` | timestamptz | 可 NULL |
+
+## app_secrets（0018）
+
+程式碼服務 manifest 宣告的應用憑證（`required_secrets`，例如外部 API key），IT Admin 用 `PUT /applications/{id}/secrets` 填寫（P4-f #54）。沒有 GRANT 給 runtime 角色。
+
+| 欄位 | 型別 | 限制 |
+|---|---|---|
+| `application_id` | uuid | NOT NULL，FK → `applications.id`（CASCADE）；`(application_id, name)` unique |
+| `name` | varchar(64) | NOT NULL，CHECK `^[A-Z][A-Z0-9_]{1,63}$`（保留名稱由 API 擋：`JB_ONE_*`、`DATABASE_URL`、`APP_DB_SCHEMA`、`API_SERVICE_URL`、`PORT`） |
+| `value_ciphertext` | text | NOT NULL；Fernet 密文（金鑰 `SECRETS_ENCRYPTION_KEY`）。只有部署時的 worker 解密，再加密後交給 sandbox-worker 注入 container |
+| `updated_by` | uuid | 可 NULL，FK → `users.id`（SET NULL），索引 |
 
 ## code_services（0011）
 
@@ -489,7 +508,7 @@ CHECK：`user_id`、`department_id`、`platform_role_code` 恰好一個有值。
 | `pr_number` | int | 可 NULL，> 0；Agent 開 PR 後的建置才有 |
 | `status` | varchar(20) | NOT NULL，預設 `queued`，只能是 `queued`／`building`／`checking`／`passed`／`failed`；索引 `(status, created_at)` |
 | `checks` | jsonb | NOT NULL，預設 `[]`；每項檢查 `{name, label, status, summary, details[], duration_ms}`（`build`、`secret_scan`、`dockerfile_user`、`ruff`／`mypy`／`pytest` 或 `eslint`／`tsc`／`vitest`） |
-| `image_digest` | varchar(128) | 可 NULL；image 建出來就有（檢查失敗也保留） |
+| `image_digest` | varchar(128) | 可 NULL；image 建出來就有（檢查失敗也保留）。`trigger=merge`（P4-f #54，合併後的正式 image）是 registry 的 digest，完整參照在 `checks` 的 `push.details[0]` |
 | `duration_ms` | int | 可 NULL，>= 0 |
 | `log_path` | varchar(500) | 可 NULL；相對於 `BUILD_LOG_ROOT` 的路徑 `<service_id>/<build_id>.log` |
 | `attempt` | int | NOT NULL，預設 1，> 0；第幾次修正（重試＋1） |
@@ -499,7 +518,7 @@ CHECK：`user_id`、`department_id`、`platform_role_code` 恰好一個有值。
 | `retry_of` | uuid | 可 NULL，FK → `code_service_builds.id`（SET NULL） |
 | `started_at`、`finished_at` | timestamptz | 可 NULL |
 
-與 #40 的差異：`duration` 落成 `duration_ms`；另加 `error_code`／`error_message`、`triggered_by`、`retry_of`、`started_at`／`finished_at`。`merged` 狀態留給 P4-g（合併時再擴充 CHECK）。`app_versions.services` 與 `deployments` 這張票不動。
+與 #40 的差異：`duration` 落成 `duration_ms`；另加 `error_code`／`error_message`、`triggered_by`、`retry_of`、`started_at`／`finished_at`。`merged` 狀態沒有加：P4-f（#54）合併後的正式 image 是另一筆 `trigger=merge` 的建置（branch `main`、main commit），狀態一樣走到 `passed`／`failed`，checks 只有 `build`、`push`（不再跑品質檢查）。
 
 ## backup_runs（0013）
 
@@ -532,7 +551,7 @@ CHECK：`user_id`、`department_id`、`platform_role_code` 恰好一個有值。
 | `status` | varchar(30)，預設 `open` | CHECK `open`／`acknowledged`／`diagnosing`／`auto_fixing`／`waiting_human`／`resolved`／`false_positive` |
 | `source` | varchar(20) | CHECK `alertmanager`／`internal` |
 | `service` | varchar(100)，索引 | 受影響的服務 |
-| `application_id` | uuid，索引 | 受影響的 Application；**暫無 FK**（`applications` 在 Phase 3 建立後補上） |
+| `application_id` | uuid，索引 | 受影響的 Application；**沒有 FK**（0014 建立時 `applications` 表還不存在，之後的 migration 沒有補上） |
 | `title`、`summary` | varchar(200)、text | 標題與說明 |
 | `first_seen`、`last_seen` | timestamptz | CHECK `last_seen >= first_seen`；`last_seen` 有索引，另有 `(status, last_seen)` 索引 |
 | `resolved_at` | timestamptz | 關閉時間（resolved 與 false_positive 都寫） |
@@ -613,7 +632,7 @@ CHECK：`user_id`、`department_id`、`platform_role_code` 恰好一個有值。
 
 `ops_settings` 另有 key `report_ai_summary_enabled`（bool）：報告是否加 AI 摘要，沒有那一列時用 `OPS_REPORT_AI_SUMMARY_ENABLED`。
 
-## event_outbox（0018，#69）
+## event_outbox（0019，#69）
 
 平台業務事件的 outbox：與觸發它的業務寫入在同一個交易新增（`app/services/events.py`），
 投遞程序（`event-dispatcher`）以 at-least-once 送到 n8n（`app/services/event_delivery.py`）。
@@ -632,19 +651,19 @@ CHECK：`user_id`、`department_id`、`platform_role_code` 恰好一個有值。
 | `locked_until` | timestamptz | 可 NULL；投遞程序認領後的租約到期時間，回寫結果時清掉（認領中的事件不會被別的副本再拿、恢復時也不會被重置） |
 | `last_error` | text | 可 NULL；最後一次失敗原因（`HTTP 503：…`、`逾時（ReadTimeout）`…） |
 | `delivered_at` | timestamptz | 可 NULL |
-| `target_flow_id` | uuid | 可 NULL，FK → `automation_flows.id`（CASCADE）；NULL＝廣播事件（送 `jb-one-events`），有值＝送給這條流程的副本（送 `jb-one-flows/{flow_id}`，0021） |
+| `target_flow_id` | uuid | 可 NULL，FK → `automation_flows.id`（CASCADE）；NULL＝廣播事件（送 `jb-one-events`），有值＝送給這條流程的副本（送 `jb-one-flows/{flow_id}`，0022） |
 | `created_at` | timestamptz | NOT NULL，預設 `now()` |
 
 索引 `(status, next_attempt_at)`（投遞程序撈到期的 pending）、`(project_id, occurred_at)`、
 部分索引 `ix_event_outbox_target_flow_id`（`WHERE target_flow_id IS NOT NULL`，停用流程時擋下未送出的副本）。
 
-## automation_delivery_state（0018，#69）
+## automation_delivery_state（0019，#69）
 
 每個投遞通道一筆（第一版只有 `n8n`）：`channel` varchar(50) PK、`consecutive_failures` int（>= 0）、
 `failing_since`、`alerting` bool（已寫 `automation.delivery_failed`、尚未恢復）、`last_error`、
 `last_failure_at`、`last_success_at`、`updated_at`。投遞程序在更新 outbox 的同一個交易裡以列鎖更新。
 
-## external_connections（0019，#61）
+## external_connections（0020，#61）
 
 外部系統連線（HTTP、SMTP、Teams Webhook、資料庫）。`id` 在 Python 端先產生，因為加密時要綁進 AAD。
 
@@ -661,9 +680,9 @@ CHECK：`user_id`、`department_id`、`platform_role_code` 恰好一個有值。
 | `last_test_message` | varchar(500) | 可 NULL；已遮罩憑證 |
 | `created_by`、`updated_by` | uuid | 可 NULL，FK → `users.id`（SET NULL） |
 
-降級（`alembic downgrade 0008`）會刪除兩張表，**已加密儲存的憑證會遺失**。刪除連線是硬刪除。
+降級（`alembic downgrade 0019`）會刪除兩張表，**已加密儲存的憑證會遺失**。刪除連線是硬刪除。
 
-## external_connection_projects（0019，#61）
+## external_connection_projects（0020，#61）
 
 允許使用某條連線的 Project。**沒有任何一列＝沒有任何 Project 可以使用這條連線。**
 
@@ -672,7 +691,8 @@ CHECK：`user_id`、`department_id`、`platform_role_code` 恰好一個有值。
 | `connection_id` | uuid | PK（複合），FK → `external_connections.id`（CASCADE） |
 | `project_id` | uuid | PK（複合），FK → `projects.id`（CASCADE），索引 |
 | `created_at` | timestamptz | NOT NULL，預設 `now()`（沒有 `id`、`updated_at`） |
-## automation_flows（0021，#62）
+
+## automation_flows（0022，#62）
 
 自動化流程：屬於一個 Project，由 n8n 執行（`app/services/automation_flows.py`）。
 
@@ -697,17 +717,17 @@ CHECK：`user_id`、`department_id`、`platform_role_code` 恰好一個有值。
 索引 `(project_id, status)`；部分索引 `ix_automation_flows_due`（`next_run_at`，`WHERE status = 'active' AND next_run_at IS NOT NULL`，平台排程撈到期）、`ix_automation_flows_subscription`（`(project_id, trigger_event_type)`，`WHERE status = 'active'`，事件分送）。
 刪除是硬刪除（只允許 draft／disabled），版本、執行紀錄、副本事件一起 CASCADE。
 
-## automation_flow_versions（0021，#62）
+## automation_flow_versions（0022，#62）
 
 `id` PK、`flow_id`（FK CASCADE）、`version` int、`definition` jsonb NOT NULL（正規化後的 n8n workflow：`nodes`、`connections`、`settings`；**不含 secret**，只有佔位字串）、`node_types` varchar[] NOT NULL（去重排序）、`note` varchar(500)、`created_by`（FK → users，SET NULL）、`created_at`。UNIQUE `(flow_id, version)`；舊版本不修改。
 
-## automation_flow_runs（0021，#62）
+## automation_flow_runs（0022，#62）
 
 執行紀錄：n8n 回報（`POST /automation/runs/report`）或重跑時建立。
 `id` PK、`flow_id`（FK CASCADE）、`flow_version` int（建立時的 `active_version`）、`event_id`（FK → event_outbox，SET NULL）、`n8n_execution_id` varchar(64)、`status`（CHECK queued／running／succeeded／failed）、`started_at`、`finished_at`、`error` text（存前 2000 字）、`rerun_of`（FK → 自己，SET NULL）、`created_by`（FK → users，SET NULL；重跑的人）、`created_at`、`updated_at`。
 索引 `(flow_id, created_at)`、`(event_id)`；部分 UNIQUE `uq_automation_flow_runs_flow_execution`（`(flow_id, n8n_execution_id) WHERE n8n_execution_id IS NOT NULL`，同一次 n8n 執行只有一筆）。
 
-## notification_preferences（0022，#63）
+## notification_preferences（0023，#63）
 
 使用者的通知偏好（使用者 × Project × 事件型別 × 管道）。**沒有任何一列＝全部開啟**；判斷時越具體越優先：
 (Project, 事件) > (Project, 全部事件) > (全部專案, 事件) > (全部專案, 全部事件) > 預設開
@@ -725,7 +745,7 @@ CHECK：`user_id`、`department_id`、`platform_role_code` 恰好一個有值。
 
 UNIQUE `uq_notification_preferences_scope`：`(user_id, project_id, event_type, channel)` **NULLS NOT DISTINCT**（PostgreSQL 15+），NULL 也算同一個值。`PUT /me/notification-preferences` 整份取代該使用者的列。
 
-## notification_deliveries（0022，#63）
+## notification_deliveries（0023，#63）
 
 平台每寄一封信（或送一則 Teams）一列（`app/services/notification_delivery.py`）。只記摘要，不存內文。
 
@@ -751,7 +771,7 @@ compose 的一次性服務 `n8n-db-init`（`integrations/n8n/db-init.sh`）建�
 `n8n` schema，給 n8n 放它自己的表（`DB_POSTGRESDB_SCHEMA=n8n`）。表由 n8n 管理，不在 ORM、migration
 與本文件內；Alembic 只比對 `public`。
 
-## knowledge_documents（0020，#70）
+## knowledge_documents（0021，#70）
 
 一份公司知識文件（原檔在 `KNOWLEDGE_ROOT`，段落與向量在 `knowledge_chunks`）。
 
@@ -778,7 +798,7 @@ compose 的一次性服務 `n8n-db-init`（`integrations/n8n/db-init.sh`）建�
 
 索引 `ix_knowledge_documents_department_id_status`（`department_id`, `status`）。
 
-## knowledge_chunks（0020，#70）
+## knowledge_chunks（0021，#70）
 
 文件的檢索段落（只有 `id` 與 `created_at`，沒有 `updated_at`）。每次處理新版本時整批換掉。
 
@@ -798,8 +818,8 @@ compose 的一次性服務 `n8n-db-init`（`integrations/n8n/db-init.sh`）建�
 ## 與規格書 5.1、5.2 的差異
 
 - 連結表（`user_roles`、`role_permissions`）另有自己的 `id` 與時間欄位。
-- 規格書 5.1 列的 `created_by`、`deleted_at`：只有部分表有 `created_by`（`conversations`、`attachments`、`agent_tasks`、`external_connections`、`knowledge_documents`、`automation_flows`、`automation_flow_versions`、`automation_flow_runs`），沒有任何表有 `deleted_at`；Project 與對話用 `status = archived` 封存，不實體刪除。
-- `status` 只有 `organizations`、`users`、`projects`、`conversations`、`agents`、`llm_calls`、`agent_tasks`、`agent_executions`、`specifications`、`applications`、`app_versions`、`deployments`、`app_repositories`、`code_services`、`code_service_builds`、`backup_runs`、`incidents`、`external_connections`、`knowledge_documents`（另有 `processing_status`）、`event_outbox`、`automation_flows`、`automation_flow_runs`、`notification_deliveries` 有。
+- 規格書 5.1 列的 `created_by`、`deleted_at`：只有部分表有 `created_by`（`conversations`、`attachments`、`agent_tasks`、`app_versions`、`external_connections`、`knowledge_documents`、`automation_flows`、`automation_flow_versions`、`automation_flow_runs`），沒有任何表有 `deleted_at`；Project 與對話用 `status = archived` 封存，不實體刪除。
+- `status` 只有 `organizations`、`users`、`projects`、`conversations`、`agents`、`llm_calls`、`agent_tasks`、`agent_executions`、`specifications`、`applications`、`app_versions`、`deployments`、`app_repositories`、`code_services`、`code_service_builds`、`backup_runs`、`incidents`、`remediation_actions`、`external_connections`、`knowledge_documents`（另有 `processing_status`）、`event_outbox`、`automation_flows`、`automation_flow_runs`、`notification_deliveries` 有。
 - 規格書 5.2 E 的 `data_models`、`pages`、`api_definitions`、`workflows` 不建表，都在 `app_versions.dsl` 裡（ADR-0001）；`applications` 沒有 `generation_mode`、`app_type`（ADR-0002）；`app_environments` 不建，改看 `deployments` 與 `applications.test_version_id`（#44）。
 - 母單 #43 的 `incidents` 另加 `rule_code`、`target`（組成指紋）、`title`、`summary`、`source_recovered_at`；`incident_events` 另加 `actor_user_id`；`alert_rules` 另加 `description`、`updated_by`（#48）。
 - 母單 #43 的 `remediation_actions` 另加 `triggered_by`、`triggered_by_user_id`、`task_id`、`reason`、`precheck`、`result`、`error`；`incidents` 加 `diagnosis_task_id`；新增 `ops_settings`（#57）。
@@ -810,19 +830,94 @@ compose 的一次性服務 `n8n-db-init`（`integrations/n8n/db-init.sh`）建�
 
 ## 尚未建立
 
-需求（requirements）、測試與正式部署等表。
+需求（requirements）、正式環境的部署（`deployments.environment` 目前只有 `test`，Phase 5）等表。
 
-平台資料表目前建在 PostgreSQL 預設的 `public` schema；各應用獨立 schema 與 DB Role（規格書 5.4、ADR-0001）尚未實作，平台自己仍用 PostgreSQL 超級使用者連線（見 `SECURITY.md`）。
+平台資料表建在 PostgreSQL 預設的 `public` schema；各應用的獨立 schema 與 DB Role（規格書 5.4、ADR-0001）由 Metadata Runtime 在部署時建立（#82，見下方〈應用 schema〉），平台自己仍用 PostgreSQL 超級使用者連線（見 `SECURITY.md`）。
 
 ## 資料庫角色（0010）
 
-migration 0010 建立兩個 PostgreSQL 角色，給之後的 Metadata Runtime（#82）使用。角色屬於整個 cluster（不是某個資料庫），所以建立、設定屬性與 GRANT 都冪等；密碼來自 `RUNTIME_DB_PASSWORD`、`RUNTIME_ADMIN_DB_PASSWORD`（只有 migrate 服務讀，見 `docs/SECURITY.md`）。
+migration 0010 建立兩個 PostgreSQL 角色，給 Metadata Runtime（#82）使用。角色屬於整個 cluster（不是某個資料庫），所以建立、設定屬性與 GRANT 都冪等；密碼來自 `RUNTIME_DB_PASSWORD`、`RUNTIME_ADMIN_DB_PASSWORD`（只有 migrate 服務讀，見 `docs/SECURITY.md`）。
 
 | 角色 | 屬性 | 權限 |
 |---|---|---|
 | `runtime` | LOGIN、**NOINHERIT**、NOSUPERUSER、NOCREATEDB、NOCREATEROLE、NOREPLICATION、NOBYPASSRLS | `CONNECT` 資料庫、`USAGE` schema `public`；`SELECT`：`applications`、`app_versions`、`app_role_assignments`、`departments`、`user_roles`、`roles`；`users` 只有欄位層級的 `SELECT (id, employee_no, username, email, department_id, status, created_at, updated_at)`（沒有 `password_hash`、`external_subject`、`auth_provider`、`password_login_enabled`、`last_login_at`）。沒有 `app_repositories`、`audit_logs`、`llm_calls` 與其他任何表的權限，也不能寫入 |
-| `runtime_admin` | LOGIN、**CREATEROLE**、NOINHERIT、NOSUPERUSER、NOCREATEDB、NOREPLICATION、NOBYPASSRLS | `CONNECT` 資料庫、`CREATE` 資料庫（之後建立 `app_<code>_test` schema 與應用角色）；**沒有任何資料表權限** |
+| `runtime_admin` | LOGIN、**CREATEROLE**、NOINHERIT、NOSUPERUSER、NOCREATEDB、NOREPLICATION、NOBYPASSRLS | `CONNECT` 資料庫、`CREATE` 資料庫（部署時建立 `app_<code>_test` schema 與應用角色，#82）；**沒有任何資料表權限** |
 
-- NOINHERIT：之後 #82 把各應用的 NOLOGIN 角色 GRANT 給 `runtime` 時，只能靠 `SET ROLE` 取得，不會自動繼承全部應用的權限。
+- NOINHERIT：#82 把各應用的 NOLOGIN 角色 GRANT 給 `runtime`、`runtime_admin`（`WITH SET TRUE, INHERIT FALSE`）時，只能靠 `SET ROLE` 取得，不會自動繼承全部應用的權限。
 - 兩個角色都不 GRANT 給任何人（包含 api、worker 使用的平台擁有者帳號）。
 - 降級：收回上述權限並 `DROP OWNED`；若其他資料庫仍有該角色的權限，`DROP ROLE` 會失敗，migration 只發出 NOTICE 並保留角色。
+
+## 應用 schema（#82，不屬於 Alembic）
+
+Metadata Runtime 在**部署**時為每個應用建立 PostgreSQL schema `app_<code>_test`（`<code>` 是 `applications.code`）與同名的 NOLOGIN、NOINHERIT 角色；角色是 schema 與所有表的擁有者（Phase 3 的取捨，見 `SECURITY.md`），並以 `WITH SET TRUE, INHERIT FALSE` GRANT 給 `runtime` 與 `runtime_admin`。這些物件由 runtime 依 DSL 管理，**不屬於 Alembic migration**（`alembic check` 不會看到它們）。`public` 對這個 schema 沒有 `USAGE`。
+
+**實體表**（每個 DSL 實體一張，表名＝實體代碼，所有識別字都加雙引號）：
+
+| 欄位 | 型別 | 說明 |
+|---|---|---|
+| `id` | uuid | 主鍵，預設 `gen_random_uuid()` |
+| `created_by` | uuid | NOT NULL；建立者（平台使用者 id，不建外鍵） |
+| `created_department_id` | uuid | 可 NULL；建立者當時的部門 |
+| `created_at`、`updated_at` | timestamptz | NOT NULL，預設 `now()` |
+| `deleted_at` | timestamptz | 可 NULL；軟刪除 |
+| `state` | varchar(48) | 可 NULL；簽核狀態，一律建立 |
+| 自訂欄位 | 見下表 | **一律可空**（`required` 由 runtime 在寫入時檢查）；不建外鍵 |
+
+DSL 型別 → SQL：`string` → `varchar(max_length 或 255)`、`text` → `text`、`integer` → `bigint`、`decimal` → `numeric(24,6)`、`boolean` → `boolean`、`date` → `date`、`datetime` → `timestamptz`、`enum` → `varchar(100)`、`reference`／`user`／`department` → `uuid`。
+
+**索引**：系統索引 `sx_<實體前 24 字>_<sha1 前 10 碼>` 建在 `(created_by)`、`(state)`；DSL `indexes` 的索引 `ix_...`；欄位 `unique: true` 的唯一索引 `ux_...`。唯一索引一律 `WHERE deleted_at IS NULL`（軟刪除的資料不佔用唯一值）。名稱的 sha1 輸入是 `實體|欄位(逗號)|unique`，同一個定義永遠是同一個名稱。
+
+**固定表**（每個應用 schema 都有，`runtime_schema_version = 2`；改這些表時提高版本號且只做加法。首次部署建最新版；已部署的 schema 在下一次部署（含同版本重跑）時以 `upgrade_fixed_table` 操作 `ADD COLUMN IF NOT EXISTS` 補上，見 `apps/runtime/jb_one_runtime/ddl/fixed_tables.py`）：
+
+| 表 | 用途與欄位 |
+|---|---|
+| `schema_meta` | 部署歷程，每次部署（含切版本）一列：`id`（bigserial）、`app_version_id`、`version`、`dsl_version`、`dsl`（jsonb，當時的 DSL）、`physical`（jsonb，見下）、`ddl`（jsonb，執行過的 SQL 清單）、`runtime_schema_version`、`deployment_id`、`applied_at`。**最新一列（`ORDER BY id DESC LIMIT 1`）就是目前狀態** |
+| `approval_instances` | 一次送簽（一張單）：`entity`、`record_id`、`transition`、`status`（`in_progress`／`approved`／`rejected`）、`current_step`（目前這一關的 `seq`）、`requested_by`、`requested_department_id`、`created_at`、`completed_at`；v2 加 `from_state`（送出時的狀態）、`target_state`（transition 的 `to`）、`reject_to`（送出當下的快照，DSL 之後改版不影響進行中的單）；索引 `(entity, record_id)` |
+| `approval_steps` | **每一關的每位核准人一列**（送出當下解析）：`instance_id`（FK → `approval_instances`，CASCADE）、`step_code`、`seq`（DSL `steps` 的索引）、`mode`（all／any）、`approver_user_id`、`status`（`waiting`／`pending`／`approved`／`rejected`／`skipped`／`cancelled`）、`comment`、`acted_at`、`created_at`；v2 加 `step_name`、`step_state`、`approver_group`（`approvers[]` 的索引）、`approver_type`、`activated_at`（輪到這一關的時間）；索引 `(approver_user_id, status)`、v2 加 `(instance_id, seq)` |
+| `record_history` | 異動紀錄：`id`（bigserial）、`entity`、`record_id`、`action`（`create`／`update`／`delete`／`transition`／`submit`／`approve`／`reject`）、`actor_id`、`from_state`、`to_state`、`changes`（jsonb）、`comment`、`created_at`；v2 加 `transition`、`step_code`；索引 `(entity, record_id, created_at)` |
+| `outbox` | 事件 outbox（簽核引擎在同一個交易寫入，事件型別與 payload 見 API_SPEC「簽核引擎」）：`id`（bigserial）、`event_type`、`payload`（jsonb）、`created_at`、`published_at`、`attempts`；部分索引 `(id) WHERE published_at IS NULL`。發送程序（轉給 n8n）尚未實作 |
+
+**`physical` 登錄表**（`schema_meta.physical`）記錄 schema 裡實際存在的表、欄位與索引，planner 以它（而不是 DSL）判斷哪些已建立；**被移除的欄位保留在裡面**（不實際 DROP）：
+
+```json
+{"tables": {"work_request": {"columns": {"title": {"type": "string", "sql": "varchar(200)", "reference": null}}}},
+ "indexes": {"ix_work_request_ab12cd34ef": {"entity": "work_request", "fields": ["assignee"], "unique": false}}}
+```
+
+系統索引不記在 `indexes`；`indexes` 只記從 DSL 產生的 `ix_`／`ux_`。
+
+**重設測試資料**：清空 schema 內除 `schema_meta` 以外所有表（含被移除但保留的實體表）的資料並重設序列，保留結構與 `schema_meta`。
+
+## 平台 schema、應用 schema 與資料庫角色的關係
+
+平台表在 `public` schema，各應用資料在自己的 schema；兩邊由 DB 角色隔開，runtime 只用受限的 `runtime`／`runtime_admin`，不用平台擁有者帳號。
+
+```mermaid
+flowchart LR
+    subgraph platform["平台 public schema（migration 管理）"]
+        P1["applications／app_versions／app_role_assignments<br/>departments／user_roles／roles"]
+        P2["users（只開 8 個非敏感欄位）"]
+        P3["deployments／app_repositories／app_secrets<br/>audit_logs…（runtime 沒有權限）"]
+    end
+    subgraph app["應用 schema app_#lt;code#gt;_test（runtime 部署時建立，不在 Alembic）"]
+        A1["實體表（DSL 的 entities）"]
+        A2["固定表：schema_meta／approval_instances／approval_steps／record_history／outbox"]
+    end
+    owner["平台擁有者帳號<br/>（api、worker、migrate）"]
+    rt["runtime（LOGIN、NOINHERIT）<br/>唯讀 public 的身分資料"]
+    adm["runtime_admin（LOGIN、CREATEROLE、NOINHERIT）<br/>只有 CREATE ON DATABASE"]
+    role["應用角色 app_#lt;code#gt;_test（NOLOGIN、NOINHERIT）<br/>＝同名 schema 與其中所有表的擁有者"]
+    owner -->|"讀寫"| P1
+    owner --> P3
+    rt -->|"SELECT"| P1
+    rt -->|"欄位層級 SELECT"| P2
+    adm -->|"首次部署：CREATE ROLE、CREATE SCHEMA"| role
+    rt -->|"SET ROLE（每個請求的交易內 SET LOCAL）"| role
+    adm -->|"SET ROLE（部署的 DDL）"| role
+    role -->|"擁有"| A1
+    role -->|"擁有"| A2
+```
+
+- 應用角色用 `GRANT "app_<code>_test" TO runtime／runtime_admin WITH SET TRUE, INHERIT FALSE` 交給兩個 runtime 角色，所以只能 `SET ROLE`，不會自動繼承；讀寫應用資料一律先切成應用角色，連線還回連線池前 `RESET ROLE`（`apps/runtime/jb_one_runtime/db.py`）。
+- 平台庫的資料（哪個應用、哪個版本、誰有哪個應用角色、部門與使用者）由 `runtime` 在切換角色**之前**唯讀查詢；沒有任何 migration 把 `public` 的平台表權限授予應用角色。
+- 部署（`runtime_admin`）：第一次部署建角色與 schema，再切成應用角色建表與寫 `schema_meta`；之後的部署都在應用角色底下執行 DDL。

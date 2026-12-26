@@ -13,6 +13,7 @@
   knowledge  上傳一份知識文件 → 切段與 embedding → 檢索 → 需求分析引用這份文件
              需要：api 與 worker 都有 embedding 供應商的 key（依 `AI_EMBEDDING_PROVIDER`：
              `VOYAGE_API_KEY` 或 `OPENAI_API_KEY`）與 `ANTHROPIC_API_KEY`（會花錢，金額很小）。
+             需求分析完成後任務停在確認文件閘門（#86），腳本到此判定，不繼續生成應用。
 
 腳本**只讀環境變數**（不讀 `.env` 檔、不印出密碼與任何金鑰；伺服器端的 key 腳本碰不到）：
 
@@ -44,6 +45,9 @@ from typing import Any
 
 EXIT_OK, EXIT_FAILED, EXIT_USAGE, EXIT_TIMEOUT = 0, 1, 2, 3
 TERMINAL_TASK_STATUSES = ("succeeded", "failed", "cancelled", "handed_over")
+# 需求分析完成後父任務停在確認文件閘門（`waiting_user`＋`result.waiting_reason`，#86）；
+# knowledge 情境只驗證需求分析的引用，到這裡就算完成，不按「開始生成應用」
+DOCUMENTS_WAITING_REASON = "confirm_documents"
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEMO_FLOW_FILE = (
     REPO_ROOT / "integrations" / "n8n" / "workflows" / "jb-one-spec-confirmed-notify.json"
@@ -469,10 +473,18 @@ def analyse_and_check(
 
     deadline = time.monotonic() + args.timeout
     replies = 0
+    at_gate = False
     while True:
         task = api_data(client.get(f"/api/v1/ai/tasks/{task_id}"), "查詢任務")
         status = task["status"]
         if status in TERMINAL_TASK_STATUSES:
+            break
+        if (
+            status == "waiting_user"
+            and (task.get("result") or {}).get("waiting_reason") == DOCUMENTS_WAITING_REASON
+        ):
+            at_gate = True
+            log("需求文件已產出，任務停在確認文件閘門（不繼續生成應用）")
             break
         waiting = [c for c in task.get("children", []) if c["status"] == "waiting_user"]
         if status == "waiting_user" or waiting:
@@ -492,12 +504,17 @@ def analyse_and_check(
 
     usage = task["usage"]
     print("\n==== phase6-smoke knowledge 結果 ====")
+    shown = "需求文件已產出（停在確認文件閘門）" if at_gate else status
     print(
-        f"任務：{status}；耗時 {time.monotonic() - started:.1f} 秒；"
+        f"任務：{shown}；耗時 {time.monotonic() - started:.1f} 秒；"
         f"Token 輸入 {usage['input_tokens']}／輸出 {usage['output_tokens']}；"
         f"成本 NT${float(usage['cost_twd']):.4f}"
     )
-    if status != "succeeded":
+    if at_gate and not args.keep:
+        # 不留下停在閘門的任務：取消（只影響這個測試 Project）
+        client.post(f"/api/v1/ai/tasks/{task_id}/cancel")
+        log("已取消停在確認文件閘門的任務")
+    if status != "succeeded" and not at_gate:
         error = task.get("error") or {}
         print(f"任務失敗：{error.get('code')} {error.get('message')}")
         return EXIT_FAILED
@@ -535,7 +552,7 @@ def analyse_and_check(
         )
         return EXIT_OK
     print(
-        "未通過：任務成功但沒有引用剛上傳的文件。可能原因：Agent 判斷與需求無關、"
+        "未通過：需求分析完成但沒有引用剛上傳的文件。可能原因：Agent 判斷與需求無關、"
         "相似度低於 KNOWLEDGE_AGENT_MIN_SCORE（上面檢索的分數可對照）、模型沒有回報引用編號。"
     )
     return EXIT_FAILED

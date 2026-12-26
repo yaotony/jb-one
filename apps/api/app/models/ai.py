@@ -5,7 +5,7 @@
   資料由 `database/seeds/seed.py` 依 `jb_one_llm.agents_catalog` 同步。
 - `llm_calls`：AI Gateway 每次 Provider 呼叫（含重試）一筆；不存 prompt 或回應原文，
   只存遮罩後內容的 SHA-256 與遮罩命中類型／數量。`task_id` 指向 `agent_tasks`（0006 補 FK）。
-  `call_type`（0020 追加）：`completion`／`embedding`。
+  `call_type`（0021 追加）：`completion`／`embedding`。
 """
 
 from __future__ import annotations

@@ -61,6 +61,8 @@ describe("全部應用 /applications", () => {
     expect(within(rows[1]!).getAllByText("—").length).toBe(2); // 測試版本與環境狀態
     expect(within(rows[2]!).getByText("部署失敗")).toHaveAttribute("data-tone", "bad");
     expect(screen.getByRole("navigation", { name: "分頁" })).toHaveTextContent("第 1 頁，共 3 筆");
+    // 直開測試環境的連結只在「我的應用」
+    expect(within(table).queryByRole("link", { name: /開啟測試環境/ })).not.toBeInTheDocument();
     // 沒有 departments.read：不顯示部門篩選
     expect(screen.queryByLabelText("部門")).not.toBeInTheDocument();
   });
@@ -128,6 +130,35 @@ describe("我的應用 /applications/mine", () => {
     expect(api.calls[0]!.url.searchParams.get("mine")).toBe("true");
     const tabs = screen.getByRole("navigation", { name: "應用程式中心分頁" });
     expect(within(tabs).getByRole("link", { current: "page" })).toHaveAttribute("href", "/applications/mine");
+  });
+
+  it("已部署的應用可直接開啟測試環境；未部署的不顯示", async () => {
+    mockApi({
+      "GET /api/v1/applications": () =>
+        ok(
+          [
+            makeApplication(),
+            makeApplication({
+              id: "a-2",
+              code: "leave",
+              name: "請假系統",
+              status: "draft",
+              test_version_id: null,
+              test_version: null,
+              test_environment_status: null,
+            }),
+          ],
+          page(2),
+        ),
+    });
+    render(<MyApplicationsPage />);
+    const table = await screen.findByRole("table", { name: "應用列表" });
+    const rows = within(table).getAllByRole("row").slice(1);
+    expect(within(rows[0]!).getByRole("link", { name: "開啟測試環境：IT 需求單" })).toHaveAttribute(
+      "href",
+      "/apps/it_request",
+    );
+    expect(within(rows[1]!).queryByRole("link", { name: /開啟測試環境/ })).not.toBeInTheDocument();
   });
 
   it("沒有資料：空狀態說明", async () => {
@@ -272,7 +303,7 @@ describe("應用明細 /applications/[id]", () => {
     );
     expect(within(rows[0]!).getByText("已部署")).toHaveAttribute("data-tone", "ok");
     expect(within(rows[1]!).getByText("已取代")).toHaveAttribute("data-tone", "gray");
-    expect(within(rows[1]!).getAllByText("—").length).toBe(3);
+    expect(within(rows[1]!).getAllByText("—").length).toBe(4);
 
     await u.click(within(rows[0]!).getByRole("button", { name: "檢視 DSL" }));
     const pre = await screen.findByLabelText("DSL 原文");

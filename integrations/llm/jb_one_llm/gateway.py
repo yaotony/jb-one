@@ -10,7 +10,7 @@
 7. 寫入 `llm_calls`（成功或失敗都寫；不存原文，只存遮罩後內容的雜湊與命中統計）
 8. Prometheus 指標（呼叫、失敗、Token、成本、熔斷；見 `jb_one_llm.metrics`，#45）
 
-`embed(texts, metadata=…)`（P6-f，#70；ADR-0015）走同一套：Provider 檢查 → 月上限 → 熔斷 →
+`embed(texts, metadata=…)`（P6-f，#70；ADR-0018）走同一套：Provider 檢查 → 月上限 → 熔斷 →
 逐段遮罩 → embedding Provider（重試、逾時同上）→ 寫 `llm_calls`（`call_type='embedding'`）。
 embedding Provider 和對話 Provider 分開註冊（`set_embedding_provider`）。
 
@@ -627,7 +627,7 @@ class AIGateway:
                     error_code="CANCELLED",
                 )
 
-    # ---- Embedding（P6-f，#70；ADR-0015）----
+    # ---- Embedding（P6-f，#70；ADR-0018）----
 
     async def embed(
         self,
@@ -789,7 +789,7 @@ def build_gateway(
     fake_tool_inputs: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> AIGateway:
     """正式組裝：Anthropic（依 key 決定是否已設定）＋ OpenAI／Local 佔位；
-    embedding：Voyage、OpenAI（各依 key；ADR-0015）。
+    embedding：Voyage、OpenAI（各依 key；ADR-0018）。
 
     `AI_FAKE_PROVIDER=true`（只允許非 production，見 `GatewaySettings`）時，Anthropic 換成
     `LoadTestProvider`（壓力測試用，不連外部）；`fake_tool_inputs` 是它遇到工具呼叫時的固定輸入

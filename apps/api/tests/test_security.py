@@ -107,8 +107,32 @@ def test_jwt_secret_required_in_production() -> None:
         jwt_secret="z" * 32,
         secrets_encryption_key="k" * 32,
         service_signing_secret="s" * 32,
+        runtime_internal_secret="r" * 32,
     )
     assert settings.jwt_secret_value == "z" * 32
+
+
+def test_runtime_internal_secret_required_in_production() -> None:
+    base = {
+        "jwt_secret": "z" * 32,
+        "secrets_encryption_key": "k" * 32,
+        "service_signing_secret": "s" * 32,
+    }
+    for env in ("staging", "production"):
+        with pytest.raises(ValidationError, match="RUNTIME_INTERNAL_SECRET"):
+            build_settings(app_env=env, **base)
+        with pytest.raises(ValidationError, match="RUNTIME_INTERNAL_SECRET"):
+            build_settings(app_env=env, runtime_internal_secret="  ", **base)
+    with pytest.raises(ValidationError):
+        build_settings(runtime_internal_secret="short")
+
+
+def test_runtime_internal_secret_is_optional_outside_production() -> None:
+    assert build_settings().runtime_internal_secret_value is None
+    assert build_settings(runtime_internal_secret="").runtime_internal_secret_value is None
+    assert (
+        build_settings(runtime_internal_secret="r" * 32).runtime_internal_secret_value == "r" * 32
+    )
 
 
 def test_secrets_encryption_key_required_in_production() -> None:

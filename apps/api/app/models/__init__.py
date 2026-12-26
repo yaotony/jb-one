@@ -5,6 +5,7 @@ from app.models.application import (
     Application,
     AppRepository,
     AppRoleAssignment,
+    AppSecret,
     AppVersion,
     Deployment,
 )
@@ -50,6 +51,7 @@ __all__ = [
     "AlertRule",
     "AppRepository",
     "AppRoleAssignment",
+    "AppSecret",
     "AppVersion",
     "Application",
     "Attachment",

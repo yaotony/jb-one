@@ -1,6 +1,6 @@
 "use client";
 
-import type { AppVersionDetail, AppVersionSummary } from "@jb-one/shared-types";
+import type { AppVersionDetail, AppVersionSummary, Application } from "@jb-one/shared-types";
 import Link from "next/link";
 import * as React from "react";
 
@@ -8,13 +8,16 @@ import { Table, Td, Th, Tr } from "@/components/admin/table";
 import { useLoader } from "@/components/admin/use-loader";
 import { formatDateTime } from "@/components/admin/users-admin";
 import { Button } from "@/components/ui/button";
+import { Pill } from "@/components/ui/pill";
 import { EmptyState, ErrorState, LoadingState } from "@/components/ui/state";
 import type { ApiResult } from "@/lib/api-client";
 import { getAppVersion, listAppVersions } from "@/lib/applications-api";
 import { describeFailure } from "@/lib/projects-api";
 
-import { DASH, VersionPill } from "./application-status";
+import { DASH, DeploymentPill, VersionPill } from "./application-status";
+import { DeployConfirm, DeployStatus, useDeploy } from "./application-deploy";
 import { Pager } from "./pager";
+import { VersionCompare, shortDigest } from "./version-compare";
 
 const PAGE_SIZE = 20;
 
@@ -29,12 +32,65 @@ async function loadVersions(id: string, page: number): Promise<ApiResult<{ items
   return { ...result, data: { items: result.data, total: Number(result.meta.total ?? result.data.length) } };
 }
 
-/** 版本分頁：版本列表；「檢視 DSL」在表格下方唯讀顯示 DSL 原文，可複製。 */
-export function ApplicationVersions({ applicationId }: { applicationId: string }) {
+/**
+ * 版本分頁：測試環境目前版本、版本列表（DSL 版本與各服務 image digest）；「檢視 DSL」在表格下方唯讀顯示 DSL 原文，可複製。
+ * 勾選兩個版本可比較（服務檔案差異與 DSL 差異）。
+ * `can_manage` 的人可以把版本部署到測試環境，或回復到舊版（走 rollback 端點）：按鈕 → 頁內確認 → 輪詢部署結果。
+ * 「發布到正式環境」Phase 5 才提供，只顯示 disabled 按鈕（`showPublish`）。
+ */
+export function ApplicationVersions({
+  application,
+  onDeployed,
+  pollIntervalMs,
+  showPublish = false,
+}: {
+  application: Application;
+  onDeployed?: () => void;
+  pollIntervalMs?: number;
+  /** 在版本頁上方顯示 disabled 的「發布到正式環境」（Phase 5 才提供）。 */
+  showPublish?: boolean;
+}) {
+  const applicationId = application.id;
   const [page, setPage] = React.useState(1);
   const versions = useLoader(() => loadVersions(applicationId, page), [applicationId, page]);
   const [dsl, setDsl] = React.useState<DslState | null>(null);
   const [copyNotice, setCopyNotice] = React.useState<string | null>(null);
+  const [confirming, setConfirming] = React.useState<AppVersionSummary | null>(null);
+  const [selected, setSelected] = React.useState<string[]>([]);
+  const [comparing, setComparing] = React.useState<{ from: string; to: string } | null>(null);
+  const reloadVersions = versions.reload;
+  const deploy = useDeploy({
+    applicationId,
+    pollIntervalMs,
+    onDeployed: () => {
+      reloadVersions();
+      onDeployed?.();
+    },
+  });
+
+  const currentVersion = application.test_version;
+  const isRollback = (version: AppVersionSummary) => currentVersion !== null && version.version < currentVersion;
+
+  function confirmDeploy() {
+    if (!confirming) return;
+    const target = confirming;
+    setConfirming(null);
+    void deploy.start(target.id, target.version, { rollback: isRollback(target) });
+  }
+
+  /** 最多選兩個：選第三個時丟掉最早選的那個。 */
+  function toggleSelected(version: AppVersionSummary) {
+    setComparing(null);
+    setSelected((current) =>
+      current.includes(version.id) ? current.filter((id) => id !== version.id) : [...current, version.id].slice(-2),
+    );
+  }
+
+  function startCompare(items: AppVersionSummary[]) {
+    const picked = items.filter((item) => selected.includes(item.id)).sort((a, b) => a.version - b.version);
+    if (picked.length !== 2) return;
+    setComparing({ from: picked[0]!.id, to: picked[1]!.id });
+  }
 
   async function viewDsl(versionId: string) {
     setCopyNotice(null);
@@ -64,10 +120,40 @@ export function ApplicationVersions({ applicationId }: { applicationId: string }
 
   return (
     <div>
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+        <p aria-label="測試環境目前版本" className="flex items-center gap-2">
+          <span className="text-ink-2">測試環境目前版本</span>
+          {application.test_version !== null ? (
+            <span className="data font-bold">v{application.test_version}</span>
+          ) : (
+            <span className="text-ink-3">尚未部署</span>
+          )}
+          <DeploymentPill status={application.test_environment_status} />
+        </p>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant="secondary" disabled={selected.length !== 2} onClick={() => startCompare(items)}>
+            比較所選版本
+          </Button>
+          {selected.length !== 2 ? <span className="text-ink-3">勾選兩個版本後可比較</span> : null}
+          {showPublish ? (
+            <>
+              <Button variant="secondary" disabled>
+                發布到正式環境
+              </Button>
+              <span className="text-ink-3">Phase 5 提供</span>
+            </>
+          ) : null}
+        </div>
+      </div>
       <Table aria-label="版本列表">
         <thead>
           <tr>
+            <Th>
+              <span className="sr-only">選取比較</span>
+            </Th>
             <Th numeric>版本</Th>
+            <Th>DSL 版本</Th>
+            <Th>服務 image digest</Th>
             <Th>來源任務</Th>
             <Th>建立者</Th>
             <Th>狀態</Th>
@@ -79,7 +165,29 @@ export function ApplicationVersions({ applicationId }: { applicationId: string }
         <tbody>
           {items.map((version) => (
             <Tr key={version.id}>
+              <Td>
+                <input
+                  type="checkbox"
+                  aria-label={`選取 v${version.version} 比較`}
+                  checked={selected.includes(version.id)}
+                  onChange={() => toggleSelected(version)}
+                />
+              </Td>
               <Td numeric>v{version.version}</Td>
+              <Td className="data">{version.dsl_version}</Td>
+              <Td>
+                {Object.keys(version.services).length ? (
+                  <ul className="data space-y-0.5">
+                    {Object.entries(version.services).map(([name, digest]) => (
+                      <li key={name}>
+                        {name} <span className="text-ink-3">{shortDigest(digest)}</span>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <span className="text-ink-3">{DASH}</span>
+                )}
+              </Td>
               <Td>
                 {version.source_task_id ? (
                   <Link href={`/agents/tasks/${version.source_task_id}`} className="data text-ink-2 underline">
@@ -96,15 +204,57 @@ export function ApplicationVersions({ applicationId }: { applicationId: string }
               <Td>{version.change_summary ?? <span className="text-ink-3">{DASH}</span>}</Td>
               <Td className="data whitespace-nowrap">{formatDateTime(version.created_at)}</Td>
               <Td className="text-right">
-                <Button variant="text" onClick={() => void viewDsl(version.id)}>
-                  檢視 DSL
-                </Button>
+                <div className="flex items-center justify-end gap-1">
+                  {version.id === application.test_version_id ? (
+                    <Pill tone="info">目前測試版本</Pill>
+                  ) : application.can_manage && version.status !== "rejected" ? (
+                    <Button
+                      variant="secondary"
+                      disabled={deploy.busy}
+                      aria-label={`${isRollback(version) ? "回復到這一版" : "部署到測試環境"} v${version.version}`}
+                      onClick={() => {
+                        deploy.dismiss();
+                        setConfirming(version);
+                      }}
+                    >
+                      {isRollback(version) ? "回復到這一版" : "部署到測試環境"}
+                    </Button>
+                  ) : null}
+                  <Button variant="text" onClick={() => void viewDsl(version.id)}>
+                    檢視 DSL
+                  </Button>
+                </div>
               </Td>
             </Tr>
           ))}
         </tbody>
       </Table>
       <Pager page={page} pageSize={PAGE_SIZE} total={total} onPage={setPage} />
+
+      {comparing ? (
+        <VersionCompare
+          applicationId={applicationId}
+          fromId={comparing.from}
+          toId={comparing.to}
+          onClose={() => setComparing(null)}
+        />
+      ) : null}
+
+      {confirming ? (
+        <DeployConfirm
+          version={confirming.version}
+          rollback={isRollback(confirming)}
+          onConfirm={confirmDeploy}
+          onCancel={() => setConfirming(null)}
+        />
+      ) : null}
+      {deploy.state ? (
+        <DeployStatus
+          state={deploy.state}
+          onDismiss={deploy.dismiss}
+          secretsHref={`/projects/${encodeURIComponent(application.project_id)}/application?tab=secrets`}
+        />
+      ) : null}
 
       {dsl ? (
         <section aria-label="DSL 檢視" className="mt-4 border border-rule bg-paper p-3 rounded-[var(--radius)]">

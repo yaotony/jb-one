@@ -1,4 +1,4 @@
-"""OpenAI embedding Provider（#115；ADR-0015）。
+"""OpenAI embedding Provider（#115；ADR-0018）。
 
 - `POST {base_url}/v1/embeddings`：body 為 `model`、`input`（批次）、`dimensions`、
   `encoding_format="float"`；header `Authorization: Bearer <key>`；用 HTTP API（httpx），不加 SDK。

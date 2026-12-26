@@ -87,7 +87,7 @@ class GatewaySettings(BaseSettings):
             raise ValueError("AI_FAKE_PROVIDER 不可在 production 啟用")
         return value
 
-    # ---- Embedding（P6-f，#70；ADR-0015）----
+    # ---- Embedding（P6-f，#70；ADR-0018）----
     ai_embedding_provider: EmbeddingProviderName = Field(
         default="voyage", description="產生知識庫向量的供應商（voyage｜openai）"
     )

@@ -41,6 +41,10 @@ services:
       start_period: 10s
     security_opt:
       - no-new-privileges:true
+    # code-services（P4-f #54）：程式碼服務 container 用各應用的資料庫角色連線
+    networks:
+      - default
+      - code-services
     logging: *default-logging
     restart: unless-stopped
 
@@ -141,9 +145,9 @@ services:
       INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET:-}
       INTEGRATIONS_TEST_TIMEOUT_SECONDS: ${INTEGRATIONS_TEST_TIMEOUT_SECONDS:-5}
       INTEGRATIONS_BLOCKED_HOSTS: ${INTEGRATIONS_BLOCKED_HOSTS:-localhost,postgres,redis,api,worker,web,n8n}
-      # ---- Embedding（知識庫；ADR-0015，預設值與 integrations/llm/jb_one_llm/settings.py 一致）----
+      # ---- Embedding（知識庫；ADR-0018，預設值與 integrations/llm/jb_one_llm/settings.py 一致）----
       # 未設定 key 時知識文件處理與檢索回 503（AI_PROVIDER_NOT_CONFIGURED）。
-      # AI_EMBEDDING_DIMENSIONS 也是 `make migrate`（migrate 服務跑 alembic 0020）建立 vector(N) 的維度來源，
+      # AI_EMBEDDING_DIMENSIONS 也是 `make migrate`（migrate 服務跑 alembic 0021）建立 vector(N) 的維度來源，
       # migrate 服務另外傳同一個值（兩邊必須一致）
       # VOYAGE_BASE_URL（測試或內部 proxy）一般不設，所以不在這裡傳；要用時自行加一行
       # OPENAI_API_KEY／OPENAI_BASE_URL 只在 AI_EMBEDDING_PROVIDER=openai 時用（#115）；key 和 Anthropic 一樣只有 Gateway 讀
@@ -201,6 +205,11 @@ services:
       # ---- 程式碼服務建置日誌（P4-c #51；sandbox-worker 寫、api 唯讀）----
       BUILD_LOG_ROOT: /data/build-logs
       BUILD_LOG_TAIL_BYTES: ${BUILD_LOG_TAIL_BYTES:-524288}
+      # ---- Metadata Runtime（#82）：api 呼叫 runtime 的內部介面（重設測試資料）、worker 呼叫它部署 ----
+      # RUNTIME_INTERNAL_SECRET（內部介面的共享密鑰）由 override／prod 各自給；runtime 資料庫角色的密碼不在這裡
+      RUNTIME_INTERNAL_URL: ${RUNTIME_INTERNAL_URL:-http://runtime:8001}
+      RUNTIME_REQUEST_TIMEOUT_SECONDS: ${RUNTIME_REQUEST_TIMEOUT_SECONDS:-30}
+      RUNTIME_DEPLOY_TIMEOUT_SECONDS: ${RUNTIME_DEPLOY_TIMEOUT_SECONDS:-120}
       # ---- Prometheus 指標端點（#45）：來源網段＋bearer token 都要符合；token 未設定時一律 403 ----
       # （開發 override 給固定的開發 token，prod 必填；Prometheus 以 config `metrics_token` 讀同一個值）
       METRICS_TOKEN: ${METRICS_TOKEN:-}
@@ -279,6 +288,10 @@ services:
       - build-logs:/data/build-logs:ro
       # 知識文件原檔同樣只能寫在 volume（api 上傳、換版與刪檔）
       - knowledge:/data/knowledge
+    # code-services（P4-f #54）：程式碼服務代理（/api/v1/apps/{code}/svc/...）連服務 container
+    networks:
+      - default
+      - code-services
     depends_on:
       postgres:
         condition: service_healthy
@@ -295,6 +308,60 @@ services:
       retries: 3
       start_period: 20s
     # 非 root（image 內 uid 10001）、不掛 Docker socket、不使用 privileged
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+    restart: unless-stopped
+
+  runtime:
+    # Metadata Runtime（#82）：依 Application DSL 提供應用 manifest，並（經內部介面）執行部署與重設測試資料。
+    # 與 api 同一個 image、不同 command。**不使用 *api-environment**：資料庫只用 `runtime`／`runtime_admin`
+    # 兩個受限角色（密碼由 `make migrate` 設定），沒有 DATABASE_URL、平台的任何秘密或 AI／Gitea 憑證。
+    # JWT_SECRET 與 RUNTIME_INTERNAL_SECRET 由 override／prod 各自給（JWT_SECRET 要與 api 相同）。
+    image: ${API_IMAGE:-jb-one-api}:${API_IMAGE_TAG:-dev}
+    command:
+      - uvicorn
+      - jb_one_runtime.main:create_app
+      - --factory
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8001"
+      - --proxy-headers
+      - --no-server-header
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      APP_VERSION: ${APP_VERSION:-0.1.0}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      HEALTH_CHECK_TIMEOUT_SECONDS: ${HEALTH_CHECK_TIMEOUT_SECONDS:-2}
+      RUNTIME_DATABASE_URL: postgresql+asyncpg://runtime:${RUNTIME_DB_PASSWORD:-}@postgres:5432/${POSTGRES_DB}
+      RUNTIME_ADMIN_DATABASE_URL: postgresql+asyncpg://runtime_admin:${RUNTIME_ADMIN_DB_PASSWORD:-}@postgres:5432/${POSTGRES_DB}
+      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
+      JWT_ALGORITHM: ${JWT_ALGORITHM:-HS256}
+      JWT_ISSUER: ${JWT_ISSUER:-jb-one}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
+      RUNTIME_DATABASE_POOL_SIZE: ${RUNTIME_DATABASE_POOL_SIZE:-10}
+      RUNTIME_APP_CACHE_TTL_SECONDS: ${RUNTIME_APP_CACHE_TTL_SECONDS:-300}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8001/runtime/health/live', timeout=2).status == 200 else 1)"
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 20s
     read_only: true
     tmpfs:
       - /tmp
@@ -329,6 +396,11 @@ services:
       CODE_BUILD_TOTAL_TIMEOUT_SECONDS: ${CODE_BUILD_TOTAL_TIMEOUT_SECONDS:-3600}
       CODE_BUILD_POLL_SECONDS: ${CODE_BUILD_POLL_SECONDS:-3}
       CODE_AGENT_MAX_TURNS: ${CODE_AGENT_MAX_TURNS:-25}
+      # 合併與測試環境部署（P4-f #54）：自動合併開關、服務的 DB 連線樣板、啟動服務的時限與輪詢
+      CODE_AUTO_MERGE_ENABLED: ${CODE_AUTO_MERGE_ENABLED:-true}
+      CODE_SERVICE_DATABASE_URL_TEMPLATE: ${CODE_SERVICE_DATABASE_URL_TEMPLATE:-}
+      CODE_SERVICE_DEPLOY_TIMEOUT_SECONDS: ${CODE_SERVICE_DEPLOY_TIMEOUT_SECONDS:-600}
+      CODE_SERVICE_DEPLOY_POLL_SECONDS: ${CODE_SERVICE_DEPLOY_POLL_SECONDS:-2}
     volumes:
       # 圖片附件辨識要讀原檔；worker 只讀
       - attachments:/data/attachments:ro
@@ -397,12 +469,26 @@ services:
       SANDBOX_NODE_IMAGE: ${SANDBOX_NODE_IMAGE:-jb-one/sandbox-node:24.24-1}
       SANDBOX_POSTGRES_IMAGE: ${SANDBOX_POSTGRES_IMAGE:-pgvector/pgvector:0.8.7-pg18-trixie}
       SANDBOX_WORKDIR: /tmp/jb-one-sandbox
+      # 合併後的正式 image 與測試環境的服務 container（P4-f #54）：推送與拉取的是主機的 Docker daemon，
+      # registry 位址要是主機連得到的（開發與正式都綁 127.0.0.1:REGISTRY_HOST_PORT）
+      CODE_SERVICE_REGISTRY: ${CODE_SERVICE_REGISTRY:-127.0.0.1:5001}
+      CODE_SERVICE_REPOSITORY_PREFIX: ${CODE_SERVICE_REPOSITORY_PREFIX:-jb-one-apps}
+      CODE_SERVICE_NETWORK: ${CODE_SERVICE_NETWORK:-jb-one-code-services}
+      CODE_SERVICE_HEALTH_TIMEOUT_SECONDS: ${CODE_SERVICE_HEALTH_TIMEOUT_SECONDS:-60}
+      CODE_SERVICE_MEMORY_MB: ${CODE_SERVICE_MEMORY_MB:-512}
+      CODE_SERVICE_CPUS: ${CODE_SERVICE_CPUS:-1}
+      CODE_SERVICE_PIDS_LIMIT: ${CODE_SERVICE_PIDS_LIMIT:-256}
+      CODE_SERVICE_LOCK_WAIT_SECONDS: ${CODE_SERVICE_LOCK_WAIT_SECONDS:-600}
     # Docker socket 的群組（Linux：`stat -c %g /var/run/docker.sock`）；不用 privileged、不是 root
     group_add:
       - "${DOCKER_SOCKET_GID:-0}"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - build-logs:/data/build-logs
+    # code-services（P4-f #54）：對服務 container 做健康檢查
+    networks:
+      - default
+      - code-services
     depends_on:
       postgres:
         condition: service_healthy
@@ -462,8 +548,9 @@ services:
     restart: unless-stopped
 
   registry:
-    # 內部 image registry：程式碼服務 build 出來的 image（Phase 4 的 worker 推送與部署時拉取）。
-    # 只在 compose 內部網路可連（registry:5000），正式環境不對主機開 port；目前沒有帳密（見 docs/SECURITY.md）。
+    # 內部 image registry：程式碼服務 build 出來的 image（sandbox-worker 推送、部署時拉取，P4-f #54）。
+    # 推送與拉取都是主機的 Docker daemon，所以開發與正式都把 5000 綁在主機的 127.0.0.1:REGISTRY_HOST_PORT；
+    # 目前沒有帳密（見 docs/SECURITY.md）。
     image: registry:3.1.5
     environment:
       REGISTRY_STORAGE_DELETE_ENABLED: "true"
@@ -981,7 +1068,7 @@ services:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
       RUNTIME_DB_PASSWORD: ${RUNTIME_DB_PASSWORD:-}
       RUNTIME_ADMIN_DB_PASSWORD: ${RUNTIME_ADMIN_DB_PASSWORD:-}
-      # migration 0020 建立 knowledge_chunks.embedding vector(N) 的維度（#70；須與 api、worker 一致）
+      # migration 0021 建立 knowledge_chunks.embedding vector(N) 的維度（#70；須與 api、worker 一致）
       AI_EMBEDDING_DIMENSIONS: ${AI_EMBEDDING_DIMENSIONS:-1024}
     depends_on:
       postgres:
@@ -994,6 +1081,15 @@ services:
     security_opt:
       - no-new-privileges:true
     restart: "no"
+
+networks:
+  default: {}
+  code-services:
+    # 程式碼服務的測試環境 container（P4-f #54）唯一連接的網路。internal：沒有對外路由。
+    # 只有平台代理（api）、資料庫（postgres）與做健康檢查的 sandbox-worker 接在上面；
+    # 服務 container 由 sandbox-worker 以 docker SDK 依名稱接上，所以名稱固定（CODE_SERVICE_NETWORK）
+    name: ${CODE_SERVICE_NETWORK:-jb-one-code-services}
+    internal: true
 
 configs:
   # Prometheus 抓 api／worker 指標用的 bearer token（與 api、worker 的 METRICS_TOKEN 相同）

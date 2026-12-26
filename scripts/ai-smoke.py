@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ai-smoke：手動驗證「一句話需求 → 需求文件」整條 AI 流程（Phase 2，issue #32）。
+"""ai-smoke：手動驗證「一句話需求 → 需求文件（→ 應用版本與測試環境部署）」的 AI 流程（#32、#86）。
 
 用法與環境變數見 docs/DEVELOPMENT.md「ai-smoke」一節。這支腳本 **CI 不跑**，只給人手動執行。
 
@@ -15,8 +15,21 @@
    （`jb_one_llm.testing.FakeProvider`）與記憶體版 runtime 跑完整的 Requirement Agent 流程，
    驗證參數、檔案輸出與報告格式。需要用 apps/api 的 uv 環境執行（要 import jb_one_agents、jb_one_llm）。
 
+兩個情境（`--scenario`）：
+
+- `requirement`（預設）：到需求文件為止。需求分析完成後任務會停在「確認文件閘門」
+  （`waiting_user`＋`waiting_reason=confirm_documents`，#86），這視為正常結束（結束碼 0）。
+- `generate-deploy`（#86）：真實模式在閘門後把 `result.documents` 的六份文件逐一
+  `POST /specifications/{id}/confirm`、再 `POST /ai/tasks/{id}/continue`，訂閱 SSE 直到父任務
+  succeeded 或停在 `confirm_contract`，印出版本號、deployment 狀態與 `/apps/{code}`，再用登入 token 打
+  runtime `GET {AI_SMOKE_RUNTIME_URL 或 http://127.0.0.1:8001}/runtime/apps/{code}/manifest?env=test`，
+  印出選單與頁面數。`--dry-run` 則在程序內用假 Provider 與 `sample_fragments()` 跑四個 DSL Agent
+  （應用架構、資料模型、UI 生成、流程）、組裝並驗證 DSL，不部署。
+
+`--mvp` 把需求換成 MVP 驗收用的「IT 工作需求管理系統」（與 docs/MVP_ACCEPTANCE.md 第 3 步同一段文字）。
+
 環境變數可由使用者 `source .env`、或用 `--env-file` 指向 .env 檔；腳本只取下列鍵，且絕不印出密碼：
-`SEED_ADMIN_EMAIL`、`SEED_ADMIN_PASSWORD`、`AI_SMOKE_BASE_URL`、`API_HOST_PORT`。
+`SEED_ADMIN_EMAIL`、`SEED_ADMIN_PASSWORD`、`AI_SMOKE_BASE_URL`、`AI_SMOKE_RUNTIME_URL`、`API_HOST_PORT`。
 已存在的環境變數優先於 --env-file。腳本不會把 .env 的內容寫進任何檔案。
 
 結束碼：0 成功；1 任務失敗、被取消或其他執行錯誤；2 參數或設定錯誤；3 逾時，或等待回覆而未回覆。
@@ -31,6 +44,7 @@ import os
 import sys
 import tempfile
 import time
+import uuid
 from collections.abc import Iterator, Mapping
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
@@ -38,9 +52,27 @@ from pathlib import Path
 from typing import Any
 
 DEFAULT_REQUEST = "幫我建一套設備管理系統"
+# MVP 驗收用的需求（規格書第 11 章「IT 工作需求管理系統」，與 docs/MVP_ACCEPTANCE.md 第 3 步同一段文字）
+MVP_REQUEST = (
+    "請幫我建一套「IT 工作需求管理系統」。員工可以提出工作需求，填寫需求標題、需求分類、優先級、"
+    "需求說明、期望完成日與預估工時。需求要由申請人所屬部門的主管核准；預估工時超過 40 小時的，"
+    "核准後還要由資訊部評估。核准後由資訊部指派處理人員，處理人員更新開發進度與測試紀錄，"
+    "結案時填寫實際工時。申請人只能看到自己的需求，部門主管只能看到自己部門的需求，"
+    "資訊部可以看到全部。主管要有一個 Dashboard，看各狀態件數、各部門件數與本月結案數。"
+)
 DEFAULT_AUTO_REPLY = "請依常見做法自行決定細節，不需要再詢問；有不確定的地方請列進待釐清問題。"
 DEFAULT_TIMEOUT_SECONDS = 900
-ALLOWED_ENV_KEYS = ("SEED_ADMIN_EMAIL", "SEED_ADMIN_PASSWORD", "AI_SMOKE_BASE_URL", "API_HOST_PORT")
+ALLOWED_ENV_KEYS = (
+    "SEED_ADMIN_EMAIL",
+    "SEED_ADMIN_PASSWORD",
+    "AI_SMOKE_BASE_URL",
+    "AI_SMOKE_RUNTIME_URL",
+    "API_HOST_PORT",
+)
+DEFAULT_RUNTIME_URL = "http://127.0.0.1:8001"
+SCENARIOS = ("requirement", "generate-deploy")
+DOCUMENTS_WAITING_REASON = "confirm_documents"
+CONTRACT_WAITING_REASON = "confirm_contract"
 TERMINAL_STATUSES = ("succeeded", "failed", "cancelled", "handed_over")
 EXIT_OK, EXIT_FAILED, EXIT_USAGE, EXIT_TIMEOUT = 0, 1, 2, 3
 _DOCUMENT_ORDER = {
@@ -78,6 +110,7 @@ class SmokeResult:
     mode: str
     request: str
     status: str
+    scenario: str = "requirement"
     task_id: str | None = None
     project_id: str | None = None
     project_name: str | None = None
@@ -91,6 +124,14 @@ class SmokeResult:
     error: str | None = None
     output_dir: str = ""
     documents: list[SavedDocument] = field(default_factory=list)
+    # generate-deploy（#86）
+    app_code: str | None = None
+    app_version: int | None = None
+    app_url: str | None = None
+    deployment_status: str | None = None
+    manifest_menu_items: int | None = None
+    manifest_pages: int | None = None
+    dsl_stages: list[str] = field(default_factory=list)
 
 
 # ---- 參數與環境 ----
@@ -129,7 +170,20 @@ def build_parser() -> argparse.ArgumentParser:
         "--dry-run", action="store_true", help="用假 Provider 在本程序內跑，不連 API"
     )
     parser.add_argument(
+        "--scenario",
+        choices=SCENARIOS,
+        default="requirement",
+        help="requirement（預設）：到需求文件為止，停在確認文件閘門視為正常；"
+        "generate-deploy：確認文件、continue、生成應用並部署到測試環境",
+    )
+    parser.add_argument(
         "--request", default=DEFAULT_REQUEST, help=f"需求內容（預設：{DEFAULT_REQUEST}）"
+    )
+    parser.add_argument(
+        "--mvp",
+        action="store_true",
+        help="改用 MVP 驗收的需求（IT 工作需求管理系統，docs/MVP_ACCEPTANCE.md 第 3 步）；"
+        "不能與 --request 一起用",
     )
     parser.add_argument(
         "--base-url",
@@ -158,6 +212,10 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def validate_args(args: argparse.Namespace) -> None:
+    if args.mvp:
+        if args.request != DEFAULT_REQUEST:
+            raise SmokeError("--mvp 與 --request 不能一起用", EXIT_USAGE)
+        args.request = MVP_REQUEST
     if not args.request.strip():
         raise SmokeError("--request 不可以是空白", EXIT_USAGE)
     if len(args.request) > 4000:
@@ -205,7 +263,13 @@ def resolve_settings(args: argparse.Namespace, environ: Mapping[str, str]) -> di
             + "：請先 `source .env`，或加 `--env-file .env`（只取登入帳密）。",
             EXIT_USAGE,
         )
-    return {"base_url": base_url.rstrip("/"), "email": email, "password": password}
+    runtime_url = merged.get("AI_SMOKE_RUNTIME_URL") or DEFAULT_RUNTIME_URL
+    return {
+        "base_url": base_url.rstrip("/"),
+        "runtime_url": runtime_url.rstrip("/"),
+        "email": email,
+        "password": password,
+    }
 
 
 # ---- 輸出 ----
@@ -236,6 +300,9 @@ def describe_event(event: Mapping[str, Any]) -> str | None:
     if kind in ("stage.started", "stage.completed", "stage.failed"):
         label = {"stage.started": "開始", "stage.completed": "完成", "stage.failed": "失敗"}[kind]
         return f"階段{label}：{payload.get('name')}（{payload.get('agent_code')}）"
+    if kind == "artifact.created":
+        artifact = payload.get("artifact") or {}
+        return f"產出卡：{artifact.get('title')}（{artifact.get('kind')}）：{short(str(artifact.get('summary', '')))}"
     if kind == "usage.updated":
         return (
             f"用量 {payload.get('step')}：+{payload.get('input_tokens')} 入／+{payload.get('output_tokens')} 出，"
@@ -255,7 +322,8 @@ def format_report(result: SmokeResult) -> str:
     lines = [
         "",
         "==== ai-smoke 結果 ====",
-        f"模式：{'dry-run（假 Provider，未連 API）' if result.mode == 'dry-run' else '真實（對本機 api）'}",
+        f"模式：{'dry-run（假 Provider，未連 API）' if result.mode == 'dry-run' else '真實（對本機 api）'}"
+        f"；情境：{result.scenario}",
         f"需求：{result.request}",
         f"結果：{result.status}" + (f"（{result.error}）" if result.error else ""),
     ]
@@ -278,6 +346,15 @@ def format_report(result: SmokeResult) -> str:
         )
     else:
         lines.append("文件：（沒有）")
+    if result.dsl_stages:
+        lines.append(f"DSL 片段：{'、'.join(result.dsl_stages)}（已組裝並通過驗證，未部署）")
+    if result.app_version is not None:
+        lines.append(f"應用版本：v{result.app_version}；部署：{result.deployment_status}")
+        lines.append(f"應用：{result.app_code}；測試環境：{result.app_url}")
+    if result.manifest_pages is not None:
+        lines.append(
+            f"Runtime manifest：選單 {result.manifest_menu_items} 項、頁面 {result.manifest_pages} 個"
+        )
     return "\n".join(lines)
 
 
@@ -326,7 +403,11 @@ async def run_dry(args: argparse.Namespace, directory: Path) -> SmokeResult:
         messages=[ConversationMessage("user", args.request)],
     )
     result = SmokeResult(
-        mode="dry-run", request=args.request, status="succeeded", output_dir=str(directory)
+        mode="dry-run",
+        request=args.request,
+        status="succeeded",
+        scenario=args.scenario,
+        output_dir=str(directory),
     )
     result.task_id = str(runtime.task_id)
     try:
@@ -355,8 +436,106 @@ async def run_dry(args: argparse.Namespace, directory: Path) -> SmokeResult:
         log(f"文件已產生：{filename} v{stored.version}")
     result.events = len(runtime.logs)
     log(f"Agent：{agent_result.summary}")
+    if args.scenario == "generate-deploy":
+        try:
+            await _dry_run_generation(result, runtime.documents)
+        except SmokeError:
+            raise
+        except Exception as exc:  # 假 Provider 腳本與流程不一致時，如實回報
+            result.status, result.error = "failed", f"{type(exc).__name__}: {exc}"
     result.duration_seconds = time.monotonic() - started
     return result
+
+
+async def _dry_run_generation(result: SmokeResult, stored_documents: Any) -> None:
+    """四個 DSL Agent（假 Provider＋`sample_fragments()`）→ 組裝 → 驗證；不部署（#86）。"""
+    try:
+        import jb_one_dsl
+        from jb_one_agents.agents import (
+            run_app_skeleton_agent,
+            run_data_model_agent,
+            run_ui_agent,
+            run_workflow_agent,
+        )
+        from jb_one_agents.agents.architect.dsl import SUBMIT_APP_SKELETON_TOOL_NAME
+        from jb_one_agents.agents.base import ContextDocument, GenerationInputs
+        from jb_one_agents.agents.database.dsl import SUBMIT_DATA_MODEL_TOOL_NAME
+        from jb_one_agents.agents.generation.fragments import assemble_dsl
+        from jb_one_agents.agents.ui import SUBMIT_PAGES_TOOL_NAME
+        from jb_one_agents.agents.workflow import SUBMIT_APPROVALS_TOOL_NAME
+        from jb_one_agents.testing import InMemoryAgentRuntime, sample_fragments
+        from jb_one_llm.testing import FakeProvider, FakeStep, make_test_gateway
+    except ImportError as exc:
+        raise SmokeError(
+            f"--scenario generate-deploy 的 dry-run 需要生成 Agent 模組（{exc.name}）；"
+            "請在 apps/api 用 uv 執行，且程式碼要包含 #86。",
+            EXIT_USAGE,
+        ) from None
+
+    app_code = "smoke_app"
+    sample = sample_fragments(app_code)
+    stages = (
+        ("app_skeleton", "應用架構", SUBMIT_APP_SKELETON_TOOL_NAME, run_app_skeleton_agent),
+        ("data_model", "資料模型", SUBMIT_DATA_MODEL_TOOL_NAME, run_data_model_agent),
+        ("ui", "UI 生成", SUBMIT_PAGES_TOOL_NAME, run_ui_agent),
+        ("workflow", "流程", SUBMIT_APPROVALS_TOOL_NAME, run_workflow_agent),
+    )
+    # 需求分析的產出視為「已確認」的文件（真實流程由 Owner 確認；dry-run 不經過資料庫）
+    documents = tuple(
+        ContextDocument(
+            id=uuid.uuid4(),
+            document_type=doc.document_type,
+            version=doc.version,
+            status="confirmed",
+            content=doc.content,
+            structured=doc.structured,
+        )
+        for doc in stored_documents
+    )
+    structured = next((doc.structured for doc in documents if doc.structured), None)
+    fragments: dict[str, dict[str, Any]] = {}
+    for stage, label, tool_name, run in stages:
+        fake = FakeProvider(
+            [
+                FakeStep.reply(
+                    "",
+                    tool_calls=[(f"toolu_{stage}", tool_name, sample[stage])],
+                    input_tokens=2000,
+                    output_tokens=3000,
+                )
+            ]
+        )
+        runtime = InMemoryAgentRuntime(
+            make_test_gateway(providers=[fake]),
+            generation_inputs=GenerationInputs(
+                app_code=app_code,
+                app_name="Smoke 應用",
+                project_summary=None,
+                documents=tuple(d for d in documents if d.structured is None),
+                structured=structured,
+                fragments=dict(fragments),
+                previous_dsl=None,
+                previous_version=None,
+            ),
+        )
+        log(f"dry-run：{label}（{stage}）")
+        agent_result = await run(runtime)
+        fragments[stage] = agent_result.data["dsl_fragment"]
+        artifact = agent_result.data["artifact"]
+        log(f"產出卡：{artifact['title']}：{short(artifact['summary'])}")
+        result.dsl_stages.append(stage)
+        for _, response in runtime.calls:
+            result.input_tokens += response.usage.input_tokens
+            result.output_tokens += response.usage.output_tokens
+            result.cost_twd = round(result.cost_twd + float(response.cost_twd or 0), 4)
+    dsl = assemble_dsl(fragments, app_code=app_code, previous_dsl=None)
+    validation = jb_one_dsl.validate(dsl)
+    if validation.issues:
+        details = "；".join(f"{i.path}：{i.message}" for i in validation.issues[:3])
+        raise SmokeError(f"組裝後的 DSL 沒有通過驗證：{details}")
+    log(
+        f"DSL 組裝並驗證通過：{len(dsl.get('pages', []))} 個頁面、{len(dsl.get('entities', []))} 個實體"
+    )
 
 
 # ---- 真實模式：對本機 api 走完整流程 ----
@@ -410,7 +589,11 @@ def run_live(args: argparse.Namespace, directory: Path, settings: Mapping[str, s
     deadline = started + float(args.timeout)
     base = settings["base_url"]
     result = SmokeResult(
-        mode="live", request=args.request, status="running", output_dir=str(directory)
+        mode="live",
+        request=args.request,
+        status="running",
+        scenario=args.scenario,
+        output_dir=str(directory),
     )
     timeout = httpx.Timeout(30.0, read=60.0)
 
@@ -473,6 +656,7 @@ def run_live(args: argparse.Namespace, directory: Path, settings: Mapping[str, s
         log(f"任務 {task_id} 已受理，預計 {generated['estimated_steps']} 個步驟")
 
         waiting_replies = 0
+        continued = False
         try:
             while result.status == "running":
                 remaining()
@@ -497,7 +681,21 @@ def run_live(args: argparse.Namespace, directory: Path, settings: Mapping[str, s
                             continue
                         if (
                             payload.get("status") == "waiting_user"
-                            and payload.get("waiting_reason") == "confirm_contract"
+                            and payload.get("waiting_reason") == DOCUMENTS_WAITING_REASON
+                            and payload.get("task_id") == task_id
+                        ):
+                            if args.scenario == "requirement":
+                                # 確認文件閘門（#86）：需求情境到此為止，視為正常結束
+                                result.status = "waiting_documents"
+                                log("需求文件已產出，停在確認文件閘門（需求情境到此結束）")
+                                break
+                            if not continued:
+                                continued = True
+                                confirm_and_continue(client, task_id, log)
+                            continue
+                        if (
+                            payload.get("status") == "waiting_user"
+                            and payload.get("waiting_reason") == CONTRACT_WAITING_REASON
                         ):
                             # 架構設計產出有服務的合約（#52）：等 Owner 確認，煙霧測試到此為止
                             result.status = "waiting_contract"
@@ -564,6 +762,9 @@ def run_live(args: argparse.Namespace, directory: Path, settings: Mapping[str, s
                 save_document(directory, spec["filename"], spec["version"], body)
             )
 
+        if args.scenario == "generate-deploy":
+            report_deployment(client, final, result, settings)
+
         if args.archive_project:
             client.delete(f"/api/v1/projects/{project['id']}")
             log("已封存這次建立的 Project")
@@ -573,13 +774,68 @@ def run_live(args: argparse.Namespace, directory: Path, settings: Mapping[str, s
     return result
 
 
+def confirm_and_continue(client: Any, task_id: str, say: Any) -> None:
+    """確認閘門任務 `result.documents` 的文件（已確認的略過），再 `POST /ai/tasks/{id}/continue`。"""
+    task = api_data(client.get(f"/api/v1/ai/tasks/{task_id}"), "查詢任務")
+    documents = (task.get("result") or {}).get("documents") or []
+    for document in documents:
+        detail = api_data(client.get(f"/api/v1/specifications/{document['id']}"), "讀取文件")
+        if detail.get("status") == "confirmed":
+            continue
+        api_data(client.post(f"/api/v1/specifications/{document['id']}/confirm"), "確認文件")
+        say(f"已確認文件：{document.get('document_type')} v{document.get('version')}")
+    api_data(client.post(f"/api/v1/ai/tasks/{task_id}/continue"), "開始生成應用")
+    say(f"已按「開始生成應用」（需求文件 v{(task.get('result') or {}).get('documents_version')}）")
+
+
+def report_deployment(
+    client: Any, final: Mapping[str, Any], result: SmokeResult, settings: Mapping[str, str]
+) -> None:
+    """generate-deploy：印版本號、deployment 狀態、`/apps/{code}`，並讀 runtime manifest（#86）。"""
+    release = next(
+        (c for c in final.get("children") or [] if c.get("stage") == "app_release"), None
+    )
+    info = (release or {}).get("result") or {}
+    if not info.get("app_version_id"):
+        log("沒有產生應用版本（任務未走到「產生版本與測試部署」階段）")
+        return
+    result.app_code, result.app_version = info.get("app_code"), info.get("app_version")
+    result.app_url = info.get("app_url")
+    deployment = api_data(client.get(f"/api/v1/deployments/{info['deployment_id']}"), "查詢部署")
+    result.deployment_status = deployment["status"]
+    log(f"應用版本 v{result.app_version}；部署 {result.deployment_status}；{result.app_url}")
+    manifest_url = f"{settings['runtime_url']}/runtime/apps/{result.app_code}/manifest"
+    try:
+        response = client.get(
+            manifest_url, params={"env": "test"}, headers={"Accept": "application/json"}
+        )
+        body = response.json()
+    except Exception as exc:  # runtime 沒啟動等
+        log(f"讀不到 runtime manifest（{type(exc).__name__}）：{manifest_url}")
+        return
+    manifest = body.get("data", body) if isinstance(body, dict) else {}
+    if response.status_code != 200 or not isinstance(manifest, dict):
+        log(f"runtime manifest 回應 HTTP {response.status_code}")
+        return
+    result.manifest_menu_items = len(manifest.get("menu") or [])
+    result.manifest_pages = len(manifest.get("pages") or [])
+    log(f"manifest：選單 {result.manifest_menu_items} 項、頁面 {result.manifest_pages} 個")
+
+
 # ---- 進入點 ----
 
 
 def exit_code_for(result: SmokeResult) -> int:
-    # 需求文件五份以上；架構設計停在「等待確認合約」也算正常完成（#52）
-    if result.status in ("succeeded", "waiting_contract") and len(result.documents) >= 5:
-        return EXIT_OK
+    # 需求文件五份以上；架構設計停在「等待確認合約」（#52）、需求情境停在「確認文件閘門」（#86）
+    # 也算正常完成。generate-deploy 還要有部署成功的應用版本（dry-run 則是四個 DSL 階段都通過）。
+    if result.status in ("succeeded", "waiting_contract", "waiting_documents") and (
+        len(result.documents) >= 5
+    ):
+        if result.scenario != "generate-deploy":
+            return EXIT_OK
+        if result.mode == "dry-run":
+            return EXIT_OK if len(result.dsl_stages) == 4 else EXIT_FAILED
+        return EXIT_OK if result.deployment_status == "succeeded" else EXIT_FAILED
     return EXIT_TIMEOUT if result.status == "waiting_user" else EXIT_FAILED
 
 

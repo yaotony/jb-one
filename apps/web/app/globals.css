@@ -695,6 +695,34 @@
   font-size: 13px;
 }
 .code-notice[data-tone="warn"] { border-color: var(--warn); background: var(--warn-bg); }
+.code-notice[data-tone="ok"] { border-color: var(--ok); background: var(--ok-bg); }
+
+/* 確認文件閘門與產出卡（#86） */
+.gate-docs { list-style: none; margin: 6px 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.gate-docs li { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; }
+.gate-doc-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; background: none; border: 0; padding: 0; color: var(--ink); font: inherit; }
+button.gate-doc-name { cursor: pointer; text-decoration: underline; text-decoration-style: dashed; text-underline-offset: 3px; }
+button.gate-doc-name:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--copy4); }
+.gate-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.gate-reasons { list-style: none; margin: 6px 0 0; padding: 0; }
+.artifact-cards { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.artifact-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  border: 1px solid var(--rule);
+  background: var(--copy3);
+  border-radius: var(--radius);
+  padding: 8px 10px;
+}
+.artifact-title { font-size: 14px; font-weight: 700; margin: 0; }
+.artifact-summary { margin: 0; font-size: 13px; color: var(--ink-2); overflow-wrap: anywhere; }
+.artifact-counts { display: flex; flex-wrap: wrap; gap: 2px 12px; margin: 0; font-size: 12px; color: var(--ink-2); }
+.artifact-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 2px; }
+.artifact-link { color: var(--ink-2); text-decoration: underline; font-size: 13px; }
+.artifact-items { list-style: none; margin: 10px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; font-size: 13.5px; }
+.artifact-items li { padding-top: 6px; border-top: 1px dashed var(--rule); }
+.artifact-items li:first-child { border-top: 0; padding-top: 0; }
 
 .doc-citations { margin-top: 24px; border-top: 1px dashed var(--rule); padding-top: 4px; }
 .doc-citations ul { list-style: none; padding-left: 0; }

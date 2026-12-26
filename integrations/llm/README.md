@@ -5,7 +5,7 @@
 
 | 模組 | 內容 |
 |---|---|
-| `gateway.py` | `AIGateway.complete()`／`stream()`：遮罩 → 預算 → 熔斷 → Provider（逾時、429／5xx 退避重試）→ 寫 `llm_calls`；`embed()`：同一流程，對象是 embedding Provider（ADR-0015） |
+| `gateway.py` | `AIGateway.complete()`／`stream()`：遮罩 → 預算 → 熔斷 → Provider（逾時、429／5xx 退避重試）→ 寫 `llm_calls`；`embed()`：同一流程，對象是 embedding Provider（ADR-0018） |
 | `types.py` | `GatewayRequest`、`GatewayResponse`、`Message`、內容區塊、串流事件 |
 | `masking.py` | 規則式遮罩（身分證、居留證、手機、市話、Email、信用卡、銀行帳號、統編），可由設定追加規則 |
 | `pricing.py` | 價格表 × 匯率 → NT$ |
@@ -63,7 +63,7 @@ response.usage, response.cost_twd, response.masked_hits, response.dimensions, re
 - `EmbeddingProvider`（`providers/base.py`）和對話的 `Provider` 是不同介面，用 `gateway.set_embedding_provider()` 註冊；對話 Provider 清單（Agent 管理頁、`GET /ai/providers`）不會出現 voyage、openai embedding。
 - `OpenAIEmbeddingProvider`：`Authorization: Bearer OPENAI_API_KEY`，body 含 `model`、`input`（批次）、`dimensions`（只對 `text-embedding-3-*` 送；`text-embedding-ada-002` 不送，維度不符由 Gateway 擋下）、`encoding_format: "float"`；回應依 `index` 還原順序，用量取 `usage.prompt_tokens`。401／403 → `AI_PROVIDER_REJECTED`，訊息不含 key；429／5xx／逾時由 Gateway 退避重試與熔斷。
 - `VoyageProvider`：`Authorization: Bearer VOYAGE_API_KEY`，body 含 `input`、`model`、`truncation: true`、`input_type`、`output_dimension`（`output_dimension` 只對 voyage-3.5、voyage-3-large、voyage-code-3、voyage-4 系列送）。錯誤轉成 `ProviderError`，訊息不含 key 與內容。
-- 維度寫死在資料庫 `knowledge_chunks.embedding vector(N)`，N 是 migration 0020 執行當下的 `AI_EMBEDDING_DIMENSIONS`；換模型或維度要新 migration 並重新處理全部文件。
+- 維度寫死在資料庫 `knowledge_chunks.embedding vector(N)`，N 是 migration 0021 執行當下的 `AI_EMBEDDING_DIMENSIONS`；換模型或維度要新 migration 並重新處理全部文件。
 - 測試用 `FakeEmbeddingProvider`（`jb_one_llm.testing`）：以特徵雜湊產生確定性向量，共用詞越多越相近；`script` 可放 `FakeStep.error(...)`、`FakeStep.timeout()` 先失敗幾次，`dimensions` 可刻意回錯誤維度，`requests` 留下收到的（已遮罩）請求。
 
 ```python
