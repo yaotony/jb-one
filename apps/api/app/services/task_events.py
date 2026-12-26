@@ -9,7 +9,9 @@
 | `message.created` | message（與 `GET /conversations/{id}/messages` 同格式） |
 | `document.created` | specification（id、document_type、filename、version、status） |
 | `usage.updated` | step、本次與累計 Token、成本、預算 |
-| `build.*`（started／check／completed／failed） | 程式碼服務建置（#51）；手動建置 task_id 是 null |
+| `build.*`（started／check／completed／failed） | 程式碼服務建置（#51）；手動建置 task_id 是 null；
+  Agent 觸發的是程式碼階段子任務（#53） |
+| `pr.opened` | Agent 在應用 repo 開了 PR（#53）：service、pr_number、pr_url、branch、stage |
 | `heartbeat` | 只在 SSE 串流裡送，不寫資料庫 |
 
 Redis channel：`project:{project_id}`；訊息內容是 `serialize_event()` 的 JSON。
@@ -44,6 +46,7 @@ EventType = Literal[
     "build.check",
     "build.completed",
     "build.failed",
+    "pr.opened",
     "heartbeat",
 ]
 EVENT_TYPES: tuple[str, ...] = (
@@ -58,6 +61,7 @@ EVENT_TYPES: tuple[str, ...] = (
     "build.check",
     "build.completed",
     "build.failed",
+    "pr.opened",
     "heartbeat",
 )
 

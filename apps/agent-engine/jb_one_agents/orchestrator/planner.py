@@ -9,7 +9,13 @@ handed_over`。不參與彙總的狀態（`INACTIVE_STATUSES`）：
 - `skipped`（#52）：服務合約沒有任何服務，程式碼階段由 worker 從 queued 改成 skipped。
 
 服務合約有服務時（#52）：架構設計子任務 `waiting_user` 等 Project Owner 確認合約；確認後子任務
-`succeeded`、父任務 `waiting_user → queued`，程式碼階段維持 `queued`（這一版不執行）。
+`succeeded`、父任務 `waiting_user → queued` 並交給 worker，依序執行程式碼階段（#53）。
+
+程式碼階段（#53）另外兩個轉換：
+- 父任務 `running → queued`：程式碼階段全部完成、下一個階段（測試環境部署）還沒有 Agent，
+  父任務停在「建置通過、待合併」（`result.code_status="awaiting_merge"`），等 P4-f（#54）接手。
+- 子任務 `succeeded → queued`：Owner 在平台對 PR 留意見，該服務的程式碼階段與建置與檢查階段
+  重新排入，產生新 commit 再跑一次檢查（只有程式碼階段會這樣用，api 端負責判斷）。
 """
 
 from __future__ import annotations
@@ -50,13 +56,17 @@ INACTIVE_STATUSES: frozenset[str] = frozenset({"not_implemented", "skipped"})
 TRANSITIONS: dict[str, frozenset[str]] = {
     # skipped：服務合約沒有服務時，程式碼階段直接略過（#52）
     "queued": frozenset({"running", "failed", "cancelled", "handed_over", "skipped"}),
-    "running": frozenset({"waiting_user", "succeeded", "failed", "cancelled", "handed_over"}),
+    # queued：程式碼階段完成、停在「建置通過、待合併」等下一個 Agent（#53）
+    "running": frozenset(
+        {"queued", "waiting_user", "succeeded", "failed", "cancelled", "handed_over"}
+    ),
     # 使用者回覆釐清後子任務改回 queued 等 worker 接手（#28）；父任務由 worker 轉 running
     # Project Owner 確認服務合約時，等待確認的架構設計子任務直接 succeeded（#52）
     "waiting_user": frozenset(
         {"queued", "running", "succeeded", "failed", "cancelled", "handed_over"}
     ),
-    "succeeded": frozenset(),
+    # queued：Owner 對 PR 留意見，程式碼階段重新執行（#53）
+    "succeeded": frozenset({"queued"}),
     # 重新執行（#29 `POST /ai/tasks/{id}/retry`）：失敗的任務與子任務回到 queued
     "failed": frozenset({"queued"}),
     "cancelled": frozenset(),
@@ -84,7 +94,8 @@ class PlannedStage:
     name: str
     order_index: int
     implemented: bool
-    # worker 這一版會執行（Agent 已實作）；程式碼階段 implemented=True 但 runnable=False
+    # 建立任務時就要執行（要求 Agent 已啟用）；程式碼階段 implemented=True 但 runnable=False，
+    # 由服務合約決定要不要執行（#52、#53）
     runnable: bool = True
 
     @property

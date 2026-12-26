@@ -1,6 +1,7 @@
-# 程式碼服務（P4-b #49、P4-c #51、P4-d #52）
+# 程式碼服務（P4-b #49、P4-c #51、P4-d #52、P4-e #53）
 
-Metadata 做不到的功能交給程式碼服務（ADR-0002）：Agent 在應用 repo 裡寫 FastAPI（api）或 Next.js（page）服務，平台把它們部署成 container。本文件說明服務的**形狀**、模板與 manifest、DSL 引用語法、平台代理的簽章協定，Docker Sandbox 的**建置與品質檢查**（P4-c），以及 Architect Agent 決定要有哪些服務的**服務合約**（P4-d）。術語見 `GLOSSARY.md`；DSL 欄位見 [APPLICATION_DSL.md](APPLICATION_DSL.md)；安全面見 [SECURITY.md](SECURITY.md)「程式碼服務簽章與代理」。
+Metadata 做不到的功能交給程式碼服務（ADR-0002）：Agent 在應用 repo 裡寫 FastAPI（api）或 Next.js（page）服務，平台把它們部署成 container。本文件說明服務的**形狀**、模板與 manifest、DSL 引用語法、平台代理的簽章協定，Docker Sandbox 的**建置與品質檢查**（P4-c），Architect Agent 決定要有哪些服務的**服務合約**（P4-d），以及 Database／Backend／Frontend Agent
+依合約寫程式、開 PR、建置與自動修正的**程式碼階段**（P4-e）。術語見 `GLOSSARY.md`；DSL 欄位見 [APPLICATION_DSL.md](APPLICATION_DSL.md)；安全面見 [SECURITY.md](SECURITY.md)「程式碼服務簽章與代理」。
 
 實作位置：
 
@@ -16,6 +17,10 @@ Metadata 做不到的功能交給程式碼服務（ADR-0002）：Agent 在應用
 | 前端「程式碼服務」分頁 | `apps/web/components/applications/`（`/projects/{id}/application`） |
 | 服務合約的產出（Architect Agent，P4-d） | `apps/agent-engine/jb_one_agents/agents/architect/contract/`（`schema.py`、`prompt.py`、`graph.py`） |
 | 服務合約的確認（P4-d） | `apps/api/app/services/contract_confirmation.py`、`api/v1/project_documents.py`（`POST /specifications/{id}/confirm`） |
+| 程式碼階段的 Agent（P4-e） | `apps/agent-engine/jb_one_agents/agents/database/`（A05）、`backend/`（A06）、`frontend/`（A07）、`code/`（共用：工作區、工具迴圈、修正迴圈、建置與檢查階段） |
+| Agent 工具（P4-e） | `apps/agent-engine/jb_one_agents/tools/code.py` |
+| 程式碼階段的 runtime（P4-e） | `apps/worker/jb_one_worker/code_runtime.py`（`DbCodeRuntime`）、`runner.py` |
+| PR 意見（P4-e） | `apps/api/app/services/pull_request_comments.py`、`api/v1/code_services.py` |
 
 > **代理暫放在平台 api。Phase 3 runtime（#82）出現後，這段要搬到 runtime 的 `/apps/{app_code}/svc/...`**，平台 api 的這條路由到時候移除。簽章協定與 `plan.services` 格式不變。
 
@@ -229,7 +234,7 @@ POST /services/{id}/builds {branch} ─► api：解析分支 head、建 queued 
 
 ### 服務清單從哪裡來
 
-`code_services` 一列對應 manifest 的一個服務。`POST /applications/{id}/services/sync {branch}` 讀該分支的 `jb-one.manifest.json`（`validate_manifest`）新增或更新服務；manifest 沒列的既有服務不動。P4-f 的 Agent 開 PR 後呼叫同一個 service 函式（`upsert_service`、`create_build(trigger="agent", pr_number=…, task_id=…)`）。
+`code_services` 一列對應 manifest 的一個服務。`POST /applications/{id}/services/sync {branch}` 讀該分支的 `jb-one.manifest.json`（`validate_manifest`）新增或更新服務；manifest 沒列的既有服務不動。P4-e（#53）的 Agent 開 PR 後呼叫同一個 service 函式（`upsert_service`、`create_build(trigger="agent", pr_number=…, task_id=…)`）。
 
 ### Sandbox runner 介面（`jb_one_sandbox.SandboxRunner`）
 
@@ -321,7 +326,84 @@ runner 由 `RunnerFactory(git, log)` 每次建置建立一個：`git` 是只限�
 
 1. 需求分析成功後，架構設計階段產出 `service_contract`。合約沒有服務 → 資料庫設計、後端、前端、建置與檢查、測試環境部署 5 個程式碼階段改成 `skipped`，任務 succeeded。
 2. 有服務 → 架構設計子任務與父任務 `waiting_user`，Owner 檢視後可在對話給修改意見（產新版，舊版保留），或用 `POST /specifications/{id}/confirm` 確認。
-3. 確認後架構設計 succeeded、父任務回到 `queued`，程式碼階段維持 `queued`；**這一版不會自動執行**，由 P4-e（#53）之後的票接手。
+3. 確認後架構設計 succeeded、父任務回到 `queued` 並交給 worker，依序執行程式碼階段（下一節）。
+
+## 程式碼階段（P4-e #53）
+
+合約確認後，worker 依序執行四個階段（任務樹的子任務），最後停在「建置通過、待合併」：
+
+```
+資料庫設計（A05）── 有 tables 的 api 服務：feature branch＋模板骨架＋Alembic migration＋合成資料
+   ↓
+後端（A06）──────── 每個 api 服務：實作 → 開 PR → 建置與檢查 ⇄ 自動修正（最多 N 輪）
+   ↓
+前端（A07）──────── 每個 page 服務：同上
+   ↓
+建置與檢查（A11 的位置，平台邏輯）── 確認每個服務的 PR 都有通過的建置、commit 就是分支 head
+   ↓
+測試環境部署 ── 還沒有 Agent：父任務 queued＋code_status=awaiting_merge（P4-f #54 接手合併與部署）
+```
+
+### feature branch 與 PR
+
+- **一個服務一個 feature branch、一個 PR**：分支名稱 `ai/<父任務 id>/<服務名稱>`（含任務 id，同一個任務重新執行或 PR 意見都沿用）。
+- 第一次處理服務時從 main 開出分支，提交平台模板骨架（新服務才 `render_service`；修改既有服務直接在現有程式碼上改）與合併後的 `jb-one.manifest.json`（main 既有的服務＋合約全部服務，每個分支內容相同，多個 PR 依序合併不衝突）。
+- A05 先在分支上寫 migration；A06／A07 接著寫程式碼、開 PR。PR 標題 `feat(<服務>): <標題>`，描述含**這個服務的合約摘要**（種類、用途、為什麼 DSL 做不到、端點／頁面／資料表／憑證）與合約版本、任務 id。開 PR 時推 `pr.opened`。
+- 建置用 #51 的流程：`code_service_builds`（`trigger=agent`、`task_id`＝後端／前端子任務、`pr_number`、`attempt`＝這個任務裡這個服務的第幾次建置）→ sandbox 佇列 → `build.*` 事件與 Gitea 狀態檢查。agents worker 只建紀錄並輪詢結果，Docker 只在 sandbox-worker。
+- 服務進度（branch、PR 編號與網址）存在父任務 `input.code_services`。
+
+### Agent 工具（ADR-0005）
+
+定義在 `jb_one_agents/tools/code.py`，實作只透過注入的 `GitClient`（該應用 repo 的 Agent token，不是管理 token）與 `CodeRuntime.run_build`；測試用 `FakeGitClient`＋`FakeSandbox`。
+
+| 工具 | 交給模型 | 限制 |
+|---|---|---|
+| `repo.read_tree`、`repo.read_file` | 是 | 只能讀這個應用 repo；單檔最多回 60,000 字 |
+| `repo.write_files` | 是 | **只能寫這個任務、這個服務的 feature branch**（寫 main 或其他分支一律 `ToolDeniedError`）；路徑只能在可寫範圍（A05：`<服務>/migrations/versions/` 與 `<服務>/tests/synthetic_data.py`；A06／A07：`<服務>/`；任何人都不能改 manifest）；**服務裡平台負責的檔案寫不進也刪不掉**（api：`Dockerfile`、`.dockerignore`、`pyproject.toml`、`alembic.ini`、`migrations/env.py`、`migrations/script.py.mako`、`service/main.py`、`service/settings.py`、`service/signature.py`、`service/auth.py`、三個模板測試；page：`Dockerfile`、`.dockerignore`、`package.json`、`tsconfig.json`、`eslint.config.mjs`、`vitest.config.ts`、`proxy.ts`、`lib/signature.ts`、`lib/config.ts`、`lib/identity.ts`、`lib/api-client.ts`、四個模板測試——簽章與驗章、非 root、search_path、品質檢查設定改了就能繞過檢查）；不能有 `..`、絕對路徑；單檔 200 KB、一次 40 個檔；migration 不可以 `CREATE/DROP/ALTER SCHEMA`、`search_path`、`schema=`（只在應用自己的 schema） |
+| `repo.open_pr` | 否（流程） | feature branch → main；已有開啟中的 PR 時沿用 |
+| `sandbox.run_checks` | 否（流程） | 觸發建置並等結果；受建置總時限與取消檢查 |
+| `sandbox.read_result` | 是 | 這個服務在這個任務裡最近一次建置 |
+| `contract.read`、`dsl.read` | 是 | 已確認的合約（這個服務、整份摘要、它呼叫的 api 服務端點）與 DSL（測試版，否則正式版） |
+
+模型看到的名稱把 `.` 換成 `_`（`repo_write_files`…），另外只有結構化輸出 `submit_work`（摘要）。**沒有 shell、資料庫、網路工具。** 每次工具呼叫（成功、拒絕、參數錯誤）寫進 `agent_executions.log`（`type=tool`：工具名稱、服務、分支、路徑與大小、commit、結果；不記檔案內容）。
+
+### 寫程式的工具迴圈
+
+模型每一輪必須呼叫工具（`tool_choice=any`），做完呼叫 `submit_work`。終止條件寫在程式碼：`submit_work`（這次迴圈至少要成功寫入一次）、超過 `CODE_AGENT_MAX_TURNS` 輪（預設 25，`AI_CODE_TURNS_EXCEEDED`）、回覆被截斷、Token 預算、取消。工具失敗以 `tool_result(is_error)` 回給模型（例如寫 main 被拒的理由），模型可以改正後繼續。
+
+### 自動修正迴圈
+
+```
+建置（attempt k）── passed ─→ 下一個服務
+      │ failed
+      ├─ 平台問題（Sandbox 不可用、佇列、repo 未就緒、建置總時限）→ 階段 failed，不交給 Agent
+      ├─ 已修正 N 輪 → 對話「需要人處理」＋最後錯誤，階段 failed（CODE_CHECKS_FAILED），PR 保留
+      └─ 修正指令（失敗項目＋每項最多 40 行重點錯誤，**經 Gateway 遮罩**）→ 同一個 Agent 修 → 建置（attempt k+1）
+```
+
+- N＝該 Agent 的 `agents.max_retries`（A05～A07 預設 3，AI Agent 中心可調）。修正指令的遮罩後內容前 800 字與命中數寫進執行日誌（`type=fix`）。
+- 修正一律交給服務的 Agent（api→A06、page→A07）；A06 也可以修正 A05 寫的 migration。
+- **重新執行**（`POST /ai/tasks/{id}/retry`）：已通過且分支沒有新 commit 的服務略過；上次修正輪數用完的服務直接從上次的檢查結果開始新一輪（N 輪重新計算），不重寫；PR 已開但上次是平台問題、中途停掉或有人另外 push 了 commit 的服務，直接對分支 head 重跑檢查。
+- **修改既有服務**（`change=existing`）：不渲染模板，分支從 main 開出（manifest 不用改時，等 Agent 第一次寫入才建立分支）；A05 只把「分支相對 main 新增的 migration」當成這次已寫過，已有 migration 時新的要接在最新一個後面，合約的資料表都已存在時可以不寫檔。
+- **Agent 停用**：合約裡有該 Agent 要處理的服務時才要求它啟用（例如合約只有 api 服務時停用 A07 不影響任務）。
+
+### PR 意見
+
+Owner（或 `applications.manage`）在平台呼叫 `POST /services/{id}/pull-requests/{number}/comments`：意見留言到 Gitea 的 PR，並寫進該服務程式碼階段子任務的 `input.revisions`；任務必須停在「建置通過、待合併」或 failed。該階段與建置與檢查階段重新排入，Agent 依意見（經遮罩）修改、產生新 commit、重跑建置與自動修正，通過後再次停在待合併。
+
+### 預算與時限
+
+| 設定 | 預設 | 說明 |
+|---|---|---|
+| `agents.token_budget`（A05／A06／A07） | 300,000／600,000／600,000 | 每個階段每次執行的 Token 上限 |
+| `CODE_GENERATION_TOKEN_BUDGET` | 2,000,000 | 一次生成所有程式碼階段合計的 Token 上限（用完 `budget_exceeded`，PR 保留） |
+| `CODE_BUILD_TOTAL_TIMEOUT_SECONDS` | 3,600 | 一次生成所有建置合計的等待時間（超過 `timeout`／`CODE_BUILD_TIMEOUT`，PR 保留） |
+| `agents.timeout_seconds`（A05／A06／A07） | 900／1,800／1,800 | 階段逾時；程式碼階段開始時寫回子任務的上限＝它＋建置總時限 |
+
+「一次生成」＝worker 這次接手父任務起算（父任務 `input.code_run_started_at`）：合約確認、重新執行、PR 意見各算一次，所以總預算用完後重新執行或留 PR 意見還能再跑。
+| `CODE_BUILD_POLL_SECONDS`、`CODE_AGENT_MAX_TURNS` | 3、25 | 輪詢間隔、工具迴圈上限 |
+
+`llm_calls.metadata` 記 `stage`（每個 Agent 的呼叫都有）與 `service`（程式碼階段），模型管理依階段彙總成本用。
 
 ## 測試
 
@@ -332,12 +414,14 @@ runner 由 `RunnerFactory(git, log)` 每次建置建立一個：`git` 是只限�
 
 工具鏈測試用 `RUN_TEMPLATE_TOOLCHAIN=1` 啟用，沒設時 skip；設了但工具不存在會失敗，不會默默通過。CI 另有 `templates` job 必跑。
 
+程式碼階段（P4-e）：`make test` 跑 `apps/agent-engine/tests/test_engine_code_agents.py`（假 Provider＋`FakeGitClient`＋`FakeSandbox`：A05→A06→建置與檢查、修正迴圈與遮罩、輪數用完、平台錯誤、重新執行、PR 意見、工具邊界、Token 預算、輪數上限）與 `apps/api/tests/test_code_agents.py`（真 PostgreSQL／Redis：合約確認到待合併、修正、需要人處理與 SSE `build.failed`、PR 意見 API、Token 總預算、建置總時限、取消、Agent 停用）。
+
 建置與品質檢查（P4-c）：`make test` 跑 `apps/runtime/sandbox/tests`（秘密掃描命中與不誤殺、Dockerfile、假 runner、輸出解析）與 `apps/api/tests/test_code_services.py`（假 Gitea＋假 runner＋Celery eager：狀態機與 SSE 序列、腳本化失敗、Gitea 狀態、併發排隊、重試、diff、權限矩陣）。**Docker 的真實流程只在 `scripts/code-service-smoke.py`**（`JB_ONE_CODE_SERVICE_SMOKE=1` 才執行，CI 不跑），見 [DEVELOPMENT.md](DEVELOPMENT.md)「code-service-smoke」。
 
 ## 尚未處理
 
 - **page 服務在瀏覽器裡怎麼用**：代理用 Bearer token 認證，瀏覽器直接開頁面或用 iframe 載入都帶不到 token；Next 的 basePath 與對外前綴也還沒定。等 Phase 3 runtime（#82）決定嵌入方式（短效 token、cookie 或 iframe）。目前只保證 API 型呼叫可用。
-- **模板沒有 lockfile**（`uv.lock`、`pnpm-lock.yaml`）：版本範圍和平台對齊，但 build 結果可能不同。Dockerfile 有 lock 就 `--frozen`，沒有就一般安裝（Sandbox 內離線、從 base image 快取解析）。P4-c 沒有自動產生 lock 並提交回應用 repo，留給 P4-f（Agent 寫程式）一併處理。
+- **模板沒有 lockfile**（`uv.lock`、`pnpm-lock.yaml`）：版本範圍和平台對齊，但 build 結果可能不同。Dockerfile 有 lock 就 `--frozen`，沒有就一般安裝（Sandbox 內離線、從 base image 快取解析）。P4-c、P4-e 都沒有自動產生 lock 並提交回應用 repo（Agent 沒有 shell，產不出 lock；之後可以讓 Sandbox 產生後由平台提交）。
 - **預覽**：runner 有 `start_preview`／`stop_preview`，但 `POST /services/{id}/preview` 與前端按鈕在之後的票。
 - **重放**：簽章不涵蓋 method、path、body（見上）。要更嚴的話可以改簽 method＋path，代價是編碼要正規化。
 - **部署**：把服務 build 成 image、注入 `JB_ONE_*` 環境變數、寫入 `deployments.plan.services` 屬於部署票。

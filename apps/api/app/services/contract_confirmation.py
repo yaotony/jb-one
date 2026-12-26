@@ -10,40 +10,48 @@
 2. 程式碼階段（資料庫設計、後端、前端、建置與檢查、測試環境部署）維持 `queued`；
 3. 父任務 `waiting_user → queued`（`result.contract_status="confirmed"`、
    `code_stages="queued"`），
-   推 `task.status`，對話狀態改回 open 並寫一則系統訊息。這一版不把父任務交給 worker，
-   程式碼階段由 P4-e（#53）之後的票接手執行（屆時在這裡排入佇列即可）。
+   推 `task.status`，對話狀態改回 open 並寫一則系統訊息。呼叫端 commit 後把父任務交給 worker
+   （`POST /specifications/{id}/confirm`），依序執行程式碼階段（#53）。
 
 子任務等的是另一版合約時回 409（請確認最新版）；合約正在依修改意見重產（子任務 queued／running）、
 或 worker 剛把子任務轉 waiting_user 還沒彙總父任務時也回 409。任務已經結束（例如取消）時只確認
 文件本身。鎖定順序：spec → 父任務 → 子任務（與回覆、取消一樣先父後子）。
 
-父任務停在 queued 等程式碼生成時不算進行中（`agent_tasks.held_for_code_generation`）：同一段對話
-送出新需求會把它取消（`POST /ai/generate`），Dashboard 也不把它算成執行中。
+程式碼階段全部通過後父任務停在「建置通過、待合併」（queued＋`code_status=awaiting_merge`）時
+不算進行中（`agent_tasks.held_for_code_generation`）：同一段對話送出新需求會把它取消
+（`POST /ai/generate`；PR 保留），Dashboard 也不把它算成執行中。
 """
 
 from __future__ import annotations
 
+import uuid
 from typing import Any
 
+from fastapi import Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import CurrentUser
 from app.core.errors import AppError
+from app.core.logging import get_logger
 from app.models import AgentTask, Project, Specification, TaskEvent
 from app.schemas.common import ErrorCode
 from app.services import agent_tasks as tasks
 from app.services import task_controls as controls
 from app.services.project_scope import OWNER, ProjectScope
-from app.services.task_events import record_event
+from app.services.task_events import publish_events, record_event
+from app.services.task_failures import QUEUE_UNAVAILABLE, failure
 from jb_one_agents.agents import SERVICE_CONTRACT
 from jb_one_agents.agents.architect import CONTRACT_WAITING_REASON
 from jb_one_agents.orchestrator import CODE_STAGE_KEYS, STAGES_BY_KEY
+
+logger = get_logger(__name__)
 
 CONTRACT_PERMISSION = "contracts.confirm"
 CONTRACT_FORBIDDEN = "只有專案 Owner 可以確認服務合約"
 ARCHITECTURE_STAGE = "architecture"
 CONFIRMED_MESSAGE = (
-    "服務合約 v{version} 已確認。程式碼階段（{stages}）已排入任務，會在後續版本開始執行。"
+    "服務合約 v{version} 已確認，開始進入程式碼階段（{stages}）。"
+    "每個服務會在應用 repo 開一個 PR，建置與品質檢查通過後停在「待合併」。"
 )
 _DROP_FROM_RESULT = ("waiting_stage", "waiting_reason", "questions", "checkpoint")
 
@@ -166,3 +174,32 @@ async def advance_task(
         )
     )
     return parent, events
+
+
+async def dispatch_code_stages(
+    request: Request, session: AsyncSession, parent_id: uuid.UUID
+) -> None:
+    """合約確認（已 commit）後把父任務交給 worker 執行程式碼階段（#53）。
+
+    佇列不可用時父任務 `queued → failed`（`queue_unavailable`），使用者可以按「重新執行」。
+    """
+    from app.services.clarification import enqueue_agent_task
+
+    try:
+        enqueue_agent_task(request, parent_id)
+    except Exception:
+        logger.exception("code_stage_enqueue_failed", task_id=str(parent_id))
+        parent = await session.get(
+            AgentTask, parent_id, with_for_update=True, populate_existing=True
+        )
+        if parent is None or parent.status != "queued":
+            return
+        error = failure(
+            QUEUE_UNAVAILABLE,
+            "背景工作佇列暫時無法使用，程式碼階段沒有開始；請稍後按「重新執行」",
+            detail_code="AI_QUEUE_UNAVAILABLE",
+        )
+        tasks.transition(parent, "failed", error=error)
+        event = await controls.status_event(session, parent)
+        await session.commit()
+        await publish_events(request.app.state.redis.client, [event])

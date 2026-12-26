@@ -152,12 +152,25 @@ class DbAgentRuntime:
 
     # ---- 模型呼叫 ----
 
-    def _prepare(self, request: GatewayRequest) -> GatewayRequest:
+    def _check_budget(self) -> int:
+        """模型呼叫前：回傳剩餘 Token；用完丟 `BudgetExceededError`（程式碼階段另外檢查總預算）。"""
         remaining = self._task.budget_tokens - self._used
         if remaining <= 0:
             raise BudgetExceededError(
                 f"{self._task.name}的 Token 預算（{self._task.budget_tokens}）已用完，任務停止"
             )
+        return remaining
+
+    def _check_used(self) -> None:
+        """模型呼叫後：已用量超過預算就停止。"""
+        if self._used > self._task.budget_tokens:
+            raise BudgetExceededError(
+                f"{self._task.name}已用 {self._used} Token，超過預算 {self._task.budget_tokens}，"
+                "任務停止"
+            )
+
+    def _prepare(self, request: GatewayRequest, service: str | None = None) -> GatewayRequest:
+        remaining = self._check_budget()
         return request.model_copy(
             update={
                 "model": request.model or self._model_name,
@@ -168,6 +181,8 @@ class DbAgentRuntime:
                     project_id=self._task.project_id,
                     user_id=self._task.created_by,
                     task_budget_remaining_tokens=remaining,
+                    stage=self._task.stage,
+                    service=service,
                 ),
             }
         )
@@ -191,9 +206,11 @@ class DbAgentRuntime:
             return False
         return summary.usage.cost_twd >= summary.budget_twd
 
-    async def _call(self, request: GatewayRequest, step: str, *, stream: bool) -> GatewayResponse:
+    async def _call(
+        self, request: GatewayRequest, step: str, *, stream: bool, service: str | None = None
+    ) -> GatewayResponse:
         await self._check_cancelled()
-        prepared = self._prepare(request)
+        prepared = self._prepare(request, service)
         try:
             if stream:
                 response: GatewayResponse | None = None
@@ -208,22 +225,29 @@ class DbAgentRuntime:
             if isinstance(exc, BudgetExceededError) and await self._monthly_budget_reached():
                 raise AgentError(MONTHLY_BUDGET_CODE, exc.message) from None
             raise
-        self._used += response.usage.input_tokens + response.usage.output_tokens
-        await self._record_usage(response, step, stream=stream)
-        if self._used > self._task.budget_tokens:
-            raise BudgetExceededError(
-                f"{self._task.name}已用 {self._used} Token，超過預算 {self._task.budget_tokens}，"
-                "任務停止"
-            )
+        tokens = response.usage.input_tokens + response.usage.output_tokens
+        self._used += tokens
+        self._on_tokens(tokens)
+        await self._record_usage(response, step, stream=stream, service=service)
+        self._check_used()
         return response
 
-    async def complete(self, request: GatewayRequest, *, step: str) -> GatewayResponse:
-        return await self._call(request, step, stream=False)
+    def _on_tokens(self, tokens: int) -> None:
+        """子類別（程式碼階段）累計總預算用。"""
 
-    async def stream_complete(self, request: GatewayRequest, *, step: str) -> GatewayResponse:
-        return await self._call(request, step, stream=True)
+    async def complete(
+        self, request: GatewayRequest, *, step: str, service: str | None = None
+    ) -> GatewayResponse:
+        return await self._call(request, step, stream=False, service=service)
 
-    async def _record_usage(self, response: GatewayResponse, step: str, *, stream: bool) -> None:
+    async def stream_complete(
+        self, request: GatewayRequest, *, step: str, service: str | None = None
+    ) -> GatewayResponse:
+        return await self._call(request, step, stream=True, service=service)
+
+    async def _record_usage(
+        self, response: GatewayResponse, step: str, *, stream: bool, service: str | None = None
+    ) -> None:
         cost = response.cost_twd or Decimal(0)
         async with self._res.session_factory() as session:
             execution = await session.get(AgentExecution, self._execution_id, with_for_update=True)
@@ -236,6 +260,7 @@ class DbAgentRuntime:
                 log_entry(
                     "llm_call",
                     step=step,
+                    service=service,
                     call_id=response.call_id,
                     provider=response.provider,
                     model=response.model,
@@ -271,6 +296,7 @@ class DbAgentRuntime:
                     "parent_task_id": self._task.parent_task_id,
                     "stage": self._task.stage,
                     "step": step,
+                    "service": service,
                     "model": response.model,
                     "input_tokens": response.usage.input_tokens,
                     "output_tokens": response.usage.output_tokens,

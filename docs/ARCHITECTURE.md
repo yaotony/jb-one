@@ -21,6 +21,8 @@ flowchart LR
     A -->|"測試連線、專案摘要重新整理"| GW
     A -->|"建立應用 repo（integrations/git）"| G["gitea（內部 Gitea）"]
     A -->|"Celery（queue sandbox）"| R
+    K -->|"程式碼階段：Agent token 讀寫 feature branch、開 PR（#53）"| G
+    K -->|"程式碼階段：建置排入 sandbox 佇列（#53）"| R
     R -->|"取建置"| SW["sandbox-worker（Celery）"]
     SW -->|"Agent token：讀程式碼、狀態檢查"| G
     SW -->|"code_service_builds、task_events"| P
@@ -31,6 +33,8 @@ flowchart LR
 P4-a（#47）先把 Phase 4 的基礎放進來：`gitea`、`registry` 兩個 compose 服務，`integrations/git` 的 Gitea client，以及 `applications` 等資料表與唯讀 API。`registry` 目前只用來放 Sandbox 的 base image（`make sandbox-images-push`），服務 image 的推拉在 P4-g 的合併與部署。
 
 P4-c（#51）加入程式碼服務的建置與品質檢查：`code_services`／`code_service_builds` 資料表與 API、`apps/runtime/sandbox`（`jb_one_sandbox`）的 Sandbox runner，以及獨立的 `sandbox-worker`（只聽 `sandbox` 佇列、唯一掛 Docker socket 的容器）。流程：api 建 `queued` 的建置並排入佇列 → sandbox-worker 取併發名額 → 用該應用 repo 的 Agent token 取出服務目錄 → Docker 建 image → 檢查容器跑 Ruff／mypy／pytest 或 ESLint／tsc／vitest，worker 程序內跑秘密掃描與 Dockerfile 檢查 → 結果寫 `checks`、推 `build.*` 事件、回報 Gitea 狀態檢查。見 [CODE_SERVICES.md](CODE_SERVICES.md)「建置與品質檢查」、[SECURITY.md](SECURITY.md)「Docker Sandbox 與 sandbox-worker」。
+
+P4-e（#53）加入程式碼階段：服務合約確認後，`worker` 依序執行 A05 Database、A06 Backend、A07 Frontend Agent 與建置與檢查階段（`apps/agent-engine/jb_one_agents/agents/{database,backend,frontend,code}`、`apps/worker/jb_one_worker/code_runtime.py`）。Agent 只透過程式碼定義的工具（`tools/code.py`）碰外界：用該應用 repo 的 **Agent token** 讀寫自己的 feature branch（`ai/<父任務 id>/<服務>`）、開 PR；建置一律建 `code_service_builds`（trigger=agent）交給 sandbox-worker，agents worker 只輪詢結果——agents worker 沒有 Docker，sandbox-worker 沒有模型 key，兩邊的權限仍然分開。檢查失敗時把遮罩後的失敗項目交回 Agent 修正，最多 N 輪；全部通過後父任務停在「建置通過、待合併」，合併與部署由 P4-f（#54）接手。見 [CODE_SERVICES.md](CODE_SERVICES.md)「程式碼階段」。
 
 - **agent-engine 與 AI Gateway 不是獨立服務**，而是以 path dependency 安裝的 Python 套件。`worker` 程序載入它們執行 Agent；`api` 程序也載入 Gateway（模型管理頁的「測試連線」、`POST /projects/{id}/context/refresh`）。
 - 長任務的狀態一律寫 PostgreSQL；Redis 只做 Celery 佇列、SSE 的 pub/sub、同時執行名額、熔斷與月用量快取、一次性 ticket、rate limit。
@@ -143,6 +147,8 @@ stateDiagram-v2
     waiting_user --> succeeded : 確認服務合約（架構設計子任務）
     running --> succeeded
     running --> failed
+    running --> queued : 程式碼階段完成、停在待合併（父任務，#53）
+    succeeded --> queued : Owner 對 PR 留意見（程式碼階段子任務，#53）
     failed --> queued : 重新執行
     queued --> cancelled
     running --> cancelled
@@ -157,8 +163,9 @@ stateDiagram-v2
 ```
 
 - 規則在 `apps/agent-engine/jb_one_agents/orchestrator/planner.py` 的 `TRANSITIONS`；API 與 worker 轉換前都檢查。
-- 任務樹有 7 個階段：`requirement`（A02）、`architecture`（A03）由 worker 執行；`database`、`backend`、`frontend`、`build`、`deployment` 是程式碼階段，建立時 `queued`，這一版 worker 不執行它們。`ui`、`workflow`、`testing`、`security` 不在新任務樹上，只保留 key 給舊任務樹的 `not_implemented` 子任務顯示（UI／流程由 #86 接回，測試／安全在 Phase 5）。`not_implemented` 與 `skipped` 都不參與彙總。
-- **服務合約**（#52）：架構設計產出的合約沒有任何服務 → worker 把程式碼階段從 `queued` 改成 `skipped`，父任務照常 succeeded。有服務 → 架構設計子任務與父任務 `waiting_user`；Project Owner 用 `POST /specifications/{id}/confirm` 確認後，架構設計 `waiting_user → succeeded`，父任務 `waiting_user → queued` 但**不交給 worker**，程式碼階段維持 `queued`，由 P4-e（#53）之後接手（worker 遇到下一個階段沒有 Agent 時不接手）。這種父任務不算進行中：同一段對話送出新需求會取消它，Dashboard 也不算它。Owner 在對話給修改意見則架構設計子任務重新排隊、產新版。
+- 任務樹有 7 個階段：`requirement`（A02）、`architecture`（A03）建立時就會執行；`database`（A05）、`backend`（A06）、`frontend`（A07）、`build`（建置與檢查）、`deployment` 是程式碼階段，建立時 `queued`，由服務合約決定（#53 起 worker 執行前四個；`deployment` 還沒有 Agent）。`ui`、`workflow`、`testing`、`security` 不在新任務樹上，只保留 key 給舊任務樹的 `not_implemented` 子任務顯示（UI／流程由 #86 接回，測試／安全在 Phase 5）。`not_implemented` 與 `skipped` 都不參與彙總。
+- **服務合約**（#52）：架構設計產出的合約沒有任何服務 → worker 把程式碼階段從 `queued` 改成 `skipped`，父任務照常 succeeded。有服務 → 架構設計子任務與父任務 `waiting_user`；Project Owner 用 `POST /specifications/{id}/confirm` 確認後，架構設計 `waiting_user → succeeded`，父任務 `waiting_user → queued` 並**交給 worker** 執行程式碼階段（#53）。Owner 在對話給修改意見則架構設計子任務重新排隊、產新版。
+- **程式碼階段**（#53）：跑到還沒有 Agent 的 `deployment` 時，父任務 `running → queued`、`result.code_status=awaiting_merge`（建置通過、待合併）；這種父任務不算進行中（同一段對話送出新需求會取消它、Dashboard 不算它），worker 被重送時也不接手。Owner 對 PR 留意見時，該程式碼階段與建置與檢查階段 `succeeded → queued`、父任務回 queued 並交給 worker 再跑一輪。
 - 父任務狀態由子任務彙總；`failed → queued` 只給重新執行用，`cancelled`、`handed_over` 不可重來。
 
 ### 後端分層（`apps/api/app`）

@@ -6,7 +6,9 @@ requires-python = ">=3.13,<3.14"
 dependencies = [
     "jb-one-codegen",
     "jb-one-dsl",
+    "jb-one-git",
     "jb-one-llm",
+    "jb-one-sandbox",
     "langgraph>=1.3.6,<2",
     "pydantic>=2.14.4,<3",
 ]
@@ -14,7 +16,9 @@ dependencies = [
 [tool.uv.sources]
 jb-one-codegen = { path = "../generator/code", editable = true }
 jb-one-dsl = { path = "../../packages/application-dsl", editable = true }
+jb-one-git = { path = "../../integrations/git", editable = true }
 jb-one-llm = { path = "../../integrations/llm", editable = true }
+jb-one-sandbox = { path = "../runtime/sandbox", editable = true }
 
 [build-system]
 requires = ["hatchling>=1.33.0"]
@@ -33,7 +37,14 @@ select = ["E", "F", "W", "I", "B", "UP", "N", "S", "ASYNC", "RUF", "SIM"]
 ignore = ["RUF001", "RUF002", "RUF003"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["jb_one_agents", "jb_one_codegen", "jb_one_dsl", "jb_one_llm"]
+known-first-party = [
+    "jb_one_agents",
+    "jb_one_codegen",
+    "jb_one_dsl",
+    "jb_one_git",
+    "jb_one_llm",
+    "jb_one_sandbox",
+]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101"]

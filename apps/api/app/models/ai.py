@@ -97,3 +97,8 @@ class LlmCall(UUIDPrimaryKeyMixin, Base):
     user_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
+    # 欄位名稱是 metadata（屬性不能叫 metadata，會和 Declarative 的 Base.metadata 撞名）：
+    # stage、service 等追溯用標籤（#53），不含 prompt 或回應內容
+    call_metadata: Mapped[dict[str, str]] = mapped_column(
+        "metadata", JSONB, nullable=False, server_default=text("'{}'::jsonb")
+    )

@@ -3,7 +3,7 @@
 兩種「Agent」要分清楚：
 
 1. **開發 Agent**：開發本 repo 的 AI coding agent（autopilot 派工的 Claude Code）。
-2. **平台 Agent**：產品裡的 A01～A12（`GLOSSARY.md` 的「Agent」）。A01 Orchestrator 與 A02 Requirement Agent 已在 Phase 2 實作，A03 Architect Agent（服務合約）在 Phase 4 的 #52 實作，A12 Maintenance Agent 在 Phase 7（#57）實作，其餘 8 個尚未實作；清單與狀態見 [AGENTS_CATALOG.md](AGENTS_CATALOG.md)。
+2. **平台 Agent**：產品裡的 A01～A12（`GLOSSARY.md` 的「Agent」）。A01 Orchestrator 與 A02 Requirement Agent 已在 Phase 2 實作，A03 Architect Agent（服務合約）在 Phase 4 的 #52 實作，A05 Database、A06 Backend、A07 Frontend Agent（程式碼階段）在 #53 實作，A12 Maintenance Agent 在 Phase 7（#57）實作，其餘 5 個尚未實作；清單與狀態見 [AGENTS_CATALOG.md](AGENTS_CATALOG.md)。
 
 ## 一、開發 Agent
 
@@ -46,9 +46,9 @@ Plan → Implement → Test → Review → Fix → Document → Commit。
 | seed 由程式碼同步 `agents`，不覆寫 IT Admin 調過的設定 | ADR-0005 | `agents_catalog.py` 是來源；已存在時只更新 `name`、`agent_type`、`implemented`；剛從未實作變成已實作的 Agent（例如 A03）seed 會把它改成 enabled，之後 IT Admin 停用不會被覆寫；未實作的 Agent 一律維持 disabled（資料庫 CHECK 也擋） |
 | 模型呼叫只能經 AI Gateway | ADR-0004 | Agent 只拿得到 `AgentRuntime` 介面（`complete`／`stream_complete`），底層是 Gateway；agent-engine 的程式碼不 import `anthropic` 或任何 HTTP client（唯一讀的環境變數是 `ENGINE_VERSION`），key 只由 Gateway 的 `GatewaySettings` 讀取。注意這是程式碼層面的隔離：Gateway 與 Agent 在同一個 worker 程序內執行，程序的環境變數裡有 key（`anthropic` SDK 也是 `jb-one-llm` 帶進來的相依），目前沒有自動測試強制「agent-engine 不得讀 key」，靠 review 把關 |
 | 送出前遮罩並稽核 | ADR-0004 | Gateway 遮罩每一次請求，`llm_calls` 記錄命中類型與數量與遮罩後雜湊（不存原文）；細節見 `SECURITY.md` |
-| 沒有任何能讀應用正式資料的工具；診斷只用日誌、指標、合成資料 | ADR-0004 | 見下方「工具清單」：A02 只有附件文字讀取與文件寫入（範圍限本任務的對話）；Architect 只看 runtime 唯讀提供的既有服務清單 metadata（名稱、種類、用途）；A12 只有唯讀的日誌、指標、任務中繼資料、部署紀錄查詢與白名單動作執行器，**沒有資料庫查詢工具**（註冊表測試斷言） |
+| 沒有任何能讀應用正式資料的工具；診斷只用日誌、指標、合成資料 | ADR-0004 | 見下方「工具清單」：A02 只有附件文字讀取與文件寫入（範圍限本任務的對話）；Architect 只看 runtime 唯讀提供的既有服務清單 metadata（名稱、種類、用途）；A12 只有唯讀的日誌、指標、任務中繼資料、部署紀錄查詢與白名單動作執行器，**沒有資料庫查詢工具**（註冊表測試斷言）；A05～A07 只碰應用 repo 的程式碼（Agent token、只限該 repo）與 Sandbox 的建置結果，測試只用服務自己產生的合成資料 |
 | 第一版只有 Anthropic Provider | ADR-0014 | `agents.model_provider` 只允許 `anthropic`；模型名稱限 `ANTHROPIC_PRICES_JSON` 的允許清單 |
-| 程式碼放內部 Gitea 的應用 repo，走 feature branch 與 PR | ADR-0006 | 尚未實作（Phase 4） |
+| 程式碼放內部 Gitea 的應用 repo，走 feature branch 與 PR | ADR-0006 | #53：每個服務一個 feature branch `ai/<父任務 id>/<服務>`、一個 PR；`repo.write_files` 只能寫這個分支（寫 main 或其他分支在程式碼裡就被拒，Gitea 的分支保護是第二道）；Gitea 一律用該應用 repo 的 Agent token；合併由平台在檢查通過後執行（P4-f #54），Agent 沒有合併工具 |
 | 可自主部署到測試環境；正式發布要人工核准 | ADR-0008 | 尚未實作（Phase 5） |
 | 不能自行修改或關閉權限與安全限制 | 規格書 10.4 | Agent 沒有任何寫入權限／設定的工具；Agent 設定只能由 `agents.manage` 的使用者改，且每次變更寫稽核 |
 
@@ -76,6 +76,22 @@ A01 Orchestrator 目前是純邏輯（建任務樹、狀態機、彙總），**�
 
 A03 **沒有**資料庫、HTTP、shell 工具。既有程式碼服務清單由 `AgentRuntime.load_contract_inputs` 唯讀提供（worker 的 `DbAgentRuntime` 只讀 `code_services` 的名稱、種類、用途），Agent 看不到原始碼、設定或任何應用資料。
 
+### 工具清單（A05 Database、A06 Backend、A07 Frontend Agent，#53）
+
+定義在 `jb_one_agents/tools/code.py`，註冊在 `tools/__init__.py` 的 `TOOLS`（分類 repo／sandbox／contract／dsl）與 `AGENT_TOOLS`。實作只透過注入的 `GitClient`（只限該應用 repo 的 Agent token）與 `CodeRuntime.run_build`（建紀錄、交給 sandbox-worker、等結果），所以假實作（`FakeGitClient`＋`FakeSandbox`）就能測完整個邊界。
+
+| 工具 | 種類 | 作用 | 範圍 |
+|---|---|---|---|
+| `repo.read_tree`、`repo.read_file` | 交給模型 | 讀應用 repo 的檔案清單與文字檔 | 只限這個應用的 repo |
+| `repo.write_files` | 交給模型 | 一次一個 commit（完整內容或刪除） | **只能寫這個任務、這個服務的 feature branch**；路徑限可寫範圍（A05：`<服務>/migrations/versions/`、`<服務>/tests/synthetic_data.py`；A06／A07：`<服務>/`；manifest 誰都不能改）；服務裡平台負責的檔案（簽章與驗章、Dockerfile、migration 環境、品質檢查設定、模板測試）寫不進也刪不掉；migration 不可以建／刪／改 schema、`search_path`、`schema=` |
+| `repo.open_pr` | 內部（流程呼叫） | feature branch → main 開 PR，描述含合約摘要 | A06／A07 |
+| `sandbox.run_checks` | 內部（流程呼叫） | 觸發 #51 的建置與品質檢查（trigger=agent）並等結果 | A06／A07；受建置總時限、取消檢查 |
+| `sandbox.read_result` | 交給模型 | 讀這個服務在這個任務裡最近一次建置 | 唯讀 |
+| `contract.read`、`dsl.read` | 交給模型 | 讀已確認的服務合約與 Application DSL | 唯讀 |
+| `submit_work` | 結構化輸出 | 這次工作的摘要，結束工具迴圈 | — |
+
+A05～A07 **沒有** shell、資料庫、網路（HTTP）工具，也碰不到 Docker 或 Sandbox runner；工具清單的列舉測試（`test_tool_lists_have_no_database_shell_or_network_tools`）斷言這件事。每次工具呼叫（含被拒絕的）寫進 `agent_executions.log`（`type=tool`，不含檔案內容）。程式碼與建置日誌送模型前一樣經 Gateway 遮罩；修正指令另外先用同一套規則遮罩後才寫進執行日誌與送出。
+
 ### 工具清單（A12 Maintenance Agent，#57）
 
 `AGENT_TOOLS["A12"]`；每個工具宣告分類（logs／metrics／task_records／deployments／remediation），**沒有 database 這個分類**。runtime 介面（`MaintenanceRuntime`）本身也沒有任何資料庫查詢或讀正式資料的方法——Agent 想做也做不到，邊界由介面決定，不是靠 prompt。
@@ -101,6 +117,8 @@ A03 **沒有**資料庫、HTTP、shell 工具。既有程式碼服務清單由 `
 | 逾時 | 階段逾時＝該 Agent 的 `timeout_seconds`（A02 預設 900 秒、A03 預設 600 秒），由 worker 計時 → failed `timeout`；單次模型呼叫另有 Gateway 逾時 `AI_REQUEST_TIMEOUT_SECONDS`（120 秒） | 同上、`GatewaySettings` |
 | 重試 | **沒有階段自動重試**。Gateway 對 429／5xx 退避重試（最多 `AI_MAX_RETRIES`＝3 次，逾時不重試）；其餘失敗由使用者或 IT Admin 手動「重新執行」，上限＝父任務（A01）的 `max_retries`（預設 2），超過回 409 `AI_RETRY_LIMIT_REACHED` | `ai_task_controls.py` |
 | 輸出不合格 | Requirement Agent 最多再試 3 次；Architect Agent 重交上限＝該 Agent 的 `max_retries`＋1 次（預設 3 次）；仍失敗 → `AI_INVALID_OUTPUT` | `agents/requirement/graph.py`、`agents/architect/contract/graph.py` |
+| 自動修正（#53） | 程式碼服務檢查失敗 → 失敗項目與重點錯誤（遮罩）交回服務的 Agent 修正並重建，最多 `max_retries` 輪（A05～A07 預設 3）；超過 → 對話「需要人處理」、任務 failed、PR 保留不合併。平台問題（Sandbox、佇列、repo）不交給 Agent 修 | `agents/code/pipeline.py` |
+| 程式碼階段總預算與時限（#53） | 一次生成（合約確認、重新執行、PR 意見各算一次）所有程式碼階段合計 Token ≤ `CODE_GENERATION_TOKEN_BUDGET`（預設 2,000,000）；所有建置合計等待 ≤ `CODE_BUILD_TOTAL_TIMEOUT_SECONDS`（預設 3,600）；一次寫程式的工具迴圈 ≤ `CODE_AGENT_MAX_TURNS`（25）輪。程式碼階段的階段逾時＝Agent 的 `timeout_seconds`＋建置總時限 | `apps/worker/jb_one_worker/code_runtime.py`、`agents/code/loop.py` |
 | 取消與接管 | worker 在每個階段開始前、每次模型呼叫前檢查 `cancel_requested`；停止後不再呼叫 Provider。人工接管由 API 直接轉 `handed_over`（worker 不存在時也有出口） | `apps/worker` |
 | 同時執行 | 全平台 `AI_MAX_CONCURRENT_TASKS`（預設 10），超過排隊 | `apps/worker/concurrency.py` |
 | 每月成本上限 | 達 `AI_MONTHLY_BUDGET_TWD` 後拒絕新任務 | Gateway、`POST /ai/generate` |
@@ -110,7 +128,7 @@ A01 的 `agents` 設定列（模型、`token_budget`、`timeout_seconds`）目�
 ### 不碰正式資料
 
 - Agent 的輸入只有需求、對話、附件、規格文件與專案摘要（以及之後的 Application DSL、程式碼、資料庫 schema、合成資料）。
-- 目前沒有任何應用，也沒有任何工具連到應用的 schema 或 Database；`DbAgentRuntime` 只讀寫本任務對話的訊息、附件、文件與專案摘要。
+- 沒有任何工具連到應用的 schema 或 Database；`DbAgentRuntime` 只讀寫本任務對話的訊息、附件、文件與專案摘要。A05 寫的是 migration 檔（之後在 Sandbox 臨時的 PostgreSQL 與應用自己的 schema 執行），不是直接改資料庫；測試資料由服務的 `tests/synthetic_data.py` 產生。
 - 對話與附件仍可能夾帶個資，所以進模型前一律經 Gateway 遮罩；圖片像素不能被遮罩，使用者要自己避免上傳含個資的截圖（`SECURITY.md`）。
 - 日後有應用之後：維運與 QA 類 Agent 只能用日誌、指標與合成資料（ADR-0004）；新增任何會讀應用資料的工具都違反 ADR-0004，不得合併。
 - A12 Maintenance Agent（#57）：`DbMaintenanceRuntime` 只讀 Loki、Prometheus、部署紀錄與任務中繼資料；判斷需要看實際資料時只能回 `decision=needs_data`，異常轉「待人工處置」且不執行任何動作。

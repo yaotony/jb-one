@@ -3,6 +3,9 @@
 - `AGENT_DEFINITIONS`：階段 → Agent（Orchestrator 任務樹裡的階段，worker 依此決定要跑哪個 Agent）。
   同一個 Agent 可以註冊多個階段（例如 A03 的服務合約子圖在 `architecture`，Phase 3 的 DSL 子圖
   之後另外註冊一個階段 key），每個階段各自的工具清單與步驟。
+- 程式碼階段（#53）：`database`（A05）、`backend`（A06）、`frontend`（A07）、`build`（建置與檢查，
+  平台邏輯、不呼叫模型）。它們需要 `CodeRuntime`（`code_stage=True`），由 worker 在合約確認後依序
+  執行；`deployment` 沒有註冊，worker 跑到它就停在「建置通過、待合併」，由 P4-f（#54）接手。
 - `MAINTENANCE_AGENT`：A12 Maintenance Agent（不在任務樹裡；異常紀錄觸發的診斷任務，#57）。
 - 每個 Agent 的工具清單在 `jb_one_agents.tools.AGENT_TOOLS`（資安邊界，ADR-0005）。
 """
@@ -11,6 +14,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from typing import Any
 
 from jb_one_agents.agents.architect import (
     ARCHITECT_AGENT_CODE,
@@ -18,7 +22,15 @@ from jb_one_agents.agents.architect import (
     run_contract_agent,
 )
 from jb_one_agents.agents.architect.contract.schema import SUBMIT_CONTRACT_TOOL_NAME
-from jb_one_agents.agents.base import AgentResult, AgentRuntime
+from jb_one_agents.agents.backend import BACKEND_AGENT_CODE, run_backend_agent
+from jb_one_agents.agents.base import AgentResult
+from jb_one_agents.agents.code.build_stage import STEP_LABELS as BUILD_STEP_LABELS
+from jb_one_agents.agents.code.build_stage import run_build_stage
+from jb_one_agents.agents.code.graph import STEP_LABELS as SERVICE_STEP_LABELS
+from jb_one_agents.agents.code.loop import SUBMIT_WORK_TOOL_NAME
+from jb_one_agents.agents.database import DATABASE_AGENT_CODE, run_database_agent
+from jb_one_agents.agents.database import STEP_LABELS as DATABASE_STEP_LABELS
+from jb_one_agents.agents.frontend import FRONTEND_AGENT_CODE, run_frontend_agent
 from jb_one_agents.agents.maintenance import (
     MAINTENANCE_AGENT_CODE,
     MaintenanceResult,
@@ -32,9 +44,15 @@ from jb_one_agents.agents.requirement.schema import ASK_TOOL_NAME, SUBMIT_TOOL_N
 from jb_one_agents.tools import (
     AGENT_TOOLS,
     ARCHITECT_CONTRACT_TOOLS,
+    BACKEND_TOOLS,
+    BUILD_STAGE_TOOLS,
+    DATABASE_TOOLS,
+    FRONTEND_TOOLS,
     MAINTENANCE_TOOLS,
     REQUIREMENT_TOOLS,
 )
+
+BUILD_STAGE_CODE = "A11"
 
 
 @dataclass(frozen=True)
@@ -44,9 +62,14 @@ class AgentDefinition:
     # 內部工具（`tools/__init__.py` 的 TOOLS）
     tools: tuple[str, ...]
     steps: tuple[tuple[str, str], ...]
-    run: Callable[[AgentRuntime], Awaitable[AgentResult]]
+    # 參數是 AgentRuntime；code_stage=True 時是 CodeRuntime（jb_one_agents.agents.code.ports）
+    run: Callable[[Any], Awaitable[AgentResult]]
     # 交給模型的結構化輸出工具（模型只能用它們提交結果，沒有其他動作）
     model_tools: tuple[str, ...] = ()
+    # 程式碼階段（#53）：需要 CodeRuntime（應用 repo、建置）；有工作時才要求對應 Agent 已啟用
+    code_stage: bool = False
+    # 會呼叫模型（False：平台邏輯，例如建置與檢查階段；不檢查 Agent 是否啟用）
+    uses_model: bool = True
 
 
 AGENT_DEFINITIONS: dict[str, AgentDefinition] = {
@@ -65,6 +88,42 @@ AGENT_DEFINITIONS: dict[str, AgentDefinition] = {
         steps=CONTRACT_STEP_LABELS,
         run=run_contract_agent,
         model_tools=(SUBMIT_CONTRACT_TOOL_NAME,),
+    ),
+    "database": AgentDefinition(
+        code=DATABASE_AGENT_CODE,
+        stage="database",
+        tools=DATABASE_TOOLS,
+        steps=DATABASE_STEP_LABELS,
+        run=run_database_agent,
+        model_tools=(SUBMIT_WORK_TOOL_NAME,),
+        code_stage=True,
+    ),
+    "backend": AgentDefinition(
+        code=BACKEND_AGENT_CODE,
+        stage="backend",
+        tools=BACKEND_TOOLS,
+        steps=SERVICE_STEP_LABELS,
+        run=run_backend_agent,
+        model_tools=(SUBMIT_WORK_TOOL_NAME,),
+        code_stage=True,
+    ),
+    "frontend": AgentDefinition(
+        code=FRONTEND_AGENT_CODE,
+        stage="frontend",
+        tools=FRONTEND_TOOLS,
+        steps=SERVICE_STEP_LABELS,
+        run=run_frontend_agent,
+        model_tools=(SUBMIT_WORK_TOOL_NAME,),
+        code_stage=True,
+    ),
+    "build": AgentDefinition(
+        code=BUILD_STAGE_CODE,
+        stage="build",
+        tools=BUILD_STAGE_TOOLS,
+        steps=BUILD_STEP_LABELS,
+        run=run_build_stage,
+        code_stage=True,
+        uses_model=False,
     ),
 }
 

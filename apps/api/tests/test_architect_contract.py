@@ -29,7 +29,6 @@ from jb_one_agents.testing import sample_api_service, sample_page_service
 from jb_one_codegen import MANIFEST_FILENAME, render_repo
 from jb_one_llm.agents_catalog import AGENTS_BY_CODE
 from jb_one_llm.testing import FakeProvider, FakeStep
-from jb_one_worker.runner import run_task
 from jb_one_worker.tasks import run_agent_task
 from tests.conftest import ClientFactory
 from tests.project_helpers import (
@@ -309,35 +308,26 @@ async def test_contract_with_services_waits_then_owner_confirms(world: World) ->
     assert (await world.task(task_id))["status"] == "queued"
 
 
-# ---- 確認後不鎖住對話 ----
+# ---- 確認後交給 worker 執行程式碼階段（#53）----
 
 
-async def test_confirmed_task_does_not_block_conversation(world: World) -> None:
-    """合約確認後父任務停在 queued 等 P4-e：worker 不接手、Dashboard 不算執行中，
-    同一段對話送出新需求時取消舊任務並照常執行。"""
-    fake = _waiting_script(
-        submit_step("toolu_2"),
-        summary_step(),
-        contract_step(call_id="toolu_c2", change_summary="改成全部由 DSL 涵蓋"),
-    )
+async def test_confirmed_task_is_dispatched_and_keeps_conversation_busy(world: World) -> None:
+    """#53 起合約確認後父任務會交給 worker 執行程式碼階段（流程見 test_code_agents.py），
+    所以它算進行中：同一段對話送出新需求回 409（#52 時是停住、不算進行中）。"""
+    fake = _waiting_script()
     with world.worker(fake):
         data = await world.generate()
         task_id, conversation_id = data["task_id"], data["conversation_id"]
         [v1] = await world.contracts(conversation_id)
+        dispatched: list[uuid.UUID] = []
+        world.app.state.enqueue_agent_task = dispatched.append
         assert (await world.owner.post(f"{SPECS}/{v1['id']}/confirm", {})).status_code == 200
+        assert dispatched == [uuid.UUID(task_id)]
+        queued = await world.task(task_id)
+        assert queued["status"] == "queued"
+        assert [_stages(queued)[key] for key in CODE_STAGES] == ["queued"] * 5
 
-        # 就算被排入（例如 Celery 重送），下一個階段沒有 Agent：worker 不接手、不改狀態
-        assert await run_task(uuid.UUID(task_id)) == "held"
-        held = await world.task(task_id)
-        assert held["status"] == "queued"
-        assert [_stages(held)[key] for key in CODE_STAGES] == ["queued"] * 5
-        assert fake.calls == 3
-
-        summary = (await world.member.get("/api/v1/dashboard/summary")).json()["data"]
-        assert summary["ai_tasks_running"] == 0
-
-        # 同一段對話送出新需求：不是 409，舊任務取消，新任務照常跑完
-        response = await world.member.post(
+        busy = await world.member.post(
             GENERATE,
             {
                 "project_id": world.project_id,
@@ -345,14 +335,24 @@ async def test_confirmed_task_does_not_block_conversation(world: World) -> None:
                 "request": "報表改成用 DSL 的 Dashboard 就好",
             },
         )
-    assert response.status_code == 202, response.text
-    new_task = response.json()["data"]["task"]
-    assert new_task["status"] == "succeeded"
-    old = await world.task(task_id)
-    assert old["status"] == "cancelled"
-    assert {status for key, status in _stages(old).items() if key in CODE_STAGES} == {"cancelled"}
-    contracts = await world.contracts(conversation_id)
-    assert [(c["version"], c["status"]) for c in contracts] == [(1, "confirmed"), (2, "draft")]
+    assert busy.status_code == 409, busy.text
+    assert fake.calls == 3
+
+
+async def test_confirm_marks_task_failed_when_queue_unavailable(world: World) -> None:
+    fake = _waiting_script()
+    with world.worker(fake):
+        data = await world.generate()
+        [v1] = await world.contracts(data["conversation_id"])
+
+        def broken(task_id: uuid.UUID) -> None:
+            raise RuntimeError("broker down")
+
+        world.app.state.enqueue_agent_task = broken
+        confirmed = await world.owner.post(f"{SPECS}/{v1['id']}/confirm", {})
+    assert confirmed.status_code == 200 and confirmed.json()["data"]["status"] == "confirmed"
+    task = await world.task(data["task_id"])
+    assert task["status"] == "failed" and task["error"]["code"] == "queue_unavailable"
 
 
 # ---- 修改意見 → v2，v1 保留 ----

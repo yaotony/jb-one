@@ -133,6 +133,9 @@ async def confirm_specification(
     data = tasks.specification_data(spec)
     await session.commit()
     await publish_events(request.app.state.redis.client, events)
+    if parent is not None:
+        # 合約確認後交給 worker 執行程式碼階段（#53）；佇列不可用時任務標 failed
+        await contracts.dispatch_code_stages(request, session, parent.id)
     if contract:
         await audit.record(
             "contract.confirm",

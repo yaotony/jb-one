@@ -14,6 +14,7 @@ Maintenance Agent（A12）用 `InMemoryMaintenanceRuntime`：日誌、指標、�
 from __future__ import annotations
 
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any
@@ -85,8 +86,12 @@ class InMemoryAgentRuntime:
     contract_inputs: ContractInputs = field(default_factory=ContractInputs)
     retries: int = 2
 
-    def _prepare(self, request: GatewayRequest) -> GatewayRequest:
+    stage: str | None = None
+
+    def _prepare(self, request: GatewayRequest, service: str | None = None) -> GatewayRequest:
         remaining = self.budget_tokens - self.used_tokens
+        if remaining <= 0:
+            raise BudgetExceededError(f"Token 預算（{self.budget_tokens}）已用完")
         return request.model_copy(
             update={
                 "max_tokens": min(request.max_tokens, max(remaining, 1)),
@@ -95,6 +100,8 @@ class InMemoryAgentRuntime:
                     agent_code=self.agent_code,
                     project_id=self.project_id,
                     task_budget_remaining_tokens=max(remaining, 0),
+                    stage=self.stage,
+                    service=service,
                 ),
             }
         )
@@ -104,12 +111,16 @@ class InMemoryAgentRuntime:
         self.calls.append((step, response))
         return response
 
-    async def complete(self, request: GatewayRequest, *, step: str) -> GatewayResponse:
-        return self._track(step, await self.gateway.complete(self._prepare(request)))
+    async def complete(
+        self, request: GatewayRequest, *, step: str, service: str | None = None
+    ) -> GatewayResponse:
+        return self._track(step, await self.gateway.complete(self._prepare(request, service)))
 
-    async def stream_complete(self, request: GatewayRequest, *, step: str) -> GatewayResponse:
+    async def stream_complete(
+        self, request: GatewayRequest, *, step: str, service: str | None = None
+    ) -> GatewayResponse:
         final: GatewayResponse | None = None
-        async for event in self.gateway.stream(self._prepare(request)):
+        async for event in self.gateway.stream(self._prepare(request, service)):
             if isinstance(event, StreamDone):
                 final = event.response
         assert final is not None  # noqa: S101
@@ -504,3 +515,192 @@ class DemoProvider(FakeProvider):
             )
         self.script = [step]
         return await super()._run(request, timeout)
+
+
+# ---- 程式碼階段（#53）----
+
+
+@dataclass
+class InMemoryCodeRuntime(InMemoryAgentRuntime):
+    """程式碼階段的記憶體版 `CodeRuntime`：Gitea 用 `FakeGitClient`，建置直接呼叫注入的
+    Sandbox runner（`FakeSandbox().factory`，與 sandbox-worker 同一個 `RunnerFactory` 介面）。
+
+    git = FakeGitClient(); await git.create_repo("it_request")
+    runtime = InMemoryCodeRuntime(gateway, git=git, runner_factory=FakeSandbox().factory,
+                                  contract=parse_service_contract(sample_contract(...)),
+                                  repo="jb-one-apps/it_request", stage="backend", agent_code="A06")
+    """
+
+    git: Any = None
+    runner_factory: Any = None
+    contract: Any = None
+    contract_version: int = 1
+    repo: str = "jb-one-apps/demo_app"
+    app_code: str = "demo_app"
+    task_ref: str = field(default_factory=lambda: str(uuid.uuid4()))
+    dsl: dict[str, Any] | None = None
+    states: dict[str, Any] = field(default_factory=dict)
+    builds: list[Any] = field(default_factory=list)
+    revisions: dict[str, list[Any]] = field(default_factory=dict)
+    completed_revisions: list[str] = field(default_factory=list)
+    pr_events: list[tuple[str, Any]] = field(default_factory=list)
+    turns: int = 25
+    build_log: list[str] = field(default_factory=list)
+    enabled: bool = True
+
+    @property
+    def max_turns(self) -> int:
+        return self.turns
+
+    @property
+    def agent_enabled(self) -> bool:
+        return self.enabled
+
+    async def load_code_context(self) -> Any:
+        from jb_one_agents.agents.code.ports import CodeContext
+
+        return CodeContext(
+            contract=self.contract,
+            contract_version=self.contract_version,
+            task_ref=self.task_ref,
+            repo=self.repo,
+            app_code=self.app_code,
+            dsl=self.dsl,
+            states=dict(self.states),
+        )
+
+    async def git_client(self) -> Any:
+        return self.git
+
+    async def run_build(
+        self, service: Any, *, branch: str, commit: str, pr_number: int | None
+    ) -> Any:
+        from jb_one_agents.agents.code.ports import BuildOutcome, CheckSummary
+        from jb_one_sandbox import BUILD, CheckResult, SandboxError, ServiceSpec
+
+        attempt = 1 + max((b.attempt for b in self.builds if b.service == service.name), default=0)
+        spec = ServiceSpec(service.name, service.kind, attempt=attempt)
+        runner = self.runner_factory(self.git, self.build_log.append)
+        error_code: str | None = None
+        error_message: str | None = None
+        try:
+            image = await runner.build(self.repo, commit, spec)
+        except SandboxError as exc:
+            results = [CheckResult(BUILD, "failed", exc.message, exc.details)]
+            error_code, error_message = exc.code, exc.message
+        else:
+            try:
+                results = [
+                    CheckResult(BUILD, "passed", "image 建置完成"),
+                    *await runner.run_checks(image, spec),
+                ]
+            finally:
+                await runner.release(image)
+        failed = [r.name for r in results if r.status == "failed"]
+        if failed and error_code is None:
+            error_code, error_message = "CHECKS_FAILED", f"品質檢查未通過：{'、'.join(failed)}"
+        outcome = BuildOutcome(
+            build_id=str(uuid.uuid4()),
+            service=service.name,
+            status="failed" if failed else "passed",
+            attempt=attempt,
+            commit=commit,
+            checks=tuple(CheckSummary(r.name, r.status, r.summary, r.details) for r in results),
+            error_code=error_code,
+            error_message=error_message,
+        )
+        self.builds.append(outcome)
+        return outcome
+
+    async def latest_build(self, service: str) -> Any:
+        found = [b for b in self.builds if b.service == service]
+        return found[-1] if found else None
+
+    async def save_service_state(self, service: str, state: Any) -> None:
+        self.states[service] = state
+
+    async def pull_request_opened(self, service: str, state: Any) -> None:
+        self.states[service] = state
+        self.pr_events.append((service, state))
+
+    async def pending_revisions(self, service: str) -> list[Any]:
+        return [r for r in self.revisions.get(service, []) if r.id not in self.completed_revisions]
+
+    async def complete_revisions(self, service: str, ids: list[str]) -> None:
+        self.completed_revisions.extend(ids)
+
+
+def code_turn(
+    files: Mapping[str, str | None],
+    summary: str = "依合約完成實作",
+    *,
+    call_id: str = "toolu_code",
+    message: str = "feat: AI 實作",
+    branch: str | None = None,
+    input_tokens: int = 1500,
+    output_tokens: int = 2500,
+) -> FakeStep:
+    """一輪模型回覆：`repo_write_files` 寫檔，接著 `submit_work` 結束（同一輪兩個工具呼叫）。"""
+    entries: list[dict[str, Any]] = [
+        {"path": path, "delete": True} if content is None else {"path": path, "content": content}
+        for path, content in files.items()
+    ]
+    write: dict[str, Any] = {"files": entries, "message": message}
+    if branch is not None:
+        write["branch"] = branch
+    return FakeStep.reply(
+        "",
+        tool_calls=[
+            (f"{call_id}_write", "repo_write_files", write),
+            (f"{call_id}_submit", "submit_work", {"summary": summary}),
+        ],
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+    )
+
+
+def tool_turn(name: str, arguments: dict[str, Any], *, call_id: str = "toolu_tool") -> FakeStep:
+    """一輪只呼叫一個工具（模型工具名稱，例如 `repo_read_file`）。"""
+    return FakeStep.reply(
+        "", tool_calls=[(call_id, name, arguments)], input_tokens=800, output_tokens=200
+    )
+
+
+def sample_migration(service: str = "workhour_report") -> dict[str, str]:
+    """A05 的 migration 與合成資料（不指定 schema）。"""
+    return {
+        f"{service}/migrations/versions/0001_weekly_hours.py": (
+            '"""建立 weekly_hours。"""\n\n'
+            "import sqlalchemy as sa\nfrom alembic import op\n\n"
+            'revision = "0001"\ndown_revision = None\n\n\n'
+            "def upgrade() -> None:\n"
+            "    op.create_table(\n"
+            '        "weekly_hours", sa.Column("id", sa.Integer(), primary_key=True)\n'
+            "    )\n\n\n"
+            "def downgrade() -> None:\n"
+            '    op.drop_table("weekly_hours")\n'
+        ),
+        f"{service}/tests/synthetic_data.py": (
+            '"""合成資料。"""\n\nif __name__ == "__main__":\n    pass\n'
+        ),
+    }
+
+
+def sample_api_code(service: str = "workhour_report", note: str = "v1") -> dict[str, str]:
+    """A06 的實作（假內容，給 FakeSandbox 的秘密掃描與 Dockerfile 檢查用）。"""
+    return {
+        f"{service}/service/routes/contract.py": (
+            f'"""合約端點（{note}）。"""\n\nfrom fastapi import APIRouter\n\nrouter = APIRouter()\n'
+        ),
+        f"{service}/tests/test_contract.py": (
+            f'"""端點測試（{note}）。"""\n\n\ndef test_ok() -> None:\n    assert True\n'
+        ),
+    }
+
+
+def sample_page_code(service: str = "workhour_page", note: str = "v1") -> dict[str, str]:
+    return {
+        f"{service}/app/reports/page.tsx": (
+            f"// {note}\nexport default function Page() {{\n  return <main>工時趨勢</main>;\n}}\n"
+        ),
+    }

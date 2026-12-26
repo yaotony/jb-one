@@ -625,7 +625,9 @@ source = { editable = "../agent-engine" }
 dependencies = [
     { name = "jb-one-codegen" },
     { name = "jb-one-dsl" },
+    { name = "jb-one-git" },
     { name = "jb-one-llm" },
+    { name = "jb-one-sandbox" },
     { name = "langgraph" },
     { name = "pydantic" },
 ]
@@ -634,7 +636,9 @@ dependencies = [
 requires-dist = [
     { name = "jb-one-codegen", editable = "../generator/code" },
     { name = "jb-one-dsl", editable = "../../packages/application-dsl" },
+    { name = "jb-one-git", editable = "../../integrations/git" },
     { name = "jb-one-llm", editable = "../../integrations/llm" },
+    { name = "jb-one-sandbox", editable = "../runtime/sandbox" },
     { name = "langgraph", specifier = ">=1.3.6,<2" },
     { name = "pydantic", specifier = ">=2.14.4,<3" },
 ]

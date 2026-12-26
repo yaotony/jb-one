@@ -107,6 +107,8 @@ class RequestMetadata(BaseModel):
 
     `task_budget_remaining_tokens`：每任務預算的剩餘 Token（#27／#29 由 agent-engine 帶入）；
     有值時，單次 `max_tokens` 超過剩餘量會被拒絕。
+    `stage`、`service`：任務階段（requirement、backend…）與程式碼服務名稱（#53）；
+    寫進 `llm_calls.metadata`，模型管理依階段彙總成本用。
     """
 
     model_config = ConfigDict(frozen=True)
@@ -116,6 +118,13 @@ class RequestMetadata(BaseModel):
     project_id: uuid.UUID | None = None
     user_id: uuid.UUID | None = None
     task_budget_remaining_tokens: int | None = Field(default=None, ge=0)
+    stage: str | None = Field(default=None, max_length=50)
+    service: str | None = Field(default=None, max_length=64)
+
+    def call_metadata(self) -> dict[str, str]:
+        """寫進 `llm_calls.metadata` 的欄位（只放有值的）。"""
+        values = {"stage": self.stage, "service": self.service}
+        return {key: value for key, value in values.items() if value}
 
 
 class GatewayRequest(BaseModel):

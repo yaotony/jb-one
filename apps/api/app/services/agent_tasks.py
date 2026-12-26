@@ -322,18 +322,23 @@ def specification_data(spec: Specification) -> SpecificationData:
     )
 
 
-# ---- 合約已確認、等待程式碼生成（#52）----
+# ---- 建置通過、待合併（#53）----
 
-# 父任務 result 的標記：Project Owner 已確認服務合約，程式碼階段 queued 等後續版本執行
+# 父任務 result 的標記：Project Owner 已確認服務合約（#52）
 CONTRACT_CONFIRMED = "confirmed"
+# 父任務 result.code_status：程式碼階段全部通過建置與檢查，停在 queued 等合併與部署（#53；#54 接手）
+AWAITING_MERGE = "awaiting_merge"
 
 
 def held_for_code_generation(task: AgentTask) -> bool:
-    """合約已確認、父任務停在 queued 等程式碼生成（這一版不會被執行，不算進行中）。"""
+    """建置通過、待合併：父任務停在 queued 等下一個 Agent（P4-f），不算進行中。
+
+    （#52 時是「合約已確認、等程式碼生成」；#53 起合約確認後就交給 worker 執行，只有待合併才停住。）
+    """
     return (
         task.parent_task_id is None
         and task.status == "queued"
-        and (task.result or {}).get("contract_status") == CONTRACT_CONFIRMED
+        and (task.result or {}).get("code_status") == AWAITING_MERGE
     )
 
 
@@ -341,19 +346,19 @@ def not_held_for_code_generation() -> ColumnElement[bool]:
     """SQL 條件：排除 `held_for_code_generation` 的父任務（計數、忙碌判斷用）。"""
     return or_(
         AgentTask.status != "queued",
-        func.coalesce(AgentTask.result["contract_status"].astext, "") != CONTRACT_CONFIRMED,
+        func.coalesce(AgentTask.result["code_status"].astext, "") != AWAITING_MERGE,
     )
 
 
 async def held_parents(session: AsyncSession, conversation_id: uuid.UUID) -> list[AgentTask]:
-    """對話裡合約已確認、等待程式碼生成的父任務（鎖定）。"""
+    """對話裡建置通過、待合併的父任務（鎖定）。"""
     rows = await session.scalars(
         select(AgentTask)
         .where(
             AgentTask.conversation_id == conversation_id,
             AgentTask.parent_task_id.is_(None),
             AgentTask.status == "queued",
-            AgentTask.result["contract_status"].astext == CONTRACT_CONFIRMED,
+            AgentTask.result["code_status"].astext == AWAITING_MERGE,
         )
         .with_for_update()
     )

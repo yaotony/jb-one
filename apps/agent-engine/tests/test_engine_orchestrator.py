@@ -40,13 +40,21 @@ def test_plan_lists_phase4_stages() -> None:
     ]
     assert [s.agent_code for s in plan.stages] == ["A02", "A03", "A05", "A06", "A07", "A11", "A11"]
     assert plan.agent_code == "A01"
-    # 這一版 worker 只執行需求分析與架構設計；程式碼階段在任務樹上 queued，等合約決定
+    # 建立任務時只要求需求分析與架構設計；程式碼階段在任務樹上 queued，等合約決定（#52）
     assert [s.stage for s in plan.runnable_stages] == ["requirement", "architecture"]
     assert {s.initial_status for s in plan.stages} == {"queued"}
     assert all(s.implemented for s in plan.stages)
     assert {s.stage for s in plan.stages if not s.runnable} == set(CODE_STAGE_KEYS)
-    # 每個可執行的階段都要有對應的 Agent 實作
+    # 每個可執行的階段都要有對應的 Agent 實作；程式碼階段除了部署（#54）都已實作（#53）
     assert all(agent_for_stage(s.stage) for s in plan.runnable_stages)
+    code_stages = [s.stage for s in plan.stages if s.stage in CODE_STAGE_KEYS]
+    assert [stage for stage in code_stages if agent_for_stage(stage)] == [
+        "database",
+        "backend",
+        "frontend",
+        "build",
+    ]
+    assert agent_for_stage("deployment") is None
     assert len(STAGES) == 7
 
 

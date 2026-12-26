@@ -260,7 +260,9 @@ def test_architect_has_no_database_http_or_shell_tools() -> None:
     forbidden = ("db", "sql", "database", "http", "fetch", "shell", "exec", "query", "schema")
     for definition in AGENT_DEFINITIONS.values():
         for name in (*definition.tools, *definition.model_tools):
-            assert not any(word in name.lower() for word in forbidden), name
+            # 以名稱的片段比對（sandbox.read_result 的 sandbox 不是 db）
+            tokens = name.lower().replace(".", "_").split("_")
+            assert not any(word in tokens for word in forbidden), name
     assert SUBMIT_CONTRACT_TOOL.name == SUBMIT_CONTRACT_TOOL_NAME
     assert "$ref" not in str(SUBMIT_CONTRACT_TOOL.input_schema)
     properties = SUBMIT_CONTRACT_TOOL.input_schema["properties"]

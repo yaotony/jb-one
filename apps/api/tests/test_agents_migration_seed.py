@@ -114,7 +114,7 @@ async def test_unimplemented_agent_cannot_be_enabled(scratch_database: str) -> N
     _ok(alembic_args("upgrade", "head"), scratch_database)
     _ok([str(SEED_SCRIPT)], scratch_database)
     with pytest.raises(asyncpg.CheckViolationError):
-        await _execute(scratch_database, "UPDATE agents SET status = 'enabled' WHERE code = 'A05'")
+        await _execute(scratch_database, "UPDATE agents SET status = 'enabled' WHERE code = 'A04'")
 
 
 async def test_agent_seed_is_idempotent_and_keeps_admin_settings(scratch_database: str) -> None:
@@ -124,10 +124,19 @@ async def test_agent_seed_is_idempotent_and_keeps_admin_settings(scratch_databas
 
     rows = await _fetch(scratch_database, "SELECT * FROM agents ORDER BY code")
     assert [row["code"] for row in rows] == [f"A{n:02d}" for n in range(1, 13)]
-    assert [row["code"] for row in rows if row["implemented"]] == ["A01", "A02", "A03", "A12"]
+    assert [row["code"] for row in rows if row["implemented"]] == [
+        "A01",
+        "A02",
+        "A03",
+        "A05",
+        "A06",
+        "A07",
+        "A12",
+    ]
     # A12 Maintenance Agent（#57）已實作但預設停用（會自動動手，由 IT Admin 決定何時打開）
     status = {row["code"]: row["status"] for row in rows}
     assert status["A01"] == status["A02"] == status["A03"] == "enabled"
+    assert status["A05"] == status["A06"] == status["A07"] == "enabled"  # #53
     assert status["A12"] == "disabled"
     assert {row["status"] for row in rows if not row["implemented"]} == {"disabled"}
 
@@ -169,6 +178,39 @@ async def test_seed_enables_agent_that_just_became_implemented(scratch_database:
     _ok([str(SEED_SCRIPT)], scratch_database)
     (a03,) = await _fetch(scratch_database, "SELECT * FROM agents WHERE code = 'A03'")
     assert a03["status"] == "disabled"
+
+
+async def test_seed_applies_defaults_when_code_agents_become_implemented(
+    scratch_database: str,
+) -> None:
+    """#53：升級前 A05～A07 未實作（被強制 disabled、設定是舊預設），重跑 seed 後改成已實作、
+    enabled，執行設定換成程式碼的預設值（max_retries＝自動修正輪數 3）；
+    之後 IT Admin 的調整保留。"""
+    _ok(alembic_args("upgrade", "head"), scratch_database)
+    _ok([str(SEED_SCRIPT)], scratch_database)
+    await _execute(
+        scratch_database,
+        "UPDATE agents SET implemented = false, status = 'disabled', max_retries = 2, "
+        "token_budget = 5000, timeout_seconds = 30 WHERE code IN ('A05', 'A06', 'A07')",
+    )
+    _ok([str(SEED_SCRIPT)], scratch_database)
+    rows = await _fetch(
+        scratch_database,
+        "SELECT * FROM agents WHERE code IN ('A05', 'A06', 'A07') ORDER BY code",
+    )
+    assert [(r["implemented"], r["status"], r["max_retries"]) for r in rows] == [
+        (True, "enabled", 3)
+    ] * 3
+    assert [(r["token_budget"], r["timeout_seconds"]) for r in rows] == [
+        (300_000, 900),
+        (600_000, 1_800),
+        (600_000, 1_800),
+    ]
+
+    await _execute(scratch_database, "UPDATE agents SET max_retries = 1 WHERE code = 'A06'")
+    _ok([str(SEED_SCRIPT)], scratch_database)
+    (a06,) = await _fetch(scratch_database, "SELECT * FROM agents WHERE code = 'A06'")
+    assert a06["max_retries"] == 1
 
 
 async def test_seed_keeps_maintenance_agent_disabled_when_it_becomes_implemented(

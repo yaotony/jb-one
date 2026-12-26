@@ -167,12 +167,17 @@ class AgentError(Exception):
 class AgentRuntime(Protocol):
     """worker 提供給 Agent 的能力。所有模型呼叫都經 `complete`／`stream_complete`（AI Gateway）。"""
 
-    async def complete(self, request: GatewayRequest, *, step: str) -> GatewayResponse:
+    async def complete(
+        self, request: GatewayRequest, *, step: str, service: str | None = None
+    ) -> GatewayResponse:
         """呼叫模型（非串流）。runtime 會補上 model、metadata（task_id、agent_code、project_id、
-        user_id、task_budget_remaining_tokens），並累加 Token／成本、推 `usage.updated`。"""
+        user_id、task_budget_remaining_tokens、stage，以及 `service`：程式碼服務名稱，#53），
+        並累加 Token／成本、推 `usage.updated`。"""
         ...
 
-    async def stream_complete(self, request: GatewayRequest, *, step: str) -> GatewayResponse:
+    async def stream_complete(
+        self, request: GatewayRequest, *, step: str, service: str | None = None
+    ) -> GatewayResponse:
         """同 `complete`，但經 Gateway 串流（長輸出用：逾時以事件間隔計）。"""
         ...
 

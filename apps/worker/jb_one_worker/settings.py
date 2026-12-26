@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import Field, ValidationError, field_validator, model_validator
+from pydantic import Field, SecretStr, ValidationError, field_validator, model_validator
 
 from app.core.config import AiContextSettings, ConfigurationError, DatabaseSettings
 
@@ -25,6 +25,39 @@ class WorkerSettings(DatabaseSettings, AiContextSettings):
         description="demo：不連模型，用 DemoProvider 固定回應（CI 的 E2E 與本機展示，P5-g #71）；"
         "staging／production 不允許",
     )
+
+    # ---- 程式碼階段（#53）：A05／A06／A07 讀寫應用 repo、觸發建置 ----
+    secrets_encryption_key: SecretStr | None = Field(
+        default=None,
+        description="解密應用 repo Agent token 的金鑰（與 api 同一把）；沒設定時程式碼階段失敗",
+    )
+    gitea_url: str | None = Field(
+        default=None, description="Gitea 內部位址，例如 http://gitea:3000"
+    )
+    gitea_timeout_seconds: float = Field(default=30.0, gt=0, le=300)
+    code_generation_token_budget: int = Field(
+        default=2_000_000,
+        ge=1_000,
+        le=50_000_000,
+        description="一次生成（同一個父任務）所有程式碼階段合計的 Token 上限；用完任務 failed",
+    )
+    code_build_total_timeout_seconds: int = Field(
+        default=3_600,
+        ge=1,
+        le=24 * 3600,
+        description="一次生成所有建置（含自動修正後的重建）合計等待時間上限；超過任務 failed",
+    )
+    code_build_poll_seconds: float = Field(
+        default=3.0, gt=0, le=60, description="等待 sandbox-worker 建置結果的輪詢間隔"
+    )
+    code_agent_max_turns: int = Field(
+        default=25, ge=1, le=200, description="一次寫程式的工具迴圈最多幾輪模型呼叫"
+    )
+
+    @field_validator("gitea_url", "secrets_encryption_key", mode="before")
+    @classmethod
+    def _empty_is_unset(cls, value: object) -> object:
+        return None if isinstance(value, str) and not value.strip() else value
 
     @field_validator("redis_url")
     @classmethod

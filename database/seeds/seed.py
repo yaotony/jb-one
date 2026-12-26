@@ -18,7 +18,8 @@
 
 Agent：已存在時只更新程式碼決定的 name、agent_type、implemented；IT Admin 可調的模型、
 Token 預算、逾時、重試與啟用狀態不覆寫（未實作的 Agent 例外：一律維持 disabled；
-剛從未實作變成已實作的 Agent 改成它的預設狀態：A03 enabled（#52），A12 維持 disabled（#57））。
+剛從未實作變成已實作的 Agent 改成它的預設狀態：A03、A05～A07 enabled（#52、#53），A12 維持
+disabled（#57），並把模型、預算、逾時、重試換成程式碼的預設值（#53））。
 
 告警規則：已存在時只更新說明；IT Admin 可調的閾值、嚴重度、開關與靜音時段不覆寫。
 
@@ -34,6 +35,7 @@ import sys
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import Any
 
 from sqlalchemy import case, func, or_, select
 from sqlalchemy.dialects.postgresql import insert
@@ -210,17 +212,29 @@ async def _seed_agents(conn: AsyncConnection) -> None:
         ]
     )
     excluded = stmt.excluded
-    # 執行設定（模型、預算、逾時、重試）不在 set_ 裡：IT Admin 調過的值保留。
+    # 剛從未實作變成已實作（#52 的 A03、#53 的 A05～A07）
+    just_implemented = excluded.implemented & ~Agent.implemented
+
+    def default_when_just_implemented(column: str) -> Any:
+        # 未實作時不能調整設定，舊值不是 IT Admin 的選擇：換成程式碼的預設值；其餘保留
+        return case((just_implemented, excluded[column]), else_=getattr(Agent, column))
+
+    # 執行設定（模型、預算、逾時、重試）只在剛變成已實作時換成預設值：IT Admin 調過的值保留。
     stmt = stmt.on_conflict_do_update(
         index_elements=[Agent.code],
         set_={
             "name": excluded.name,
             "agent_type": excluded.agent_type,
             "implemented": excluded.implemented,
-            # 剛變成已實作：原本是被強制 disabled，改成該 Agent 的預設狀態（A03 enabled；
+            "model_provider": default_when_just_implemented("model_provider"),
+            "model_name": default_when_just_implemented("model_name"),
+            "token_budget": default_when_just_implemented("token_budget"),
+            "timeout_seconds": default_when_just_implemented("timeout_seconds"),
+            "max_retries": default_when_just_implemented("max_retries"),
+            # 剛變成已實作：原本是被強制 disabled，改成該 Agent 的預設狀態（A03、A05～A07 enabled；
             # 會自動動手的 A12 維持 disabled，#57）；其餘保留 IT Admin 的設定
             "status": case(
-                (excluded.implemented & ~Agent.implemented, excluded.status),
+                (just_implemented, excluded.status),
                 (excluded.implemented, Agent.status),
                 else_="disabled",
             ),
