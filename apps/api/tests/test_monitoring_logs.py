@@ -21,7 +21,7 @@ from jb_one_llm.testing import FakeProvider
 from jb_one_worker.tasks import RUN_AGENT_TASK
 from tests.conftest import ClientFactory
 from tests.project_helpers import create_department, create_user_in, make_project, sign_in
-from tests.task_helpers import GENERATE, agent_worker, submit_step, summary_step
+from tests.task_helpers import GENERATE, agent_worker, contract_step, submit_step, summary_step
 
 pytestmark = pytest.mark.integration
 
@@ -56,7 +56,7 @@ async def test_request_id_traces_from_api_to_worker_logs(
                 client, await create_user_in(migrated_database, department, GENERAL_USER)
             )
             project = await make_project(owner, "監控日誌專案")
-            fake = FakeProvider([submit_step(), summary_step()])
+            fake = FakeProvider([submit_step(), summary_step(), contract_step()])
             with agent_worker(
                 fake, database_url=migrated_database, redis_url=redis_url, attachment_root=tmp_path
             ):
@@ -79,7 +79,8 @@ async def test_request_id_traces_from_api_to_worker_logs(
     assert access and access[0]["path"] == GENERATE and access[0]["status_code"] == 202
 
     finished = [e for e in entries if e["event"] == "agent_stage_finished"]
-    assert len(finished) == 1
+    # 需求分析（A02）與架構設計的服務合約（A03，#52）兩個階段都帶同一個 request_id
+    assert [e["stage"] for e in finished] == ["requirement", "architecture"]
     stage = finished[0]
     assert stage["task_id"] == task["id"]
     # 父任務是 Orchestrator（A01），需求階段由 Requirement Agent（A02）執行
