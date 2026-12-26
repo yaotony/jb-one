@@ -3,9 +3,13 @@ import type {
   AppVersionDetail,
   AppVersionSummary,
   Application,
+  CreateDeploymentRequest,
+  DeploymentDetail,
   DeploymentSummary,
   ListApplicationsParams,
   ReplaceAppRoleAssignmentsRequest,
+  TestDataResetRequest,
+  TestDataResetResult,
   UpdateApplicationRequest,
 } from "@jb-one/shared-types";
 
@@ -74,6 +78,28 @@ export function replaceRoleAssignments(
   return request<AppRoleAssignmentsData>(
     `/api/v1/applications/${enc(id)}/role-assignments`,
     { method: "PUT", body: JSON.stringify(body) },
+    options,
+  );
+}
+
+/** 建立測試環境部署（202）：回的是 queued 的部署摘要，之後用 `getDeployment` 輪詢結果。 */
+export function createDeployment(id: string, body: CreateDeploymentRequest, options?: ApiClientOptions) {
+  return request<DeploymentSummary>(
+    `/api/v1/applications/${enc(id)}/deployments`,
+    { method: "POST", body: JSON.stringify(body) },
+    options,
+  );
+}
+
+export function getDeployment(deploymentId: string, options?: ApiClientOptions) {
+  return request<DeploymentDetail>(`/api/v1/deployments/${enc(deploymentId)}`, {}, options);
+}
+
+/** 清空測試環境資料（保留結構）；`confirm_code` 要等於應用代碼。 */
+export function resetTestData(id: string, body: TestDataResetRequest, options?: ApiClientOptions) {
+  return request<TestDataResetResult>(
+    `/api/v1/applications/${enc(id)}/test-data/reset`,
+    { method: "POST", body: JSON.stringify(body) },
     options,
   );
 }

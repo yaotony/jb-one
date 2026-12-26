@@ -24,6 +24,8 @@
 | 規格文件與專案上下文 | `/projects/{id}/specifications`、`/specifications`、`/projects/{id}/context` | 規格文件與專案上下文 |
 | Agent 管理 | `/agents` | Agent 管理 |
 | Application 與應用 repo | `/projects/{id}/application`、`/applications` | Application 與應用 repo |
+| 部署與重設測試資料 | `/applications/{id}/deployments`、`/deployments/{id}`、`/applications/{id}/test-data/reset` | 部署到測試環境與重設測試資料 |
+| Metadata Runtime | `/runtime/health*`、`/runtime/apps/{code}/manifest`、`/runtime/internal/*`（獨立服務，port 8001） | Metadata Runtime API |
 | 資料庫備份 | `/ops/backups` | 資料庫備份 |
 | 異常紀錄與告警 | `/ops/alerts/webhook`、`/ops/incidents`、`/ops/events/ticket`、`/ops/alert-rules`、`/ops/silences`、`/ops/overview` | 異常紀錄與告警 |
 | Maintenance Agent 與白名單修復 | `/ops/incidents/{id}/diagnose`、`/ops/incidents/{id}/actions`、`/ops/settings` | 異常紀錄與告警 › Maintenance Agent |
@@ -392,6 +394,9 @@ ADR-0005：Agent 的 prompt、工具與流程在程式碼裡，**沒有 `POST /a
 | GET | `/applications/{id}` | 明細（ApplicationData）：`code`、`name`、`status`（`draft`／`testing`）、`owner`、`department`、`test_version_id`、`test_version`（測試版本的版本號）、`latest_version`（最大版本號）、`test_environment_status`（測試環境最新一筆部署的 `queued`／`running`／`succeeded`／`failed`，沒有部署為 `null`）、`current_version_id`、`gitea_repo`、`repo`（`status` pending／ready／failed、`attempts`、`last_error_code`、`last_error`、`last_attempt_at`、`provisioned_at`）、`can_manage` | 401、403、404 |
 | GET | `/applications/{id}/versions` | 版本列表（`version` 新到舊），`page`、`page_size`（≤100）；每筆 `version`、`dsl_version`、`status`、`change_summary`、`source_task_id`、`source_specification_id`、`created_by`、`services`、`git_commit_hash`。不含 DSL 原文（用 `GET /app-versions/{id}`） | 401、403、404 |
 | GET | `/applications/{id}/deployments` | 部署紀錄（新到舊），`page`、`page_size`；每筆 `app_version_id`、`version`、`environment`（目前只有 `test`）、`status`、`deployed_by`、`rollback_from`、`started_at`、`completed_at`。環境狀態由部署紀錄推導，**沒有** `/environments` 端點（不建 `app_environments`，依 #44） | 401、403、404 |
+| POST | `/applications/{id}/deployments` | 部署到測試環境，回 **202**（見下方〈部署到測試環境與重設測試資料〉） | 401、403、404、409、422、503 |
+| GET | `/deployments/{id}` | 單一部署（含 `plan`、`log`） | 401、403、404 |
+| POST | `/applications/{id}/test-data/reset` | 重設測試資料，回 200 | 401、403、404、409、422、503 |
 | PATCH | `/applications/{id}` | 修改 `name`（strip 後不可空）、負責人（`owner_id` 或 `owner_employee_no`，擇一，同時給 422）。順序：可見性（404）→ 管理權限（403「只有專案 owner 或應用管理者可以修改應用」）→ 專案已封存（409）→ 負責人不存在（422，`details: [{field: "owner_id"｜"owner_employee_no", message}]`）、負責人已停用（409）。有變更才寫入並記稽核 `application.updated`（`changes.name`、`changes.owner`）。回 ApplicationData | 401、403、404、409、422 |
 | GET | `/app-versions/{id}` | 單一版本，含 `application_id` 與 `dsl` 原文（其餘欄位同版本列表）。版本不存在或所屬應用看不到都回 404「找不到這個版本」 | 401、403、404 |
 | GET | `/applications/{id}/role-assignments` | 應用角色與指派。`role_source`：測試版本（`kind: "test"`），沒有則為狀態不是 `rejected` 的最大版本（`kind: "latest"`），都沒有為 `null`；`roles` 讀該版本 DSL 的 `roles`（`code`、`name`、`description`、`default`）；`assignments` 每筆 `role_code`、`role_known`（角色是否還在目前來源版本的 DSL 裡）、`target_type`（`user`／`department`／`platform_role`）、`user`／`department`／`platform_role`、`include_descendants`、`created_at`；`department_options`（階層深度優先，含 `depth`）與 `platform_role_options` 只有 `can_manage` 才有內容，否則 `[]`；`can_manage` | 401、403、404 |
@@ -403,6 +408,96 @@ ADR-0005：Agent 的 prompt、工具與流程在程式碼裡，**沒有 `POST /a
 **稽核**：`application.updated`、`application.role_assignments_changed`（見上表）、`application.create`（`project_id`、`code`）、`application.repo.create`（`repo`、`protected_branch`、`required_status_contexts`、`attempt`）、`application.repo.token_create`（`repo`、`agent_username`、`credential_name`、`scopes`）、`application.repo.provision_failed`（`step`、`error_code`、`message`、`attempt`）。
 
 **應用代碼**：Project 名稱轉 slug（小寫英數，其他字元變 `_`；沒有英數字時用 `app`，不是英文字母開頭時前面加 `app_`），截到 33 字，再加 `_` 與 Project id 前 6 碼（已被使用時加長）；例如「IT Request 管理」→ `it_request_a1b2c3`、「設備報修」→ `app_a1b2c3`。符合 Application DSL 的 AppCode（`^[a-z][a-z0-9_]*$`，2～40 字）。
+
+## 部署到測試環境與重設測試資料（`/api/v1`，#82）
+
+後端 `api/v1/applications.py`、`services/deployments.py`；實際部署在 worker（`jb_one_worker.deploys`）呼叫 runtime 的內部介面完成。型別 `packages/shared-types/src/applications.ts`。
+
+### `POST /applications/{id}/deployments`
+
+body `{app_version_id, environment?: "test"}`（環境目前只有 `test`）。**回 202** 與 `DeploymentData`（`status: "queued"`）；用 `GET /deployments/{id}` 輪詢到 `succeeded` 或 `failed`。檢查順序：
+
+1. 可見性：看不到 404（兩個權限碼都沒有 403）。
+2. 管理權限：Project owner 或 `applications.manage`，否則 403「只有專案 owner 或應用管理者可以部署應用」。
+3. 專案已封存 → 409。
+4. 版本不存在或不屬於這個應用 → 422 `VALIDATION_ERROR`，`details: [{field: "app_version_id", message: "找不到這個版本，或它不屬於這個應用"}]`。
+5. 版本 `status` 是 `rejected` → 409「已退回的版本不能部署」。
+6. 鎖住應用後，已有 `queued`／`running` 的部署 → 409 `DEPLOYMENT_IN_PROGRESS`「這個應用有部署正在進行，請等它完成」。
+
+通過後建立 `queued` 的部署（`deployed_by` 是目前使用者）。目標版本號**小於**目前測試版本號時是「切回舊版」，`rollback_from` 記**目前測試版本的 id**（`app_versions.id`），一般部署為 `null`。任務 `jb_one.run_app_deployment` 走預設的 `agents` 佇列；佇列不可用時部署標成 `failed`（日誌 `error_code: QUEUE_UNAVAILABLE`），回 503 `SERVICE_UNAVAILABLE`。
+
+**worker 執行**：`queued → running → succeeded／failed`。成功（runtime 回 `applied` 或 `noop`）時同一個交易更新：`applications.test_version_id` 指向目標版本、`applications.status = testing`、目標版本 `deployed`、同應用其他 `deployed` 的版本改 `superseded`，commit 後 publish 快取失效通知。有破壞性變更（`rejected`）時部署 `failed`，版本與應用都不動。**worker 中途死掉時 `running` 的部署不會自動轉成失敗**（目前不處理）。
+
+`deployments.plan`（成功與 `rejected` 都有）：
+
+```json
+{
+  "status": "applied",
+  "operations": [{"kind": "add_column", "target": "work_request.remark", "sql": "ALTER TABLE ..."}],
+  "destructive": [{"entity": "work_request", "field": "description", "code": "type_changed",
+                   "message": "欄位 work_request.description 的型別從 text 改成 string，但資料表已有資料",
+                   "suggestion": "改用新的欄位代碼，或在應用程式中心「重設測試資料」後再部署"}],
+  "retained": [{"entity": "work_request", "field": "remark", "message": "..."}],
+  "is_rollback": false,
+  "from_app_version_id": null
+}
+```
+
+`operations[].kind`：`create_role`、`create_schema`、`create_fixed_table`、`create_table`、`add_column`、`widen_column`、`recreate_column`、`create_index`、`drop_index`。`destructive[].code`：`entity_removed`、`field_removed`、`type_changed`、`length_shortened`、`reference_target_changed`、`required_added`、`unique_added`、`unique_violation`、`enum_option_in_use`、`state_in_use`。規則見 ADR-0015。`deployments.log` 每筆 `{at, level, event, message}`，失敗時多 `error_code`，`rejected` 時多 `fields`（就是 `destructive` 的內容）。
+
+### `GET /deployments/{id}`
+
+`DeploymentDetailData`：`DeploymentData` 加 `application_id`、`plan`、`log`。依部署找應用、用 `visible_application` 判斷；**部署不存在或看不到都回 404「找不到這筆部署」**。
+
+### `POST /applications/{id}/test-data/reset`
+
+body `{confirm_code}`（要輸入應用代碼確認）。清空測試環境所有資料表的資料（含簽核、異動紀錄、outbox），**保留資料表結構與 `schema_meta`**。順序：可見性 404 → 管理權限 403 → 專案已封存 409 → `confirm_code` 不等於應用代碼 422（`details: [{field: "confirm_code", message: "請輸入應用代碼確認"}]`）→ 沒有測試版本 409 `APP_NOT_DEPLOYED` → 有部署進行中 409 `DEPLOYMENT_IN_PROGRESS` → 未設定 `RUNTIME_INTERNAL_SECRET` 503 `RUNTIME_NOT_CONFIGURED` → runtime 失敗或逾時 503 `RUNTIME_UNAVAILABLE`。回 `{tables: [{name, rows_deleted}], rows_deleted_total, reset_at}`。
+
+**稽核**（成功與失敗都寫）：
+
+| action | resource | details |
+|---|---|---|
+| `application.deployed` | `application` | `deployment_id`、`app_version_id`、`version`、`result`（`succeeded`／`failed`）、`rollback_from`、`operations_count`、`destructive_count`、（失敗時）`error_code`；`user_id` 是送出部署的人，由 worker 寫入 |
+| `application.test_data_reset` | `application` | `result`（`succeeded`／`failed`）、`code`、`test_version_id`、`rows_deleted_total`、`tables`、（失敗時）`error_code` |
+
+## Metadata Runtime API（獨立服務，port 8001，#82）
+
+runtime（`apps/runtime/jb_one_runtime`）是另一個 FastAPI 程序，**不在 `/api/v1` 底下**，回應格式與錯誤格式和平台 api 完全相同（`{success, data}`／`{success: false, error: {code, message, details}}`，`X-Request-ID` 同樣生效）。瀏覽器直接呼叫它（CORS 同 `CORS_ORIGINS`、不帶 cookie），前端用平台的 access token。
+
+| Method | Path | 說明 | 失敗 |
+|---|---|---|---|
+| GET | `/runtime/health/live` | 存活，`{status: "ok"}` | — |
+| GET | `/runtime/health/ready` | `database`（`runtime` 角色可連線且**不是 superuser**）、`database_admin`（`runtime_admin` 可連線）、`redis`，`details` 列出每一項 | 503 `SERVICE_UNAVAILABLE` |
+| GET | `/runtime/apps/{code}/manifest?env=test` | 使用者在這個應用的畫面描述（見下） | 401、403 `APP_ACCESS_DENIED`、404 `APP_NOT_FOUND`／`APP_NOT_DEPLOYED`、422 |
+| POST | `/runtime/internal/deployments` | **內部介面**：部署（worker 呼叫）。body `{application_id, app_version_id, dry_run?, deployment_id?}` | 401、404、422 `DSL_INVALID`、500 |
+| POST | `/runtime/internal/apps/{code}/test-data/reset` | **內部介面**：重設測試資料（api 呼叫） | 401、404 `APP_NOT_FOUND`、409 `APP_NOT_DEPLOYED` |
+
+**manifest**：`env` 目前只接受 `test`（其他值 422 `VALIDATION_ERROR`）。處理順序：Bearer access token（api 簽發的 JWT）解不開 → 401 `UNAUTHORIZED`（沒帶 token「請先登入」、無效「登入已失效，請重新登入」，帶 `WWW-Authenticate: Bearer`）→ 找應用與測試版本（沒有這個應用 404 `APP_NOT_FOUND`「找不到這個應用」；沒有測試版本 404 `APP_NOT_DEPLOYED`「這個應用還沒有部署到測試環境」）→ 解析使用者的應用角色（使用者不存在或已停用 401；沒有任何角色 403 `APP_ACCESS_DENIED`「你沒有這個應用的使用權限」）。應用角色來源：直接指派、部門指派（可含下層）、平台角色指派，加上 DSL 宣告 `default: true` 的角色（所有啟用中的使用者都有）。
+
+`data`：
+
+```json
+{
+  "app": {"code": "...", "name": "...", "description": null},
+  "environment": "test",
+  "version": {"id": "...", "version": 3, "dsl_version": "1.0"},
+  "user": {"id": "...", "roles": [{"code": "applicant", "name": "申請人"}]},
+  "menu": [
+    {"type": "group", "name": "需求管理", "children": [{"type": "page", "name": "需求單", "page": "request_list"}]},
+    {"type": "service_page", "name": "...", "service": "...", "page": "..."}
+  ],
+  "pages": ["DSL 原樣的 page 物件，只含看得到的"],
+  "entities": [{"code": "...", "name": "...", "title_field": null, "soft_delete": true,
+                "fields": ["DSL 原樣"], "system_fields": [{"code": "id", "type": "id"}],
+                "actions": ["create", "read"], "scope": "own", "states": [],
+                "transitions": [{"code": "...", "name": "...", "from": ["..."], "to": "..."}]}],
+  "dashboards": ["只含看得到的 dashboard 頁引用到的 dashboard"]
+}
+```
+
+可見性：`roles` 空陣列＝所有應用角色都看得到，否則要與使用者角色有交集。選單項目要本身通過**且**指到的頁面看得到才顯示（`service_page` 只看本身的 `roles`）；群組要本身通過且至少有一個看得到的子項。`actions` 是使用者各角色在該實體權限的聯集（依 create／read／update／delete 排序）、`scope` 取最寬（`all` > `department_tree` > `department` > `own`），沒有權限時 `actions: []`、`scope: null`；`transitions` 只列使用者角色可用的；`system_fields` 不含 `deleted_at`。
+
+**內部介面**一律要 `Authorization: Bearer <RUNTIME_INTERNAL_SECRET>`（常數時間比對）；沒帶、不符、runtime 沒有設定密鑰一律 401（使用者的登入 token 也是 401）。**不可經反向代理對外**，見 `SECURITY.md`。部署（`/runtime/internal/deployments`）回 `DeployResult`：`status`（`applied`／`noop`／`planned`／`rejected`）、`app_version_id`、`from_app_version_id`、`is_rollback`、`operations`、`destructive`、`retained`、`applied_at`；版本不存在或不屬於該應用 404 `NOT_FOUND`；DSL 驗證不過 422 `DSL_INVALID`；資料庫錯誤 500（整個交易 rollback）。`dry_run: true` 只回計畫（`planned`），不改任何東西。
 
 ## 程式碼服務與建置（`/api/v1`，P4-c #51）
 
@@ -608,7 +703,7 @@ waiting_human → diagnosing（重新診斷）／auto_fixing（執行建議的�
 
 | HTTP | `code` | 情境 |
 |---|---|---|
-| 401 | `UNAUTHORIZED` | 沒帶、過期或無效的 access／refresh token；SSE ticket 無效；告警 webhook 的共享密鑰沒帶、錯誤或未設定 |
+| 401 | `UNAUTHORIZED` | 沒帶、過期或無效的 access／refresh token；SSE ticket 無效；告警 webhook 的共享密鑰沒帶、錯誤或未設定；runtime 的內部介面密鑰沒帶、錯誤或未設定（#82） |
 | 401 | `INVALID_CREDENTIALS` | 帳號或密碼錯誤（不區分原因） |
 | 400 | `INVALID_CURRENT_PASSWORD` | 改密碼時目前密碼不正確 |
 | 403 | `FORBIDDEN` | 沒有權限碼、不是專案 owner／管理者、超出部門範圍 |
@@ -617,8 +712,14 @@ waiting_human → diagnosing（重新診斷）／auto_fixing（執行建議的�
 | 409 | `CONFLICT` | 重複（員工編號、email、部門代碼、角色代碼、專案成員）、內建角色唯讀、角色仍有使用者指派、不能停用自己或最後一位 System Admin、已封存的專案或對話不能寫入、已結束的任務不能取消、同一對話已有進行中任務、Agent 停用或未實作、已有進行中的資料庫備份、異常紀錄的狀態轉換不合法（`details`：`[{status, allowed}]`）或已關閉不能再指派；`details` 可帶 `{row, field, message}` |
 | 422 | `VALIDATION_ERROR` | 請求驗證失敗；`details` 是 `{loc, msg, type}`，不回傳輸入值；附件類型、大小、檔頭、解析失敗也是 422 |
 | 429 | `RATE_LIMITED` | 登入、refresh、SSO 超過限流 |
-| 503 | `SERVICE_UNAVAILABLE` | 依賴服務不可用（健康檢查）；任務佇列不可用（`POST /ai/generate`，任務記為 failed；`POST /ops/backups/run`，備份紀錄記為 failed）；專案摘要重新整理時模型失敗 |
+| 503 | `SERVICE_UNAVAILABLE` | 依賴服務不可用（健康檢查）；任務佇列不可用（`POST /ai/generate`，任務記為 failed；`POST /ops/backups/run`，備份紀錄記為 failed；`POST /applications/{id}/deployments`，部署記為 failed）；專案摘要重新整理時模型失敗 |
 | 422 | `DSL_INVALID` | Application DSL 驗證失敗（`create_app_version`，之後由 Agent 與匯入腳本使用）；`details` 是 `[{path, code, message}]`，`path` 為 JSON 路徑如 `$.entities[0].type`；`app.code` 與應用代碼不同時是 `$.app.code`、`app.code_mismatch` |
+| 403 | `APP_ACCESS_DENIED` | runtime manifest：使用者在這個應用沒有任何應用角色（#82） |
+| 404 | `APP_NOT_FOUND` | runtime：找不到這個應用（manifest、重設測試資料，#82） |
+| 404／409 | `APP_NOT_DEPLOYED` | 還沒有部署到測試環境：runtime manifest 是 404；`POST /applications/{id}/test-data/reset` 沒有測試版本是 409 |
+| 409 | `DEPLOYMENT_IN_PROGRESS` | 這個應用有 `queued`／`running` 的部署：不能再部署、也不能重設測試資料 |
+| 503 | `RUNTIME_NOT_CONFIGURED` | 重設測試資料時 api 尚未設定 `RUNTIME_INTERNAL_SECRET` |
+| 503 | `RUNTIME_UNAVAILABLE` | 重設測試資料時 runtime 連不上、逾時或回錯誤（細節寫進稽核 `application.test_data_reset` 的 `error_code`） |
 | 503 | `GIT_NOT_CONFIGURED` | 重建應用 repo 時尚未設定 Gitea（`GITEA_URL`、`GITEA_ADMIN_TOKEN`） |
 | 503 | `GIT_PROVISION_FAILED` | 重建應用 repo 失敗（Gitea 不可用、權限不足等），原因在 `message` 與 `repo.last_error_code`：`GIT_UNAVAILABLE`、`GIT_PERMISSION_DENIED`、`GIT_CONFLICT`、`GIT_NOT_FOUND`、`GIT_REQUEST_REJECTED`（`integrations/git/jb_one_git/errors.py`） |
 | 其他 4xx／5xx | `HTTP_ERROR` | 其他 `HTTPException` |
@@ -667,7 +768,7 @@ waiting_human → diagnosing（重新診斷）／auto_fixing（執行建議的�
 
 ## 之後的端點
 
-規格書第六章的 Application、Metadata、Testing、Deployment API 由之後的 Phase 實作（Phase 3 起；P4-a #47 先做了〈Application 與應用 repo〉的唯讀端點與 repo 重建，其餘見 #81）。實作前要注意 ADR 的修改：
+規格書第六章的 Application、Metadata、Testing、Deployment API 由之後的 Phase 實作（Phase 3 起；P4-a #47 先做了〈Application 與應用 repo〉的唯讀端點與 repo 重建，其餘見 #81；#82 加了〈部署到測試環境與重設測試資料〉與〈Metadata Runtime API〉）。實作前要注意 ADR 的修改：
 
 - 沒有 `POST /agents`；`PATCH /agents/{id}` 只能改執行設定（ADR-0005；已實作，見〈Agent 管理〉）。
 - 規格書 6.5 的 `POST /ai/analyze`、`POST /ai/specifications` 不做，由 `POST /ai/generate` 的流程涵蓋。

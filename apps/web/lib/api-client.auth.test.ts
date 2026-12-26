@@ -76,6 +76,28 @@ describe("authFetch", () => {
     expect(fetchImpl).toHaveBeenCalledTimes(3);
   });
 
+  it("refreshBaseUrl：401 時 refresh 打到指定位址，原請求仍打 baseUrl", async () => {
+    setAccessToken("old");
+    const { fetchImpl, opts } = setup((url, init) => {
+      if (url.endsWith("/api/v1/auth/refresh")) return jsonResponse(token("new"));
+      const auth = (init.headers as Record<string, string>).Authorization;
+      return auth === "Bearer new" ? jsonResponse(apiOk({ ok: 1 })) : unauthorized();
+    });
+
+    const result = await authFetch(
+      "/runtime/thing",
+      {},
+      { ...opts, baseUrl: "http://runtime.test", refreshBaseUrl: "http://api.test" },
+    );
+
+    expect(result).toMatchObject({ ok: true, data: { ok: 1 } });
+    expect(fetchImpl.mock.calls.map(([url]) => url)).toEqual([
+      "http://runtime.test/runtime/thing",
+      "http://api.test/api/v1/auth/refresh",
+      "http://runtime.test/runtime/thing",
+    ]);
+  });
+
   it("非 401 的錯誤不會觸發 refresh", async () => {
     setAccessToken("t");
     const { fetchImpl, opts } = setup(() => jsonResponse(apiFail("FORBIDDEN", "沒有權限"), 403));

@@ -10,11 +10,13 @@ dependencies = [
     "prometheus-client>=0.27.0,<0.28",
     "jb-one-agents",
     "jb-one-llm",
+    "jb-one-runtime",
 ]
 
 [tool.uv.sources]
 jb-one-agents = { path = "../agent-engine", editable = true }
 jb-one-llm = { path = "../../integrations/llm", editable = true }
+jb-one-runtime = { path = "../runtime", editable = true }
 
 [build-system]
 requires = ["hatchling>=1.33.0"]
@@ -32,7 +34,7 @@ select = ["E", "F", "W", "I", "B", "UP", "N", "S", "ASYNC", "RUF", "SIM"]
 ignore = ["RUF001", "RUF002", "RUF003"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["app", "jb_one_agents", "jb_one_llm", "jb_one_worker"]
+known-first-party = ["app", "jb_one_agents", "jb_one_llm", "jb_one_runtime", "jb_one_worker"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101"]

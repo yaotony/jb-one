@@ -399,9 +399,9 @@ SSE 的來源（事件先寫這張表、commit 後才經 Redis 推播）；沒�
 | `app_version_id` | uuid | NOT NULL，FK → `app_versions.id`（RESTRICT），索引 |
 | `environment` | varchar(20) | NOT NULL，預設 `test`，目前只能是 `test`（正式環境 Phase 5 再擴充） |
 | `status` | varchar(20) | NOT NULL，預設 `queued`，只能是 `queued`／`running`／`succeeded`／`failed` |
-| `plan`、`log` | jsonb | NOT NULL，預設 `{}`、`[]`；DDL 計畫與執行結果。`plan.services` 是程式碼服務代理讀的位址表，格式見 [CODE_SERVICES.md](CODE_SERVICES.md)「`deployments.plan.services` 的格式」 |
+| `plan`、`log` | jsonb | NOT NULL，預設 `{}`、`[]`；DDL 計畫與執行結果（#82 起 `plan` 是 `{status, operations, destructive, retained, is_rollback, from_app_version_id}`，`log` 每筆 `{at, level, event, message}`，見 `API_SPEC.md`〈部署到測試環境與重設測試資料〉）。`plan.services` 是程式碼服務代理讀的位址表，格式見 [CODE_SERVICES.md](CODE_SERVICES.md)「`deployments.plan.services` 的格式」 |
 | `deployed_by` | uuid | 可 NULL，FK → `users.id`（SET NULL），索引 |
-| `rollback_from` | uuid | 可 NULL，FK → `app_versions.id`（SET NULL）；回復部署時從哪個版本切回來 |
+| `rollback_from` | uuid | 可 NULL，FK → `app_versions.id`（SET NULL）；切回舊版時存「**目前測試版本**的 id」（部署當下的 `applications.test_version_id`），一般部署為 NULL |
 | `started_at`、`completed_at` | timestamptz | 可 NULL |
 
 不建 `app_environments`：環境目前指向哪個版本看 `applications.test_version_id`，部署歷程看這張表（#44）。
@@ -604,17 +604,58 @@ CHECK：`user_id`、`department_id`、`platform_role_code` 恰好一個有值。
 
 需求（requirements）、測試與正式部署、知識庫（`knowledge_*`，Phase 6）等表。
 
-平台資料表目前建在 PostgreSQL 預設的 `public` schema；各應用獨立 schema 與 DB Role（規格書 5.4、ADR-0001）尚未實作，平台自己仍用 PostgreSQL 超級使用者連線（見 `SECURITY.md`）。
+平台資料表建在 PostgreSQL 預設的 `public` schema；各應用的獨立 schema 與 DB Role（規格書 5.4、ADR-0001）由 Metadata Runtime 在部署時建立（#82，見下方〈應用 schema〉），平台自己仍用 PostgreSQL 超級使用者連線（見 `SECURITY.md`）。
 
 ## 資料庫角色（0010）
 
-migration 0010 建立兩個 PostgreSQL 角色，給之後的 Metadata Runtime（#82）使用。角色屬於整個 cluster（不是某個資料庫），所以建立、設定屬性與 GRANT 都冪等；密碼來自 `RUNTIME_DB_PASSWORD`、`RUNTIME_ADMIN_DB_PASSWORD`（只有 migrate 服務讀，見 `docs/SECURITY.md`）。
+migration 0010 建立兩個 PostgreSQL 角色，給 Metadata Runtime（#82）使用。角色屬於整個 cluster（不是某個資料庫），所以建立、設定屬性與 GRANT 都冪等；密碼來自 `RUNTIME_DB_PASSWORD`、`RUNTIME_ADMIN_DB_PASSWORD`（只有 migrate 服務讀，見 `docs/SECURITY.md`）。
 
 | 角色 | 屬性 | 權限 |
 |---|---|---|
 | `runtime` | LOGIN、**NOINHERIT**、NOSUPERUSER、NOCREATEDB、NOCREATEROLE、NOREPLICATION、NOBYPASSRLS | `CONNECT` 資料庫、`USAGE` schema `public`；`SELECT`：`applications`、`app_versions`、`app_role_assignments`、`departments`、`user_roles`、`roles`；`users` 只有欄位層級的 `SELECT (id, employee_no, username, email, department_id, status, created_at, updated_at)`（沒有 `password_hash`、`external_subject`、`auth_provider`、`password_login_enabled`、`last_login_at`）。沒有 `app_repositories`、`audit_logs`、`llm_calls` 與其他任何表的權限，也不能寫入 |
-| `runtime_admin` | LOGIN、**CREATEROLE**、NOINHERIT、NOSUPERUSER、NOCREATEDB、NOREPLICATION、NOBYPASSRLS | `CONNECT` 資料庫、`CREATE` 資料庫（之後建立 `app_<code>_test` schema 與應用角色）；**沒有任何資料表權限** |
+| `runtime_admin` | LOGIN、**CREATEROLE**、NOINHERIT、NOSUPERUSER、NOCREATEDB、NOREPLICATION、NOBYPASSRLS | `CONNECT` 資料庫、`CREATE` 資料庫（部署時建立 `app_<code>_test` schema 與應用角色，#82）；**沒有任何資料表權限** |
 
-- NOINHERIT：之後 #82 把各應用的 NOLOGIN 角色 GRANT 給 `runtime` 時，只能靠 `SET ROLE` 取得，不會自動繼承全部應用的權限。
+- NOINHERIT：#82 把各應用的 NOLOGIN 角色 GRANT 給 `runtime`、`runtime_admin`（`WITH SET TRUE, INHERIT FALSE`）時，只能靠 `SET ROLE` 取得，不會自動繼承全部應用的權限。
 - 兩個角色都不 GRANT 給任何人（包含 api、worker 使用的平台擁有者帳號）。
 - 降級：收回上述權限並 `DROP OWNED`；若其他資料庫仍有該角色的權限，`DROP ROLE` 會失敗，migration 只發出 NOTICE 並保留角色。
+
+## 應用 schema（#82，不屬於 Alembic）
+
+Metadata Runtime 在**部署**時為每個應用建立 PostgreSQL schema `app_<code>_test`（`<code>` 是 `applications.code`）與同名的 NOLOGIN、NOINHERIT 角色；角色是 schema 與所有表的擁有者（Phase 3 的取捨，見 `SECURITY.md`），並以 `WITH SET TRUE, INHERIT FALSE` GRANT 給 `runtime` 與 `runtime_admin`。這些物件由 runtime 依 DSL 管理，**不屬於 Alembic migration**（`alembic check` 不會看到它們）。`public` 對這個 schema 沒有 `USAGE`。
+
+**實體表**（每個 DSL 實體一張，表名＝實體代碼，所有識別字都加雙引號）：
+
+| 欄位 | 型別 | 說明 |
+|---|---|---|
+| `id` | uuid | 主鍵，預設 `gen_random_uuid()` |
+| `created_by` | uuid | NOT NULL；建立者（平台使用者 id，不建外鍵） |
+| `created_department_id` | uuid | 可 NULL；建立者當時的部門 |
+| `created_at`、`updated_at` | timestamptz | NOT NULL，預設 `now()` |
+| `deleted_at` | timestamptz | 可 NULL；軟刪除 |
+| `state` | varchar(48) | 可 NULL；簽核狀態，一律建立 |
+| 自訂欄位 | 見下表 | **一律可空**（`required` 由 runtime 在寫入時檢查）；不建外鍵 |
+
+DSL 型別 → SQL：`string` → `varchar(max_length 或 255)`、`text` → `text`、`integer` → `bigint`、`decimal` → `numeric(24,6)`、`boolean` → `boolean`、`date` → `date`、`datetime` → `timestamptz`、`enum` → `varchar(100)`、`reference`／`user`／`department` → `uuid`。
+
+**索引**：系統索引 `sx_<實體前 24 字>_<sha1 前 10 碼>` 建在 `(created_by)`、`(state)`；DSL `indexes` 的索引 `ix_...`；欄位 `unique: true` 的唯一索引 `ux_...`。唯一索引一律 `WHERE deleted_at IS NULL`（軟刪除的資料不佔用唯一值）。名稱的 sha1 輸入是 `實體|欄位(逗號)|unique`，同一個定義永遠是同一個名稱。
+
+**固定表**（每個應用 schema 都有，`runtime_schema_version = 1`，草案；#84 要改時提高版本號且只做加法）：
+
+| 表 | 用途與欄位 |
+|---|---|
+| `schema_meta` | 部署歷程，每次部署（含切版本）一列：`id`（bigserial）、`app_version_id`、`version`、`dsl_version`、`dsl`（jsonb，當時的 DSL）、`physical`（jsonb，見下）、`ddl`（jsonb，執行過的 SQL 清單）、`runtime_schema_version`、`deployment_id`、`applied_at`。**最新一列（`ORDER BY id DESC LIMIT 1`）就是目前狀態** |
+| `approval_instances` | 簽核實例：`entity`、`record_id`、`transition`、`status`、`current_step`、`requested_by`、`requested_department_id`、`created_at`、`completed_at`；索引 `(entity, record_id)` |
+| `approval_steps` | 簽核關卡：`instance_id`（FK → `approval_instances`，CASCADE）、`step_code`、`seq`、`mode`、`approver_user_id`、`status`、`comment`、`acted_at`、`created_at`；索引 `(approver_user_id, status)` |
+| `record_history` | 異動紀錄：`id`（bigserial）、`entity`、`record_id`、`action`、`actor_id`、`from_state`、`to_state`、`changes`（jsonb）、`comment`、`created_at`；索引 `(entity, record_id, created_at)` |
+| `outbox` | 事件 outbox：`id`（bigserial）、`event_type`、`payload`（jsonb）、`created_at`、`published_at`、`attempts`；部分索引 `(id) WHERE published_at IS NULL` |
+
+**`physical` 登錄表**（`schema_meta.physical`）記錄 schema 裡實際存在的表、欄位與索引，planner 以它（而不是 DSL）判斷哪些已建立；**被移除的欄位保留在裡面**（不實際 DROP）：
+
+```json
+{"tables": {"work_request": {"columns": {"title": {"type": "string", "sql": "varchar(200)", "reference": null}}}},
+ "indexes": {"ix_work_request_ab12cd34ef": {"entity": "work_request", "fields": ["assignee"], "unique": false}}}
+```
+
+系統索引不記在 `indexes`；`indexes` 只記從 DSL 產生的 `ix_`／`ux_`。
+
+**重設測試資料**：清空 schema 內除 `schema_meta` 以外所有表（含被移除但保留的實體表）的資料並重設序列，保留結構與 `schema_meta`。

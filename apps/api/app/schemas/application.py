@@ -86,6 +86,48 @@ class DeploymentData(BaseModel):
     created_at: datetime
 
 
+class DeploymentDetailData(DeploymentData):
+    """單一部署，含部署計畫與執行日誌。"""
+
+    application_id: uuid.UUID
+    plan: dict[str, Any] = Field(
+        description="runtime 回報的部署計畫：status、operations、destructive、retained 等"
+    )
+    log: list[Any] = Field(description="部署日誌（時間、層級、事件、訊息）")
+
+
+class DeploymentCreate(BaseModel):
+    """部署一個版本到測試環境。"""
+
+    app_version_id: uuid.UUID
+    environment: Literal["test"] = "test"
+
+
+class TestDataResetRequest(BaseModel):
+    """重設測試資料：要輸入應用代碼確認。"""
+
+    __test__ = False  # 名稱以 Test 開頭，不是 pytest 測試類別
+
+    confirm_code: str = Field(min_length=1, max_length=100)
+
+
+class TestDataResetTable(BaseModel):
+    __test__ = False
+
+    name: str
+    rows_deleted: int
+
+
+class TestDataResetData(BaseModel):
+    """重設結果（與 runtime 的 `ResetResult` 對齊）。"""
+
+    __test__ = False
+
+    tables: list[TestDataResetTable]
+    rows_deleted_total: int
+    reset_at: datetime
+
+
 class ApplicationUpdate(BaseModel):
     """修改應用：名稱與負責人。沒帶的欄位不改；負責人用 id 或員工編號擇一指定。"""
 

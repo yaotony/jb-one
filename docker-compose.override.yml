@@ -40,6 +40,8 @@ services:
       - --reload-dir
       - /srv/apps/runtime/sandbox/jb_one_sandbox
       - --reload-dir
+      - /srv/apps/runtime/jb_one_runtime
+      - --reload-dir
       - /srv/apps/agent-engine/jb_one_agents
       - --reload-dir
       - /srv/apps/worker/jb_one_worker
@@ -61,6 +63,8 @@ services:
       METRICS_TOKEN: ${METRICS_TOKEN:-dev-only-metrics-token-change-me}
       # 開發用告警 webhook 密鑰（#48）：.env 沒設時用這個固定值，只限本機開發（prod 必填）
       OPS_ALERT_WEBHOOK_TOKEN: ${OPS_ALERT_WEBHOOK_TOKEN:-dev-only-alert-webhook-token}
+      # 呼叫 runtime 內部介面的共享密鑰（#82；runtime、worker 要同一個值），只限本機開發（prod 必填）
+      RUNTIME_INTERNAL_SECRET: ${RUNTIME_INTERNAL_SECRET:-dev-only-runtime-internal-secret-do-not-use-in-prod}
     volumes:
       - ./apps/api/app:/srv/apps/api/app:ro
       - ./database:/srv/database:ro
@@ -69,10 +73,43 @@ services:
       - ./integrations/git/jb_one_git:/srv/integrations/git/jb_one_git:ro
       - ./apps/generator/code/jb_one_codegen:/srv/apps/generator/code/jb_one_codegen:ro
       - ./apps/runtime/sandbox/jb_one_sandbox:/srv/apps/runtime/sandbox/jb_one_sandbox:ro
+      - ./apps/runtime/jb_one_runtime:/srv/apps/runtime/jb_one_runtime:ro
       - ./apps/agent-engine/jb_one_agents:/srv/apps/agent-engine/jb_one_agents:ro
       - ./apps/worker/jb_one_worker:/srv/apps/worker/jb_one_worker:ro
     ports:
       - "127.0.0.1:${API_HOST_PORT:-8000}:8000"
+
+  runtime:
+    # Metadata Runtime（#82）：從原始碼 build、掛載程式碼並 hot reload；只綁 127.0.0.1
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+      args:
+        ENGINE_VERSION: ${ENGINE_VERSION:-dev}
+    command:
+      - uvicorn
+      - jb_one_runtime.main:create_app
+      - --factory
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8001"
+      - --reload
+      - --reload-dir
+      - /srv/apps/runtime/jb_one_runtime
+      - --reload-dir
+      - /srv/packages/application-dsl/jb_one_dsl
+    environment:
+      APP_ENV: development
+      # 與 api 的開發用金鑰完全相同的字串（runtime 只驗證 api 簽的 access token）；只限本機開發
+      JWT_SECRET: ${JWT_SECRET:-dev-only-jwt-secret-do-not-use-in-production}
+      RUNTIME_INTERNAL_SECRET: ${RUNTIME_INTERNAL_SECRET:-dev-only-runtime-internal-secret-do-not-use-in-prod}
+      WATCHFILES_FORCE_POLLING: "true"
+    volumes:
+      - ./apps/runtime/jb_one_runtime:/srv/apps/runtime/jb_one_runtime:ro
+      - ./packages/application-dsl/jb_one_dsl:/srv/packages/application-dsl/jb_one_dsl:ro
+    ports:
+      - "127.0.0.1:${RUNTIME_HOST_PORT:-8001}:8001"
 
   worker:
     build:
@@ -90,6 +127,7 @@ services:
       - /srv/apps/api/app
       - /srv/apps/agent-engine/jb_one_agents
       - /srv/apps/worker/jb_one_worker
+      - /srv/apps/runtime/jb_one_runtime
       - /srv/integrations/llm/jb_one_llm
       - /srv/packages/application-dsl/jb_one_dsl
       - /srv/integrations/git/jb_one_git
@@ -99,6 +137,8 @@ services:
       SECRETS_ENCRYPTION_KEY: ${SECRETS_ENCRYPTION_KEY:-dev-only-secrets-encryption-key-do-not-use-in-production}
       SERVICE_SIGNING_SECRET: ${SERVICE_SIGNING_SECRET:-dev-only-service-signing-secret-do-not-use-in-production}
       METRICS_TOKEN: ${METRICS_TOKEN:-dev-only-metrics-token-change-me}
+      # 部署任務呼叫 runtime 內部介面的共享密鑰（#82；與 api、runtime 同一個值），只限本機開發
+      RUNTIME_INTERNAL_SECRET: ${RUNTIME_INTERNAL_SECRET:-dev-only-runtime-internal-secret-do-not-use-in-prod}
     volumes:
       - ./apps/api/app:/srv/apps/api/app:ro
       - ./integrations/llm/jb_one_llm:/srv/integrations/llm/jb_one_llm:ro
@@ -107,6 +147,7 @@ services:
       - ./apps/generator/code/jb_one_codegen:/srv/apps/generator/code/jb_one_codegen:ro
       - ./apps/agent-engine/jb_one_agents:/srv/apps/agent-engine/jb_one_agents:ro
       - ./apps/worker/jb_one_worker:/srv/apps/worker/jb_one_worker:ro
+      - ./apps/runtime/jb_one_runtime:/srv/apps/runtime/jb_one_runtime:ro
 
   sandbox-worker:
     build:
@@ -184,6 +225,8 @@ services:
         NEXT_PUBLIC_API_URL: http://127.0.0.1:${API_HOST_PORT:-8000}
         # 與 api 的 SSO_ENABLED 一致；不是 true 時登入頁的 Microsoft 按鈕顯示停用
         NEXT_PUBLIC_SSO_ENABLED: ${SSO_ENABLED:-false}
+        # 瀏覽器連得到的 runtime 位址（應用的測試環境畫面，#82）
+        NEXT_PUBLIC_RUNTIME_URL: http://127.0.0.1:${RUNTIME_HOST_PORT:-8001}
     ports:
       - "127.0.0.1:${WEB_HOST_PORT:-3000}:3000"
 

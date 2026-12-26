@@ -24,6 +24,11 @@ export type ApiResult<T> =
 
 export interface ApiClientOptions {
   baseUrl?: string;
+  /**
+   * 401 時 refresh 要打的位址，預設同 `baseUrl`。呼叫別的服務（如 runtime）時要指到平台 API，
+   * 因為 refresh 端點與 httpOnly cookie 都在平台 API。
+   */
+  refreshBaseUrl?: string;
   fetchImpl?: typeof fetch;
   /** refresh 失敗、登入已失效時呼叫；預設導向 /login（或 `setSessionExpiredHandler` 註冊的處理器）。 */
   onSessionExpired?: () => void;
@@ -193,7 +198,8 @@ export async function authFetch<T>(
 
   const first = await send();
   if (first.ok || first.kind !== "http" || first.status !== 401) return first;
-  if (!(await refreshAccessToken(options))) return first;
+  const refreshOptions = { ...options, baseUrl: options.refreshBaseUrl ?? options.baseUrl };
+  if (!(await refreshAccessToken(refreshOptions))) return first;
   return send();
 }
 

@@ -10,6 +10,11 @@
 #   7. 監控服務（#45）在開發與 prod 組合都存在（.env 的 COMPOSE_PROFILES=monitoring）；
 #      api、worker 不依賴任何監控服務；prod 組合中監控服務只有 grafana 發布 port 且只綁 127.0.0.1
 #   8. 開發與 prod 組合中，不同服務不會發布同一個主機 port
+#   9. runtime（Metadata Runtime，#82）：存在且 read_only、cap_drop ALL、no-new-privileges；
+#      環境變數沒有平台資料庫帳號與其他平台秘密（DATABASE_URL、POSTGRES_PASSWORD、SECRETS_ENCRYPTION_KEY、
+#      SERVICE_SIGNING_SECRET、GITEA_ADMIN_TOKEN、ANTHROPIC_API_KEY、ENTRA_CLIENT_SECRET）；
+#      api、worker 的環境變數沒有 runtime 資料庫角色的密碼或連線字串
+#      （RUNTIME_DB_PASSWORD、RUNTIME_ADMIN_DB_PASSWORD、RUNTIME_DATABASE_URL、RUNTIME_ADMIN_DATABASE_URL）
 # 需要：docker compose v2、jq、repo 根目錄的 .env（CI 由 .env.example 複製）
 set -euo pipefail
 
@@ -95,3 +100,22 @@ for label in dev prod; do
   [[ -z "$dup" ]] || fail "$label 組合中有多個服務發布同一個主機 port：$dup"
 done
 echo "開發與 prod 組合沒有重複的主機 port"
+
+# runtime 只用 runtime／runtime_admin 兩個受限的資料庫角色，不能拿到平台的資料庫帳號與秘密；
+# 反過來，api、worker 也不能拿到 runtime 角色的密碼（否則平台程式碼被攻破就能直接讀應用資料）
+for label in dev prod; do
+  json_var="${label}_json"
+  runtime="$(jq -c '.services.runtime // empty' <<<"${!json_var}")"
+  [[ -n "$runtime" ]] || fail "$label 組合缺少 runtime 服務"
+  jq -e '(.read_only == true)
+    and ((.cap_drop // []) | index("ALL") != null)
+    and ((.security_opt // []) | any(. == "no-new-privileges:true"))' \
+    <<<"$runtime" > /dev/null || fail "$label 組合的 runtime 缺少加固設定（read_only、cap_drop ALL、no-new-privileges）"
+  leaked="$(jq -r '[(.environment // {}) | keys[] | select(test("^(DATABASE_URL|POSTGRES_PASSWORD|SECRETS_ENCRYPTION_KEY|SERVICE_SIGNING_SECRET|GITEA_ADMIN_TOKEN|ANTHROPIC_API_KEY|ENTRA_CLIENT_SECRET)$"))] | join(",")' <<<"$runtime")"
+  [[ -z "$leaked" ]] || fail "$label 組合的 runtime 帶了平台的資料庫帳號或秘密：$leaked"
+  for service in api worker; do
+    leaked="$(jq -r --arg s "$service" '[(.services[$s].environment // {}) | keys[] | select(test("^(RUNTIME_DB_PASSWORD|RUNTIME_ADMIN_DB_PASSWORD|RUNTIME_DATABASE_URL|RUNTIME_ADMIN_DATABASE_URL)$"))] | join(",")' <<<"${!json_var}")"
+    [[ -z "$leaked" ]] || fail "$label 組合的 $service 帶了 runtime 資料庫角色的密碼或連線字串：$leaked"
+  done
+done
+echo "runtime 已加固且不帶平台的資料庫帳號與秘密；api、worker 沒有 runtime 資料庫角色的密碼"
