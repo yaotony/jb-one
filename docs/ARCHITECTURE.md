@@ -585,7 +585,8 @@ flowchart LR
   （包含 body 裡的 `project_id`），所以一組簽章不能改打別的端點或換 Project。內部端點不看 `Authorization`。
   金鑰在流程啟用時由平台把節點參數裡的 `__JB_ONE_INTERNAL_SECRET__` 換成真值（資料庫只存佔位字串）。
 - **收件人解析**（`app/services/recipients.py`）：申請人＝事件 `actor_user_id`；部門主管＝申請人部門的
-  Department Admin（平台沒有部門主管欄位，該部門沒有就往上層找）；指定角色＝`project:owner`／`project:member`
+  `departments.manager_user_id`（ADR-0017，空缺時沿上層找；都沒有才退回 Department Admin 並列在
+  `fallbacks`）；指定角色＝`project:owner`／`project:member`
   或平台角色（專案成員中具該角色者，沒有就全平台）；指定使用者；目前簽核人回 501（Phase 3）。每位收件人的
   管道＝請求的管道 ∩ 通知偏好；payload 依「這個人看不看得到 Project」（同 ADR-0010 的可見性規則）過濾，
   看不到的人只拿到事件型別與 Project 名稱。渲染時再依收件人過濾一次。

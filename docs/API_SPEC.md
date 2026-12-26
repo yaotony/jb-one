@@ -1146,13 +1146,15 @@ request：`{project_id, event: <事件 envelope>, rules: [{type, role_code?, use
 | `type` | 解析 |
 |---|---|
 | `applicant` | 事件的 `actor_user_id` |
-| `department_manager` | 申請人部門的 Department Admin（排除申請人）；該部門沒有就往上層部門找 |
+| `department_manager` | 申請人部門的 `departments.manager_user_id`（ADR-0017）；沒有主管、主管已停用或主管就是申請人時沿上層部門往上找（同簽核）。整條都找不到才退回 Department Admin（同樣由下往上、排除申請人），並列在 `fallbacks` |
 | `role` | `role_code`＝`project:owner`（Project 的 owner 成員，含 `projects.owner_id`）、`project:member`（一般成員），或平台角色代碼（Project 成員中具該角色者；一個都沒有時退回全平台具該角色的人）；角色不存在 422 |
 | `users` | `user_ids`（≤200） |
 | `current_approver` | 501 `NOT_IMPLEMENTED`「目前簽核人由簽核引擎提供，Phase 3 起才能使用」 |
 
 只取 active 使用者、去重保留順序；`event.project_id` 與 `project_id` 不同 422、Project 不存在 404。
-response：`{recipients: [{user_id, display_name, email, channels, visibility: "full"|"limited", payload}], skipped: [{user_id, reason}]}`。
+response：`{recipients: [{user_id, display_name, email, channels, visibility: "full"|"limited", payload}], skipped: [{user_id, reason}], fallbacks: [{rule_index, reason}]}`。
+`fallbacks` 標示走了退路的規則（目前只有 `no_department_manager`；`rule_index` 從 0 起算，退路也找不到人時照樣列出），
+沒有走退路是空陣列。
 `channels`＝請求的管道 ∩ 通知偏好，全部關閉的人列在 `skipped`（`channels_disabled`）；停用或不存在的人 `inactive_or_missing`。
 `payload`：看得到 Project（ADR-0010 的可見性）→ 原樣 envelope；看不到 → 只留 `event_type` 與 `data.project.name`
 （`actor_user_id` 也清掉）。
