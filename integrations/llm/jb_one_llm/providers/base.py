@@ -38,7 +38,7 @@ class Provider(Protocol):
 
 @runtime_checkable
 class EmbeddingProvider(Protocol):
-    """產生向量的 Provider（P6-f，#70；ADR-0015）。
+    """產生向量的 Provider（P6-f，#70；ADR-0018）。
 
     和對話用的 `Provider` 分開註冊：Anthropic 沒有 embedding，第一版用 Voyage AI，
     對話模型清單（Agent 管理頁、`agents.model_provider`）不會出現 embedding 供應商。

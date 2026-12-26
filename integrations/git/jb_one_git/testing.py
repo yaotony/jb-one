@@ -98,6 +98,7 @@ class FakeGitClient:
         self._failures: dict[str, _Failure] = {}
         self._comment_id = 0
         self.token_count = 0  # 產生過幾把 token（含已撤銷的）
+        self.merges: list[tuple[str, int, bool]] = []  # (repo, PR 編號, force)，依合併順序
         self.closed = False
 
     # ---- 測試控制 ----
@@ -286,6 +287,11 @@ class FakeGitClient:
             raise GitNotFoundError(f"找不到 PR #{number}", status_code=404)
         return pull
 
+    async def get_pr(self, repo: str, number: int) -> PullRequest:
+        self._enter("get_pr")
+        found = self._get(repo)
+        return self._pull(found, self._pull_or_404(found, number))
+
     async def get_diff(self, repo: str, number: int) -> str:
         self._enter("get_diff")
         found = self._get(repo)
@@ -314,7 +320,14 @@ class FakeGitClient:
         return self._comment_id
 
     async def merge_pr(
-        self, repo: str, number: int, *, method: MergeMethod = "merge", message: str | None = None
+        self,
+        repo: str,
+        number: int,
+        *,
+        method: MergeMethod = "merge",
+        message: str | None = None,
+        force: bool = False,
+        head_commit_id: str | None = None,
     ) -> PullRequest:
         self._enter("merge_pr")
         found = self._get(repo)
@@ -323,8 +336,13 @@ class FakeGitClient:
             raise GitMergeBlockedError(f"PR #{number} 已關閉", status_code=405)
         head = self._branch(found, pull.head)
         base = self._branch(found, pull.base)
+        if head_commit_id is not None and head.head != head_commit_id:
+            raise GitConflictError(
+                f"PR #{number} 的 head 已變更（{head.head[:12]}），沒有合併", status_code=409
+            )
         protection = found.protections.get(pull.base)
-        if protection is not None and protection.status_check_enabled:
+        self.merges.append((repo, number, force))
+        if protection is not None and protection.status_check_enabled and not force:
             states = found.statuses.get(head.head, {})
             pending = [
                 ctx for ctx in protection.required_status_contexts if states.get(ctx) != "success"

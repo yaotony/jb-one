@@ -1,4 +1,5 @@
-"""`/api/v1`：Application、版本、部署、應用 repo（P4-a #47）、應用程式中心與應用角色指派（#81）。
+"""`/api/v1`：Application、版本、部署、應用 repo（P4-a #47）、應用程式中心與應用角色指派（#81）、
+部署到測試環境與重設測試資料（#82）。
 
 可見性見 `services/applications.py`：看不到回 404，兩個權限碼（projects.read、applications.read）
 都沒有回 403。Agent token 不出現在任何回應。
@@ -16,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import CurrentUserDep
 from app.core.database import get_session
 from app.core.errors import AppError
+from app.core.logging import get_logger
 from app.models import Application, AppVersion, Deployment, Project, User
 from app.schemas.application import (
     ApplicationData,
@@ -24,7 +26,11 @@ from app.schemas.application import (
     AppRoleAssignmentsReplace,
     AppVersionData,
     AppVersionDetailData,
+    DeploymentCreate,
     DeploymentData,
+    DeploymentDetailData,
+    TestDataResetData,
+    TestDataResetRequest,
 )
 from app.schemas.common import ErrorCode, ErrorResponse, SuccessResponse
 from app.services.app_roles import (
@@ -45,7 +51,18 @@ from app.services.applications import (
     visible_application,
 )
 from app.services.audit import AuditRecorder, get_audit_recorder
+from app.services.deployments import (
+    QUEUE_UNAVAILABLE_MESSAGE,
+    create_deployment,
+    deployment_data,
+    get_visible_deployment,
+    mark_queue_unavailable,
+    reset_test_data,
+)
 from app.services.project_scope import ARCHIVED
+from app.services.task_events import publish_events
+
+logger = get_logger(__name__)
 
 router = APIRouter(tags=["applications"])
 
@@ -361,3 +378,83 @@ async def provision_repo(
         raise AppError(503, code, result.error_message or "應用 repo 建立失敗，請稍後重試")
     access = await visible_application(session, current, application_id=application_id)
     return SuccessResponse(data=await serialize_application(session, access))
+
+
+def _enqueue_deployment(request: Request, deployment_id: uuid.UUID) -> None:
+    """交給 worker（預設 `agents` 佇列）；測試可用 `app.state.enqueue_deployment` 換掉。"""
+    enqueue = getattr(request.app.state, "enqueue_deployment", None)
+    if enqueue is None:
+        from jb_one_worker.deploy_tasks import enqueue_deployment
+
+        enqueue = enqueue_deployment
+    enqueue(deployment_id)
+
+
+@router.post(
+    "/applications/{application_id}/deployments",
+    status_code=202,
+    response_model=SuccessResponse[DeploymentData],
+    responses=_errors(401, 403, 404, 409, 422, 503),
+)
+async def create_application_deployment(
+    application_id: uuid.UUID,
+    payload: DeploymentCreate,
+    request: Request,
+    current: CurrentUserDep,
+    session: SessionDep,
+) -> SuccessResponse[DeploymentData]:
+    """把版本部署到測試環境（Project owner 或 `applications.manage`）。
+
+    只建立 `queued` 的部署並交給 worker，回 202；用 `GET /deployments/{id}` 輪詢結果。
+    目標版本號小於目前測試版本時是「切回舊版」（`rollback_from`＝目前測試版本）。
+    已退回的版本 409、這個應用已有部署進行中 409 `DEPLOYMENT_IN_PROGRESS`、
+    版本不屬於這個應用 422。
+    """
+    access = await visible_application(session, current, application_id=application_id)
+    superseded: list[Any] = []
+    deployment = await create_deployment(session, current, access, payload, events_out=superseded)
+    await publish_events(request.app.state.redis.client, superseded)
+    try:
+        _enqueue_deployment(request, deployment.id)
+    except Exception:
+        logger.exception("deployment_enqueue_failed", deployment_id=str(deployment.id))
+        await mark_queue_unavailable(session, deployment)
+        raise AppError(503, ErrorCode.SERVICE_UNAVAILABLE, QUEUE_UNAVAILABLE_MESSAGE) from None
+    # eager 模式（測試）下部署已在別的 session 跑完：重新讀這一列
+    await session.refresh(deployment)
+    return SuccessResponse(data=await deployment_data(session, deployment))
+
+
+@router.get(
+    "/deployments/{deployment_id}",
+    response_model=SuccessResponse[DeploymentDetailData],
+    responses=_errors(401, 403, 404),
+)
+async def get_deployment(
+    deployment_id: uuid.UUID, current: CurrentUserDep, session: SessionDep
+) -> SuccessResponse[DeploymentDetailData]:
+    """單一部署（含計畫 `plan` 與日誌 `log`）；不存在或所屬應用看不到都回 404。"""
+    return SuccessResponse(data=await get_visible_deployment(session, current, deployment_id))
+
+
+@router.post(
+    "/applications/{application_id}/test-data/reset",
+    response_model=SuccessResponse[TestDataResetData],
+    responses=_errors(401, 403, 404, 409, 422, 503),
+)
+async def reset_application_test_data(
+    application_id: uuid.UUID,
+    payload: TestDataResetRequest,
+    request: Request,
+    current: CurrentUserDep,
+    session: SessionDep,
+    audit: AuditDep,
+) -> SuccessResponse[TestDataResetData]:
+    """清空測試環境的資料，保留資料表結構（Project owner 或 `applications.manage`）。
+
+    要在 body 輸入應用代碼（`confirm_code`）確認。沒有測試版本 409 `APP_NOT_DEPLOYED`、
+    有部署進行中 409 `DEPLOYMENT_IN_PROGRESS`、未設定內部密鑰 503 `RUNTIME_NOT_CONFIGURED`、
+    runtime 失敗或逾時 503 `RUNTIME_UNAVAILABLE`。成功與失敗都寫稽核 `application.test_data_reset`。
+    """
+    access = await visible_application(session, current, application_id=application_id)
+    return SuccessResponse(data=await reset_test_data(request, session, audit, access, payload))

@@ -22,6 +22,7 @@ from app.services import agent_tasks as tasks
 from app.services.backups import latest_finished_run
 from app.services.ops_overview import incident_counts
 from app.services.project_scope import ARCHIVED, build_scope, visible_projects
+from app.services.runtime_inbox import DASHBOARD_TIMEOUT_SECONDS, RuntimeInboxError, fetch_inbox
 from jb_one_llm import AIGateway
 
 logger = get_logger(__name__)
@@ -50,6 +51,8 @@ async def summary(
     - `ai_cost_month_twd`、`ai_budget_pct`、`ai_tasks_7d`：只有 `ai.usage.read`（管理者）。
     - `last_backup`：有 `ops.backups.read` 且至少有一筆結束的備份（#46）。
     - `open_incidents`：有 `ops.incidents.read` 的人，未關閉異常數（依嚴重度，0 筆也回，#56）。
+    - `approvals_waiting_me`、`my_apps_count`：所有人，經 runtime 內部介面取得（#84）；runtime
+      沒設定或暫時不可用時兩個欄位都不出現。
     """
     scope = await build_scope(session, current)
     visible = visible_projects(scope).where(Project.status != ARCHIVED)
@@ -96,6 +99,16 @@ async def summary(
 
     if current.has("ops.incidents.read"):
         data.open_incidents = await incident_counts(session)
+
+    try:
+        inbox = await fetch_inbox(
+            request, current.user.id, limit=0, request_timeout=DASHBOARD_TIMEOUT_SECONDS
+        )
+    except RuntimeInboxError as exc:
+        logger.info("dashboard_inbox_unavailable", error_code=exc.code)
+    else:
+        data.approvals_waiting_me = inbox.pending_total
+        data.my_apps_count = inbox.my_apps_count
     return SuccessResponse(data=data)
 
 

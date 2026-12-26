@@ -45,7 +45,9 @@ from tests.task_helpers import (
     agent_worker,
     ask_step,
     capture_app,
+    confirm_and_continue,
     contract_step,
+    generation_steps,
     open_sse,
     submit_step,
     summary_step,
@@ -175,6 +177,7 @@ async def test_clarification_waits_for_reply_then_resumes(world: World) -> None:
             ask_step(QUESTIONS),
             submit_step(),
             summary_step(),
+            *generation_steps(),
             contract_step(),
         ]
     )
@@ -223,8 +226,12 @@ async def test_clarification_waits_for_reply_then_resumes(world: World) -> None:
             reply = await world.say(
                 conversation["id"], "1. 筆電 2. 部門主管 3. 14 天 4. 借用人 5. 不用"
             )
-        assert reply.status_code == 201, reply.text
-        assert reply.json()["data"]["task_id"] == task_id
+            assert reply.status_code == 201, reply.text
+            assert reply.json()["data"]["task_id"] == task_id
+            # 需求分析接續完成後停在確認文件閘門（#86）；確認並 continue 之後才跑完
+            gate = await world.member.get(f"{TASKS}/{task_id}")
+            assert gate.json()["data"]["result"]["waiting_reason"] == "confirm_documents"
+            await confirm_and_continue(world.owner, task_id)
         events = await stream.wait_for(lambda evs: "succeeded" in _status_events(evs, task_id))
     finally:
         await stream.close()
@@ -234,11 +241,15 @@ async def test_clarification_waits_for_reply_then_resumes(world: World) -> None:
         "running",
         "waiting_user",
         "running",
+        "waiting_user",  # 確認文件閘門（#86）
+        "queued",
+        "running",
         "succeeded",
     ]
     assert _status_events(events, child_id) == ["waiting_user", "queued"]
-    # 已完成的步驟（圖片辨識）沒有重跑：只多了產生文件、更新摘要與架構設計（#52）三次呼叫
-    assert fake.calls == 5
+    # 已完成的步驟（圖片辨識）沒有重跑：只多了產生文件、更新摘要、四個 DSL 階段（#86）
+    # 與架構設計（#52）七次呼叫
+    assert fake.calls == 9
     prompt = _prompt(fake, 2)
     assert "你先前提出的釐清問題與使用者的回覆" in prompt
     assert "2. 誰可以核准借用？" in prompt and "部門主管" in prompt
@@ -255,7 +266,9 @@ async def test_clarification_waits_for_reply_then_resumes(world: World) -> None:
     )
     assert [(e.attempt, e.status) for e in executions] == [(1, "succeeded"), (2, "succeeded")]
     roles = [m["role"] for m in await world.messages(conversation["id"])]
-    assert roles == ["user", "agent", "user", "agent", "agent"]  # 最後是架構設計的合約摘要
+    # 需求分析提問、回覆、需求分析摘要、閘門與 continue 的系統訊息（#86）、發布摘要（A11）、
+    # 架構設計的合約摘要
+    assert roles == ["user", "agent", "user", "agent", "system", "system", "agent", "agent"]
     [row] = await _rows(
         world.database_url,
         select(Conversation.status).where(Conversation.id == uuid.UUID(conversation["id"])),
@@ -264,8 +277,11 @@ async def test_clarification_waits_for_reply_then_resumes(world: World) -> None:
 
 
 async def test_message_without_waiting_task_is_plain_supplement(world: World) -> None:
-    with world.worker(FakeProvider([submit_step(), summary_step(), contract_step()])):
+    with world.worker(
+        FakeProvider([submit_step(), summary_step(), *generation_steps(), contract_step()])
+    ):
         first = (await world.generate()).json()["data"]
+        await confirm_and_continue(world.owner, first["task_id"])  # 任務跑完才算沒有等待中的任務
     response = await world.say(first["conversation_id"], "另外要能匯出報表")
     assert response.status_code == 201 and response.json()["data"]["task_id"] is None
     conflict = await world.say(first["conversation_id"], "回覆", reply_to_task_id=first["task_id"])
@@ -280,10 +296,10 @@ async def test_supplement_sent_while_running_is_in_next_input(world: World) -> N
         [
             FakeStep.reply("", tool_calls=submit_step().tool_calls, delay_seconds=0.5),
             summary_step(),
+            *generation_steps(),
             contract_step(),
             submit_step("toolu_2"),
             summary_step(),
-            contract_step(),
         ]
     )
     with world.worker(fake):
@@ -292,13 +308,16 @@ async def test_supplement_sent_while_running_is_in_next_input(world: World) -> N
         supplement = await world.say(conversation_id, "補充：借用要能指定取件地點")
         assert supplement.status_code == 201
         assert supplement.json()["data"]["task_id"] is None
-        assert await running == "succeeded"
+        assert await running == "waiting_user"  # 需求分析完成，停在確認文件閘門（#86）
         # 這次執行的輸入在補充之前就組好了
         assert "取件地點" not in _prompt(fake, 0)
+        await confirm_and_continue(world.owner, first["task_id"])  # enqueue 仍是空操作
+        assert await run_task(uuid.UUID(first["task_id"])) == "succeeded"
         del world.app.state.enqueue_agent_task
         second = await world.generate(conversation_id=conversation_id, request="再加上盤點")
     assert second.status_code == 202, second.text
-    prompt = _prompt(fake, 3)  # 第一個任務用掉 0～2（產生文件、摘要、架構設計）
+    # 第一個任務用掉 0～6（產生文件、摘要、四個 DSL 階段、架構設計）
+    prompt = _prompt(fake, 7)
     assert "補充：借用要能指定取件地點" in prompt and "再加上盤點" in prompt
 
 
@@ -323,24 +342,30 @@ async def test_revision_creates_new_version_and_keeps_old(world: World) -> None:
         [
             submit_step(),
             summary_step(),
+            *generation_steps(),
             contract_step(),
             revised,
             summary_step("摘要 v2"),
+            *generation_steps(),
             contract_step(change_summary="需求改版，仍全部由 DSL 涵蓋"),
         ]
     )
     with world.worker(fake):
         first = (await world.generate(request="幫我建一套教育訓練管理系統")).json()["data"]
+        await confirm_and_continue(world.owner, first["task_id"])
         response = await world.generate(
             conversation_id=first["conversation_id"], request="把報名改成要主管核准"
         )
-    assert response.status_code == 202, response.text
-    result = response.json()["data"]["task"]["result"]
+        assert response.status_code == 202, response.text
+        second_id = response.json()["data"]["task_id"]
+        await confirm_and_continue(world.owner, second_id)
+        second = (await world.member.get(f"{TASKS}/{second_id}")).json()["data"]
+    result = second["result"]
     assert result["version"] == 2 and result["mode"] == "revision"
     assert result["change_summary"] == change
 
-    # 輸入含上一版五份文件與結構化 JSON（第一個任務用掉 0～2）
-    prompt = _prompt(fake, 3)
+    # 輸入含上一版五份文件與結構化 JSON（第一個任務用掉 0～6）
+    prompt = _prompt(fake, 7)
     assert "本對話目前的文件（v1）" in prompt and "BR-001 借用超過 7 天需主管核准" in prompt
     assert "REQUIREMENTS.json v1" in prompt
 
@@ -381,14 +406,17 @@ async def test_confirm_permissions_and_single_confirmed_version(world: World) ->
         [
             submit_step(),
             summary_step(),
+            *generation_steps(),
             contract_step(),
             submit_step("toolu_2"),
             summary_step(),
-            contract_step(change_summary="加上盤點，仍全部由 DSL 涵蓋"),
         ]
     )
     with world.worker(fake):
         first = (await world.generate()).json()["data"]
+        # v1 的六份文件在 continue 前已由 Owner 確認（#86）；第二個任務停在確認文件閘門，
+        # 所以 v2 文件是 draft、合約只有 v1
+        await confirm_and_continue(world.owner, first["task_id"])
         await world.generate(conversation_id=first["conversation_id"], request="再加盤點")
     prd = {s["version"]: s for s in await world.specs(type="prd", latest="false")}
     v1, v2 = prd[1]["id"], prd[2]["id"]
@@ -417,12 +445,20 @@ async def test_confirm_permissions_and_single_confirmed_version(world: World) ->
         "acceptance_criteria",
         "business_rules",
         "structured",
-        "service_contract",  # 架構設計的合約 v2（#52）
+        "service_contract",  # 架構設計的合約 v1（#52；第二個任務還沒到架構設計）
     }
     assert {s["version"] for s in await world.specs(version=1)} == {1}
     assert len(await world.specs(version=1)) == 7  # 六份需求文件＋合約 v1
-    # 預設仍只列每種文件最新版
-    assert {s["version"] for s in await world.specs()} == {2}
+    # 預設仍只列每種文件最新版（合約只有 v1）
+    assert {(s["document_type"], s["version"]) for s in await world.specs()} == {
+        ("prd", 2),
+        ("srs", 2),
+        ("user_stories", 2),
+        ("acceptance_criteria", 2),
+        ("business_rules", 2),
+        ("structured", 2),
+        ("service_contract", 1),
+    }
 
     audits = await _rows(
         world.database_url,
@@ -450,6 +486,7 @@ async def test_context_over_limit_trims_old_messages_and_resummarizes(
             FakeStep.reply("重摘要：設備借用、主管核准、逾期通知"),
             submit_step(),
             summary_step("任務完成後的摘要"),
+            *generation_steps(),
             contract_step(),
         ]
     )
@@ -458,8 +495,11 @@ async def test_context_over_limit_trims_old_messages_and_resummarizes(
         response = await world.generate(
             conversation_id=conversation["id"], request="最新需求：加上盤點功能"
         )
-    assert response.status_code == 202, response.text
-    assert response.json()["data"]["task"]["status"] == "succeeded"
+        assert response.status_code == 202, response.text
+        task_id = response.json()["data"]["task_id"]
+        await confirm_and_continue(world.owner, task_id)
+        task = (await world.member.get(f"{TASKS}/{task_id}")).json()["data"]
+    assert task["status"] == "succeeded"
 
     resummarize, prompt = _prompt(fake, 0), _prompt(fake, 1)
     assert fake.requests[0].tools == [] and "舊訊息0" in resummarize
@@ -560,7 +600,15 @@ async def test_reply_without_free_slot_queues_then_resumes(world: World) -> None
     """接續執行也要取執行名額（#29）：滿了父任務改回 queued 排隊，有名額後從 checkpoint 接續。"""
     prefix = f"jb-one-test:tasks:{uuid.uuid4().hex}"
     running_key = f"{prefix}:running"
-    fake = FakeProvider([ask_step(QUESTIONS[:2]), submit_step(), summary_step(), contract_step()])
+    fake = FakeProvider(
+        [
+            ask_step(QUESTIONS[:2]),
+            submit_step(),
+            summary_step(),
+            *generation_steps(),
+            contract_step(),
+        ]
+    )
     redis = Redis.from_url(world.redis_url, decode_responses=True)
     try:
         with world.worker(fake, max_concurrent_tasks=1, task_key_prefix=prefix):
@@ -583,9 +631,12 @@ async def test_reply_without_free_slot_queues_then_resumes(world: World) -> None
             assert row.status == "open"
 
             await redis.delete(running_key)
-            assert await run_task(uuid.UUID(task_id)) == "succeeded"
+            assert await run_task(uuid.UUID(task_id)) == "waiting_user"  # 確認文件閘門（#86）
+            await confirm_and_continue(world.owner, task_id)
+            done = (await world.member.get(f"{TASKS}/{task_id}")).json()["data"]
+            assert done["status"] == "succeeded"
     finally:
         await redis.delete(running_key)
         await redis.aclose()
-    assert fake.calls == 4  # 提問、產生文件、摘要、架構設計
+    assert fake.calls == 8  # 提問、產生文件、摘要、四個 DSL 階段、架構設計
     assert "1. 筆電 2. 主管" in _prompt(fake, 1)

@@ -28,7 +28,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision: str = "0009"
-# #69 的 0008（event_outbox）若先合併，改成 "0008" 並重跑 alembic check
+# 0008 未使用：#69 的 event_outbox 最後接在 0018 之後編為 0019
 down_revision: str | Sequence[str] | None = "0007"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None

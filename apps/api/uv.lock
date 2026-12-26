@@ -672,6 +672,7 @@ dependencies = [
     { name = "jb-one-dsl" },
     { name = "jb-one-git" },
     { name = "jb-one-llm" },
+    { name = "jb-one-runtime" },
     { name = "jb-one-sandbox" },
     { name = "jb-one-worker" },
     { name = "openpyxl" },
@@ -722,6 +723,7 @@ requires-dist = [
     { name = "jb-one-dsl", editable = "../../packages/application-dsl" },
     { name = "jb-one-git", editable = "../../integrations/git" },
     { name = "jb-one-llm", editable = "../../integrations/llm" },
+    { name = "jb-one-runtime", editable = "../runtime" },
     { name = "jb-one-sandbox", editable = "../runtime/sandbox" },
     { name = "jb-one-worker", editable = "../worker" },
     { name = "openpyxl", specifier = ">=3.1.5" },
@@ -829,6 +831,37 @@ requires-dist = [
 ]
 
 [[package]]
+name = "jb-one-runtime"
+version = "0.1.0"
+source = { editable = "../runtime" }
+dependencies = [
+    { name = "asyncpg" },
+    { name = "fastapi" },
+    { name = "jb-one-dsl" },
+    { name = "pydantic" },
+    { name = "pydantic-settings" },
+    { name = "pyjwt", extra = ["crypto"] },
+    { name = "redis" },
+    { name = "sqlalchemy", extra = ["asyncio"] },
+    { name = "structlog" },
+    { name = "uvicorn", extra = ["standard"] },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "asyncpg", specifier = ">=0.32.0" },
+    { name = "fastapi", specifier = ">=0.168.4,<0.169" },
+    { name = "jb-one-dsl", editable = "../../packages/application-dsl" },
+    { name = "pydantic", specifier = ">=2.14.4,<3" },
+    { name = "pydantic-settings", specifier = ">=2.16.4,<3" },
+    { name = "pyjwt", extras = ["crypto"], specifier = ">=2.15.1,<3" },
+    { name = "redis", specifier = ">=8.2.1,<9" },
+    { name = "sqlalchemy", extras = ["asyncio"], specifier = ">=2.1.10,<2.2" },
+    { name = "structlog", specifier = ">=26.1.0" },
+    { name = "uvicorn", extras = ["standard"], specifier = ">=0.58.0" },
+]
+
+[[package]]
 name = "jb-one-sandbox"
 version = "0.1.0"
 source = { editable = "../runtime/sandbox" }
@@ -855,6 +888,7 @@ dependencies = [
     { name = "celery", extra = ["redis"] },
     { name = "jb-one-agents" },
     { name = "jb-one-llm" },
+    { name = "jb-one-runtime" },
     { name = "prometheus-client" },
 ]
 
@@ -863,6 +897,7 @@ requires-dist = [
     { name = "celery", extras = ["redis"], specifier = ">=5.7.0,<6" },
     { name = "jb-one-agents", editable = "../agent-engine" },
     { name = "jb-one-llm", editable = "../../integrations/llm" },
+    { name = "jb-one-runtime", editable = "../runtime" },
     { name = "prometheus-client", specifier = ">=0.27.0,<0.28" },
 ]
 

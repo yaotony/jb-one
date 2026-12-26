@@ -523,6 +523,19 @@ class Settings(
     n8n_proxy_timeout_seconds: float = Field(default=60.0, gt=0, le=600)
     automation_redis_key_prefix: str = "jb-one:automation"
 
+    # ---- Metadata Runtime（#82）：api 呼叫 runtime 的內部介面（重設測試資料）----
+    runtime_internal_url: str = Field(
+        default="http://runtime:8001", description="runtime 的內部位址（compose 內部網路）"
+    )
+    runtime_internal_secret: SecretStr | None = Field(
+        default=None,
+        description=(
+            "呼叫 runtime 內部介面（/runtime/internal/*）的共享密鑰，至少 32 字元；"
+            "staging／production 必填，未設定時重設測試資料回 503 RUNTIME_NOT_CONFIGURED"
+        ),
+    )
+    runtime_request_timeout_seconds: float = Field(30.0, gt=0, le=300)
+
     @field_validator("redis_url")
     @classmethod
     def _require_redis_scheme(cls, value: str) -> str:
@@ -579,12 +592,16 @@ class Settings(
         assert self.entra_client_secret is not None  # noqa: S101 - SSO 啟用時 validator 保證有值
         return self.entra_client_secret.get_secret_value()
 
-    @field_validator("secrets_encryption_key", "service_signing_secret", mode="before")
+    @field_validator(
+        "secrets_encryption_key", "service_signing_secret", "runtime_internal_secret", mode="before"
+    )
     @classmethod
     def _empty_encryption_key_is_unset(cls, value: object) -> object:
         return None if isinstance(value, str) and not value.strip() else value
 
-    @field_validator("jwt_secret", "secrets_encryption_key", "service_signing_secret")
+    @field_validator(
+        "jwt_secret", "secrets_encryption_key", "service_signing_secret", "runtime_internal_secret"
+    )
     @classmethod
     def _secret_length(cls, value: SecretStr | None) -> SecretStr | None:
         if value is not None and len(value.get_secret_value()) < JWT_SECRET_MIN_LENGTH:
@@ -605,6 +622,9 @@ class Settings(
             if self.app_env in _SECRET_REQUIRED_ENVS:
                 raise ValueError(f"SERVICE_SIGNING_SECRET 在 {self.app_env} 環境必填")
             self.service_signing_secret = SecretStr(secrets.token_urlsafe(48))
+        # runtime 內部密鑰沒有隨機預設值：api 與 runtime 要設成同一個值才有意義
+        if self.runtime_internal_secret is None and self.app_env in _SECRET_REQUIRED_ENVS:
+            raise ValueError(f"RUNTIME_INTERNAL_SECRET 在 {self.app_env} 環境必填")
         return self
 
     @model_validator(mode="after")
@@ -622,6 +642,19 @@ class Settings(
     def secrets_encryption_key_value(self) -> str:
         assert self.secrets_encryption_key is not None  # noqa: S101 - model validator 保證有值
         return self.secrets_encryption_key.get_secret_value()
+
+    @field_validator("runtime_internal_url")
+    @classmethod
+    def _validate_runtime_url(cls, value: str) -> str:
+        if not value.startswith(("http://", "https://")):
+            raise ValueError("必須以 http:// 或 https:// 開頭")
+        return value.rstrip("/")
+
+    @property
+    def runtime_internal_secret_value(self) -> str | None:
+        if self.runtime_internal_secret is None:
+            return None
+        return self.runtime_internal_secret.get_secret_value()
 
     @property
     def service_signing_secret_value(self) -> str:

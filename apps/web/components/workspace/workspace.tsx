@@ -39,11 +39,12 @@ import {
 import { Composer } from "./composer";
 import { ConversationList } from "./conversation-list";
 import { MessageThread, type ThreadMessage } from "./message-thread";
+import type { DeployEventRef } from "./code-stages";
 import { ProgressPanel } from "./progress-panel";
 import type { TaskActions } from "./task-controls";
 import { applyConfirmed } from "./document-preview";
 import { ProjectSummary } from "./project-summary";
-import { CODE_STAGES, isAwaitingMerge, isContractConfirmed } from "./task-format";
+import { CODE_STAGES, isAwaitingDocuments, isAwaitingMerge, isContractConfirmed } from "./task-format";
 import { TaskProgress, waitingContract, type TaskView } from "./task-progress";
 import { CONVERSATION_STATUS } from "./workspace-format";
 
@@ -96,6 +97,22 @@ function withQueuePosition(task: AgentTask, position: number | null | undefined)
   delete rest.queue_position;
   if (position === null) return Object.keys(rest).length ? rest : null;
   return { ...rest, queue_position: position };
+}
+
+/** 父任務轉 waiting_user 帶 waiting_reason／missing_secrets（等待憑證，P4-f #54）；離開等待就清掉。 */
+function withWaiting(
+  result: AgentTask["result"],
+  payload: { status: string; waiting_reason?: string | null; missing_secrets?: string[] },
+): AgentTask["result"] {
+  const rest = { ...(result ?? {}) };
+  if (payload.status !== "waiting_user") {
+    if (rest.waiting_reason !== "secrets") return result;
+    delete rest.waiting_reason;
+    delete rest.missing_secrets;
+    return Object.keys(rest).length ? rest : null;
+  }
+  if (payload.waiting_reason !== "secrets") return result;
+  return { ...rest, waiting_reason: "secrets", missing_secrets: payload.missing_secrets ?? [] };
 }
 
 /** 任務控制的操作者：Workspace 預設取自登入資訊（`/auth/me`），測試可直接給。 */
@@ -318,6 +335,7 @@ export function Workspace({
             if (payload.questions?.length) extra.questions = payload.questions;
             if (payload.waiting_reason) extra.waiting_reason = payload.waiting_reason;
             if (payload.contract_id) extra.contract_id = payload.contract_id;
+            if (payload.missing_secrets) extra.missing_secrets = payload.missing_secrets;
             updateView(conversationOfTask(payload.task_id), (view) => ({
               ...view,
               task: patchChild(view.task, payload.task_id, {
@@ -340,7 +358,7 @@ export function Workspace({
                 ...view.task,
                 status: payload.status,
                 error: payload.error,
-                result: withQueuePosition(view.task, payload.queue_position),
+                result: withWaiting(withQueuePosition(view.task, payload.queue_position), payload),
               },
             }));
             // 別人確認了服務合約（waiting_user → queued，#52）：事件不帶 result，重抓任務才知道
@@ -351,7 +369,9 @@ export function Workspace({
               payload.status === "queued" &&
               before?.status === "running" &&
               before.children.some((c) => CODE_STAGES.includes(c.stage ?? "") && c.implemented);
-            if ((payload.status === "queued" && before?.status === "waiting_user") || holdAfterCode) {
+            // 確認文件閘門（#86）：需求文件做完停在 waiting_user，事件不帶 result（文件清單與版本），重抓才有
+            const gateReached = payload.status === "waiting_user" && payload.waiting_reason === "confirm_documents";
+            if ((payload.status === "queued" && before?.status === "waiting_user") || holdAfterCode || gateReached) {
               void getTask(payload.task_id, clientOptions).then((result) => {
                 if (result.ok) setTask(conversationId, result.data);
               });
@@ -394,6 +414,20 @@ export function Workspace({
             steps: event.event_type === "stage.started" && payload.steps?.length ? payload.steps : view.steps,
             stepsStage: event.event_type === "stage.started" && payload.steps?.length ? payload.stage : view.stepsStage,
             task: patchChild(view.task, payload.task_id, { status: payload.status, error: payload.error }),
+          }));
+          break;
+        }
+        case "artifact.created": {
+          // 產出卡（#86）：寫進對應子任務的 result.artifact，右欄的產出卡由它組成
+          const payload = event.payload;
+          updateView(payload.conversation_id ?? conversationOfTask(payload.task_id), (view) => ({
+            ...view,
+            task: patchChild(view.task, payload.task_id, {
+              result: {
+                ...(view.task.children.find((c) => c.id === payload.task_id)?.result ?? {}),
+                artifact: payload.artifact,
+              },
+            }),
           }));
           break;
         }
@@ -469,6 +503,46 @@ export function Workspace({
                 : [...list, next],
             };
           });
+          break;
+        }
+        case "pr.merged": {
+          const payload = event.payload;
+          updateView(conversationOfTask(payload.task_id), (view) => ({
+            ...view,
+            mergedPullRequests: [
+              ...(view.mergedPullRequests ?? []).filter(
+                (p) => !(p.service === payload.service && p.pr_number === payload.pr_number),
+              ),
+              {
+                service: payload.service,
+                pr_number: payload.pr_number,
+                pr_url: payload.pr_url,
+                merge_commit: payload.merge_commit,
+              },
+            ],
+          }));
+          break;
+        }
+        case "deploy.completed":
+        case "deploy.rolled_back": {
+          // 手動部署與回復沒有 AI 任務（task_id 為 null），不屬於任何工單
+          if (!event.task_id) break;
+          const payload = event.payload;
+          const entry: DeployEventRef =
+            "failed_deployment_id" in payload
+              ? {
+                  kind: "rolled_back",
+                  key: payload.deployment_id,
+                  fromVersion: payload.from_version,
+                  toVersion: payload.to_version,
+                  result: payload.result,
+                  reason: payload.reason,
+                }
+              : { kind: "completed", key: payload.deployment_id, version: payload.version, services: payload.services };
+          updateView(conversationOfTask(event.task_id), (view) => ({
+            ...view,
+            deploys: [...(view.deploys ?? []).filter((d) => d.key !== entry.key), entry],
+          }));
           break;
         }
         case "document.created": {
@@ -720,6 +794,9 @@ export function Workspace({
     }
   };
 
+  /** 開始生成成功：用回傳的任務（已回到 queued）更新右欄。 */
+  const markContinued = (conversationId: string, task: AgentTask) => setTask(conversationId, task);
+
   const reviseHandler = (context: ProgressContext) => {
     const task = context.task?.task;
     const conversationId = context.conversation?.id;
@@ -748,7 +825,14 @@ export function Workspace({
             (context.project.my_role === "owner" ||
               (context.project.can_write && (actor?.permissions.includes("contracts.confirm") ?? false)))
           }
+          canContinue={
+            !!context.task &&
+            (context.project.my_role === "owner" || (!!actor && context.task.task.created_by === actor.id))
+          }
           onConfirmed={markConfirmed}
+          onContinued={(task) => {
+            if (context.conversation) markContinued(context.conversation.id, task);
+          }}
           onRevise={reviseHandler(context)}
         />
         <ProjectSummary
@@ -870,9 +954,11 @@ export function Workspace({
               ) : null}
               {selectedId && taskViews[selectedId]?.task.status === "waiting_user" && canWrite ? (
                 <p className="ws-waiting-hint" data-testid="waiting-hint">
-                  {waitingContract(taskViews[selectedId]!.task)
-                    ? "服務合約等你確認；要修改就直接在下方輸入修改意見。"
-                    : "AI 正在等你回覆上面的問題，直接在下方輸入回覆即可，任務會接著完成。"}
+                  {isAwaitingDocuments(taskViews[selectedId]!.task)
+                    ? "需求文件等你確認；要修改需求，直接在下方說明，AI 會產生新版文件。"
+                    : waitingContract(taskViews[selectedId]!.task)
+                      ? "服務合約等你確認；要修改就直接在下方輸入修改意見。"
+                      : "AI 正在等你回覆上面的問題，直接在下方輸入回覆即可，任務會接著完成。"}
                 </p>
               ) : null}
               {canWrite && !archivedConversation ? (

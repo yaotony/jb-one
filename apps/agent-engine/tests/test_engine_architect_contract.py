@@ -23,6 +23,7 @@ from jb_one_agents.agents.architect.contract import (
     parse_service_contract,
     run_contract_agent,
 )
+from jb_one_agents.agents.generation import READ_DSL_SCHEMA_TOOL_NAME
 from jb_one_agents.testing import (
     InMemoryAgentRuntime,
     StoredDocument,
@@ -260,7 +261,10 @@ def test_architect_has_no_database_http_or_shell_tools() -> None:
     forbidden = ("db", "sql", "database", "http", "fetch", "shell", "exec", "query", "schema")
     for definition in AGENT_DEFINITIONS.values():
         for name in (*definition.tools, *definition.model_tools):
-            # 以名稱的片段比對（sandbox.read_result 的 sandbox 不是 db）
+            # `read_dsl_schema`（#86）查的是 Application DSL 的 JSON Schema（純函式、沒有 IO），
+            # 不是應用的資料庫 schema；其餘名稱逐片段比對（sandbox 不是 db）
+            if name == READ_DSL_SCHEMA_TOOL_NAME:
+                continue
             tokens = name.lower().replace(".", "_").split("_")
             assert not any(word in tokens for word in forbidden), name
     assert SUBMIT_CONTRACT_TOOL.name == SUBMIT_CONTRACT_TOOL_NAME

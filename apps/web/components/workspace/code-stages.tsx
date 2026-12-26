@@ -15,11 +15,16 @@ import {
   CODE_STAGES,
   NEEDS_HUMAN_LABEL,
   TASK_STATUS_LABEL,
+  WAITING_SECRETS_LABEL,
   formatCost,
   formatTokens,
   isAwaitingMerge,
+  isWaitingSecrets,
   needsHuman,
+  waitingSecrets,
 } from "./task-format";
+import { useCan } from "@/components/admin/use-can";
+import { SECRETS_PERMISSION } from "@/components/applications/application-secrets";
 
 /** `pr.opened` 事件帶來的 PR（以服務名稱為 key，重新執行沿用同一個 PR）。 */
 export interface PullRequestRef {
@@ -29,6 +34,27 @@ export interface PullRequestRef {
   pr_url: string | null;
   branch: string | null;
 }
+
+/** `pr.merged` 事件：測試環境部署階段把 PR 合併到 main（以服務名稱＋PR 編號對應）。 */
+export interface MergedPullRequestRef {
+  service: string;
+  pr_number: number;
+  pr_url: string | null;
+  merge_commit: string;
+}
+
+/** `deploy.completed`／`deploy.rolled_back` 事件帶來的部署結果（工作區通知用）。 */
+export type DeployEventRef =
+  | { kind: "completed"; key: string; version: number; services: string[] }
+  | {
+      kind: "rolled_back";
+      key: string;
+      fromVersion: number;
+      toVersion: number;
+      /** 回復本身的結果：succeeded／failed */
+      result: string;
+      reason: string | null;
+    };
 
 /** `build.*` 事件帶來的建置進度（以 build_id 為 key）。 */
 export interface BuildRef {
@@ -57,6 +83,7 @@ export function hasCodeStages(task: AgentTask): boolean {
 
 function stagePill(task: AgentTask, child: AgentTask): { label: string; tone: PillTone } {
   if (needsHuman(child)) return { label: NEEDS_HUMAN_LABEL, tone: "bad" };
+  if (isWaitingSecrets(child)) return { label: WAITING_SECRETS_LABEL, tone: "warn" };
   if (child.stage === "build" && child.status === "succeeded" && isAwaitingMerge(task)) {
     return { label: AWAITING_MERGE_LABEL, tone: "ok" };
   }
@@ -72,8 +99,14 @@ function resultPullRequests(task: AgentTask): CodePullRequest[] {
   return Array.isArray(list) ? (list as CodePullRequest[]) : [];
 }
 
-function PullRequestLink({ pr }: { pr: { service: string; pr_number: number; pr_url: string | null } }) {
-  const label = `PR #${pr.pr_number}（${pr.service}）`;
+function PullRequestLink({
+  pr,
+  merged = false,
+}: {
+  pr: { service: string; pr_number: number; pr_url: string | null };
+  merged?: boolean;
+}) {
+  const label = `PR #${pr.pr_number}（${pr.service}）${merged ? "已合併" : ""}`;
   return pr.pr_url ? (
     <a href={pr.pr_url} target="_blank" rel="noopener noreferrer" className="data text-ink-2 underline">
       {label}
@@ -93,6 +126,7 @@ export function CodeStages({
   contract,
   pullRequests,
   builds,
+  mergedPullRequests = [],
   onOpenDocument,
 }: {
   task: AgentTask;
@@ -100,8 +134,12 @@ export function CodeStages({
   contract?: SpecificationItem;
   pullRequests: PullRequestRef[];
   builds: BuildRef[];
+  mergedPullRequests?: MergedPullRequestRef[];
   onOpenDocument: (doc: SpecificationItem) => void;
 }) {
+  const canSecrets = useCan(SECRETS_PERMISSION);
+  const isMerged = (pr: { service: string; pr_number: number }) =>
+    mergedPullRequests.some((m) => m.service === pr.service && m.pr_number === pr.pr_number);
   const children = CODE_PIPELINE.map((stage) => task.children.find((c) => c.stage === stage && c.implemented)).filter(
     (c): c is AgentTask => !!c,
   );
@@ -162,8 +200,33 @@ export function CodeStages({
               {prs.length ? (
                 <p className="code-stage-links">
                   {prs.map((pr) => (
-                    <PullRequestLink key={pr.service} pr={pr} />
+                    <PullRequestLink key={pr.service} pr={pr} merged={isMerged(pr)} />
                   ))}
+                </p>
+              ) : null}
+              {stage === "deployment" && mergedPullRequests.length ? (
+                <p className="code-stage-links">
+                  {mergedPullRequests.map((pr) => (
+                    <PullRequestLink key={`${pr.service}-${pr.pr_number}`} pr={pr} merged />
+                  ))}
+                </p>
+              ) : null}
+              {isWaitingSecrets(child) ? (
+                <p className="code-stage-links" data-testid="code-stage-secrets">
+                  <span>
+                    缺少憑證：
+                    <span className="data">{(waitingSecrets(task)?.missing ?? []).join("、") || "（見憑證設定）"}</span>
+                  </span>
+                  {projectId && canSecrets ? (
+                    <Link
+                      className="text-ink-2 underline"
+                      href={`/projects/${encodeURIComponent(projectId)}/application?tab=secrets`}
+                    >
+                      前往憑證設定
+                    </Link>
+                  ) : (
+                    <span className="text-ink-3">請通知 IT Admin 設定</span>
+                  )}
                 </p>
               ) : null}
               {buildItems.length && projectId ? (
@@ -189,19 +252,44 @@ export function CodeStages({
   );
 }
 
+/** 通知裡的「前往憑證設定」：有 `app_secrets.manage` 才給連結，否則請對方通知 IT Admin。 */
+export function SecretsLink({ projectId }: { projectId?: string }) {
+  const canSecrets = useCan(SECRETS_PERMISSION);
+  if (projectId && canSecrets) {
+    return (
+      <>
+        {" "}
+        <Link className="text-ink-2 underline" href={`/projects/${encodeURIComponent(projectId)}/application?tab=secrets`}>
+          前往憑證設定
+        </Link>
+      </>
+    );
+  }
+  return <span className="text-ink-3"> 請通知 IT Admin 設定。</span>;
+}
+
 export interface CodeNotice {
   key: string;
-  tone: "bad" | "warn";
+  tone: "ok" | "bad" | "warn";
   title: string;
   text: string;
 }
 
 /**
- * 工作區的程式碼階段通知（建置失敗、需要人處理；部署完成留給第二部分）。
- * 由目前狀態推算：同一服務之後有建置通過就不再提示建置失敗。
+ * 工作區的程式碼階段通知：建置失敗、需要人處理、等待憑證、部署完成、自動退回。
+ * 由目前狀態推算：同一服務之後有建置通過就不再提示建置失敗；部署通知來自 `deploy.*` 事件。
  */
-export function codeNotices(task: AgentTask, builds: BuildRef[]): CodeNotice[] {
+export function codeNotices(task: AgentTask, builds: BuildRef[], deploys: DeployEventRef[] = []): CodeNotice[] {
   const notices: CodeNotice[] = [];
+  const secrets = waitingSecrets(task);
+  if (secrets) {
+    notices.push({
+      key: "waiting-secrets",
+      tone: "warn",
+      title: WAITING_SECRETS_LABEL,
+      text: `測試環境部署缺少應用憑證${secrets.missing.length ? `：${secrets.missing.join("、")}` : ""}。IT Admin 補齊後，部署會自動接續。`,
+    });
+  }
   const humanStage = task.children.find(needsHuman);
   if (humanStage) {
     notices.push({
@@ -221,6 +309,28 @@ export function codeNotices(task: AgentTask, builds: BuildRef[]): CodeNotice[] {
       title: "建置失敗",
       text: `${build.service_name} 第 ${build.attempt} 次建置失敗${build.error_message ? `：${build.error_message}` : ""}`,
     });
+  }
+  for (const deploy of deploys) {
+    if (deploy.kind === "completed") {
+      notices.push({
+        key: `deploy-${deploy.key}`,
+        tone: "ok",
+        title: "部署完成",
+        text: `v${deploy.version} 已部署到測試環境${deploy.services.length ? `（服務：${deploy.services.join("、")}）` : ""}。`,
+      });
+    } else {
+      notices.push({
+        key: `deploy-${deploy.key}`,
+        tone: deploy.result === "succeeded" ? "warn" : "bad",
+        title: "已自動退回上一版",
+        text:
+          `v${deploy.fromVersion} 的服務沒有正常啟動，` +
+          (deploy.result === "succeeded"
+            ? `平台已退回 v${deploy.toVersion}`
+            : `退回 v${deploy.toVersion} 也失敗，請到應用程式中心查看部署紀錄`) +
+          (deploy.reason ? `：${deploy.reason}` : "。"),
+      });
+    }
   }
   return notices;
 }

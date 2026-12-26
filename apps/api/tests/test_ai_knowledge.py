@@ -4,8 +4,9 @@
 知識文件由資訊中心經上傳 API 建立（eager 處理切段與 embedding），再由一般使用者發起任務：
 - 有命中：產出五份文件末尾有「## 引用來源」，`structured.citations`、執行日誌帶文件 ID；
 - 無命中：沒有引用區塊、`citations` 為空；
-- 純問答：有命中附來源，查不到回「知識庫沒有相關文件」；之後的架構設計與程式碼階段全部 skipped；
-- 檢索失敗（Gateway 沒設定 embedding）：任務照常成功；
+- 純問答：有命中附來源，查不到回「知識庫沒有相關文件」；之後的 Metadata、發布、架構設計與程式碼
+  階段全部 skipped，不停在確認文件閘門；
+- 檢索失敗（Gateway 沒設定 embedding）：任務照常成功（確認文件並 continue 後跑完生成，#86）；
 - 範圍：發起者看不到的部門文件不會出現；命中累加 `hit_count`。
 
 共用測試資料庫可能殘留其他測試的知識文件，所以每個測試的文件與查詢句都帶一個唯一英數字標籤。
@@ -42,7 +43,9 @@ from tests.task_helpers import (
     TASKS,
     agent_worker,
     capture_app,
+    confirm_and_continue,
     contract_step,
+    generation_steps,
     submit_step,
     summary_step,
 )
@@ -109,6 +112,19 @@ class World:
         assert response.status_code == 202, response.text
         data: dict[str, Any] = response.json()["data"]
         return data
+
+    async def continue_generation(self, actor: Actor, data: dict[str, Any]) -> dict[str, Any]:
+        """需求分析後停在確認文件閘門（#86）：確認文件並 continue，回傳跑完後的任務。
+
+        要在 `worker()` 裡呼叫，腳本要接上 `generation_steps()` 與 `contract_step()`。
+        """
+        assert data["task"]["status"] == "waiting_user", data["task"]
+        assert data["task"]["result"]["waiting_reason"] == "confirm_documents"
+        await confirm_and_continue(actor, data["task_id"])
+        response = await actor.get(f"{TASKS}/{data['task_id']}")
+        assert response.status_code == 200, response.text
+        task: dict[str, Any] = response.json()["data"]
+        return task
 
     async def logs(self, actor: Actor, task_id: str) -> list[dict[str, Any]]:
         response = await actor.get(f"{TASKS}/{task_id}/logs")
@@ -249,7 +265,9 @@ def answer_step(
 async def test_hit_adds_citation_section_citations_and_log(world: World) -> None:
     tag = _tag()
     title = f"差旅規定 {tag}"
-    fake = FakeProvider([submit_step(cited_sources=["K1"]), summary_step(), contract_step()])
+    fake = FakeProvider(
+        [submit_step(cited_sources=["K1"]), summary_step(), *generation_steps(), contract_step()]
+    )
     with world.worker(fake):
         document_id = await world.upload(title, _travel_text(tag))
         before = await world.hit_count(document_id)
@@ -259,8 +277,9 @@ async def test_hit_adds_citation_section_citations_and_log(world: World) -> None
             f"{_loud(tag)} 幫我建出差申請系統，住宿上限依公司差旅規定",
         )
         after = await world.hit_count(document_id)
+        task = await world.continue_generation(world.user_a, data)
 
-    assert data["task"]["status"] == "succeeded", data["task"]
+    assert task["status"] == "succeeded", task
     # prompt：來源編號＋標題＋段落，並明說不要捏造
     prompt = _user_prompt(fake)
     assert "## 知識庫檢索結果" in prompt and f"[K1] {title}" in prompt and document_id in prompt
@@ -309,15 +328,23 @@ async def test_no_hit_has_no_citation_section_and_ignores_made_up_sources(world:
     tag = _tag()
     title = f"差旅規定 {tag}"
     # 模型亂填來源編號（沒有檢索結果）：一律丟棄，不捏造
-    fake = FakeProvider([submit_step(cited_sources=["K1", "K9"]), summary_step(), contract_step()])
+    fake = FakeProvider(
+        [
+            submit_step(cited_sources=["K1", "K9"]),
+            summary_step(),
+            *generation_steps(),
+            contract_step(),
+        ]
+    )
     with world.worker(fake):
         document_id = await world.upload(title, _travel_text(tag))
         data = await world.generate(
             world.user_a, world.project_a, f"build a weather log system {_tag()}"
         )
         hits = await world.hit_count(document_id)
+        task = await world.continue_generation(world.user_a, data)
 
-    assert data["task"]["status"] == "succeeded"
+    assert task["status"] == "succeeded"
     assert "## 知識庫檢索結果" not in _user_prompt(fake)
     docs = await world.documents_of(data["conversation_id"])
     for doc_type in ("prd", "srs", "user_stories", "acceptance_criteria", "business_rules"):
@@ -373,7 +400,8 @@ async def test_pure_question_answers_from_knowledge_with_sources(world: World) -
 
 
 async def test_pure_question_skips_architecture_and_code_stages(world: World) -> None:
-    """純問答後不再跑架構設計（A03）與程式碼階段：全部 skipped、沒有執行紀錄，任務成功。"""
+    """純問答後不再跑 Metadata、發布、架構設計（A03）與程式碼階段：全部 skipped、沒有執行紀錄，
+    不停在確認文件閘門，任務直接成功。"""
     tag = _tag()
     # 腳本只有 A02 的一步：只要 A03 被執行就會因沒有需求文件失敗（或要求下一個腳本步驟）
     fake = FakeProvider([answer_step(answer="出差住宿每晚上限 2500 元 [K1]。", cited=["K1"])])
@@ -449,10 +477,13 @@ async def test_answer_without_valid_sources_is_sent_back_to_the_model(world: Wor
 
 
 async def test_embedding_not_configured_only_warns_and_task_succeeds(world: World) -> None:
-    fake = FakeProvider([submit_step(cited_sources=["K1"]), summary_step(), contract_step()])
+    fake = FakeProvider(
+        [submit_step(cited_sources=["K1"]), summary_step(), *generation_steps(), contract_step()]
+    )
     with world.worker(fake, embedding=False):
         data = await world.generate(world.user_a, world.project_a, "幫我建一個設備借用系統")
-    assert data["task"]["status"] == "succeeded"
+        task = await world.continue_generation(world.user_a, data)
+    assert task["status"] == "succeeded"
     [execution] = [
         e for e in await world.logs(world.user_a, data["task_id"]) if e["stage"] == "requirement"
     ]
@@ -467,10 +498,11 @@ async def test_embedding_not_configured_only_warns_and_task_succeeds(world: Worl
 
 async def test_embedding_provider_unavailable_only_warns(world: World) -> None:
     world.embedding.script.extend([FakeStep.error(503)] * 5)
-    fake = FakeProvider([submit_step(), summary_step(), contract_step()])
+    fake = FakeProvider([submit_step(), summary_step(), *generation_steps(), contract_step()])
     with world.worker(fake):
         data = await world.generate(world.user_a, world.project_a, "幫我建一個設備借用系統")
-    assert data["task"]["status"] == "succeeded"
+        task = await world.continue_generation(world.user_a, data)
+    assert task["status"] == "succeeded"
     [execution] = [
         e for e in await world.logs(world.user_a, data["task_id"]) if e["stage"] == "requirement"
     ]

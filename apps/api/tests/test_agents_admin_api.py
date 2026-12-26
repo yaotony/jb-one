@@ -56,7 +56,7 @@ async def agent_ids(migrated_database: str) -> AsyncIterator[dict[str, str]]:
     ids = await _agent_ids(migrated_database)
     yield ids
     resets = []
-    for code in ("A01", "A02", "A03", "A05", "A06", "A07"):
+    for code in ("A01", "A02", "A03", "A04", "A05", "A06", "A07", "A08"):
         definition = AGENTS_BY_CODE[code]
         resets.append(
             update(Agent)
@@ -115,8 +115,8 @@ async def test_list_has_cost_7d_aggregated_from_llm_calls(
     assert items["A02"]["cost_7d_twd"] >= 2.0
     assert items["A02"]["calls_7d"] >= 3
     # 未實作的 Agent 沒有呼叫（A03 已實作，#52；其他測試可能留下它的呼叫紀錄）
-    assert items["A04"]["cost_7d_twd"] == 0
-    assert items["A04"]["calls_7d"] == 0
+    assert items["A09"]["cost_7d_twd"] == 0
+    assert items["A09"]["calls_7d"] == 0
     assert items["A01"]["description"] == AGENTS_BY_CODE["A01"].description
     assert "claude-sonnet-5-5" in response.json()["meta"]["allowed_models"]
 
@@ -165,23 +165,23 @@ async def test_endpoints_require_login_and_no_create(make_auth_client: ClientFac
 async def test_unimplemented_agent_cannot_be_enabled_or_configured(
     make_auth_client: ClientFactory, migrated_database: str, agent_ids: dict[str, str]
 ) -> None:
-    """A03（#52）、A05～A07（#53）與 A12（#57）已實作，未實作的例子是 A04、A08～A11。"""
+    """A03（#52）、A04／A08（#86）、A05～A07（#53）與 A12（#57）已實作，未實作的是 A09～A11。"""
     async with make_auth_client() as client:
         admin = await _actor(client, migrated_database, IT_ADMIN)
-        for code in ("A04", "A08", "A09", "A10", "A11"):
+        for code in ("A09", "A10", "A11"):
             agent = agent_ids[code]
             enable = await admin.post(f"{AGENTS}/{agent}/enable", {})
             patch = await admin.patch(f"{AGENTS}/{agent}", {"token_budget": 1000})
             assert enable.status_code == 409, code
             assert enable.json()["error"]["code"] == "CONFLICT"
             assert patch.status_code == 409, code
-        a04 = agent_ids["A04"]
-        disable = await admin.post(f"{AGENTS}/{a04}/disable", {})
+        a09 = agent_ids["A09"]
+        disable = await admin.post(f"{AGENTS}/{a09}/disable", {})
         missing = await admin.post(f"{AGENTS}/{uuid.uuid4()}/enable", {})
     assert disable.status_code == 200  # 本來就停用，維持停用
     assert disable.json()["data"]["status"] == "disabled"
     assert missing.status_code == 404
-    (rows,) = await _run(migrated_database, select(Agent.status).where(Agent.code == "A04"))
+    (rows,) = await _run(migrated_database, select(Agent.status).where(Agent.code == "A09"))
     assert rows[0][0] == "disabled"
 
 
@@ -202,6 +202,32 @@ async def test_architect_agent_is_implemented_and_can_be_toggled(
     assert enable.status_code == 200 and enable.json()["data"]["status"] == "enabled"
     assert patch.status_code == 200, patch.text
     assert patch.json()["data"]["token_budget"] == 150_000
+
+
+async def test_metadata_and_code_agents_can_be_toggled_and_configured(
+    make_auth_client: ClientFactory, migrated_database: str, agent_ids: dict[str, str]
+) -> None:
+    """#86：A04、A08 已實作，與 A06、A07 一樣可啟停、調整（A04 預設 300_000／900／2）。"""
+    async with make_auth_client() as client:
+        admin = await _actor(client, migrated_database, IT_ADMIN)
+        listed = {item["code"]: item for item in (await admin.get(AGENTS)).json()["data"]}
+        for code in ("A04", "A06", "A07", "A08"):
+            agent = f"{AGENTS}/{agent_ids[code]}"
+            assert listed[code]["implemented"] is True, code
+            assert listed[code]["status"] == "enabled", code
+            disable = await admin.post(f"{agent}/disable", {})
+            enable = await admin.post(f"{agent}/enable", {})
+            patch = await admin.patch(agent, {"token_budget": 123_000, "max_retries": 1})
+            assert disable.status_code == 200, code
+            assert disable.json()["data"]["status"] == "disabled", code
+            assert enable.status_code == 200, code
+            assert enable.json()["data"]["status"] == "enabled", code
+            assert patch.status_code == 200, (code, patch.text)
+    assert (
+        listed["A04"]["token_budget"],
+        listed["A04"]["timeout_seconds"],
+        listed["A04"]["max_retries"],
+    ) == (300_000, 900, 2)
 
 
 async def test_validation_rejects_bad_model_and_values(

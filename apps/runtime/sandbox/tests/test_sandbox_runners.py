@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import io
 import tarfile
+from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 from jb_one_codegen import render_repo
@@ -12,9 +14,12 @@ from pydantic import ValidationError
 
 from jb_one_git.testing import FakeGitClient
 from jb_one_sandbox import (
+    BuiltImage,
+    DockerSandboxRunner,
     SandboxBuildError,
     SandboxSettings,
     SandboxSourceError,
+    SandboxUnavailableError,
     ServiceSpec,
     expected_checks,
     fetch_service_source,
@@ -158,3 +163,67 @@ def test_sandbox_settings_require_pinned_images() -> None:
     for bad in ("python", "python:latest", "registry:5000/python"):
         with pytest.raises(ValidationError):
             SandboxSettings(sandbox_python_image=bad)
+
+
+# ---- push（P4-f #54）：從串流取得 registry 的 digest ----
+
+DIGEST = "sha256:" + "ab12" * 16
+
+
+def _push_runner(chunks: list[dict[str, Any]]) -> tuple[DockerSandboxRunner, MagicMock]:
+    client = MagicMock()
+    client.api.push.return_value = iter(chunks)
+    runner = DockerSandboxRunner(
+        FakeGitClient(),
+        lambda line: None,
+        settings=SandboxSettings(),
+        client_factory=lambda settings: client,
+    )
+    return runner, client
+
+
+def _image() -> BuiltImage:
+    return BuiltImage(
+        reference="jb-one-sandbox/report_api:abc",
+        digest="sha256:local",
+        service=ServiceSpec("report_api", "api"),
+        commit="0123456789abcdef",
+    )
+
+
+async def test_push_reads_digest_from_aux_of_the_classic_image_store() -> None:
+    runner, client = _push_runner(
+        [{"status": "Pushed"}, {"aux": {"Tag": "0123456789ab", "Digest": DIGEST, "Size": 856}}]
+    )
+
+    ref = await runner.push(_image(), "127.0.0.1:5001/jb-one-apps/demo/report_api")
+
+    assert ref == f"127.0.0.1:5001/jb-one-apps/demo/report_api@{DIGEST}"
+    client.images.remove.assert_called_once_with(
+        "127.0.0.1:5001/jb-one-apps/demo/report_api:0123456789ab"
+    )
+
+
+async def test_push_reads_digest_from_the_status_line_of_the_containerd_image_store() -> None:
+    # containerd image store（Docker Desktop 預設）的串流沒有 aux.Digest，只有最後一行 status
+    runner, _ = _push_runner(
+        [
+            {"status": "Pushed", "id": "a41bd753a09b"},
+            {"aux": {"manifestPushedInsteadOfIndex": True}},
+            {"status": f"0123456789ab: digest: {DIGEST} size: 856"},
+        ]
+    )
+
+    ref = await runner.push(_image(), "registry.local:5000/jb-one-apps/demo/report_api")
+
+    assert ref.endswith(f"@{DIGEST}")
+
+
+async def test_push_without_a_digest_or_with_an_error_is_unavailable() -> None:
+    runner, _ = _push_runner([{"status": "Pushed"}])
+    with pytest.raises(SandboxUnavailableError, match="digest"):
+        await runner.push(_image(), "registry.local:5000/x/y")
+
+    runner, _ = _push_runner([{"error": "denied: requested access to the resource is denied"}])
+    with pytest.raises(SandboxUnavailableError, match="推送 image 失敗"):
+        await runner.push(_image(), "registry.local:5000/x/y")

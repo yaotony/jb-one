@@ -1,4 +1,4 @@
-"""Voyage AI embedding Provider（P6-f，#70；ADR-0015）。
+"""Voyage AI embedding Provider（P6-f，#70；ADR-0018）。
 
 - Anthropic 沒有 embedding API，官方文件推薦 Voyage AI；用 HTTP API（httpx），不加 SDK。
 - `POST {base_url}/v1/embeddings`：`{"input": [...], "model", "input_type", "output_dimension"}`。

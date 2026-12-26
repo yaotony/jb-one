@@ -4,7 +4,6 @@ from fastapi.testclient import TestClient
 
 from service.main import create_app
 from service.settings import Settings
-from service.signature import sign_headers
 
 KEY = "test-signing-key-0123456789abcdef0123456789abcdef"
 SERVICE = "{{service_name}}"
@@ -22,16 +21,6 @@ def _client() -> TestClient:
     return TestClient(create_app(settings))
 
 
-def _signed() -> dict[str, str]:
-    return sign_headers(
-        KEY,
-        user_id="11111111-1111-1111-1111-111111111111",
-        department_id="22222222-2222-2222-2222-222222222222",
-        app_code=APP_CODE,
-        service=SERVICE,
-    )
-
-
 def test_every_contract_path_is_in_openapi() -> None:
     paths = _client().get("/openapi.json").json()["paths"]
 
@@ -39,11 +28,12 @@ def test_every_contract_path_is_in_openapi() -> None:
         assert method.lower() in paths[path]
 
 
-def test_unimplemented_contract_endpoints_answer_501() -> None:
+def test_contract_endpoints_require_a_signature() -> None:
+    # 不論端點實作了沒有，沒有平台簽章的請求一律 401（驗章 middleware 在路由之前）
     client = _client()
 
     for method, path in CONTRACT_ENDPOINTS:
         concrete = path.replace("{", "").replace("}", "") if "{" in path else path
-        response = client.request(method, concrete, headers=_signed())
-        assert response.status_code == 501, f"{method} {path}"
-        assert response.json()["error"]["code"] == "NOT_IMPLEMENTED"
+        response = client.request(method, concrete)
+        assert response.status_code == 401, f"{method} {path}"
+        assert response.json()["error"]["code"] == "MISSING_SIGNATURE"
