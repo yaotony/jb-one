@@ -108,7 +108,7 @@ class World:
         self,
         fake: FakeProvider,
         *,
-        token_budget: int = 1_000_000,
+        token_budget: int = 2_000_000,
         build_timeout: int = 3_600,
         enqueue_build: Callable[[uuid.UUID], None] | None = None,
     ) -> Iterator[None]:
@@ -620,8 +620,8 @@ async def test_cancel_during_code_stage_stops_runner_and_provider(world: World) 
 # ---- A05／A06／A07 可啟用；停用時程式碼階段不執行 ----
 
 
-async def test_code_agents_are_implemented_and_disabled_agent_blocks_stage(
-    world: World, make_auth_client: ClientFactory
+async def test_code_agents_are_implemented_and_disabled_agent_blocks_only_its_work(
+    world: World,
 ) -> None:
     rows = await _scalars(
         world.database_url, select(Agent).where(Agent.code.in_(["A05", "A06", "A07"]))
@@ -631,16 +631,37 @@ async def test_code_agents_are_implemented_and_disabled_agent_blocks_stage(
         ("A06", True, "enabled", 3),
         ("A07", True, "enabled", 3),
     }
+    # 停用用不到的 A07（合約只有 api 服務）：任務照常到待合併
+    await _execute(
+        world.database_url, update(Agent).where(Agent.code == "A07").values(status="disabled")
+    )
+    try:
+        fake = _script(code_turn(sample_migration()), code_turn(sample_api_code()))
+        data = await world.generate_and_confirm(fake)
+    finally:
+        await _execute(
+            world.database_url, update(Agent).where(Agent.code == "A07").values(status="enabled")
+        )
+    task = await world.task(data["task_id"])
+    assert task["status"] == "queued" and task["result"]["code_status"] == "awaiting_merge"
+
+    # 停用要處理資料表的 A05：資料庫設計階段失敗，不呼叫模型（服務這時已是既有服務）
     await _execute(
         world.database_url, update(Agent).where(Agent.code == "A05").values(status="disabled")
     )
     try:
-        fake = _script()
-        data = await world.generate_and_confirm(fake)
+        fake = _script(service=sample_api_service(change="existing"))
+        with world.worker(fake):
+            response = await world.member.post(
+                GENERATE, {"project_id": world.project_id, "request": REQUEST}
+            )
+            second = response.json()["data"]
+            contract_id = second["task"]["result"]["contract_id"]
+            assert (await world.owner.post(f"{SPECS}/{contract_id}/confirm", {})).status_code == 200
     finally:
         await _execute(
             world.database_url, update(Agent).where(Agent.code == "A05").values(status="enabled")
         )
-    task = await world.task(data["task_id"])
+    task = await world.task(second["task_id"])
     assert task["status"] == "failed" and task["error"]["detail_code"] == "AI_AGENT_DISABLED"
     assert task["error"]["stage"] == "database" and fake.calls == 3

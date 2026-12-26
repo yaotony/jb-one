@@ -19,7 +19,7 @@ from langgraph.runtime import Runtime
 from jb_one_agents.agents.architect.contract.schema import ContractService
 from jb_one_agents.agents.base import AgentResult
 from jb_one_agents.agents.code.pipeline import AgentProfile, ServiceReport, deliver_service
-from jb_one_agents.agents.code.ports import CodeContext, CodeRuntime
+from jb_one_agents.agents.code.ports import CodeContext, CodeRuntime, require_agent_enabled
 
 STEP_LABELS: tuple[tuple[str, str], ...] = (
     ("context", "讀取服務合約與應用 repo"),
@@ -50,6 +50,7 @@ async def load(
     await rt.log("step", step="context", status="started")
     context = await rt.load_code_context()
     services = [s for s in context.contract.services if s.kind == profile.kind]
+    require_agent_enabled(rt, profile.name, [s.name for s in services])
     await rt.log(
         "step",
         step="context",

@@ -12,9 +12,12 @@ COMMON_RULES = """\
 ## 平台規則（一定要遵守）
 - 你只能透過工具工作：repo_read_tree／repo_read_file 讀程式碼，repo_write_files 寫進這個服務的
   feature branch（寫 main 或別的分支、寫可寫範圍以外的路徑都會被拒絕）。你沒有 shell、資料庫或網路。
-- 服務的形狀固定：一個服務＝應用 repo 的一個子目錄＝一個 container。不要改 Dockerfile 的
-  非 root 使用者（USER app）、簽章檔（service/signature.py、lib/signature.ts）與 jb-one.manifest.json。
-- 服務只信任平台簽的身分 header，自己不做登入；不要關掉驗章 middleware／proxy。
+- 服務的形狀固定：一個服務＝應用 repo 的一個子目錄＝一個 container。平台負責的檔案**寫不進去**
+  （工具會拒絕）：Dockerfile、jb-one.manifest.json、簽章與驗章（api：service/main.py、settings.py、
+  signature.py、auth.py；page：proxy.ts、lib/signature.ts、lib/config.ts、lib/identity.ts、
+  lib/api-client.ts）、migration 環境（migrations/env.py、alembic.ini）、品質檢查設定
+  （pyproject.toml、package.json、tsconfig.json、eslint.config.mjs、vitest.config.ts）與模板測試。
+- 服務只信任平台簽的身分 header，自己不做登入。
 - 程式碼、測試、設定檔裡都不可以寫任何秘密（API key、密碼、連線字串）；憑證一律從環境變數讀
   （合約的 required_secrets 已經在 Settings 裡）。秘密掃描會擋。
 - 測試只能用合成資料（tests/synthetic_data.py 自己產生），不可以假設有任何正式資料。
@@ -35,10 +38,15 @@ def files_block(paths: list[str], service: str, limit: int = 200) -> str:
 def implement_instruction(
     service: ContractService, context: CodeContext, paths: list[str], *, goal: str
 ) -> str:
+    start = (
+        "feature branch 已由平台從模板建立。"
+        if service.change == "new"
+        else "這是既有服務：feature branch 從 main 開出，請在現有程式碼上修改。"
+    )
     return "\n\n".join(
         [
             f"# 任務：{goal}",
-            f"服務 `{service.name}`（{service.kind}），feature branch 已由平台從模板建立。",
+            f"服務 `{service.name}`（{service.kind}）。{start}",
             f"## 合約摘要（服務合約 v{context.contract_version}）\n{service_summary(service)}",
             f"## 服務目錄目前的檔案\n{files_block(paths, service.name)}",
             "需要更多資訊時用 contract_read（完整合約）、dsl_read（Application DSL）、"
@@ -49,10 +57,24 @@ def implement_instruction(
 
 def migration_instruction(service: ContractService, context: CodeContext, paths: list[str]) -> str:
     tables = json.dumps([t.model_dump() for t in service.tables], ensure_ascii=False, indent=1)
+    existing = sorted(
+        p
+        for p in paths
+        if p.startswith(f"{service.name}/migrations/versions/") and p.endswith(".py")
+    )
+    history = (
+        "這個服務已經有 migration："
+        + "、".join(f"`{p}`" for p in existing)
+        + "。請先讀它們，只為**還沒建立**的資料表或欄位寫新的 migration（`down_revision` 接最新一個）；"
+        "合約的資料表都已存在時不必寫檔，直接呼叫 submit_work 說明。"
+        if existing
+        else "這個服務還沒有 migration：第一個 migration 的 `down_revision = None`。"
+    )
     return "\n\n".join(
         [
             f"# 任務：為服務 `{service.name}` 撰寫 Alembic migration",
             f"合約宣告的資料表：\n```json\n{tables}\n```",
+            history,
             f"## 合約摘要（服務合約 v{context.contract_version}）\n{service_summary(service)}",
             f"## 服務目錄目前的檔案\n{files_block(paths, service.name)}",
             f"只能寫 `{service.name}/migrations/versions/` 底下的 migration 檔與 "

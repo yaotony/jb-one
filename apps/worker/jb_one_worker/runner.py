@@ -22,8 +22,9 @@
 （見 `app.services.contract_confirmation`）。
 
 程式碼階段（#53）：資料庫設計（A05）→ 後端（A06）→ 前端（A07）→ 建置與檢查，用
-`DbCodeRuntime`（應用 repo、建置）。會呼叫模型的階段開始前檢查對應 Agent 已啟用（建立任務時不檢查，
-多數需求不需要程式碼服務）；階段逾時＝Agent 的 `timeout_seconds`＋建置總時限（開始時寫回子任務）。
+`DbCodeRuntime`（應用 repo、建置）。合約裡有該 Agent 要處理的服務時才要求它已啟用
+（由 Agent 的圖檢查；建立任務時不檢查，多數需求不需要程式碼服務）；
+階段逾時＝Agent 的 `timeout_seconds`＋建置總時限（開始時寫回子任務）。
 跑到還沒有 Agent 的階段（測試環境部署，P4-f #54）就停下：父任務 `running → queued`、
 `result.code_status="awaiting_merge"`（「建置通過、待合併」），對話寫一則系統訊息；之後就算父任務
 被排入（例如 Celery 重送），下一個階段沒有 Agent 時 worker 也不接手（回傳 held，不改任何狀態）。
@@ -82,7 +83,7 @@ from jb_one_worker.agent_runtime import (
     TaskSnapshot,
     log_entry,
 )
-from jb_one_worker.code_runtime import DbCodeRuntime
+from jb_one_worker.code_runtime import RUN_STARTED_KEY, DbCodeRuntime
 from jb_one_worker.concurrency import acquire_slot, release_and_dispatch
 from jb_one_worker.ops_monitor.monitor import after_stage_failure
 from jb_one_worker.runtime import WorkerResources, open_resources
@@ -149,6 +150,8 @@ class TaskRunner:
                 logger.info("agent_task_deferred", task_id=str(task_id))
                 return "queued"
             controls.clear_deferred(parent)
+            # 程式碼階段的「一次生成」從這裡起算（Token 總預算、建置總時限，#53）
+            parent.input = {**(parent.input or {}), RUN_STARTED_KEY: tasks.now().isoformat()}
             if tasks.transition(parent, "running") == "waiting_user":
                 # 使用者回覆了釐清問題：接續執行（#28）
                 await tasks.set_conversation_status(session, parent.conversation_id, "open")
@@ -367,6 +370,7 @@ class TaskRunner:
                 execution_id=execution_id,
                 model_name=model_name,
                 used_tokens=used,
+                agent_enabled=agent_enabled,
             )
         else:
             runtime = DbAgentRuntime(
@@ -381,10 +385,6 @@ class TaskRunner:
         try:
             if definition is None:
                 raise AgentError("AI_AGENT_NOT_IMPLEMENTED", f"{snapshot.name}尚未提供")
-            if definition.code_stage and definition.uses_model and not agent_enabled:
-                raise AgentError(
-                    "AI_AGENT_DISABLED", f"{snapshot.name} Agent 目前停用，請聯絡資訊中心"
-                )
             result = await asyncio.wait_for(definition.run(runtime), timeout=timeout)
         except TaskCancelledError:
             await runtime.log("status", status="cancel_requested", stage=snapshot.stage)

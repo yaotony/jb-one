@@ -9,8 +9,10 @@
   佇列（`enqueue_build`）→ 輪詢 `code_service_builds` 到 passed／failed。等待受**建置總時限**
   （`CODE_BUILD_TOTAL_TIMEOUT_SECONDS`，同一個父任務所有建置合計）限制；每次輪詢都檢查取消，
   取消後不再觸發新的建置、也不再呼叫模型。
-- **Token 總預算**：同一個父任務所有程式碼階段合計不超過 `CODE_GENERATION_TOKEN_BUDGET`
-  （另外還有各階段自己的 `agents.token_budget`）。
+- **Token 總預算**：同一次生成所有程式碼階段合計不超過 `CODE_GENERATION_TOKEN_BUDGET`
+  （另外還有各階段自己的 `agents.token_budget`）。「一次生成」＝worker 這次接手父任務起算
+  （父任務 `input.code_run_started_at`：合約確認、重新執行、PR 意見各是一次），建置總時限同理，
+  所以預算用完後重新執行或留 PR 意見還能再跑。
 - **服務進度**：父任務 `input.code_services[<服務>] = {branch, pr_number, pr_url}`；
   PR 意見在本階段子任務 `input.revisions`。
 """
@@ -57,6 +59,21 @@ from jb_one_worker.agent_runtime import DbAgentRuntime, TaskSnapshot
 from jb_one_worker.runtime import WorkerResources
 
 CODE_SERVICES_KEY = "code_services"
+RUN_STARTED_KEY = "code_run_started_at"
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+
+
+def run_started_at(parent_input: dict[str, Any] | None) -> datetime:
+    """這次生成的起點（父任務 `input.code_run_started_at`）；沒有就從頭算。"""
+    value = (parent_input or {}).get(RUN_STARTED_KEY)
+    if isinstance(value, str):
+        try:
+            return datetime.fromisoformat(value)
+        except ValueError:
+            return _EPOCH
+    return _EPOCH
+
+
 REVISIONS_KEY = "revisions"
 ARCHITECTURE_STAGE = "architecture"
 
@@ -93,6 +110,7 @@ class DbCodeRuntime(DbAgentRuntime):
         used_tokens: int = 0,
         code_used_tokens: int = 0,
         build_seconds_used: float = 0.0,
+        agent_enabled: bool = True,
     ) -> None:
         super().__init__(
             resources,
@@ -101,6 +119,7 @@ class DbCodeRuntime(DbAgentRuntime):
             model_name=model_name,
             used_tokens=used_tokens,
         )
+        self._agent_enabled = agent_enabled
         self._code_used = code_used_tokens
         self._build_seconds = build_seconds_used
         self._git: GitClient | None = None
@@ -115,9 +134,14 @@ class DbCodeRuntime(DbAgentRuntime):
         execution_id: uuid.UUID,
         model_name: str | None,
         used_tokens: int = 0,
+        agent_enabled: bool = True,
     ) -> DbCodeRuntime:
         """建立時算好這次生成已用的程式碼階段 Token 與建置時間（總預算、總時限用）。"""
         async with resources.session_factory() as session:
+            parent_input = await session.scalar(
+                select(AgentTask.input).where(AgentTask.id == task.parent_task_id)
+            )
+            since = run_started_at(parent_input)
             code_children = select(AgentTask.id).where(
                 AgentTask.parent_task_id == task.parent_task_id,
                 AgentTask.stage.in_(sorted(CODE_STAGE_KEYS)),
@@ -127,7 +151,10 @@ class DbCodeRuntime(DbAgentRuntime):
                     func.coalesce(
                         func.sum(AgentExecution.token_input + AgentExecution.token_output), 0
                     )
-                ).where(AgentExecution.task_id.in_(code_children))
+                ).where(
+                    AgentExecution.task_id.in_(code_children),
+                    AgentExecution.started_at >= since,
+                )
             )
             seconds = await session.scalar(
                 select(
@@ -141,7 +168,10 @@ class DbCodeRuntime(DbAgentRuntime):
                         ),
                         0,
                     )
-                ).where(CodeServiceBuild.task_id.in_(code_children))
+                ).where(
+                    CodeServiceBuild.task_id.in_(code_children),
+                    CodeServiceBuild.created_at >= since,
+                )
             )
         return cls(
             resources,
@@ -151,6 +181,7 @@ class DbCodeRuntime(DbAgentRuntime):
             used_tokens=used_tokens,
             code_used_tokens=int(tokens or 0),
             build_seconds_used=float(seconds or 0),
+            agent_enabled=agent_enabled,
         )
 
     # ---- 預算 ----
@@ -158,6 +189,10 @@ class DbCodeRuntime(DbAgentRuntime):
     @property
     def max_turns(self) -> int:
         return self._res.settings.code_agent_max_turns
+
+    @property
+    def agent_enabled(self) -> bool:
+        return self._agent_enabled
 
     def _code_budget(self) -> int:
         return self._res.settings.code_generation_token_budget

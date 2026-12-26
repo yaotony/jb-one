@@ -69,13 +69,37 @@ AGENTS: tuple[AgentDefinition, ...] = (
         model_name="claude-opus-5-5",
     ),
     AgentDefinition("A04", "UI Agent", "ui", "介面設計", implemented=False),
-    # A05～A07（#53）：max_retries＝檢查失敗後的自動修正輪數上限
+    # A05～A07（#53）：max_retries＝檢查失敗後的自動修正輪數上限。寫程式是多輪工具迴圈，
+    # 一個階段要處理合約裡全部同種類的服務（含修正），預算與逾時比合約階段大
     AgentDefinition(
-        "A05", "Database Agent", "database", "資料庫設計", implemented=True, max_retries=3
+        "A05",
+        "Database Agent",
+        "database",
+        "資料庫設計",
+        implemented=True,
+        token_budget=300_000,
+        timeout_seconds=900,
+        max_retries=3,
     ),
-    AgentDefinition("A06", "Backend Agent", "backend", "後端開發", implemented=True, max_retries=3),
     AgentDefinition(
-        "A07", "Frontend Agent", "frontend", "前端開發", implemented=True, max_retries=3
+        "A06",
+        "Backend Agent",
+        "backend",
+        "後端開發",
+        implemented=True,
+        token_budget=600_000,
+        timeout_seconds=1_800,
+        max_retries=3,
+    ),
+    AgentDefinition(
+        "A07",
+        "Frontend Agent",
+        "frontend",
+        "前端開發",
+        implemented=True,
+        token_budget=600_000,
+        timeout_seconds=1_800,
+        max_retries=3,
     ),
     AgentDefinition("A08", "Workflow Agent", "workflow", "流程自動化", implemented=False),
     AgentDefinition("A09", "QA Agent", "qa", "自動測試", implemented=False),

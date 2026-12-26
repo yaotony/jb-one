@@ -77,6 +77,49 @@ MAX_READ_CHARS = 60_000
 MAX_TREE_ENTRIES = 2_000
 MAX_PATH_LENGTH = 300
 _COMMIT_MESSAGE_LIMIT = 200
+# 服務裡平台負責的檔案：簽章與驗章、非 root 的 Dockerfile、migration 環境（search_path）、
+# 品質檢查設定與模板測試。Agent 改了它們就能繞過驗章或讓檢查失效，所以工具層直接拒絕（含刪除）。
+_PROTECTED_FILES: dict[str, tuple[str, ...]] = {
+    "api": (
+        "Dockerfile",
+        ".dockerignore",
+        "pyproject.toml",
+        "alembic.ini",
+        "migrations/env.py",
+        "migrations/script.py.mako",
+        "service/main.py",
+        "service/settings.py",
+        "service/signature.py",
+        "service/auth.py",
+        "tests/test_health.py",
+        "tests/test_openapi.py",
+        "tests/test_signature.py",
+    ),
+    "page": (
+        "Dockerfile",
+        ".dockerignore",
+        "package.json",
+        "tsconfig.json",
+        "eslint.config.mjs",
+        "vitest.config.ts",
+        "proxy.ts",
+        "lib/signature.ts",
+        "lib/config.ts",
+        "lib/identity.ts",
+        "lib/api-client.ts",
+        "test/signature.test.ts",
+        "test/proxy.test.ts",
+        "test/api-client.test.ts",
+        "test/health.test.ts",
+    ),
+}
+
+
+def protected_paths(service: str, kind: str) -> tuple[str, ...]:
+    """這個服務裡 Agent 不能寫或刪的檔案（repo 根目錄相對路徑）。"""
+    return tuple(f"{service}/{name}" for name in _PROTECTED_FILES.get(kind, ()))
+
+
 # migration 只能動應用自己的 schema：不准建／刪 schema、切 search_path、指定別的 schema
 _SCHEMA_ESCAPE = re.compile(
     r"\bcreate\s+schema\b|\bdrop\s+schema\b|\balter\s+schema\b|search_path|\bschema\s*=",
@@ -113,6 +156,7 @@ class ToolScope:
     - `branch`：唯一可以寫入的分支（`ai/<任務 id>/<服務>`）
     - `write_prefixes`：可寫路徑；以 `/` 結尾是目錄，否則是單一檔案
     - `allowed`：這個 Agent 可以用的工具（`AgentDefinition.tools`）
+    - `protected`：可寫範圍內仍然不能寫或刪的檔案（預設：`protected_paths(service, kind)`）
     """
 
     repo: str
@@ -121,6 +165,13 @@ class ToolScope:
     kind: str
     write_prefixes: tuple[str, ...]
     allowed: tuple[str, ...]
+    protected: tuple[str, ...] | None = None
+
+    @property
+    def protected_files(self) -> tuple[str, ...]:
+        if self.protected is not None:
+            return self.protected
+        return protected_paths(self.service, self.kind)
 
     def __post_init__(self) -> None:
         if not self.branch.startswith(FEATURE_BRANCH_PREFIX) or self.branch == "main":
@@ -211,6 +262,11 @@ class CodeTools:
         return content
 
     def _check_writable(self, path: str) -> None:
+        if path in self.scope.protected_files:
+            raise ToolDeniedError(
+                f"{path} 是平台負責的檔案（簽章、Dockerfile、migration 環境、"
+                "品質檢查設定或模板測試），不能修改或刪除"
+            )
         if not any(
             path.startswith(prefix) if prefix.endswith("/") else path == prefix
             for prefix in self.scope.write_prefixes

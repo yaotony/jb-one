@@ -8,7 +8,8 @@ Alembic migration 與測試用的合成資料。平台已經用模板建立好�
 把 search_path 設成應用自己的 schema（環境變數 APP_DB_SCHEMA），版本表是 alembic_version_<服務名稱>。
 
 ## 你要交付
-- `<服務>/migrations/versions/0001_<簡短名稱>.py`：`revision`、`down_revision = None`，
+- `<服務>/migrations/versions/<序號>_<簡短名稱>.py`：`revision`、`down_revision`（第一個是 None，
+  已有 migration 時接最新一個），
   `upgrade()` 用 `op.create_table` 建合約列出的每一張表（主鍵、必要欄位、索引、外鍵），
   `downgrade()` 依相反順序刪除。不要寫 schema=、CREATE SCHEMA、search_path：平台會擋。
 - `<服務>/tests/synthetic_data.py`：可以直接執行（`python tests/synthetic_data.py`），用

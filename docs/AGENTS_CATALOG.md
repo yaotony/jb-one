@@ -14,9 +14,9 @@
 | A02 | Requirement Agent | 需求分析 | **是** | `claude-sonnet-5-5` | 300,000 | 900 | 2 | 2 |
 | A03 | Architect Agent | 系統架構 | **是** | `claude-opus-5-5` | 200,000 | 600 | 2 | 4（服務合約，#52；見下） |
 | A04 | UI Agent | 介面設計 | 否 | `claude-sonnet-5-5` | 200,000 | 600 | 2 | 3～4（見下） |
-| A05 | Database Agent | 資料庫設計 | **是** | `claude-sonnet-5-5` | 200,000 | 600 | 3 | 4（程式碼服務的 migration，#53；見下） |
-| A06 | Backend Agent | 後端開發 | **是** | `claude-sonnet-5-5` | 200,000 | 600 | 3 | 4（#53） |
-| A07 | Frontend Agent | 前端開發 | **是** | `claude-sonnet-5-5` | 200,000 | 600 | 3 | 4（#53） |
+| A05 | Database Agent | 資料庫設計 | **是** | `claude-sonnet-5-5` | 300,000 | 900 | 3 | 4（程式碼服務的 migration，#53；見下） |
+| A06 | Backend Agent | 後端開發 | **是** | `claude-sonnet-5-5` | 600,000 | 1,800 | 3 | 4（#53） |
+| A07 | Frontend Agent | 前端開發 | **是** | `claude-sonnet-5-5` | 600,000 | 1,800 | 3 | 4（#53） |
 | A08 | Workflow Agent | 流程自動化 | 否 | `claude-sonnet-5-5` | 200,000 | 600 | 2 | 6 |
 | A09 | QA Agent | 自動測試 | 否 | `claude-sonnet-5-5` | 200,000 | 600 | 2 | 5 |
 | A10 | Security Agent | 資安檢查 | 否 | `claude-sonnet-5-5` | 200,000 | 600 | 2 | 5 |
@@ -81,7 +81,7 @@
 | 工具 | A05：`repo.read_tree`、`repo.read_file`、`repo.write_files`（只能寫 `<服務>/migrations/versions/` 與 `<服務>/tests/synthetic_data.py`）、`contract.read`、`dsl.read`。A06／A07：8 個程式碼工具全部（`repo.open_pr`、`sandbox.run_checks` 由流程呼叫，不交給模型）。結構化輸出 `submit_work`。**沒有 shell、資料庫、網路工具**；細節見 AGENT_RULES.md |
 | 流程 | A06／A07 的 LangGraph：`context → service（每個服務一次：prepare → implement／revise → open_pr → checks ⇄ fix）↺ → summary`；A05：`context → migration ↺ → summary`。已通過且沒有新 commit／新意見的服務略過 |
 | 模型呼叫 | 每個服務：實作 1 次以上的工具迴圈（每輪 1 次呼叫，直到 `submit_work`）；每次修正再一個工具迴圈 |
-| 限制 | 自動修正輪數＝`agents.max_retries`（預設 3）；工具迴圈 `CODE_AGENT_MAX_TURNS`（25）；程式碼階段合計 `CODE_GENERATION_TOKEN_BUDGET`（1,000,000）；建置合計 `CODE_BUILD_TOTAL_TIMEOUT_SECONDS`（3,600）。超過輪數 → 對話「需要人處理」、任務 failed、PR 保留不合併 |
+| 限制 | 自動修正輪數＝`agents.max_retries`（預設 3）；工具迴圈 `CODE_AGENT_MAX_TURNS`（25）；程式碼階段合計 `CODE_GENERATION_TOKEN_BUDGET`（2,000,000，每次派送重新計算）；建置合計 `CODE_BUILD_TOTAL_TIMEOUT_SECONDS`（3,600）。超過輪數 → 對話「需要人處理」、任務 failed、PR 保留不合併 |
 
 ### A12 Maintenance Agent（#57）
 

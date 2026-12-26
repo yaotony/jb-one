@@ -335,9 +335,9 @@ SSE 事件的 wire 格式：`id: <task_events.id>`、`event: <event_type>`、`da
 
 程式碼階段（#53；流程、工具與修正迴圈見 [CODE_SERVICES.md](CODE_SERVICES.md)「程式碼階段」）：
 
-- **順序**：資料庫設計（A05）→ 後端（A06）→ 前端（A07）→ 建置與檢查（平台邏輯，不呼叫模型）→ 測試環境部署（還沒有 Agent）。會呼叫模型的階段開始前檢查對應 Agent 已啟用，停用 → 階段 failed（`detail_code=AI_AGENT_DISABLED`）。合約裡沒有該種類服務的階段直接 succeeded。
+- **順序**：資料庫設計（A05）→ 後端（A06）→ 前端（A07）→ 建置與檢查（平台邏輯，不呼叫模型）→ 測試環境部署（還沒有 Agent）。合約裡沒有該 Agent 要處理的服務時階段直接 succeeded（就算 Agent 停用）；有工作而 Agent 停用 → 階段 failed（`detail_code=AI_AGENT_DISABLED`）。
 - **建置通過、待合併**：建置與檢查階段確認每個服務的 PR 都有通過的建置後，父任務 running → **queued**，`result.code_status=awaiting_merge`、`result.pull_requests`（`service`、`kind`、`pr_number`、`pr_url`、`branch`、`build_id`、`attempt`、`commit`）、`result.held_stage=deployment`，對話寫系統訊息。合併、`app_versions`、測試環境部署由 P4-f（#54）接手。
-- **失敗**：自動修正 N 輪（A06／A07 的 `max_retries`，預設 3）仍未通過 → 階段 failed（`agent_error`、`detail_code=CODE_CHECKS_FAILED`），對話有 Agent 訊息「需要人處理」與最後錯誤，PR 保留不合併。平台問題（Sandbox 不可用、佇列、repo 未就緒）`detail_code=CODE_BUILD_PLATFORM_ERROR`，不交給 Agent 修。程式碼階段合計 Token 超過 `CODE_GENERATION_TOKEN_BUDGET` → `budget_exceeded`；建置合計等待超過 `CODE_BUILD_TOTAL_TIMEOUT_SECONDS` → `timeout`（`detail_code=CODE_BUILD_TIMEOUT`）。取消後不再觸發建置、不再呼叫模型（已在 sandbox-worker 執行中的那一次建置會跑完）。
+- **失敗**：自動修正 N 輪（A06／A07 的 `max_retries`，預設 3）仍未通過 → 階段 failed（`agent_error`、`detail_code=CODE_CHECKS_FAILED`），對話有 Agent 訊息「需要人處理」與最後錯誤，PR 保留不合併。平台問題（Sandbox 不可用、佇列、repo 未就緒）`detail_code=CODE_BUILD_PLATFORM_ERROR`，不交給 Agent 修。一次生成（確認、重新執行、PR 意見各算一次）的程式碼階段合計 Token 超過 `CODE_GENERATION_TOKEN_BUDGET` → `budget_exceeded`；建置合計等待超過 `CODE_BUILD_TOTAL_TIMEOUT_SECONDS` → `timeout`（`detail_code=CODE_BUILD_TIMEOUT`）。取消後不再觸發建置、不再呼叫模型（已在 sandbox-worker 執行中的那一次建置會跑完）。
 - **重新執行**：`POST /ai/tasks/{id}/retry` 讓失敗的程式碼階段從上次的狀態接續：已經通過且沒有新 commit 的服務略過；上次修正輪數用完而失敗的服務直接從上次的檢查結果開始新一輪修正（沿用同一個 feature branch 與 PR）。
 
 任務控制：`/ai/tasks/{id}/cancel|retry|handover` 的 `{id}` 可為父任務或子任務，一律作用在整棵任務樹，三者都寫稽核（`ai.task.cancel`／`ai.task.retry`／`ai.task.handover`）。

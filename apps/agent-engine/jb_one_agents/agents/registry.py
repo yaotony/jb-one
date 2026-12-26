@@ -66,7 +66,7 @@ class AgentDefinition:
     run: Callable[[Any], Awaitable[AgentResult]]
     # 交給模型的結構化輸出工具（模型只能用它們提交結果，沒有其他動作）
     model_tools: tuple[str, ...] = ()
-    # 程式碼階段（#53）：需要 CodeRuntime（應用 repo、建置）；執行前檢查對應 Agent 已啟用
+    # 程式碼階段（#53）：需要 CodeRuntime（應用 repo、建置）；有工作時才要求對應 Agent 已啟用
     code_stage: bool = False
     # 會呼叫模型（False：平台邏輯，例如建置與檢查階段；不檢查 Agent 是否啟用）
     uses_model: bool = True

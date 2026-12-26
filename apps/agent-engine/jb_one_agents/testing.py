@@ -537,10 +537,15 @@ class InMemoryCodeRuntime(InMemoryAgentRuntime):
     pr_events: list[tuple[str, Any]] = field(default_factory=list)
     turns: int = 25
     build_log: list[str] = field(default_factory=list)
+    enabled: bool = True
 
     @property
     def max_turns(self) -> int:
         return self.turns
+
+    @property
+    def agent_enabled(self) -> bool:
+        return self.enabled
 
     async def load_code_context(self) -> Any:
         from jb_one_agents.agents.code.ports import CodeContext

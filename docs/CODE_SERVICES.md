@@ -359,7 +359,7 @@ runner 由 `RunnerFactory(git, log)` 每次建置建立一個：`git` 是只限�
 | 工具 | 交給模型 | 限制 |
 |---|---|---|
 | `repo.read_tree`、`repo.read_file` | 是 | 只能讀這個應用 repo；單檔最多回 60,000 字 |
-| `repo.write_files` | 是 | **只能寫這個任務、這個服務的 feature branch**（寫 main 或其他分支一律 `ToolDeniedError`）；路徑只能在可寫範圍（A05：`<服務>/migrations/versions/` 與 `<服務>/tests/synthetic_data.py`；A06／A07：`<服務>/`；任何人都不能改 manifest）；不能有 `..`、絕對路徑；單檔 200 KB、一次 40 個檔；migration 不可以 `CREATE/DROP/ALTER SCHEMA`、`search_path`、`schema=`（只在應用自己的 schema） |
+| `repo.write_files` | 是 | **只能寫這個任務、這個服務的 feature branch**（寫 main 或其他分支一律 `ToolDeniedError`）；路徑只能在可寫範圍（A05：`<服務>/migrations/versions/` 與 `<服務>/tests/synthetic_data.py`；A06／A07：`<服務>/`；任何人都不能改 manifest）；**服務裡平台負責的檔案寫不進也刪不掉**（api：`Dockerfile`、`.dockerignore`、`pyproject.toml`、`alembic.ini`、`migrations/env.py`、`migrations/script.py.mako`、`service/main.py`、`service/settings.py`、`service/signature.py`、`service/auth.py`、三個模板測試；page：`Dockerfile`、`.dockerignore`、`package.json`、`tsconfig.json`、`eslint.config.mjs`、`vitest.config.ts`、`proxy.ts`、`lib/signature.ts`、`lib/config.ts`、`lib/identity.ts`、`lib/api-client.ts`、四個模板測試——簽章與驗章、非 root、search_path、品質檢查設定改了就能繞過檢查）；不能有 `..`、絕對路徑；單檔 200 KB、一次 40 個檔；migration 不可以 `CREATE/DROP/ALTER SCHEMA`、`search_path`、`schema=`（只在應用自己的 schema） |
 | `repo.open_pr` | 否（流程） | feature branch → main；已有開啟中的 PR 時沿用 |
 | `sandbox.run_checks` | 否（流程） | 觸發建置並等結果；受建置總時限與取消檢查 |
 | `sandbox.read_result` | 是 | 這個服務在這個任務裡最近一次建置 |
@@ -383,7 +383,9 @@ runner 由 `RunnerFactory(git, log)` 每次建置建立一個：`git` 是只限�
 
 - N＝該 Agent 的 `agents.max_retries`（A05～A07 預設 3，AI Agent 中心可調）。修正指令的遮罩後內容前 800 字與命中數寫進執行日誌（`type=fix`）。
 - 修正一律交給服務的 Agent（api→A06、page→A07）；A06 也可以修正 A05 寫的 migration。
-- **重新執行**（`POST /ai/tasks/{id}/retry`）：已通過且分支沒有新 commit 的服務略過；上次修正輪數用完的服務直接從上次的檢查結果開始新一輪（N 輪重新計算），不重寫。
+- **重新執行**（`POST /ai/tasks/{id}/retry`）：已通過且分支沒有新 commit 的服務略過；上次修正輪數用完的服務直接從上次的檢查結果開始新一輪（N 輪重新計算），不重寫；PR 已開但上次是平台問題、中途停掉或有人另外 push 了 commit 的服務，直接對分支 head 重跑檢查。
+- **修改既有服務**（`change=existing`）：不渲染模板，分支從 main 開出（manifest 不用改時，等 Agent 第一次寫入才建立分支）；A05 只把「分支相對 main 新增的 migration」當成這次已寫過，已有 migration 時新的要接在最新一個後面，合約的資料表都已存在時可以不寫檔。
+- **Agent 停用**：合約裡有該 Agent 要處理的服務時才要求它啟用（例如合約只有 api 服務時停用 A07 不影響任務）。
 
 ### PR 意見
 
@@ -393,10 +395,12 @@ Owner（或 `applications.manage`）在平台呼叫 `POST /services/{id}/pull-re
 
 | 設定 | 預設 | 說明 |
 |---|---|---|
-| `agents.token_budget`（A05～A07） | 200,000 | 每個階段每次執行的 Token 上限 |
-| `CODE_GENERATION_TOKEN_BUDGET` | 1,000,000 | 同一個任務所有程式碼階段合計的 Token 上限（用完 `budget_exceeded`，PR 保留） |
-| `CODE_BUILD_TOTAL_TIMEOUT_SECONDS` | 3,600 | 同一個任務所有建置合計的等待時間（超過 `timeout`／`CODE_BUILD_TIMEOUT`，PR 保留） |
-| `agents.timeout_seconds`（A05～A07） | 600 | 階段逾時；程式碼階段實際上限＝它＋建置總時限 |
+| `agents.token_budget`（A05／A06／A07） | 300,000／600,000／600,000 | 每個階段每次執行的 Token 上限 |
+| `CODE_GENERATION_TOKEN_BUDGET` | 2,000,000 | 一次生成所有程式碼階段合計的 Token 上限（用完 `budget_exceeded`，PR 保留） |
+| `CODE_BUILD_TOTAL_TIMEOUT_SECONDS` | 3,600 | 一次生成所有建置合計的等待時間（超過 `timeout`／`CODE_BUILD_TIMEOUT`，PR 保留） |
+| `agents.timeout_seconds`（A05／A06／A07） | 900／1,800／1,800 | 階段逾時；程式碼階段開始時寫回子任務的上限＝它＋建置總時限 |
+
+「一次生成」＝worker 這次接手父任務起算（父任務 `input.code_run_started_at`）：合約確認、重新執行、PR 意見各算一次，所以總預算用完後重新執行或留 PR 意見還能再跑。
 | `CODE_BUILD_POLL_SECONDS`、`CODE_AGENT_MAX_TURNS` | 3、25 | 輪詢間隔、工具迴圈上限 |
 
 `llm_calls.metadata` 記 `stage`（每個 Agent 的呼叫都有）與 `service`（程式碼階段），模型管理依階段彙總成本用。

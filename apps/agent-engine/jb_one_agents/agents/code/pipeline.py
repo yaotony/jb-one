@@ -209,8 +209,14 @@ async def deliver_service(
             "step", step="implement", status="skipped", service=service.name, reason="retry"
         )
         outcome = latest
+    elif state.pr_number is not None and head is not None:
+        # PR 已開：上次是平台問題、中途停掉，或有人另外 push 了新 commit → 不重寫，直接重跑檢查
+        await rt.log(
+            "step", step="implement", status="skipped", service=service.name, reason="recheck"
+        )
     else:
-        paths = await tools.read_tree(branch)
+        # 新服務讀 feature branch（模板）；既有服務的分支可能還沒開，read_tree 會退回 main
+        paths = await tools.read_tree()
         goal = "依合約實作這個服務" if service.change == "new" else "依合約修改這個既有服務"
         await run_tool_loop(
             rt,

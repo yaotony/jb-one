@@ -83,7 +83,7 @@ A03 **沒有**資料庫、HTTP、shell 工具。既有程式碼服務清單由 `
 | 工具 | 種類 | 作用 | 範圍 |
 |---|---|---|---|
 | `repo.read_tree`、`repo.read_file` | 交給模型 | 讀應用 repo 的檔案清單與文字檔 | 只限這個應用的 repo |
-| `repo.write_files` | 交給模型 | 一次一個 commit（完整內容或刪除） | **只能寫這個任務、這個服務的 feature branch**；路徑限可寫範圍（A05：`<服務>/migrations/versions/`、`<服務>/tests/synthetic_data.py`；A06／A07：`<服務>/`；manifest 誰都不能改）；migration 不可以建／刪／改 schema、`search_path`、`schema=` |
+| `repo.write_files` | 交給模型 | 一次一個 commit（完整內容或刪除） | **只能寫這個任務、這個服務的 feature branch**；路徑限可寫範圍（A05：`<服務>/migrations/versions/`、`<服務>/tests/synthetic_data.py`；A06／A07：`<服務>/`；manifest 誰都不能改）；服務裡平台負責的檔案（簽章與驗章、Dockerfile、migration 環境、品質檢查設定、模板測試）寫不進也刪不掉；migration 不可以建／刪／改 schema、`search_path`、`schema=` |
 | `repo.open_pr` | 內部（流程呼叫） | feature branch → main 開 PR，描述含合約摘要 | A06／A07 |
 | `sandbox.run_checks` | 內部（流程呼叫） | 觸發 #51 的建置與品質檢查（trigger=agent）並等結果 | A06／A07；受建置總時限、取消檢查 |
 | `sandbox.read_result` | 交給模型 | 讀這個服務在這個任務裡最近一次建置 | 唯讀 |
@@ -118,7 +118,7 @@ A05～A07 **沒有** shell、資料庫、網路（HTTP）工具，也碰不到 D
 | 重試 | **沒有階段自動重試**。Gateway 對 429／5xx 退避重試（最多 `AI_MAX_RETRIES`＝3 次，逾時不重試）；其餘失敗由使用者或 IT Admin 手動「重新執行」，上限＝父任務（A01）的 `max_retries`（預設 2），超過回 409 `AI_RETRY_LIMIT_REACHED` | `ai_task_controls.py` |
 | 輸出不合格 | Requirement Agent 最多再試 3 次；Architect Agent 重交上限＝該 Agent 的 `max_retries`＋1 次（預設 3 次）；仍失敗 → `AI_INVALID_OUTPUT` | `agents/requirement/graph.py`、`agents/architect/contract/graph.py` |
 | 自動修正（#53） | 程式碼服務檢查失敗 → 失敗項目與重點錯誤（遮罩）交回服務的 Agent 修正並重建，最多 `max_retries` 輪（A05～A07 預設 3）；超過 → 對話「需要人處理」、任務 failed、PR 保留不合併。平台問題（Sandbox、佇列、repo）不交給 Agent 修 | `agents/code/pipeline.py` |
-| 程式碼階段總預算與時限（#53） | 同一個任務所有程式碼階段合計 Token ≤ `CODE_GENERATION_TOKEN_BUDGET`（預設 1,000,000）；所有建置合計等待 ≤ `CODE_BUILD_TOTAL_TIMEOUT_SECONDS`（預設 3,600）；一次寫程式的工具迴圈 ≤ `CODE_AGENT_MAX_TURNS`（25）輪。程式碼階段的階段逾時＝Agent 的 `timeout_seconds`＋建置總時限 | `apps/worker/jb_one_worker/code_runtime.py`、`agents/code/loop.py` |
+| 程式碼階段總預算與時限（#53） | 一次生成（合約確認、重新執行、PR 意見各算一次）所有程式碼階段合計 Token ≤ `CODE_GENERATION_TOKEN_BUDGET`（預設 2,000,000）；所有建置合計等待 ≤ `CODE_BUILD_TOTAL_TIMEOUT_SECONDS`（預設 3,600）；一次寫程式的工具迴圈 ≤ `CODE_AGENT_MAX_TURNS`（25）輪。程式碼階段的階段逾時＝Agent 的 `timeout_seconds`＋建置總時限 | `apps/worker/jb_one_worker/code_runtime.py`、`agents/code/loop.py` |
 | 取消與接管 | worker 在每個階段開始前、每次模型呼叫前檢查 `cancel_requested`；停止後不再呼叫 Provider。人工接管由 API 直接轉 `handed_over`（worker 不存在時也有出口） | `apps/worker` |
 | 同時執行 | 全平台 `AI_MAX_CONCURRENT_TASKS`（預設 10），超過排隊 | `apps/worker/concurrency.py` |
 | 每月成本上限 | 達 `AI_MONTHLY_BUDGET_TWD` 後拒絕新任務 | Gateway、`POST /ai/generate` |

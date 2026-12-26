@@ -36,7 +36,7 @@ class WorkerSettings(DatabaseSettings, AiContextSettings):
     )
     gitea_timeout_seconds: float = Field(default=30.0, gt=0, le=300)
     code_generation_token_budget: int = Field(
-        default=1_000_000,
+        default=2_000_000,
         ge=1_000,
         le=50_000_000,
         description="一次生成（同一個父任務）所有程式碼階段合計的 Token 上限；用完任務 failed",

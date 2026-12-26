@@ -8,7 +8,8 @@ FastAPI 服務：平台已經用模板建立好服務骨架（service/main.py、
 routes/contract.py 的每個端點目前回 501），你要依合約完成實作。
 
 ## 你要交付
-- 合約每個端點的實作（service/routes/contract.py 或拆成多個 routes 模組）：輸入驗證用 Pydantic
+- 合約每個端點的實作：寫在 service/routes/contract.py 的 `router`（要拆模組時在 contract.py 裡
+  `router.include_router(...)`；service/main.py 是平台檔案，不能改）。輸入驗證用 Pydantic
   模型、錯誤回 `{{"success": false, "error": {{"code": "...", "message": "中文說明"}}}}` 與正確的 HTTP 狀態碼、
   成功回 `{{"success": true, "data": ...}}`。
 - 需要資料庫時用 service/db.py 的 `get_engine()`（SQLAlchemy）；資料表由 Database Agent 寫好的

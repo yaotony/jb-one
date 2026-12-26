@@ -201,7 +201,11 @@ async def test_seed_applies_defaults_when_code_agents_become_implemented(
     assert [(r["implemented"], r["status"], r["max_retries"]) for r in rows] == [
         (True, "enabled", 3)
     ] * 3
-    assert {(r["token_budget"], r["timeout_seconds"]) for r in rows} == {(200_000, 600)}
+    assert [(r["token_budget"], r["timeout_seconds"]) for r in rows] == [
+        (300_000, 900),
+        (600_000, 1_800),
+        (600_000, 1_800),
+    ]
 
     await _execute(scratch_database, "UPDATE agents SET max_retries = 1 WHERE code = 'A06'")
     _ok([str(SEED_SCRIPT)], scratch_database)

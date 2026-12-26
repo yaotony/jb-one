@@ -140,7 +140,7 @@ AI 寫的程式碼只在用過即丟的 Sandbox 容器裡建置與執行（#40�
 A05～A07 寫程式碼的能力完全由程式碼定義的工具決定（ADR-0005，`jb_one_agents/tools/code.py`），不靠 prompt：
 
 - **只有 8 個工具**：讀 repo、寫 feature branch、開 PR、觸發建置、讀建置結果、讀合約、讀 DSL。沒有 shell、資料庫、網路（HTTP）工具；列舉測試斷言工具清單裡沒有這類名稱。
-- **分支限制**：`repo.write_files` 只能寫 `ai/<父任務 id>/<服務>`；指定 main 或任何其他分支都在平台這端就被拒（`ToolDeniedError`、寫執行日誌），Gitea 的 main 分支保護是第二道。路徑只能在該 Agent 的可寫範圍，不能改 manifest，不能有 `..` 或絕對路徑；migration 不可以建／刪／改 schema、`search_path` 或 `schema=`。
+- **分支限制**：`repo.write_files` 只能寫 `ai/<父任務 id>/<服務>`；指定 main 或任何其他分支都在平台這端就被拒（`ToolDeniedError`、寫執行日誌），Gitea 的 main 分支保護是第二道。路徑只能在該 Agent 的可寫範圍，不能改 manifest，不能有 `..` 或絕對路徑；服務裡平台負責的檔案（簽章與驗章的 `signature.py`／`auth.py`／`main.py`／`settings.py`／`proxy.ts`／`lib/*.ts`、Dockerfile、`migrations/env.py`、品質檢查設定與模板測試）在工具層就拒絕寫入與刪除，Agent 無法用改設定或刪測試的方式讓檢查「通過」；migration 不可以建／刪／改 schema、`search_path` 或 `schema=`。
 - **憑證**：agents worker 用該應用 repo 的 Agent token（`SECRETS_ENCRYPTION_KEY` 解密、只限那個 repo、不能直接 push main），不用 Gitea 管理 token；token 不寫日誌、不進模型。agents worker 沒有 Docker socket，建置一律交給 sandbox-worker。
 - **遮罩**：程式碼、建置結果送模型前經 Gateway 遮罩；修正指令與 PR 意見在寫進執行日誌與送出前，先用同一套規則遮罩。
 - **終止條件**：自動修正最多 N 輪（A05～A07 的 `max_retries`）、工具迴圈最多 `CODE_AGENT_MAX_TURNS` 輪、程式碼階段 Token 總預算與建置總時限都由程式碼強制；超過時任務 failed、PR 保留不合併，取消後不再觸發建置也不再呼叫模型。

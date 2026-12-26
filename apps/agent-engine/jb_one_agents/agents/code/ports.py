@@ -24,16 +24,12 @@ from jb_one_git import GitClient
 
 BuildStatus = Literal["passed", "failed"]
 
-# 平台這一端的問題（不是服務程式碼的錯）：不交給 Agent 修正，任務直接失敗
+# 平台這一端的問題（不是服務程式碼的錯）：不交給 Agent 修正，任務直接失敗。
+# 來源：SANDBOX_UNAVAILABLE（jb_one_sandbox）、REPO_NOT_READY／INTERNAL_ERROR（worker builds.py）、
+# QUEUE_UNAVAILABLE（佇列不可用）、STALE_BUILD（api 的重試把卡住的建置標失敗）。
+# SANDBOX_BUILD_FAILED、SANDBOX_SOURCE_INVALID、CHECKS_FAILED 是程式碼本身的問題，交給 Agent 修。
 PLATFORM_BUILD_ERRORS: frozenset[str] = frozenset(
-    {
-        "SANDBOX_UNAVAILABLE",
-        "QUEUE_UNAVAILABLE",
-        "REPO_NOT_READY",
-        "INTERNAL_ERROR",
-        "STALE_BUILD",
-        "BUILD_TIME_EXCEEDED",
-    }
+    {"SANDBOX_UNAVAILABLE", "QUEUE_UNAVAILABLE", "REPO_NOT_READY", "INTERNAL_ERROR", "STALE_BUILD"}
 )
 
 
@@ -153,12 +149,29 @@ class CodeContext:
         return self.states.get(name) or ServiceState()
 
 
+def require_agent_enabled(runtime: CodeRuntime, agent_name: str, services: list[str]) -> None:
+    """有工作才要求 Agent 已啟用；停用 → `AgentError("AI_AGENT_DISABLED")`。"""
+    from jb_one_agents.agents.base import AgentError
+
+    if services and not runtime.agent_enabled:
+        raise AgentError(
+            "AI_AGENT_DISABLED",
+            f"{agent_name} 目前停用（要處理 {'、'.join(services)}），請聯絡資訊中心啟用後重新執行",
+        )
+
+
 class CodeRuntime(AgentRuntime, Protocol):
     """程式碼階段的執行環境（AgentRuntime＋下列能力）。"""
 
     @property
     def max_turns(self) -> int:
         """一次「寫程式」的工具迴圈最多幾輪模型呼叫（worker 設定 `CODE_AGENT_MAX_TURNS`）。"""
+        ...
+
+    @property
+    def agent_enabled(self) -> bool:
+        """這個階段的 Agent 在 `agents` 表是否啟用。合約裡有它要處理的服務時才檢查
+        （`require_agent_enabled`）：沒有工作的階段就算 Agent 停用也直接 succeeded。"""
         ...
 
     async def load_code_context(self) -> CodeContext: ...

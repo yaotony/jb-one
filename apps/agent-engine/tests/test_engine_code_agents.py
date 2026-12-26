@@ -82,9 +82,12 @@ async def bench(
     *services: dict[str, Any],
     scripts: dict[Any, Script] | None = None,
     retries: int = 3,
+    main_files: dict[str, str | None] | None = None,
 ) -> Bench:
     git = FakeGitClient()
     info = await git.create_repo("workhour_ab12cd")
+    if main_files:  # 既有服務：先放進 main（之後才上分支保護）
+        await git.commit_files(info.full_name, "main", main_files, "existing service")
     await git.protect_branch(info.full_name, "main", required_status_contexts=("jb-one/checks",))
     sandbox = FakeSandbox(scripts=scripts or {})
     fake = FakeProvider(list(steps))
@@ -466,3 +469,147 @@ async def test_token_budget_exhausted_stops_before_next_call() -> None:
     with pytest.raises(BudgetExceededError):
         await run_backend_agent(b.rt)
     assert b.fake.calls == 1 and b.sandbox.calls == []
+
+
+# ---- 修改既有服務（reviewer 阻擋 1、2）----
+
+
+def _existing_main(contract_service: dict[str, Any]) -> dict[str, str | None]:
+    """main 上已有這個服務（模板＋一個 migration）與相同的 manifest。"""
+    from jb_one_codegen import manifest_entry, render_manifest, render_service
+
+    contract = parse_service_contract(sample_contract(contract_service)).services[0]
+    files: dict[str, str | None] = dict(
+        render_service(contract.kind, contract.name, contract.codegen_contract())
+    )
+    files[MANIFEST_FILENAME] = render_manifest(
+        [manifest_entry(contract.kind, contract.name, contract.codegen_contract())]
+    )
+    files[f"{API}/migrations/versions/0001_init.py"] = (
+        '"""init"""\nrevision = "0001"\ndown_revision = None\n'
+    )
+    return files
+
+
+async def test_existing_service_is_modified_on_branch_from_main() -> None:
+    service = sample_api_service(change="existing")
+    new_migration = {
+        f"{API}/migrations/versions/0002_weekly_hours.py": (
+            'revision = "0002"\ndown_revision = "0001"\n'
+        )
+    }
+    b = await bench(
+        [code_turn(new_migration, "補 weekly_hours"), code_turn(sample_api_code(note="改"))],
+        service,
+        main_files=_existing_main(service),
+    )
+    b.use("database", "A05")
+    database = await run_database_agent(b.rt)
+    # main 上原有的 migration 不算「已寫過」：A05 照樣執行並接在最新的 migration 後面
+    assert database.data["code_database"][0]["status"] == "written"
+    migration_prompt = b.fake.requests[0].messages[0].content
+    assert isinstance(migration_prompt, str) and "0001_init.py" in migration_prompt
+    b.use("backend", "A06")
+    backend = await run_backend_agent(b.rt)
+    assert backend.data["code_backend"][0]["status"] == "passed"
+    files = b.files()
+    assert f"{API}/migrations/versions/0002_weekly_hours.py" in files
+    assert "改" in files[f"{API}/service/routes/contract.py"]
+    implement_prompt = b.fake.requests[1].messages[0].content
+    assert isinstance(implement_prompt, str) and "既有服務" in implement_prompt
+    [pull] = b.git.repo(b.repo).pulls.values()
+    assert pull.head == b.branch()
+
+
+async def test_existing_service_without_new_tables_may_write_nothing() -> None:
+    service = sample_api_service(change="existing")
+    b = await bench(
+        [
+            FakeStep.reply(
+                "",
+                tool_calls=[("done", "submit_work", {"summary": "資料表都已存在"})],
+            )
+        ],
+        service,
+        main_files=_existing_main(service),
+    )
+    b.use("database", "A05")
+    result = await run_database_agent(b.rt)
+    assert result.data["code_database"][0]["status"] == "unchanged"
+    assert set(b.git.repo(b.repo).branches) == {"main"}
+
+
+# ---- 受保護的檔案（reviewer 阻擋 3）----
+
+
+async def test_platform_files_inside_service_are_protected() -> None:
+    b = await bench([])
+    tools = CodeTools(b.rt, b.git, _scope(b), await _context(b))
+    for name in (
+        "service/signature.py",
+        "service/auth.py",
+        "service/main.py",
+        "service/settings.py",
+        "Dockerfile",
+        "migrations/env.py",
+        "alembic.ini",
+        "pyproject.toml",
+        "tests/test_signature.py",
+    ):
+        with pytest.raises(ToolDeniedError, match="平台負責"):
+            await tools.write_files({f"{API}/{name}": "x = 1\n"}, "x")
+        with pytest.raises(ToolDeniedError):
+            await tools.write_files({f"{API}/{name}": None}, "x")  # 刪除也不行
+    page = CodeTools(
+        b.rt,
+        b.git,
+        ToolScope(b.repo, b.branch(PAGE), PAGE, "page", (f"{PAGE}/",), CODE_TOOL_NAMES),
+        await _context(b),
+    )
+    for name in (
+        "proxy.ts",
+        "lib/signature.ts",
+        "lib/api-client.ts",
+        "package.json",
+        "tsconfig.json",
+    ):
+        with pytest.raises(ToolDeniedError):
+            await page.write_files({f"{PAGE}/{name}": "x"}, "x")
+    assert b.git.calls.count("commit_files") == 0
+    # 服務自己的程式碼可以寫
+    ok = await tools.write_files({f"{API}/service/routes/contract.py": "x = 1\n"}, "feat: x")
+    assert ok.branch == b.branch()
+
+
+# ---- Agent 停用（reviewer 阻擋 4）----
+
+
+async def test_disabled_agent_without_work_succeeds_with_work_fails() -> None:
+    b = await bench([], sample_api_service(tables=[]))
+    b.rt.enabled = False
+    b.use("frontend", "A07")
+    assert (await run_frontend_agent(b.rt)).data == {"code_frontend": []}
+    b.use("database", "A05")
+    assert (await run_database_agent(b.rt)).data == {"code_database": []}
+    b.use("backend", "A06")
+    with pytest.raises(AgentError) as info:
+        await run_backend_agent(b.rt)
+    assert info.value.code == "AI_AGENT_DISABLED"
+    assert b.fake.calls == 0
+
+
+# ---- 平台錯誤後重新執行：不重寫，直接重跑檢查 ----
+
+
+async def test_retry_after_platform_error_rechecks_without_rewriting() -> None:
+    b = await bench(
+        [code_turn(sample_api_code())],
+        sample_api_service(tables=[]),
+        scripts={(API, 1): Script(unavailable="Docker 連不上")},
+    )
+    b.use("backend", "A06")
+    with pytest.raises(AgentError):
+        await run_backend_agent(b.rt)
+    result = await run_backend_agent(b.rt)
+    assert result.data["code_backend"][0]["attempt"] == 2
+    assert b.fake.calls == 1  # 第二次沒有呼叫模型
