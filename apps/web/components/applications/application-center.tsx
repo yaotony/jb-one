@@ -22,9 +22,13 @@ const TABS = [{ id: "code-services", label: "程式碼服務" }] as const;
 export function ApplicationCenter({
   projectId,
   clientOptions,
+  initialServiceId,
+  initialBuildId,
 }: {
   projectId: string;
   clientOptions?: AuthedClientOptions;
+  initialServiceId?: string | null;
+  initialBuildId?: string | null;
 }) {
   const [state, setState] = useState<LoadState>({ phase: "loading" });
   const activeTab: (typeof TABS)[number]["id"] = "code-services";
@@ -72,7 +76,12 @@ export function ApplicationCenter({
               </span>
             ))}
           </nav>
-          <CodeServicesTab applicationId={state.application.id} clientOptions={clientOptions} />
+          <CodeServicesTab
+            applicationId={state.application.id}
+            clientOptions={clientOptions}
+            initialServiceId={initialServiceId}
+            initialBuildId={initialBuildId}
+          />
         </>
       ) : null}
     </>

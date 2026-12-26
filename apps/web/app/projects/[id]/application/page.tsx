@@ -4,7 +4,15 @@ import { ApplicationCenter } from "@/components/applications/application-center"
 
 export const metadata: Metadata = { title: "應用程式中心" };
 
-export default async function ApplicationPage({ params }: { params: Promise<{ id: string }> }) {
+export default async function ApplicationPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ id: string }>;
+  searchParams: Promise<{ service?: string | string[]; build?: string | string[] }>;
+}) {
   const { id } = await params;
-  return <ApplicationCenter projectId={id} />;
+  const query = await searchParams;
+  const first = (value: string | string[] | undefined) => (Array.isArray(value) ? value[0] : value) ?? null;
+  return <ApplicationCenter projectId={id} initialServiceId={first(query.service)} initialBuildId={first(query.build)} />;
 }

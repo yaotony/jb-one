@@ -23,6 +23,19 @@ class AiUsageData(BaseModel):
     unpriced_calls: int = Field(description="缺價格、成本未計入的成功呼叫數")
 
 
+class AiStageUsageItem(BaseModel):
+    stage: str = Field(description="llm_calls.metadata.stage；沒有 stage 的呼叫不列入")
+    calls: int
+    input_tokens: int
+    output_tokens: int
+    cost_twd: float
+
+
+class AiStageUsageData(BaseModel):
+    month: str = Field(description="UTC 月份，例如 2026-12")
+    stages: list[AiStageUsageItem] = Field(description="依成本由大到小")
+
+
 class ProviderItem(BaseModel):
     name: str
     label: str

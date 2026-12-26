@@ -18,6 +18,7 @@ interface World {
   calls: { method: string; path: string; body: unknown }[];
   failNext?: { status: number; code: string; message: string };
   created?: Build;
+  commentResult?: unknown;
   retried?: Build;
 }
 
@@ -37,6 +38,9 @@ function fakeBackend(world: World) {
     if (/^\/api\/v1\/services\/[^/]+\/builds$/.test(path) && method === "GET") return jsonResponse(ok(world.builds));
     if (/^\/api\/v1\/services\/[^/]+\/builds$/.test(path) && method === "POST") {
       return jsonResponse(ok(world.created), 202);
+    }
+    if (/^\/api\/v1\/services\/[^/]+\/pull-requests\/\d+\/comments$/.test(path) && method === "POST") {
+      return jsonResponse(ok(world.commentResult), 202);
     }
     const retry = /^\/api\/v1\/builds\/([^/]+)\/retry$/.exec(path);
     if (retry && method === "POST") return jsonResponse(ok(world.retried), 202);
@@ -336,4 +340,95 @@ describe("CodeServicesTab", () => {
     await new Promise((resolve) => setTimeout(resolve, 3300));
     expect(polls()).toBe(finished);
   }, 20000);
+
+  describe("PR 留意見（#55）", () => {
+    const prBuild = (over: Partial<Build> = {}) =>
+      makeBuild({ id: "b-3", pr_number: 7, task_id: "t-1", ...over });
+    const prWorld = (build: Build) =>
+      newWorld({
+        builds: [makeSummary({ id: "b-3", pr_number: 7, task_id: "t-1" })],
+        buildResponses: { "b-3": [build] },
+        commentResult: {
+          service_id: "s-1",
+          pr_number: 7,
+          task_id: "t-1-backend",
+          stage: "backend",
+          revision_id: "r-1",
+          gitea_comment_id: 11,
+          task_status: "queued",
+        },
+      });
+
+    async function openBuild(user: ReturnType<typeof userEvent.setup>) {
+      await openService(user);
+      await user.click(await screen.findByRole("button", { name: /開啟建置/ }));
+    }
+
+    it("送出意見呼叫 POST /services/{id}/pull-requests/{number}/comments，成功後顯示「已交給 Agent 重跑」", async () => {
+      const user = userEvent.setup();
+      const world = prWorld(prBuild());
+      renderTab(world);
+      await openBuild(user);
+      await user.type(await screen.findByLabelText("對 PR #7 留意見"), "請加上部門小計");
+      await user.click(screen.getByRole("button", { name: "送出意見" }));
+
+      expect(await screen.findByText("已交給 Agent 重跑")).toBeInTheDocument();
+      const call = world.calls.find((c) => c.method === "POST" && c.path.endsWith("/comments"));
+      expect(call).toEqual({
+        method: "POST",
+        path: "/api/v1/services/s-1/pull-requests/7/comments",
+        body: { body: "請加上部門小計" },
+      });
+      expect(screen.getByLabelText("對 PR #7 留意見")).toHaveValue("");
+    });
+
+    it("空白意見不送出；後端回 409 時顯示錯誤、不顯示已交給 Agent", async () => {
+      const user = userEvent.setup();
+      const world = prWorld(prBuild());
+      renderTab(world);
+      await openBuild(user);
+      await screen.findByLabelText("對 PR #7 留意見");
+      await user.click(screen.getByRole("button", { name: "送出意見" }));
+      expect(await screen.findByText("請輸入意見內容。")).toBeInTheDocument();
+      expect(world.calls.some((c) => c.path.endsWith("/comments"))).toBe(false);
+
+      world.failNext = { status: 409, code: "CONFLICT", message: "任務正在執行" };
+      await user.type(screen.getByLabelText("對 PR #7 留意見"), "再試一次");
+      await user.click(screen.getByRole("button", { name: "送出意見" }));
+      expect(await screen.findByText("任務正在執行")).toBeInTheDocument();
+      expect(screen.queryByText("已交給 Agent 重跑")).not.toBeInTheDocument();
+    });
+
+    it("沒有管理權限（can_manage=false）時不顯示輸入框", async () => {
+      const user = userEvent.setup();
+      renderTab(prWorld(prBuild({ can_manage: false })));
+      await openBuild(user);
+      await screen.findByRole("tablist", { name: "建置詳情" });
+      expect(screen.queryByLabelText("對 PR #7 留意見")).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "送出意見" })).not.toBeInTheDocument();
+    });
+
+    it("不是 AI 任務開的 PR（沒有 task_id）或沒有 PR 時不顯示", async () => {
+      const user = userEvent.setup();
+      renderTab(prWorld(prBuild({ task_id: null })));
+      await openBuild(user);
+      await screen.findByRole("tablist", { name: "建置詳情" });
+      expect(screen.queryByLabelText("對 PR #7 留意見")).not.toBeInTheDocument();
+    });
+  });
+
+  it("從工作區連結進來（initialServiceId、initialBuildId）直接選到服務與建置詳情", async () => {
+    const world = newWorld();
+    render(
+      <CodeServicesTab
+        applicationId="a-1"
+        clientOptions={clientOptions(fakeBackend(world))}
+        initialServiceId="s-1"
+        initialBuildId="b-2"
+      />,
+    );
+    expect(await screen.findByRole("region", { name: /建置詳情/ })).toBeInTheDocument();
+    expect(await screen.findByText("ruff 檢查未通過")).toBeInTheDocument();
+    expect(await screen.findByRole("region", { name: /建置紀錄/ })).toBeInTheDocument();
+  });
 });

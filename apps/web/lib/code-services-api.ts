@@ -5,6 +5,7 @@ import type {
   BuildLog,
   BuildSummary,
   CodeService,
+  PullRequestCommentResult,
   TriggerBuildRequest,
 } from "@jb-one/shared-types";
 
@@ -71,4 +72,13 @@ export function getBuildDiff(buildId: string, options?: AuthedClientOptions) {
 /** 重試失敗的建置：只有 status=failed 可以，否則 409；回 202 與新建置。 */
 export function retryBuild(buildId: string, options?: AuthedClientOptions) {
   return authedFetch<Build>(`/api/v1/builds/${enc(buildId)}/retry`, { method: "POST" }, options);
+}
+
+/** 對 AI 開的 PR 留意見：回 202，意見交給程式碼階段 Agent 重跑（#53）；需 `can_manage`。 */
+export function commentPullRequest(serviceId: string, prNumber: number, body: string, options?: AuthedClientOptions) {
+  return authedFetch<PullRequestCommentResult>(
+    `/api/v1/services/${enc(serviceId)}/pull-requests/${enc(String(prNumber))}/comments`,
+    { method: "POST", body: JSON.stringify({ body }) },
+    options,
+  );
 }

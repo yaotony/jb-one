@@ -19,6 +19,23 @@ export interface AiUsage {
   unpriced_calls: number;
 }
 
+/** GET /api/v1/ai/usage/stages 的每一項：本月依 `llm_calls.metadata.stage` 彙總（需 `ai.usage.read`，#55）。 */
+export interface AiStageUsageItem {
+  /** requirement、architecture、database、backend、frontend… */
+  stage: string;
+  calls: number;
+  input_tokens: number;
+  output_tokens: number;
+  /** NT$，僅供顯示。 */
+  cost_twd: number;
+}
+
+export interface AiStageUsage {
+  month: string;
+  /** 依成本由大到小；沒有 stage 的呼叫不列入。 */
+  stages: AiStageUsageItem[];
+}
+
 /** GET /api/v1/ai/providers 的每一項（需 `agents.read`）。不含 API key。 */
 export interface AiProvider {
   name: "anthropic" | "openai" | "local" | (string & {});

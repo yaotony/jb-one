@@ -29,17 +29,22 @@ const KIND_LABEL: Record<CodeService["kind"], string> = { api: "api", page: "pag
 export function CodeServicesTab({
   applicationId,
   clientOptions,
+  initialServiceId = null,
+  initialBuildId = null,
 }: {
   applicationId: string;
   clientOptions?: AuthedClientOptions;
+  /** 從工作區右欄的建置連結進來時，直接選到這個服務與建置 */
+  initialServiceId?: string | null;
+  initialBuildId?: string | null;
 }) {
   const [services, setServices] = useState<Loadable<CodeService[]>>({ phase: "loading" });
-  const [serviceId, setServiceId] = useState<string | null>(null);
+  const [serviceId, setServiceId] = useState<string | null>(initialServiceId);
   /** `serviceId` 記錄這份列表屬於哪個服務；換服務時列表視為載入中。 */
   const [buildsState, setBuilds] = useState<Loadable<BuildSummary[]> & { serviceId?: string }>({ phase: "loading" });
   const builds: Loadable<BuildSummary[]> =
     buildsState.serviceId === serviceId ? buildsState : { phase: "loading" };
-  const [buildId, setBuildId] = useState<string | null>(null);
+  const [buildId, setBuildId] = useState<string | null>(initialBuildId);
   const [branch, setBranch] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [triggerError, setTriggerError] = useState<string | null>(null);
@@ -277,7 +282,7 @@ export function CodeServicesTab({
         </Copy>
       ) : null}
 
-      {selected && buildId ? (
+      {buildId ? (
         <Copy paper="white" aria-labelledby="build-detail-title">
           <h2 id="build-detail-title" className="mb-3">建置詳情</h2>
           <BuildDetail

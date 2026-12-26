@@ -90,6 +90,59 @@ describe("模型管理頁 /agents/models", () => {
     expect(within(openai).queryByRole("button")).not.toBeInTheDocument();
   });
 
+  it("成本分項：依 stage 列出呼叫、Token、成本與占比（#55）", async () => {
+    mockApi({
+      "GET /api/v1/ai/usage": () => ok(usage()),
+      "GET /api/v1/ai/usage/stages": () =>
+        ok({
+          month: "2026-12",
+          stages: [
+            { stage: "backend", calls: 12, input_tokens: 90000, output_tokens: 30000, cost_twd: 75.5 },
+            { stage: "frontend", calls: 4, input_tokens: 20000, output_tokens: 8000, cost_twd: 24.5 },
+            { stage: "custom_stage", calls: 1, input_tokens: 10, output_tokens: 5, cost_twd: 0 },
+          ],
+        }),
+      "GET /api/v1/ai/providers": () => ok(providers()),
+    });
+    render(<ModelsPage />);
+    const section = await screen.findByTestId("stage-costs");
+    const backend = within(section).getByTestId("stage-cost-backend");
+    expect(backend).toHaveTextContent("後端");
+    expect(backend).toHaveTextContent("12");
+    expect(backend).toHaveTextContent("90,000");
+    expect(backend).toHaveTextContent("30,000");
+    expect(backend).toHaveTextContent("NT$75.50");
+    expect(backend).toHaveTextContent("75.5%");
+    expect(within(section).getByTestId("stage-cost-frontend")).toHaveTextContent("24.5%");
+    expect(within(section).getByTestId("stage-cost-custom_stage")).toHaveTextContent("custom_stage");
+    // 依成本由大到小
+    const rows = within(section).getAllByRole("row").slice(1);
+    expect(rows.map((r) => r.getAttribute("data-testid"))).toEqual([
+      "stage-cost-backend",
+      "stage-cost-frontend",
+      "stage-cost-custom_stage",
+    ]);
+  });
+
+  it("成本分項沒有資料時不顯示；沒有 ai.usage.read 時不呼叫", async () => {
+    const api = mockApi({
+      "GET /api/v1/ai/usage": () => ok(usage()),
+      "GET /api/v1/ai/usage/stages": () => ok({ month: "2026-12", stages: [] }),
+      "GET /api/v1/ai/providers": () => ok(providers()),
+    });
+    const { unmount } = render(<ModelsPage />);
+    await screen.findByTestId("provider-anthropic");
+    await waitFor(() => expect(api.calls.some((c) => c.key === "GET /api/v1/ai/usage/stages")).toBe(true));
+    expect(screen.queryByTestId("stage-costs")).not.toBeInTheDocument();
+    unmount();
+
+    permissions = ["agents.read"];
+    api.calls.length = 0;
+    render(<ModelsPage />);
+    await screen.findByTestId("provider-anthropic");
+    expect(api.calls.some((c) => c.key.includes("/ai/usage"))).toBe(false);
+  });
+
   it("按「測試連線」送出 POST，顯示回應摘要、Token、延遲、成本，並重新載入狀態", async () => {
     const api = mockApi({
       "GET /api/v1/ai/usage": () => ok(usage()),

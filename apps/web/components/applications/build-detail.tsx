@@ -1,11 +1,12 @@
 "use client";
 
 import type { Build, BuildDiff, BuildLog } from "@jb-one/shared-types";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 
 import { Button } from "@/components/ui/button";
+import { Label } from "@/components/ui/field";
 import { ErrorState, LoadingState } from "@/components/ui/state";
-import { getBuild, getBuildDiff, getBuildLog, retryBuild } from "@/lib/code-services-api";
+import { commentPullRequest, getBuild, getBuildDiff, getBuildLog, retryBuild } from "@/lib/code-services-api";
 import { describeFailure, type AuthedClientOptions } from "@/lib/projects-api";
 import { cn } from "@/lib/utils";
 import {
@@ -158,6 +159,15 @@ export function BuildDetail({
         ))}
       </div>
 
+      {data.pr_number !== null && data.task_id !== null && data.can_manage ? (
+        <PullRequestComment
+          key={`${data.service_id}:${data.pr_number}`}
+          serviceId={data.service_id}
+          prNumber={data.pr_number}
+          clientOptions={clientOptions}
+        />
+      ) : null}
+
       {tab === "checks" ? <ChecksPanel build={data} /> : null}
       {tab === "log" ? <LogPanel buildId={buildId} status={data.status} clientOptions={clientOptions} /> : null}
       {tab === "diff" ? <DiffPanel buildId={buildId} clientOptions={clientOptions} /> : null}
@@ -253,4 +263,71 @@ function DiffPanel({ buildId, clientOptions }: { buildId: string; clientOptions?
   if (state.phase === "loading") return <LoadingState label="正在載入程式碼差異…" />;
   if (state.phase === "error") return <ErrorState title="無法載入程式碼差異">{state.message}</ErrorState>;
   return <DiffViewer diff={state.data} />;
+}
+
+const COMMENT_MAX_LENGTH = 4000;
+
+/**
+ * 對 AI 開的 PR 留意見（#53）：意見交給程式碼階段的 Agent 重跑；
+ * 只有能管理這個應用的人（`can_manage`）看得到，其他人整塊不顯示。
+ */
+function PullRequestComment({
+  serviceId,
+  prNumber,
+  clientOptions,
+}: {
+  serviceId: string;
+  prNumber: number;
+  clientOptions?: AuthedClientOptions;
+}) {
+  const [body, setBody] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [handedOver, setHandedOver] = useState(false);
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    const text = body.trim();
+    if (!text) {
+      setError("請輸入意見內容。");
+      return;
+    }
+    setSubmitting(true);
+    setError(null);
+    setHandedOver(false);
+    const result = await commentPullRequest(serviceId, prNumber, text, clientOptions);
+    setSubmitting(false);
+    if (!result.ok) {
+      setError(describeFailure(result));
+      return;
+    }
+    setBody("");
+    setHandedOver(true);
+  };
+
+  return (
+    <form aria-label="PR 留意見" className="space-y-2" onSubmit={(e) => void submit(e)} noValidate>
+      <Label htmlFor={`pr-comment-${prNumber}`}>對 PR #{prNumber} 留意見</Label>
+      <textarea
+        id={`pr-comment-${prNumber}`}
+        className="field-input min-h-[72px] w-full"
+        value={body}
+        maxLength={COMMENT_MAX_LENGTH}
+        onChange={(e) => setBody(e.target.value)}
+        placeholder="例如：匯出的 Excel 請加上部門小計"
+      />
+      <div className="flex flex-wrap items-center gap-3">
+        <Button type="submit" disabled={submitting}>
+          {submitting ? "送出中…" : "送出意見"}
+        </Button>
+        <span className="text-xs text-ink-3">Agent 會依意見產生新 commit，重跑建置與檢查。</span>
+      </div>
+      {error ? <ErrorState title="無法送出意見">{error}</ErrorState> : null}
+      {handedOver ? (
+        <p role="status" className="text-ok">
+          已交給 Agent 重跑
+        </p>
+      ) : null}
+    </form>
+  );
 }

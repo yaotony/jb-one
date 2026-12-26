@@ -3,6 +3,7 @@ import type {
   AgentUpdate,
   AiProvider,
   AiProviderTestResult,
+  AiStageUsage,
   AiUsage,
   PageMeta,
   TaskExecution,
@@ -20,6 +21,10 @@ import { authFetch, type ApiClientOptions, type ApiResult } from "./api-client";
 
 export const getAiUsage = (options?: ApiClientOptions): Promise<ApiResult<AiUsage>> =>
   authFetch<AiUsage>("/api/v1/ai/usage", {}, options);
+
+/** 本月依 `llm_calls.metadata.stage` 彙總的成本分項（#55）。 */
+export const getAiStageUsage = (options?: ApiClientOptions): Promise<ApiResult<AiStageUsage>> =>
+  authFetch<AiStageUsage>("/api/v1/ai/usage/stages", {}, options);
 
 export const listAiProviders = (options?: ApiClientOptions): Promise<ApiResult<AiProvider[]>> =>
   authFetch<AiProvider[]>("/api/v1/ai/providers", {}, options);

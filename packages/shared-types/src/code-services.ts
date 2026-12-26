@@ -113,3 +113,19 @@ export interface BuildDiff {
   diff: string;
   truncated: boolean;
 }
+
+/** POST /api/v1/services/{id}/pull-requests/{number}/comments 的請求；1～4000 字。 */
+export interface PullRequestCommentRequest {
+  body: string;
+}
+
+/** 對 AI 開的 PR 留意見的結果（202）：意見已交給程式碼階段 Agent 重跑。 */
+export interface PullRequestCommentResult {
+  service_id: string;
+  pr_number: number;
+  task_id: string;
+  stage: string;
+  revision_id: string;
+  gitea_comment_id: number | null;
+  task_status: string;
+}

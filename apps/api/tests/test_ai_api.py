@@ -8,13 +8,14 @@ from __future__ import annotations
 import uuid
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
+from decimal import Decimal
 from typing import Any
 
 import httpx
 import pytest
 from fastapi import FastAPI
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from app.core.permissions import AUDITOR, GENERAL_USER, IT_ADMIN, SYSTEM_ADMIN
 from app.models import AuditLog, LlmCall
@@ -133,6 +134,61 @@ async def test_usage_reflects_new_calls(
     assert after["input_tokens"] == before["input_tokens"] + 1000
     assert after["output_tokens"] == before["output_tokens"] + 500
     assert after["cost_twd"] == pytest.approx(before["cost_twd"] + 0.224, abs=0.0001)
+
+
+async def test_usage_by_stage_groups_calls_by_metadata_stage(
+    make_auth_client: ClientFactory, migrated_database: str
+) -> None:
+    """#55：成本分項依 llm_calls.metadata.stage 彙總；沒有 stage 的呼叫不列入，需 ai.usage.read。"""
+    stages_path = f"{USAGE}/stages"
+    # 測試資料庫是共用的：階段名稱加隨機尾碼，重跑時不會累加到上一次的資料
+    suffix = uuid.uuid4().hex[:8]
+    backend, frontend = f"zz_backend_{suffix}", f"zz_frontend_{suffix}"
+
+    engine = create_async_engine(migrated_database)
+    try:
+        async with AsyncSession(engine) as session:
+            session.add_all(
+                LlmCall(
+                    provider="anthropic",
+                    model="m",
+                    status="succeeded",
+                    input_tokens=100,
+                    output_tokens=50,
+                    cost_twd=cost,
+                    masked_prompt_hash="0" * 64,
+                    call_metadata=meta,
+                )
+                for cost, meta in [
+                    (Decimal("3.5"), {"stage": backend}),
+                    (Decimal("1.25"), {"stage": backend}),
+                    (Decimal("0.5"), {"stage": frontend}),
+                    (Decimal("9"), {}),
+                ]
+            )
+            await session.commit()
+    finally:
+        await engine.dispose()
+    async with _actors(
+        make_auth_client,
+        migrated_database,
+        _install_gateway(FakeProvider()),
+        IT_ADMIN,
+        GENERAL_USER,
+    ) as (it_admin, general):
+        assert (await general.get(stages_path)).status_code == 403
+        response = await it_admin.get(stages_path)
+    assert response.status_code == 200, response.text
+    data = response.json()["data"]
+    assert len(data["month"]) == 7
+    by_stage = {item["stage"]: item for item in data["stages"]}
+    assert by_stage[backend]["calls"] == 2
+    assert by_stage[backend]["cost_twd"] == pytest.approx(4.75)
+    assert by_stage[backend]["input_tokens"] == 200
+    assert by_stage[frontend]["cost_twd"] == pytest.approx(0.5)
+    assert "" not in by_stage
+    costs = [item["cost_twd"] for item in data["stages"]]
+    assert costs == sorted(costs, reverse=True)
 
 
 async def test_providers_status_without_key(

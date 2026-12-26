@@ -6,6 +6,7 @@
  * 與 apps/api/app/services/task_events.py（SSE 事件 payload）。
  */
 
+import type { BuildCheck, BuildStatus, BuildTrigger } from "./code-services";
 import type { Message } from "./conversations";
 
 /** 任務狀態機（#24）；cancelled／handed_over 由 `/ai/tasks/{id}/cancel`、`/handover` 產生（#29）。 */
@@ -280,6 +281,17 @@ export type TaskEventType =
   | "message.created"
   | "document.created"
   | "usage.updated"
+  /** 程式碼階段開了 PR（P4-e #53） */
+  | "pr.opened"
+  /** 程式碼服務建置（P4-c #51；`build.check` 為每項檢查的結果） */
+  | "build.started"
+  | "build.check"
+  | "build.completed"
+  | "build.failed"
+  /** 測試環境部署（P4-f #54 才會推；型別先預留，前端目前不處理） */
+  | "deploy.started"
+  | "deploy.completed"
+  | "deploy.failed"
   | "heartbeat";
 
 export interface TaskStatusPayload {
@@ -334,9 +346,52 @@ export interface DocumentCreatedPayload {
   specification: SpecificationItem;
 }
 
+/** `pr.opened`：程式碼階段（後端／前端子任務）在應用 repo 開了 PR。 */
+export interface PrOpenedPayload {
+  task_id: string;
+  parent_task_id: string;
+  stage: string;
+  /** 服務名稱 */
+  service: string;
+  pr_number: number;
+  pr_url: string | null;
+  branch: string | null;
+}
+
+/** `build.*` 事件裡的建置摘要（`emit_build_event`）。 */
+export interface BuildEventSummary {
+  build_id: string;
+  service_id: string;
+  service_name: string;
+  application_id: string;
+  status: BuildStatus;
+  trigger: BuildTrigger;
+  attempt: number;
+  git_branch: string;
+  git_commit: string;
+  pr_number: number | null;
+  image_digest: string | null;
+  duration_ms: number | null;
+  error_code: string | null;
+  error_message: string | null;
+  failed_checks: string[];
+}
+
+export interface BuildEventPayload {
+  build: BuildEventSummary;
+}
+
+export interface BuildCheckEventPayload extends BuildEventPayload {
+  check: BuildCheck;
+}
+
+/** 測試環境部署事件（P4-f #54 定義內容；這裡先放寬鬆型別）。 */
+export type DeployEventPayload = Record<string, unknown>;
+
 interface EventBase<T extends TaskEventType, P> {
   id: number;
-  task_id: string;
+  /** 手動建置不屬於任何 AI 任務，`build.*` 事件的 `task_id` 為 null */
+  task_id: string | null;
   project_id: string;
   event_type: T;
   payload: P;
@@ -350,7 +405,30 @@ export type TaskEvent =
   | EventBase<"stage.failed", StagePayload>
   | EventBase<"usage.updated", UsagePayload>
   | EventBase<"message.created", MessageCreatedPayload>
-  | EventBase<"document.created", DocumentCreatedPayload>;
+  | EventBase<"document.created", DocumentCreatedPayload>
+  | EventBase<"pr.opened", PrOpenedPayload>
+  | EventBase<"build.started", BuildEventPayload>
+  | EventBase<"build.check", BuildCheckEventPayload>
+  | EventBase<"build.completed", BuildEventPayload>
+  | EventBase<"build.failed", BuildEventPayload>
+  | EventBase<"deploy.started", DeployEventPayload>
+  | EventBase<"deploy.completed", DeployEventPayload>
+  | EventBase<"deploy.failed", DeployEventPayload>;
+
+/** 父任務 `result.code_status`：程式碼階段做完、建置通過，等待合併（P4-e #53）。 */
+export type CodeStatus = "awaiting_merge" | (string & {});
+
+/** 父任務 `result.pull_requests` 的一筆（建置通過、待合併）。 */
+export interface CodePullRequest {
+  service: string;
+  kind: "api" | "page";
+  pr_number: number;
+  pr_url: string | null;
+  branch: string | null;
+  build_id: string;
+  attempt: number;
+  commit: string;
+}
 
 // ---- 服務合約（Architect Agent 的產出，`GET /specifications/{id}` 的 `structured`；P4-d） ----
 

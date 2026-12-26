@@ -1,6 +1,6 @@
 "use client";
 
-import type { AiProvider, AiProviderTestResult, AiUsage } from "@jb-one/shared-types";
+import type { AiProvider, AiProviderTestResult, AiStageUsageItem, AiUsage } from "@jb-one/shared-types";
 import * as React from "react";
 
 import { useLoader } from "@/components/admin/use-loader";
@@ -10,7 +10,7 @@ import { Copy } from "@/components/ui/copy";
 import { Pill, type PillTone } from "@/components/ui/pill";
 import { ErrorState, LoadingState } from "@/components/ui/state";
 import { describeFailure } from "@/lib/admin-api";
-import { getAiUsage, listAiProviders, testAiProvider } from "@/lib/ai-api";
+import { getAiStageUsage, getAiUsage, listAiProviders, testAiProvider } from "@/lib/ai-api";
 
 const integer = new Intl.NumberFormat("zh-TW");
 const money = new Intl.NumberFormat("zh-TW", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -41,7 +41,12 @@ export function ModelsAdmin() {
   }
   return (
     <>
-      {permissions.includes("ai.usage.read") ? <UsageFigures /> : null}
+      {permissions.includes("ai.usage.read") ? (
+        <>
+          <UsageFigures />
+          <StageCosts />
+        </>
+      ) : null}
       <Providers canManage={permissions.includes("agents.manage")} />
     </>
   );
@@ -91,6 +96,69 @@ function UsageFigures() {
           ? ` 有 ${usage.unpriced_calls} 次呼叫的模型沒有設定價格，成本未計入。`
           : null}
       </p>
+    </section>
+  );
+}
+
+/** 階段代碼 → 名稱（`llm_calls.metadata.stage`）；沒列到的直接顯示代碼。 */
+const STAGE_LABEL: Record<string, string> = {
+  requirement: "需求分析",
+  architecture: "架構設計",
+  database: "資料庫設計",
+  backend: "後端",
+  frontend: "前端",
+  build: "建置與檢查",
+  deployment: "測試環境部署",
+};
+
+/** 本月依階段的成本分項（程式碼生成相關，#55）；沒有資料就不顯示。 */
+function StageCosts() {
+  const { state } = useLoader(() => getAiStageUsage(), []);
+  if (state.status === "loading") return <LoadingState label="正在載入成本分項…" className="mb-5" />;
+  if (state.status === "error") {
+    return (
+      <ErrorState title="無法載入成本分項" className="mb-5">
+        {describeFailure(state.result)}
+      </ErrorState>
+    );
+  }
+  const stages: AiStageUsageItem[] = state.data.stages;
+  if (stages.length === 0) return null;
+  const total = stages.reduce((sum, item) => sum + item.cost_twd, 0);
+  return (
+    <section aria-labelledby="stage-costs-title" className="mb-5" data-testid="stage-costs">
+      <h2 id="stage-costs-title" className="mb-2">
+        成本分項（依階段） <span className="data text-ink-3">{state.data.month}（UTC）</span>
+      </h2>
+      <Copy>
+        <table className="w-full border-collapse text-left">
+          <thead>
+            <tr className="text-xs text-ink-2">
+              <th scope="col" className="py-1.5 pr-3 font-medium">階段</th>
+              <th scope="col" className="py-1.5 pr-3 text-right font-medium">呼叫次數</th>
+              <th scope="col" className="py-1.5 pr-3 text-right font-medium">輸入 Token</th>
+              <th scope="col" className="py-1.5 pr-3 text-right font-medium">輸出 Token</th>
+              <th scope="col" className="py-1.5 pr-3 text-right font-medium">成本</th>
+              <th scope="col" className="py-1.5 text-right font-medium">占比</th>
+            </tr>
+          </thead>
+          <tbody>
+            {stages.map((item) => (
+              <tr key={item.stage} data-testid={`stage-cost-${item.stage}`} className="border-t border-dashed border-rule hover:bg-copy4">
+                <th scope="row" className="py-1.5 pr-3 text-left font-medium">
+                  {STAGE_LABEL[item.stage] ?? item.stage} <span className="data text-ink-3">{item.stage}</span>
+                </th>
+                <td className="data py-1.5 pr-3 text-right">{integer.format(item.calls)}</td>
+                <td className="data py-1.5 pr-3 text-right">{integer.format(item.input_tokens)}</td>
+                <td className="data py-1.5 pr-3 text-right">{integer.format(item.output_tokens)}</td>
+                <td className="data py-1.5 pr-3 text-right">{formatTwd(item.cost_twd)}</td>
+                <td className="data py-1.5 text-right">{total > 0 ? `${((item.cost_twd / total) * 100).toFixed(1)}%` : "—"}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </Copy>
+      <p className="mt-1 text-xs text-ink-3">只統計帶有階段標籤的模型呼叫（程式碼生成與各階段 Agent）；金額僅供顯示。</p>
     </section>
   );
 }

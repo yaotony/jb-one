@@ -7,14 +7,25 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Request
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import CurrentUser, require_permissions
+from app.core.database import get_session
 from app.core.errors import AppError
-from app.schemas.ai import AiUsageData, ProviderItem, ProviderTestResult
+from app.models import LlmCall
+from app.schemas.ai import (
+    AiStageUsageData,
+    AiStageUsageItem,
+    AiUsageData,
+    ProviderItem,
+    ProviderTestResult,
+)
 from app.schemas.common import ErrorCode, ErrorResponse, SuccessResponse
 from app.services.audit import AuditRecorder, get_audit_recorder
 from jb_one_llm import AIGateway, GatewayError, GatewayRequest, Message, RequestMetadata
@@ -64,6 +75,50 @@ async def get_usage(gateway: GatewayDep, current: UsageReader) -> SuccessRespons
             budget_twd=_money(summary.budget_twd),
             budget_percent=summary.percent,
             unpriced_calls=usage.unpriced_calls,
+        )
+    )
+
+
+@router.get(
+    "/usage/stages",
+    response_model=SuccessResponse[AiStageUsageData],
+    responses=_errors(401, 403),
+)
+async def get_usage_by_stage(
+    session: Annotated[AsyncSession, Depends(get_session)], current: UsageReader
+) -> SuccessResponse[AiStageUsageData]:
+    """本月（UTC）依 `llm_calls.metadata.stage` 彙總的成本分項（程式碼生成各階段，#55）。"""
+    now = datetime.now(UTC)
+    month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    stage = LlmCall.call_metadata["stage"].astext
+    cost = func.coalesce(func.sum(LlmCall.cost_twd), 0)
+    rows = (
+        await session.execute(
+            select(
+                stage,
+                func.count(LlmCall.id),
+                func.coalesce(func.sum(LlmCall.input_tokens), 0),
+                func.coalesce(func.sum(LlmCall.output_tokens), 0),
+                cost,
+            )
+            .where(LlmCall.created_at >= month_start, stage.is_not(None), stage != "")
+            .group_by(stage)
+            .order_by(cost.desc(), stage)
+        )
+    ).all()
+    return SuccessResponse(
+        data=AiStageUsageData(
+            month=month_start.strftime("%Y-%m"),
+            stages=[
+                AiStageUsageItem(
+                    stage=name,
+                    calls=int(calls),
+                    input_tokens=int(i),
+                    output_tokens=int(o),
+                    cost_twd=_money(Decimal(c)),
+                )
+                for name, calls, i, o, c in rows
+            ],
         )
     )
 

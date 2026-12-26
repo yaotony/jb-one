@@ -9,15 +9,18 @@ import type { ApiClientOptions } from "@/lib/api-client";
 import { getSpecification } from "@/lib/tasks-api";
 import { describeFailure } from "@/lib/projects-api";
 import { Button } from "@/components/ui/button";
+import { CodeStages, codeNotices, hasCodeStages, type BuildRef, type PullRequestRef } from "./code-stages";
 import { DocumentPreview, SPEC_STATUS } from "./document-preview";
 import { FailureNotice, TaskControls, queuePosition, type TaskActions } from "./task-controls";
 import {
   CODE_STAGES,
+  AWAITING_MERGE_LABEL,
   CONTRACT_CONFIRMED_LABEL,
   TASK_STATUS_LABEL,
   defaultSteps,
   formatCost,
   formatTokens,
+  isAwaitingMerge,
   isContractConfirmed,
   orderSteps,
   stepStates,
@@ -35,6 +38,10 @@ export interface TaskView {
   steps?: StepDefinition[];
   /** `steps` 屬於哪個階段（避免階段換了還顯示上一個階段的細項）；沒有就視為目前階段 */
   stepsStage?: string | null;
+  /** `pr.opened` 事件帶來的 PR（P4-g） */
+  pullRequests?: PullRequestRef[];
+  /** `build.*` 事件帶來的建置進度，依第一次出現的順序（P4-g） */
+  builds?: BuildRef[];
 }
 
 /**
@@ -44,6 +51,7 @@ export function TaskProgress({
   view,
   documents,
   clientOptions,
+  projectId,
   actions,
   canConfirm = false,
   canConfirmContract = false,
@@ -53,6 +61,8 @@ export function TaskProgress({
   view: TaskView | null;
   documents: SpecificationItem[];
   clientOptions?: ApiClientOptions;
+  /** 建置詳情連結用；不給就不顯示建置連結 */
+  projectId?: string;
   /** 取消／重新執行／人工接管（#29）；不給就不顯示按鈕 */
   actions?: TaskActions;
   /** 專案 Owner 或管理者：文件預覽有「確認此版」（#28） */
@@ -109,6 +119,9 @@ export function TaskProgress({
       : current?.status;
   const states = stepStates(steps, stageStatus, view.lastStep, stageDocs);
   const contractConfirmed = isContractConfirmed(task);
+  const awaitingMerge = isAwaitingMerge(task);
+  const showCode = hasCodeStages(task);
+  const notices = showCode ? codeNotices(task, view.builds ?? []) : [];
   const failure = task.error ?? current?.error ?? null;
   const position = queuePosition(task);
 
@@ -117,7 +130,13 @@ export function TaskProgress({
       <div className="flex items-center gap-2">
         <span className="text-xs text-ink-2">工單</span>
         <Pill tone={status.tone}>
-          {position ? `排隊中（第 ${position} 位）` : contractConfirmed ? CONTRACT_CONFIRMED_LABEL : status.label}
+          {position
+            ? `排隊中（第 ${position} 位）`
+            : awaitingMerge
+              ? AWAITING_MERGE_LABEL
+              : contractConfirmed
+                ? CONTRACT_CONFIRMED_LABEL
+                : status.label}
         </Pill>
       </div>
       {position ? (
@@ -130,10 +149,30 @@ export function TaskProgress({
       {task.status === "waiting_user" ? (
         <WaitingNotice task={task} documents={documents} clientOptions={clientOptions} onOpen={setPreview} />
       ) : null}
+      {notices.length ? (
+        <div className="code-notices" data-testid="code-notices">
+          {notices.map((notice) => (
+            <p key={notice.key} role="status" className="code-notice" data-tone={notice.tone}>
+              <strong>{notice.title}</strong>　{notice.text}
+            </p>
+          ))}
+        </div>
+      ) : null}
       {failure && task.status === "failed" ? <FailureNotice error={failure} /> : null}
       {actions ? <TaskControls task={task} actions={actions} /> : null}
 
-      {current ? (
+      {showCode ? (
+        <CodeStages
+          task={task}
+          projectId={projectId}
+          contract={contracts[0]}
+          pullRequests={view.pullRequests ?? []}
+          builds={view.builds ?? []}
+          onOpenDocument={setPreview}
+        />
+      ) : null}
+
+      {current && !(showCode && CODE_STAGES.includes(current.stage ?? "") && !view.steps) ? (
         <section aria-labelledby="progress-list-title">
           <h3 id="progress-list-title" className="task-subhead">
             {current.name}・細項
@@ -209,7 +248,7 @@ function Outputs({ documents, onOpen }: { documents: SpecificationItem[]; onOpen
  * 排隊等後續版本的程式碼階段都不算；全部完成時落在最後一個做完的階段（通常是 architecture）。
  */
 export function currentStage(task: AgentTask): AgentTask | undefined {
-  const confirmed = isContractConfirmed(task);
+  const confirmed = isContractConfirmed(task) || isAwaitingMerge(task);
   const runnable = (c: AgentTask) =>
     c.implemented &&
     c.status !== "skipped" &&
