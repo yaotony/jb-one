@@ -57,7 +57,9 @@ def default_gateway(factory: async_sessionmaker[AsyncSession], redis: Redis) -> 
         from jb_one_agents.testing import sample_requirements
 
         fake_tool_inputs = {SUBMIT_TOOL_NAME: sample_requirements()}
-    return build_gateway(settings, state=state, call_log=call_log, fake_tool_inputs=fake_tool_inputs)
+    return build_gateway(
+        settings, state=state, call_log=call_log, fake_tool_inputs=fake_tool_inputs
+    )
 
 
 @dataclass

@@ -81,7 +81,11 @@ class Incident(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             "uq_incidents_open_fingerprint",
             "fingerprint",
             unique=True,
-            postgresql_where=text(f"NOT ({_in('status', CLOSED_INCIDENT_STATUSES)})"),
+            # nosemgrep：只組模組常數 CLOSED_INCIDENT_STATUSES，沒有外部輸入
+            # （規則 py-sql-string-formatting）
+            postgresql_where=text(  # nosemgrep
+                f"NOT ({_in('status', CLOSED_INCIDENT_STATUSES)})"
+            ),
         ),
         Index("ix_incidents_last_seen", "last_seen"),
         Index("ix_incidents_status_last_seen", "status", "last_seen"),

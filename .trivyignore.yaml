@@ -6,6 +6,13 @@ vulnerabilities:
       pgvector/pgvector image 內的 usr/local/bin/gosu 以舊版 Go stdlib 編譯（crypto/tls session resumption）。
       gosu 只在容器啟動時切換使用者、不做任何 TLS 連線，等上游更新 image 再移除這筆。
     expired_at: 2027-03-31
+  - id: CVE-2026-37236
+    statement: >-
+      grafana/promtail:3.6.11（監控 #45，目前最新版）內的 grpc-gateway v2.28.0（X-HTTP-Method-Override
+      存取控制繞過，2.29.0 修正）。promtail 只讀 Docker 日誌檔推給 Loki，HTTP／gRPC port 只在 compose 內部網路、
+      不對主機發布，也不經反向代理。上游出新版就升級並移除這筆；promtail 已停止開發，長期改用 Grafana Alloy
+      （Phase 7 整合時記錄，待 owner 決定）。
+    expired_at: 2027-03-31
 misconfigurations:
   - id: DS-0002
     paths:
