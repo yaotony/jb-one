@@ -3,7 +3,8 @@
 - 模型呼叫：補上 model（`agents` 設定）、metadata（task_id、agent_code、project_id、user_id、
   task_budget_remaining_tokens），經 AI Gateway；
   Token／成本累加到 `agent_executions` 並推 `usage.updated`。
-- 只讀寫本任務的對話、附件與規格文件（ADR-0004：沒有任何讀正式資料的能力）。
+- 只讀寫本任務的對話、附件與規格文件（ADR-0004：沒有任何讀正式資料的能力）；服務合約（#52）
+  另外唯讀本專案 Application 的程式碼服務清單（名稱、種類、用途，不含程式碼與資料）。
 - 每次模型呼叫前檢查取消／接管（`TaskCancelledError`）與 Token 預算；呼叫後已用量超過預算也
   停止（`BudgetExceededError`）。Gateway 回報每月上限時改丟 `AgentError(MONTHLY_BUDGET_CODE)`。
 - 每個操作用獨立的 session 立即 commit，事件 commit 後才 PUBLISH。
@@ -22,7 +23,16 @@ from typing import Any
 
 from sqlalchemy import func, select
 
-from app.models import AgentExecution, AgentTask, Attachment, Conversation, Message, Specification
+from app.models import (
+    AgentExecution,
+    AgentTask,
+    Application,
+    Attachment,
+    CodeService,
+    Conversation,
+    Message,
+    Specification,
+)
 from app.models import User as UserModel
 from app.services import project_context as contexts
 from app.services.agent_tasks import money
@@ -30,11 +40,15 @@ from app.services.attachment_files import resolve_stored
 from app.services.conversation_access import serialize_messages
 from app.services.task_events import EventType, publish_events, record_event
 from jb_one_agents.agents import (
+    REQUIREMENT_DOCUMENTS,
+    SERVICE_CONTRACT,
     AgentError,
     AttachmentInput,
+    ContractInputs,
     ConversationMessage,
     DocumentRef,
     DocumentType,
+    ExistingService,
     ProjectContext,
 )
 from jb_one_llm import (
@@ -80,6 +94,7 @@ class TaskSnapshot:
     stage: str
     name: str
     budget_tokens: int
+    max_retries: int = 0
 
     @classmethod
     def of(cls, task: AgentTask) -> TaskSnapshot:
@@ -96,6 +111,7 @@ class TaskSnapshot:
             stage=task.stage or task.task_type,
             name=task.name,
             budget_tokens=task.budget_tokens,
+            max_retries=task.max_retries,
         )
 
 
@@ -118,6 +134,10 @@ class DbAgentRuntime:
     @property
     def used_tokens(self) -> int:
         return self._used
+
+    @property
+    def max_retries(self) -> int:
+        return self._task.max_retries
 
     # ---- 事件 ----
 
@@ -349,11 +369,16 @@ class DbAgentRuntime:
 
     # ---- 文件與訊息 ----
 
-    async def next_document_version(self) -> int:
+    async def next_document_version(self, document_type: DocumentType | None = None) -> int:
+        """None＝需求文件（六份共用版本號）；給 document_type 時只看同對話的那一類（#52）。"""
+        types: tuple[str, ...] = (
+            REQUIREMENT_DOCUMENTS if document_type is None else (document_type,)
+        )
         async with self._res.session_factory() as session:
             current = await session.scalar(
                 select(func.max(Specification.version)).where(
-                    Specification.conversation_id == self._task.conversation_id
+                    Specification.conversation_id == self._task.conversation_id,
+                    Specification.document_type.in_(types),
                 )
             )
         return int(current or 0) + 1
@@ -479,6 +504,40 @@ class DbAgentRuntime:
             )
             await session.commit()
         await self.log("tool", tool="save_project_summary", token_estimate=token_estimate)
+
+    async def load_contract_inputs(self) -> ContractInputs:
+        """本對話最新一版服務合約，與本專案 Application 已有的程式碼服務（#52，唯讀）。"""
+        async with self._res.session_factory() as session:
+            previous = await session.scalar(
+                select(Specification)
+                .where(
+                    Specification.conversation_id == self._task.conversation_id,
+                    Specification.document_type == SERVICE_CONTRACT,
+                )
+                .order_by(Specification.version.desc())
+                .limit(1)
+            )
+            rows = (
+                await session.execute(
+                    select(CodeService.name, CodeService.kind, CodeService.purpose)
+                    .join(Application, Application.id == CodeService.application_id)
+                    .where(
+                        Application.project_id == self._task.project_id,
+                        CodeService.status == "active",
+                    )
+                    .order_by(CodeService.name)
+                )
+            ).all()
+        await self.log(
+            "context", step="contract_inputs", existing_services=len(rows), previous=bool(previous)
+        )
+        return ContractInputs(
+            previous_contract=None if previous is None else contexts.to_context_document(previous),
+            existing_services=tuple(
+                ExistingService(name=name, kind=kind, purpose=purpose)
+                for name, kind, purpose in rows
+            ),
+        )
 
     async def load_checkpoint(self) -> dict[str, Any] | None:
         async with self._res.session_factory() as session:

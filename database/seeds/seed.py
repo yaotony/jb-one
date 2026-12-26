@@ -17,7 +17,8 @@
 角色權限只新增、不刪除：之後若有人在介面上調整，重跑 seed 不會把調整蓋掉。
 
 Agent：已存在時只更新程式碼決定的 name、agent_type、implemented；IT Admin 可調的模型、
-Token 預算、逾時、重試與啟用狀態不覆寫（未實作的 Agent 例外：一律維持 disabled）。
+Token 預算、逾時、重試與啟用狀態不覆寫（未實作的 Agent 例外：一律維持 disabled；
+剛從未實作變成已實作的 Agent 改成它的預設狀態：A03 enabled（#52），A12 維持 disabled（#57））。
 
 告警規則：已存在時只更新說明；IT Admin 可調的閾值、嚴重度、開關與靜音時段不覆寫。
 
@@ -216,7 +217,13 @@ async def _seed_agents(conn: AsyncConnection) -> None:
             "name": excluded.name,
             "agent_type": excluded.agent_type,
             "implemented": excluded.implemented,
-            "status": case((excluded.implemented, Agent.status), else_="disabled"),
+            # 剛變成已實作：原本是被強制 disabled，改成該 Agent 的預設狀態（A03 enabled；
+            # 會自動動手的 A12 維持 disabled，#57）；其餘保留 IT Admin 的設定
+            "status": case(
+                (excluded.implemented & ~Agent.implemented, excluded.status),
+                (excluded.implemented, Agent.status),
+                else_="disabled",
+            ),
             "updated_at": func.now(),
         },
         where=or_(

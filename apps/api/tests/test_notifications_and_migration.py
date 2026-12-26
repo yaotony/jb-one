@@ -1,4 +1,4 @@
-"""平台內通知 API 與 migration 0013（#48；原 0009，Phase 7 整合時重編）。"""
+"""平台內通知 API 與 migration 0014（#48；原 0009，Phase 7 整合時重編）。"""
 
 from __future__ import annotations
 
@@ -79,10 +79,10 @@ async def test_notifications_list_read_and_read_all(
         assert empty.json()["data"] == [] and empty.json()["meta"]["total"] == 0
 
 
-async def test_migration_0013_upgrades_and_downgrades(scratch_database: str) -> None:
+async def test_migration_0014_upgrades_and_downgrades(scratch_database: str) -> None:
     url = scratch_database
     new_tables = {"incidents", "incident_events", "alert_rules", "notifications"}
-    _ok(alembic_args("upgrade", "0012"), url)
+    _ok(alembic_args("upgrade", "0013"), url)
     assert not (new_tables & await _tables(url))
     _ok(alembic_args("upgrade", "head"), url)
     assert new_tables <= await _tables(url)
@@ -110,6 +110,6 @@ async def test_migration_0013_upgrades_and_downgrades(scratch_database: str) -> 
         with pytest.raises(asyncpg.CheckViolationError):
             await _execute(url, bad)
 
-    _ok(alembic_args("downgrade", "0012"), url)
+    _ok(alembic_args("downgrade", "0013"), url)
     assert not (new_tables & await _tables(url))
     _ok(alembic_args("upgrade", "head"), url)

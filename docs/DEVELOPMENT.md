@@ -294,7 +294,7 @@ DATABASE_URL=postgresql+asyncpg://... uv run alembic -c ../../database/alembic.i
   revision --autogenerate --rev-id 0010 -m "說明"
 ```
 
-目前最新是 `0015`（`0008` 保留給 #69、`0010` 保留給 #81；Phase 7 的四個 migration 整合時重編為 `0012`～`0015`），下一個用 `0016`。檢查產出的內容、把檔名改成英文 slug，更新 `docs/ERD.md`。應用啟動不會執行 migration。
+目前最新是 `0016`（`0008` 保留給 #69、`0010` 保留給 #81；Phase 7 的四個 migration 整合時重編為 `0013`～`0016`），下一個用 `0017`。檢查產出的內容、把檔名改成英文 slug，更新 `docs/ERD.md`。應用啟動不會執行 migration。
 
 ## CI
 

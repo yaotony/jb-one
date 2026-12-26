@@ -14,7 +14,13 @@ from typing import Any, Literal, Protocol
 from jb_one_llm import GatewayRequest, GatewayResponse, MaskResult
 
 DocumentType = Literal[
-    "prd", "srs", "user_stories", "acceptance_criteria", "business_rules", "structured"
+    "prd",
+    "srs",
+    "user_stories",
+    "acceptance_criteria",
+    "business_rules",
+    "structured",
+    "service_contract",
 ]
 
 MARKDOWN_DOCUMENTS: tuple[DocumentType, ...] = (
@@ -25,6 +31,13 @@ MARKDOWN_DOCUMENTS: tuple[DocumentType, ...] = (
     "business_rules",
 )
 
+# Requirement Agent 產出的六份文件（同一次產出共用一個版本號）
+REQUIREMENT_DOCUMENTS: tuple[DocumentType, ...] = (*MARKDOWN_DOCUMENTS, "structured")
+
+# Architect Agent 的服務合約（#52）：Markdown 說明（content）＋結構化 JSON（structured）都有，
+# 版本號在同對話的合約之間自己遞增
+SERVICE_CONTRACT: DocumentType = "service_contract"
+
 DOCUMENT_FILENAMES: dict[str, str] = {
     "prd": "PRD.md",
     "srs": "SRS.md",
@@ -32,6 +45,7 @@ DOCUMENT_FILENAMES: dict[str, str] = {
     "acceptance_criteria": "ACCEPTANCE_CRITERIA.md",
     "business_rules": "BUSINESS_RULES.md",
     "structured": "REQUIREMENTS.json",
+    "service_contract": "SERVICE_CONTRACT.md",
 }
 
 
@@ -108,6 +122,27 @@ class ProjectContext:
 
 
 @dataclass(frozen=True)
+class ExistingService:
+    """應用已經有的程式碼服務（`code_services`，只有名稱、種類與用途；不含程式碼與資料）。"""
+
+    name: str
+    kind: str
+    purpose: str | None = None
+
+
+@dataclass(frozen=True)
+class ContractInputs:
+    """Architect Agent（服務合約，#52）額外需要的輸入。
+
+    - `previous_contract`：本對話最新一版的服務合約（修改意見或修改需求時的上一版），沒有就 None
+    - `existing_services`：這個專案的 Application 已經有的程式碼服務（判斷 existing／new 用）
+    """
+
+    previous_contract: ContextDocument | None = None
+    existing_services: tuple[ExistingService, ...] = ()
+
+
+@dataclass(frozen=True)
 class AgentResult:
     """Agent 結束的摘要（寫進 `agent_tasks.result`）。
 
@@ -162,7 +197,15 @@ class AgentRuntime(Protocol):
         version: int,
     ) -> DocumentRef: ...
 
-    async def next_document_version(self) -> int: ...
+    async def next_document_version(self, document_type: DocumentType | None = None) -> int:
+        """下一個版本號。None＝需求文件（`REQUIREMENT_DOCUMENTS` 共用版本號）；
+        給 document_type 時只看同對話的那一類（例如服務合約）。"""
+        ...
+
+    @property
+    def max_retries(self) -> int:
+        """`agents.max_retries`（建立任務時帶進子任務）：結構化輸出不合格時最多再交幾次（#52）。"""
+        ...
 
     async def post_message(self, content: str) -> None: ...
 
@@ -182,4 +225,10 @@ class AgentRuntime(Protocol):
 
     async def load_checkpoint(self) -> dict[str, Any] | None:
         """上一次執行因等待釐清而暫停時留下的 checkpoint（沒有就 None）。"""
+        ...
+
+    # ---- #52：服務合約 ----
+
+    async def load_contract_inputs(self) -> ContractInputs:
+        """本對話上一版服務合約與 Application 既有的程式碼服務（唯讀，沒有正式資料）。"""
         ...

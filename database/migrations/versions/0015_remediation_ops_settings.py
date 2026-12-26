@@ -11,8 +11,8 @@
 - 新權限碼 `ops.settings.manage` 由 seed 寫入（IT Admin、System Admin）。
 - 降級：刪掉兩張表與欄位，**診斷任務一併刪除**（它們沒有專案，放不回 NOT NULL 欄位）。
 
-Revision ID: 0014
-Revises: 0013
+Revision ID: 0015
+Revises: 0014
 Create Date: 2026-12-25 18:00:00.000000+00:00
 """
 
@@ -22,8 +22,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision: str = "0014"
-down_revision: str | Sequence[str] | None = "0013"
+revision: str = "0015"
+down_revision: str | Sequence[str] | None = "0014"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

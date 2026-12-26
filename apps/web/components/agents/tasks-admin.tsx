@@ -19,7 +19,7 @@ import { listAgents, listTasks, type ListTasksQuery } from "@/lib/ai-api";
 import { listProjects } from "@/lib/projects-api";
 
 const PAGE_SIZE = 20;
-const STATUSES = Object.keys(TASK_STATUS_LABEL).filter((s) => s !== "not_implemented") as TaskStatus[];
+const STATUSES = Object.keys(TASK_STATUS_LABEL).filter((s) => s !== "not_implemented" && s !== "skipped") as TaskStatus[];
 
 interface Filters {
   status: TaskStatus | "";

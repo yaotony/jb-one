@@ -29,7 +29,15 @@ from app.core.config import Settings
 from app.core.database import get_session
 from app.core.errors import AppError
 from app.core.logging import get_logger
-from app.models import AgentExecution, AgentTask, Conversation, Message, Project, Specification
+from app.models import (
+    AgentExecution,
+    AgentTask,
+    Conversation,
+    Message,
+    Project,
+    Specification,
+    TaskEvent,
+)
 from app.models import User as UserModel
 from app.schemas.common import ErrorCode, ErrorResponse, SuccessResponse
 from app.schemas.tasks import (
@@ -45,6 +53,7 @@ from app.schemas.tasks import (
     TicketRequest,
 )
 from app.services import agent_tasks as tasks
+from app.services import task_controls as controls
 from app.services.audit import AuditRecorder, get_audit_recorder
 from app.services.conversation_access import (
     claim_attachments,
@@ -203,6 +212,8 @@ async def generate(
                 AgentTask.conversation_id == conversation.id,
                 AgentTask.parent_task_id.is_(None),
                 AgentTask.status.in_(("queued", "running", "waiting_user")),
+                # 合約已確認、等待程式碼生成的任務不算進行中（#52），下面會改成取消
+                tasks.not_held_for_code_generation(),
             )
         )
         if busy:
@@ -251,6 +262,17 @@ async def generate(
             "attachment_ids": [str(a.id) for a in attachments],
         },
     )
+    # 同一段對話送出新需求：上一個「合約已確認、等待程式碼生成」的任務已經過時，改成取消
+    # （合約文件保留；新任務會產出新版需求文件與合約，#52）
+    superseded_events: list[TaskEvent] = []
+    for held in await tasks.held_parents(session, conversation.id):
+        superseded_events += await controls.stop_tree(
+            session,
+            held,
+            await tasks.load_children(session, held.id),
+            "cancelled",
+            reason={"by": "superseded_by_new_request"},
+        )
     session.add(parent)
     await session.flush()
     session.add_all(children)
@@ -264,6 +286,7 @@ async def generate(
 
     message_data = (await serialize_messages(session, [message], current.user.id))[0]
     events = [
+        *superseded_events,
         await record_event(
             session,
             task_id=parent.id,

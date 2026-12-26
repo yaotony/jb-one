@@ -92,13 +92,13 @@ organizations、departments（`parent_id` 自參照）、users、roles、permiss
 - 補 FK：`messages.task_id`、`llm_calls.task_id` → `agent_tasks.id`（SET NULL）；升級時先把 0006 之前的孤兒 task_id 清成 NULL。
 - 降級刪四張表並移除兩個 FK（任務、事件、文件會遺失）。
 
-## 資料庫備份紀錄（0012）
+## 資料庫備份紀錄（0013）
 
 - `backup_runs`：每次備份（排程或手動）一筆，`kind`（postgres；gitea 預留）、`status`（queued／running／succeeded／failed）、`trigger`（scheduled／manual）、`requested_by`（FK users，SET NULL）、`size_bytes`、`location`、`started_at`、`finished_at`、`error`、`details`。欄位見 `docs/ERD.md`，運作方式見 `docs/OPERATIONS.md`〈備份與還原〉。
 - 權限碼 `ops.backups.read`、`ops.backups.manage` 由 seed 寫入（不在 migration）；既有資料庫升級後要重跑 `make seed`，IT Admin、Auditor 才會拿到新權限。
 - 降級直接刪表（備份紀錄會遺失；備份 volume 裡的檔案不受影響）。
 
-## 異常紀錄、告警規則、平台內通知（0013）
+## 異常紀錄、告警規則、平台內通知（0014）
 
 - `incidents`：異常紀錄（severity、status 狀態機、source、fingerprint、service、application_id（暫無 FK）、first_seen／last_seen、resolved_at、source_recovered_at、occurrence_count、diagnosis、assigned_to）；partial unique index `uq_incidents_open_fingerprint` 保證同指紋只有一筆未關閉。
 - `incident_events`：時間軸與 SSE 來源（bigint identity 當 event id）。
@@ -107,13 +107,13 @@ organizations、departments（`parent_id` 自參照）、users、roles、permiss
 - 權限碼 `ops.incidents.read`、`ops.incidents.manage`、`ops.rules.manage`、`ops.overview.read` 由 seed 寫入；既有資料庫升級後要重跑 `make seed`。
 - 欄位見 `docs/ERD.md`；降級直接刪四張表（異常紀錄、規則調整、通知會遺失）。
 
-## Maintenance Agent 與白名單修復（0014）
+## Maintenance Agent 與白名單修復（0015）
 
 - `remediation_actions`：每次白名單修復動作一筆（Agent 自動或人工按，同一條路徑）；`ops_settings`：維運設定（key-value，沒有列時用程式碼預設值）。
 - `agent_tasks.project_id` 改為可 NULL（Maintenance Agent 的診斷任務不屬於任何專案，`ck_agent_tasks_project_required` 保證其他任務仍有專案）；`incidents.diagnosis_task_id`：最近一次診斷任務。
 - 權限碼 `ops.settings.manage` 由 seed 寫入；降級刪兩張表與欄位，診斷任務一併刪除。
 
-## 維運報告（0015）
+## 維運報告（0016）
 
 - `ops_reports`：週報、月報（`period_type`、`period_start`～`period_end`（不含）、`title`、`content` Markdown、`metrics` JSONB、`generated_at`、`generated_by` schedule／user、`generated_by_user_id`）。部分唯一索引 `(period_type, period_start) WHERE generated_by = 'schedule'`：同一期間的排程報告只有一份。
 - 權限碼 `ops.reports.read`、`ops.reports.manage` 由 seed 寫入（不在 migration）；既有資料庫升級後要重跑 `make seed`。

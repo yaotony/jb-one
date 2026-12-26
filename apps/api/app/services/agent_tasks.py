@@ -12,7 +12,7 @@ from datetime import UTC, datetime
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import ColumnElement, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import Agent, AgentExecution, AgentTask, Conversation, Specification, TaskEvent
@@ -101,7 +101,9 @@ def build_task_tree(
             )
         )
     orchestrator = agents.get(plan.agent_code)
-    runnable = [c for c in children if c.implemented]
+    # 預算與逾時只加總 worker 會執行的階段（程式碼階段 implemented=True 但這一版不執行，#52）
+    runnable_keys = {s.stage for s in plan.runnable_stages}
+    runnable = [c for c in children if c.stage in runnable_keys]
     parent = AgentTask(
         id=parent_id,
         project_id=project_id,
@@ -318,6 +320,44 @@ def specification_data(spec: Specification) -> SpecificationData:
         content=spec.content,
         structured=spec.structured,
     )
+
+
+# ---- 合約已確認、等待程式碼生成（#52）----
+
+# 父任務 result 的標記：Project Owner 已確認服務合約，程式碼階段 queued 等後續版本執行
+CONTRACT_CONFIRMED = "confirmed"
+
+
+def held_for_code_generation(task: AgentTask) -> bool:
+    """合約已確認、父任務停在 queued 等程式碼生成（這一版不會被執行，不算進行中）。"""
+    return (
+        task.parent_task_id is None
+        and task.status == "queued"
+        and (task.result or {}).get("contract_status") == CONTRACT_CONFIRMED
+    )
+
+
+def not_held_for_code_generation() -> ColumnElement[bool]:
+    """SQL 條件：排除 `held_for_code_generation` 的父任務（計數、忙碌判斷用）。"""
+    return or_(
+        AgentTask.status != "queued",
+        func.coalesce(AgentTask.result["contract_status"].astext, "") != CONTRACT_CONFIRMED,
+    )
+
+
+async def held_parents(session: AsyncSession, conversation_id: uuid.UUID) -> list[AgentTask]:
+    """對話裡合約已確認、等待程式碼生成的父任務（鎖定）。"""
+    rows = await session.scalars(
+        select(AgentTask)
+        .where(
+            AgentTask.conversation_id == conversation_id,
+            AgentTask.parent_task_id.is_(None),
+            AgentTask.status == "queued",
+            AgentTask.result["contract_status"].astext == CONTRACT_CONFIRMED,
+        )
+        .with_for_update()
+    )
+    return list(rows)
 
 
 # ---- 等待釐清與接續（#28）----

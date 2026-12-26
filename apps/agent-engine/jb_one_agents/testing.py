@@ -19,7 +19,9 @@ from datetime import UTC, datetime
 from typing import Any
 
 from jb_one_agents.agents.base import (
+    REQUIREMENT_DOCUMENTS,
     AttachmentInput,
+    ContractInputs,
     ConversationMessage,
     DocumentRef,
     DocumentType,
@@ -78,6 +80,9 @@ class InMemoryAgentRuntime:
     project_context: ProjectContext = field(default_factory=ProjectContext)
     summaries: list[tuple[str, int]] = field(default_factory=list)
     checkpoint: dict[str, Any] | None = None
+    # #52：服務合約
+    contract_inputs: ContractInputs = field(default_factory=ContractInputs)
+    retries: int = 2
 
     def _prepare(self, request: GatewayRequest) -> GatewayRequest:
         remaining = self.budget_tokens - self.used_tokens
@@ -124,8 +129,18 @@ class InMemoryAgentRuntime:
     async def save_attachment_text(self, attachment_id: uuid.UUID, text: str) -> None:
         self.saved_texts[attachment_id] = text
 
-    async def next_document_version(self) -> int:
-        return self.existing_version + 1
+    async def next_document_version(self, document_type: DocumentType | None = None) -> int:
+        types = REQUIREMENT_DOCUMENTS if document_type is None else (document_type,)
+        stored = [d.version for d in self.documents if d.document_type in types]
+        base = self.existing_version if document_type is None else 0
+        return max([base, *stored]) + 1
+
+    @property
+    def max_retries(self) -> int:
+        return self.retries
+
+    async def load_contract_inputs(self) -> ContractInputs:
+        return self.contract_inputs
 
     async def write_document(
         self,
@@ -160,6 +175,55 @@ class InMemoryAgentRuntime:
     async def post_user_message(self, content: str) -> None:
         """測試用：模擬使用者在對話中回覆（接續執行前呼叫）。"""
         self.messages.append(ConversationMessage("user", content))
+
+
+def sample_contract(*services: dict[str, Any], **overrides: Any) -> dict[str, Any]:
+    """一份合格的 `submit_service_contract` 輸入（#52）；不給服務＝全部由 DSL 涵蓋。"""
+    value: dict[str, Any] = {
+        "mode": "new",
+        "summary": "設備登錄與借用流程由 DSL 涵蓋；每週工時統計 Excel 需要程式碼服務。",
+        "dsl_scope": ["設備登錄、借用申請與主管核准（實體、表單、簽核流程）"],
+        "services": list(services),
+        "change_summary": "",
+        "open_questions": [],
+    }
+    value.update(overrides)
+    return value
+
+
+def sample_api_service(name: str = "workhour_report", **overrides: Any) -> dict[str, Any]:
+    """合約裡的一個 api 服務（DSL 做不到：排程彙總與 Excel 匯出）。"""
+    value: dict[str, Any] = {
+        "name": name,
+        "kind": "api",
+        "change": "new",
+        "title": "工時統計",
+        "purpose": "每週依規則計算各部門工時並產出可下載的 Excel",
+        "rationale": "DSL 沒有排程彙總與 Excel 檔案產生的能力",
+        "requirement_refs": ["FR-003"],
+        "endpoints": [
+            {"method": "GET", "path": "/reports/weekly", "summary": "取得週工時統計"},
+            {"method": "GET", "path": "/reports/weekly/{week}/excel", "summary": "下載 Excel"},
+        ],
+        "tables": [{"name": "weekly_hours", "purpose": "每週各部門工時彙總"}],
+        "required_secrets": ["HR_API_KEY"],
+    }
+    value.update(overrides)
+    return value
+
+
+def sample_page_service(name: str = "workhour_page", **overrides: Any) -> dict[str, Any]:
+    value: dict[str, Any] = {
+        "name": name,
+        "kind": "page",
+        "change": "new",
+        "purpose": "工時統計圖表頁",
+        "rationale": "DSL 的 Dashboard 沒有可互動的趨勢圖",
+        "routes": [{"path": "/reports", "title": "工時趨勢"}],
+        "api_service": "workhour_report",
+    }
+    value.update(overrides)
+    return value
 
 
 def sample_requirements(**overrides: Any) -> dict[str, Any]:

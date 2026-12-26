@@ -33,6 +33,7 @@ from app.services import agent_tasks as tasks
 from app.services.conversation_access import not_found
 from app.services.maintenance import incident_id_of
 from jb_one_agents.agents import DIAGNOSE_TASK_TYPE
+from jb_one_agents.orchestrator import INACTIVE_STATUSES
 
 router = APIRouter(tags=["ai-tasks"])
 
@@ -87,8 +88,8 @@ def _usage_subquery() -> Any:
 
 
 def _current_stage(children: list[AgentTask]) -> AgentTask | None:
-    """目前階段：第一個還沒成功的可執行階段；全部成功就取最後一個。"""
-    runnable = [c for c in children if c.implemented]
+    """目前階段：第一個還沒成功的可執行階段；全部成功就取最後一個（略過的階段不算，#52）。"""
+    runnable = [c for c in children if c.implemented and c.status not in INACTIVE_STATUSES]
     if not runnable:
         return None
     for child in runnable:

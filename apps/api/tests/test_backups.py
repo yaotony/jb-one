@@ -1,5 +1,5 @@
 """資料庫備份（#46）：排程成功／失敗、保留天數清除、進行中略過、中斷紀錄、手動觸發 API、
-權限矩陣、Dashboard「最近一次備份」、migration 0012（原 0008，Phase 7 整合時重編）。
+權限矩陣、Dashboard「最近一次備份」、migration 0013（原 0008，Phase 7 整合時重編）。
 
 備份命令一律用 `FakeBackupCommands`（不跑 pg_dump、不碰檔案系統）；Celery 任務用 `apply()`
 或 eager 模式在測試程序裡執行。每個測試前後清空 `backup_runs`（別的測試留下的進行中紀錄會讓
@@ -498,12 +498,12 @@ async def test_dashboard_last_backup(db: str, make_auth_client: ClientFactory) -
             assert "last_backup" not in await _summary(actor)
 
 
-# ---- migration 0012 ----
+# ---- migration 0013 ----
 
 
-async def test_migration_0012_upgrades_and_downgrades(scratch_database: str) -> None:
+async def test_migration_0013_upgrades_and_downgrades(scratch_database: str) -> None:
     url = scratch_database
-    _ok(alembic_args("upgrade", "0011"), url)
+    _ok(alembic_args("upgrade", "0012"), url)
     assert "backup_runs" not in await _tables(url)
     _ok(alembic_args("upgrade", "head"), url)
     assert "backup_runs" in await _tables(url)
@@ -520,6 +520,6 @@ async def test_migration_0012_upgrades_and_downgrades(scratch_database: str) -> 
         with pytest.raises(asyncpg.CheckViolationError):
             await _execute(url, bad)
 
-    _ok(alembic_args("downgrade", "0011"), url)
+    _ok(alembic_args("downgrade", "0012"), url)
     assert "backup_runs" not in await _tables(url)
     _ok(alembic_args("upgrade", "head"), url)

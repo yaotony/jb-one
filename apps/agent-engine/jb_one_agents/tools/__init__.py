@@ -6,15 +6,25 @@ Agent 能用的工具；測試以註冊表斷言 A12 沒有任何 `database` 類
 | 工具 | 分類 | 使用者 | 作用 |
 |---|---|---|---|
 | `read_attachment_text` | attachments | A02 | 讀本對話附件的文字（圖片經 Gateway 辨識並遮罩） |
-| `write_document` | documents | A02 | 把一份規格文件寫成 `specifications` 的新版本 |
+| `write_document` | documents | A02、A03 | 把一份規格文件寫成 `specifications` 的新版本 |
 | `query_logs` | logs | A12 | 唯讀查 Loki 日誌（`tools/ops.py`） |
 | `query_metrics` | metrics | A12 | 唯讀查 Prometheus 指標 |
 | `query_task_records` | task_records | A12 | 唯讀查 Agent 任務與執行紀錄的中繼資料 |
 | `query_deployments` | deployments | A12 | 唯讀查部署與版本紀錄（Phase 5 前為空） |
 | `execute_remediation` | remediation | A12 | 執行白名單修復動作（LangGraph 節點呼叫） |
 
-A02 的兩個工具與 A12 的 `execute_remediation` 由 LangGraph 節點直接呼叫，不交給模型自由呼叫；
-A12 交給模型的只有四個唯讀查詢與輸出用的 `submit_diagnosis`。
+A02 的兩個工具、A03 的 `write_document` 與 A12 的 `execute_remediation` 由 LangGraph 節點
+直接呼叫，不交給模型自由呼叫；交給模型的只有輸出用的結構化工具（A02 的 `submit_requirements`／
+`ask_clarification`、A03 的 `submit_service_contract`、A12 的 `submit_diagnosis`）與 A12 的
+四個唯讀查詢。
+沒有任何資料庫、HTTP、shell 或讀取應用 schema 的工具；Agent 需要的上下文（需求文件、既有服務清單）
+一律由 worker 的 `AgentRuntime` 唯讀提供。
+
+| Agent／階段 | 內部工具 |
+|---|---|
+| A02 需求分析 | `read_attachment_text`、`write_document` |
+| A03 架構設計（服務合約，#52） | `write_document` |
+| A12 維運（#57） | 四個 `query_*` 唯讀查詢、`execute_remediation` |
 """
 
 from __future__ import annotations
@@ -90,6 +100,7 @@ TOOLS: dict[str, ToolSpec] = {
 }
 
 REQUIREMENT_TOOLS: tuple[str, ...] = ("read_attachment_text", "write_document")
+ARCHITECT_CONTRACT_TOOLS: tuple[str, ...] = ("write_document",)
 MAINTENANCE_TOOLS: tuple[str, ...] = (
     QUERY_LOGS,
     QUERY_METRICS,
@@ -100,11 +111,13 @@ MAINTENANCE_TOOLS: tuple[str, ...] = (
 
 AGENT_TOOLS: dict[str, tuple[str, ...]] = {
     "A02": REQUIREMENT_TOOLS,
+    "A03": ARCHITECT_CONTRACT_TOOLS,
     "A12": MAINTENANCE_TOOLS,
 }
 
 __all__ = [
     "AGENT_TOOLS",
+    "ARCHITECT_CONTRACT_TOOLS",
     "EXECUTE_REMEDIATION",
     "IMAGE_MAX_BYTES",
     "MAINTENANCE_TOOLS",

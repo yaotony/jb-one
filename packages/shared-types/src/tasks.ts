@@ -17,9 +17,19 @@ export type TaskStatus =
   | "failed"
   | "cancelled"
   | "handed_over"
-  | "not_implemented";
+  | "not_implemented"
+  /** 程式碼階段因服務合約沒有任何服務而略過（不參與彙總） */
+  | "skipped";
 
-export type DocumentType = "prd" | "srs" | "user_stories" | "acceptance_criteria" | "business_rules" | "structured";
+export type DocumentType =
+  | "prd"
+  | "srs"
+  | "user_stories"
+  | "acceptance_criteria"
+  | "business_rules"
+  | "structured"
+  /** 服務合約（SERVICE_CONTRACT.md；`structured` 為 {@link ServiceContractDocument}，P4-d） */
+  | "service_contract";
 
 /** 任務失敗的原因代碼（#29）；`TASK_FAILURE_REASONS` 有對應的標題與建議。 */
 export type TaskFailureCode =
@@ -283,6 +293,10 @@ export interface TaskStatusPayload {
   queue_position?: number | null;
   /** 子任務轉 waiting_user 時 Agent 提出的釐清問題（#28） */
   questions?: string[];
+  /** 等待原因：`confirm_contract` 表示等 Owner 確認服務合約（P4-d） */
+  waiting_reason?: string | null;
+  /** 待確認的服務合約文件 id（waiting_reason 為 confirm_contract 時） */
+  contract_id?: string | null;
 }
 
 export interface StagePayload extends TaskStatusPayload {
@@ -337,3 +351,53 @@ export type TaskEvent =
   | EventBase<"usage.updated", UsagePayload>
   | EventBase<"message.created", MessageCreatedPayload>
   | EventBase<"document.created", DocumentCreatedPayload>;
+
+// ---- 服務合約（Architect Agent 的產出，`GET /specifications/{id}` 的 `structured`；P4-d） ----
+
+export interface ContractEndpoint {
+  method: string;
+  path: string;
+  summary: string;
+}
+
+export interface ContractRoute {
+  path: string;
+  title: string;
+}
+
+export interface ContractTable {
+  name: string;
+  purpose: string;
+}
+
+export interface ContractService {
+  name: string;
+  kind: "api" | "page";
+  /** new 新增；existing 修改既有服務 */
+  change: "new" | "existing";
+  title: string;
+  purpose: string;
+  /** 為什麼 Application DSL 做不到 */
+  rationale: string;
+  requirement_refs: string[];
+  endpoints: ContractEndpoint[];
+  /** page 服務才有 */
+  routes: ContractRoute[];
+  /** page 服務要呼叫的 api 服務名稱 */
+  api_service: string | null;
+  tables: ContractTable[];
+  required_secrets: string[];
+}
+
+export interface ServiceContractDocument {
+  schema_version: number;
+  /** new 第一版；revision 依修改意見重做 */
+  mode: "new" | "revision";
+  summary: string;
+  /** 由 Application DSL 涵蓋的需求說明 */
+  dsl_scope: string[];
+  services: ContractService[];
+  /** revision 時說明這版改了什麼 */
+  change_summary: string;
+  open_questions: string[];
+}
