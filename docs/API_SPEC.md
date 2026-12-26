@@ -15,6 +15,7 @@
 | 健康檢查與指標 | `/health*`、`/metrics` | 健康檢查 |
 | 認證與 SSO | `/auth*` | 認證 |
 | Dashboard | `/dashboard` | Dashboard |
+| 我的待簽 | `/me/inbox` | 我的待簽 |
 | 使用者、部門、角色 | `/users`、`/departments`、`/permissions`、`/roles` | 使用者、部門、角色 |
 | 稽核 | `/audit-logs` | 稽核 |
 | Project 與成員 | `/projects` | Project 與成員 |
@@ -28,7 +29,7 @@
 | 程式碼服務與建置 | `/applications/{id}/services`、`/applications/{id}/services/sync`、`/services/{id}`、`/services/{id}/builds`、`/builds/{id}`（`/log`、`/diff`、`/retry`）、`/services/{id}/pull-requests/{n}/comments` | 程式碼服務與建置 |
 | 合併、回復、版本比較、發布與應用憑證 | `/applications/{id}/environments/test/rollback`、`/applications/{id}/versions/compare`、`/applications/{id}/publish`、`/applications/{id}/secrets` | 合併、回復、版本比較與應用憑證 |
 | 程式碼服務代理 | `/apps/{app_code}/svc/{service}/{path}`（暫放在 api，不在 OpenAPI） | 程式碼服務代理 |
-| Metadata Runtime | `/runtime/health*`、`/runtime/apps/{code}/manifest`、`/runtime/apps/{code}/entities/*`、`/runtime/apps/{code}/directory/*`、`/runtime/internal/*`（獨立服務，port 8001） | Metadata Runtime API |
+| Metadata Runtime | `/runtime/health*`、`/runtime/apps/{code}/manifest`、`/runtime/apps/{code}/entities/*`（含 `transitions`、`approval`、`approvals`）、`/runtime/apps/{code}/inbox`、`/runtime/apps/{code}/dashboards/*`、`/runtime/apps/{code}/directory/*`、`/runtime/internal/*`（獨立服務，port 8001） | Metadata Runtime API |
 | 資料庫備份 | `/ops/backups` | 資料庫備份 |
 | 異常紀錄與告警 | `/ops/alerts/webhook`、`/ops/incidents`、`/ops/events/ticket`、`/ops/alert-rules`、`/ops/silences`、`/ops/overview` | 異常紀錄與告警 |
 | Maintenance Agent 與白名單修復 | `/ops/incidents/{id}/diagnose`、`/ops/incidents/{id}/actions`、`/ops/settings` | 異常紀錄與告警 › Maintenance Agent |
@@ -165,6 +166,30 @@ OIDC Authorization Code Flow + PKCE。兩個端點都是瀏覽器整頁導向，
 | `ai_tasks_7d` | `ai.usage.read` | `{succeeded, failed}`：近 7 日結束的父任務數（取消、接管不計）；全平台 |
 | `last_backup` | `ops.backups.read` 且至少有一筆結束的備份 | 最後結束（成功或失敗）的一次資料庫備份：`{id, kind, status, started_at, finished_at, size_bytes}`；進行中的不算（#46） |
 | `open_incidents` | `ops.incidents.read` | 未關閉異常數：`{open_total, by_severity: {critical, high, medium, low}}`；0 筆也回（有資料的狀態，不是不出現）（#56） |
+| `approvals_waiting_me` | 所有人，runtime 取得到時 | 所有應用等我處理的簽核數（「等我簽核」；來源同 `GET /me/inbox` 的 `pending_total`，#84） |
+| `my_apps_count` | 所有人，runtime 取得到時 | 我有任何應用角色、已部署到測試環境的應用數（「我的應用」；`GET /me/inbox` 的 `my_apps_count`，#84） |
+
+`approvals_waiting_me`、`my_apps_count` 由 api 呼叫 runtime 內部介面 `GET /runtime/internal/users/{id}/inbox?limit=0`（逾時 3 秒）；api 沒設定 `RUNTIME_INTERNAL_SECRET`、runtime 連不上或回錯誤時**兩個欄位都不出現**，其他數字照常回傳。
+
+## 我的待簽（`/api/v1/me/inbox`，#84）
+
+`GET /me/inbox?limit=50`（登入即可；`limit` 1～200，超出 422）：跨所有已部署應用、等我處理的簽核。api **不連應用 schema**，一律經 runtime 內部介面 `GET /runtime/internal/users/{user_id}/inbox` 取得（帶 `RUNTIME_INTERNAL_SECRET`）。失敗：未設定密鑰 503 `RUNTIME_NOT_CONFIGURED`；runtime 連不上、逾時或回錯誤 503 `RUNTIME_UNAVAILABLE`。
+
+```json
+{
+  "pending_total": 3,
+  "my_apps_count": 2,
+  "apps": [{"code": "it_request", "name": "IT 工作需求", "has_access": true,
+            "roles": [{"code": "manager", "name": "主管"}], "pending_count": 2}],
+  "items": [{"app": {"code": "it_request", "name": "IT 工作需求"}, "...": "InboxItem 其餘欄位（見 runtime 的 inbox）"}],
+  "unavailable_apps": []
+}
+```
+
+- `pending_total` 是全部待簽數，不受 `limit` 影響；`items` 舊到新（`pending_since`），最多 `limit` 筆。
+- `apps` 只列「我有角色」或「有待簽」的應用；`has_access: false` 表示我在這個應用沒有角色、只是被指派簽核（仍可開明細與簽核，見 runtime）。`my_apps_count` 是 `has_access: true` 的應用數。
+- `unavailable_apps`：暫時讀不到的應用代碼（例如 schema 還沒建好），不影響其他應用。
+- 前端開單：`/apps/{app.code}` 的明細頁，`entity.code` ＋ `record_id`。
 
 ## 使用者、部門、角色（`/api/v1`）
 
@@ -465,7 +490,7 @@ body `{app_version_id, environment?: "test"}`（環境目前只有 `test`）。*
 }
 ```
 
-`operations[].kind`：`create_role`、`create_schema`、`create_fixed_table`、`create_table`、`add_column`、`widen_column`、`recreate_column`、`create_index`、`drop_index`。`destructive[].code`：`entity_removed`、`field_removed`、`type_changed`、`length_shortened`、`reference_target_changed`、`required_added`、`unique_added`、`unique_violation`、`enum_option_in_use`、`state_in_use`。規則見 ADR-0015。`deployments.log` 每筆 `{at, level, event, message}`，失敗時多 `error_code`，`rejected` 時多 `fields`（就是 `destructive` 的內容）。
+`operations[].kind`：`create_role`、`create_schema`、`create_fixed_table`、`upgrade_fixed_table`（已部署的 schema 補上新版 runtime 固定表的欄位，#84）、`create_table`、`add_column`、`widen_column`、`recreate_column`、`create_index`、`drop_index`。`destructive[].code`：`entity_removed`、`field_removed`、`type_changed`、`length_shortened`、`reference_target_changed`、`required_added`、`unique_added`、`unique_violation`、`enum_option_in_use`、`state_in_use`。規則見 ADR-0015。`deployments.log` 每筆 `{at, level, event, message}`，失敗時多 `error_code`，`rejected` 時多 `fields`（就是 `destructive` 的內容）。
 
 ### `GET /deployments/{id}`
 
@@ -551,10 +576,16 @@ runtime（`apps/runtime/jb_one_runtime`）是另一個 FastAPI 程序，**不在
 | PATCH | `/runtime/apps/{code}/entities/{entity}/records/{id}` | 修改（只送要改的欄位），200 `Record` | 401、403、404、409 `RECORD_NOT_EDITABLE`、422 |
 | DELETE | `/runtime/apps/{code}/entities/{entity}/records/{id}` | 刪除（軟刪除；`soft_delete: false` 的實體真的刪除），200 `{id, deleted_at}` | 401、403、404、409 `RECORD_NOT_EDITABLE` |
 | GET | `/runtime/apps/{code}/entities/{entity}/records/{id}/history` | 異動紀錄（舊到新），200 `HistoryEntry[]` | 401、403、404 |
+| POST | `/runtime/apps/{code}/entities/{entity}/records/{id}/transitions/{transition}` | 執行 transition（body `{comment?, values?}`），200 `{record, approvals}`（#84） | 401、403、404、409 `INVALID_TRANSITION`、422 `VALIDATION_ERROR`／`APPROVER_UNRESOLVED` |
+| POST | `/runtime/apps/{code}/entities/{entity}/records/{id}/approval/approve`、`/approval/reject` | 核准／退回目前這一關（body `{comment?}`，退回必填），200 `{record, approvals}`（#84） | 401、403、404、409 `INVALID_TRANSITION`／`APPROVER_INACTIVE`、422 |
+| GET | `/runtime/apps/{code}/entities/{entity}/records/{id}/approvals` | 目前狀態、我可以做的動作、整條簽核鏈，200 `ApprovalView`（#84） | 401、403、404 |
+| GET | `/runtime/apps/{code}/inbox` | 這個應用等我處理的簽核（舊到新），200 `InboxItem[]`、`meta: {total}`（#84） | 401、404 |
+| GET | `/runtime/apps/{code}/dashboards/{dashboard}` | Dashboard 的 widget 結果，200 `DashboardData`（#84） | 401、403、404 |
 | GET | `/runtime/apps/{code}/directory/users?q=&department_id=&limit=` | 使用者名錄，200 `DirectoryUser[]` | 401、403 `APP_ACCESS_DENIED`、404、422 |
 | GET | `/runtime/apps/{code}/directory/departments` | 部門名錄（階層深度優先排序），200 `DirectoryDepartment[]` | 401、403 `APP_ACCESS_DENIED`、404 |
 | POST | `/runtime/internal/deployments` | **內部介面**：部署（worker 呼叫）。body `{application_id, app_version_id, dry_run?, deployment_id?}` | 401、404、422 `DSL_INVALID`、500 |
 | POST | `/runtime/internal/apps/{code}/test-data/reset` | **內部介面**：重設測試資料（api 呼叫） | 401、404 `APP_NOT_FOUND`、409 `APP_NOT_DEPLOYED` |
+| GET | `/runtime/internal/users/{user_id}/inbox?limit=50` | **內部介面**：使用者在所有已部署應用的待簽數與清單（api 的 `/me/inbox` 與 Dashboard 數字用；`limit` 0～200，0 只算數字），格式同 `GET /api/v1/me/inbox` 再加 `user_id`（#84） | 401、422 |
 
 **manifest**：`env` 目前只接受 `test`（其他值 422 `VALIDATION_ERROR`）。處理順序：Bearer access token（api 簽發的 JWT）解不開 → 401 `UNAUTHORIZED`（沒帶 token「請先登入」、無效「登入已失效，請重新登入」，帶 `WWW-Authenticate: Bearer`）→ 找應用與測試版本（沒有這個應用 404 `APP_NOT_FOUND`「找不到這個應用」；沒有測試版本 404 `APP_NOT_DEPLOYED`「這個應用還沒有部署到測試環境」）→ 解析使用者的應用角色（使用者不存在或已停用 401；沒有任何角色 403 `APP_ACCESS_DENIED`「你沒有這個應用的使用權限」）。應用角色來源：直接指派、部門指派（可含下層）、平台角色指派，加上 DSL 宣告 `default: true` 的角色（所有啟用中的使用者都有）。
 
@@ -584,7 +615,7 @@ runtime（`apps/runtime/jb_one_runtime`）是另一個 FastAPI 程序，**不在
 
 ### 實體記錄與名錄（#83）
 
-前綴 `/runtime/apps/{code}`，全部帶 `?env=test`（其他值 422），全部要 Bearer access token。**錯誤順序**：401（token）→ 404 `APP_NOT_FOUND`／`APP_NOT_DEPLOYED` → 403 `APP_ACCESS_DENIED`（沒有任何應用角色）→ 404 `NOT_FOUND`「找不到這個資料類型」（實體不存在）→ 403 `FORBIDDEN`（對這個實體沒有 read；新增是沒有 create）→ 404 `NOT_FOUND`「找不到這筆資料」（記錄不存在、已刪除、不在讀取範圍內，**三種情況回應完全相同**；`{id}` 不是合法 UUID 也是 404，不是 422）→ 403 `FORBIDDEN`（看得到，但不在 update／delete 的範圍內，或根本沒有那個動作）→ 409 `RECORD_NOT_EDITABLE`（實體有簽核流程且記錄目前的狀態不是 `editable: true`；PATCH 與 DELETE 都適用，沒有簽核流程的實體不受限）→ 422 `VALIDATION_ERROR`。名錄只需要有任何應用角色。
+前綴 `/runtime/apps/{code}`，全部帶 `?env=test`（其他值 422），全部要 Bearer access token。**錯誤順序**：401（token）→ 404 `APP_NOT_FOUND`／`APP_NOT_DEPLOYED` → 403 `APP_ACCESS_DENIED`（沒有任何應用角色）→ 404 `NOT_FOUND`「找不到這個資料類型」（實體不存在）→ 403 `FORBIDDEN`（對這個實體沒有 read；新增是沒有 create）→ 404 `NOT_FOUND`「找不到這筆資料」（記錄不存在、已刪除、不在讀取範圍內，**三種情況回應完全相同**；`{id}` 不是合法 UUID 也是 404，不是 422）→ 403 `FORBIDDEN`（看得到，但不在 update／delete 的範圍內，或根本沒有那個動作）→ 409 `RECORD_NOT_EDITABLE`（實體有簽核流程且記錄目前的狀態不是 `editable: true`；PATCH 與 DELETE 都適用，沒有簽核流程的實體不受限）→ 422 `VALIDATION_ERROR`。名錄只需要有任何應用角色。**例外（#84）**：明細與 `/history` 對「這筆記錄的核准人」開放，即使他沒有 read、記錄不在讀取範圍內、或在這個應用沒有任何角色（沒有角色又不是核准人時才回 403 `APP_ACCESS_DENIED`），見下方「簽核引擎」。
 
 **Record**（列表、明細、新增、修改都回這個格式）：
 
@@ -640,13 +671,122 @@ runtime（`apps/runtime/jb_one_runtime`）是另一個 FastAPI 程序，**不在
   "actor": {"id": "uuid", "name": "lee"},
   "from_state": null, "to_state": "draft",
   "changes": [{"field": "title", "from": null, "to": "…", "from_display": null, "to_display": null}],
-  "comment": null, "created_at": "2026-12-26T03:00:00+00:00"
+  "comment": null, "transition": null, "step": null,
+  "created_at": "2026-12-26T03:00:00+00:00"
 }
 ```
 
-`action` 是 `create`／`update`／`delete`（之後簽核引擎會加別的）；`actor` 為 `null` 表示系統；`changes` 依 DSL 欄位順序，`from`／`to` 是 `values` 的 JSON 格式（建立時列所有非 null 的自訂欄位、修改時只列有變的、刪除時是空陣列）；user、department 欄位的 `from_display`／`to_display` 是名稱，reference 欄位遵守讀取範圍（範圍外為 `null`），其他型別都是 `null`。
+`action` 是 `create`／`update`／`delete`，簽核引擎（#84）另外寫 `transition`（沒有簽核步驟的 transition）、`submit`（送簽）、`approve`、`reject`；這四種的 `transition` 是 `{code, name}`，`approve`／`reject` 另有 `step: {code, name}`（DSL 已經沒有該代碼時 `name` 用代碼），其他為 `null`。`comment` 是執行 transition 或簽核時填的意見。`actor` 為 `null` 表示系統；`changes` 依 DSL 欄位順序，`from`／`to` 是 `values` 的 JSON 格式（建立時列所有非 null 的自訂欄位、修改時只列有變的、刪除時是空陣列）；user、department 欄位的 `from_display`／`to_display` 是名稱，reference 欄位遵守讀取範圍（範圍外為 `null`），其他型別都是 `null`。
 
 **名錄**（只給 user、department 欄位的選擇器用，回傳欄位刻意很少）：`GET /directory/users?q=&department_id=&limit=` 回 `[{id, name, employee_no, department: {id, name}}]`（`name` 就是 `username`，**不回 email、狀態**；只含啟用中的使用者；`q` 比對 `username` 與 `employee_no`、不分大小寫、`%`／`_` 跳脫、先 `strip()`；`department_id` 不是 UUID 422；`limit` 預設 20、上限 50、超出 422；依 `username` 排序）。`GET /directory/departments` 回 `[{id, name, parent_id, depth}]`，依階層深度優先排序（同層依名稱）。
+
+### 簽核引擎、我的待簽、應用 Dashboard（#84）
+
+依 ADR-0011，簽核在 runtime 內執行。語法見 [APPLICATION_DSL.md](APPLICATION_DSL.md)「approvals（簽核）」與「簽核引擎的執行規則」。所有寫入（記錄欄位、`state`、`approval_instances`／`approval_steps`、`record_history`、`outbox`）在**同一個應用交易**內完成，任何錯誤整筆 rollback。前綴、`?env=test`、Bearer token 同上。
+
+**執行 transition**：`POST .../records/{id}/transitions/{transition}`，body（可以沒有 body）：
+
+```json
+{"comment": "請核准", "values": {"assignee": "uuid"}}
+```
+
+- `values` 只能是 transition 的 `fields`：DSL 其他自訂欄位 `not_allowed`（「這個動作不能修改這個欄位」）、系統欄位與 `state` `not_allowed`、沒有的欄位 `unknown_field`；值的驗證同 PATCH（`invalid_type`、`user_inactive`、`reference_not_found`、`unique`…）。`fields[].required: true` 是**執行後必須有值**（body 帶的或記錄原本就有的）。`set_fields` 在執行當下自動寫入（`now`、`current_user`…），蓋過 body 的同一欄位。
+- `comment`：字串，最多 2000 字；空白視為沒填。`require_comment: true` 時必填（`comment` `required`）。
+- 錯誤順序：401 → 404 `APP_NOT_FOUND`／`APP_NOT_DEPLOYED` → 403 `APP_ACCESS_DENIED` → 404「找不到這個資料類型」→ 404「找不到這個動作」（transition 不存在或實體沒有簽核流程）→ 403（對實體沒有 read）→ 404「找不到這筆資料」（不存在、已刪除、不在讀取範圍、id 不合法）→ 403「你沒有執行「X」的權限」（沒有 transition 的 `roles` 裡的角色，或記錄不在**這些角色**的讀取範圍內）→ 409 `INVALID_TRANSITION`（已有進行中的簽核；目前狀態不在 `from`，訊息帶狀態名稱；`condition` 不成立）→ 422 `VALIDATION_ERROR`（`details: [{field, code, message}]`；body 不是物件時 `field` 是 `_record`）→ 422 `APPROVER_UNRESOLVED`（送出當下解析不到核准人；`message` 說明原因，`details: [{step, group, type, message}]`，`group` 是 `approvers[]` 的索引）。
+- 有 `steps` 的 transition：建立 `approval_instances`（`in_progress`），每一關每位核准人一列 `approval_steps`；第一個條件成立的步驟是 `pending`、之後的是 `waiting`；記錄的 `state` 變成第一關的 `state`。所有步驟的條件都不成立時，簽核直接完成（instance `approved`），記錄進入 `to`。
+- 沒有 `steps` 的 transition：直接進入 `to`。
+
+**核准、退回**：`POST .../records/{id}/approval/approve`、`.../approval/reject`，body `{"comment": "..."}`（退回必填；不能帶 `values`，`not_allowed`）。
+
+- 錯誤順序：401 → 404／403 應用 → 404 實體不存在、實體沒有簽核流程 → 403 `APP_ACCESS_DENIED`（沒有應用角色而且不是這筆的核准人）→ 403（沒有 read 而且不是核准人）→ 404（看不到這筆而且不是核准人）→ 409 `INVALID_TRANSITION`「這筆資料目前沒有進行中的簽核」→ 403「你不是這一關的核准人」→ 409 `INVALID_TRANSITION`「這一關你已經簽核過，或已經不需要你簽核」→ 422（退回沒填意見）→ 409 `APPROVER_INACTIVE`（`all` 模式下，其他還沒簽的群所有核准人都已停用：這一關不可能全部同意，**不寫入任何東西**；`message` 列出停用的人，`details: [{step, group, approver_ids}]`。仍可退回，申請人重新送出時會重新解析核准人）。
+- 規則：同一群任一人簽就代表整群（同群其他人變 `skipped`）；`all` 要每一群都同意、任一群退回就退回；`any` 任一群同意就通過、全部群都退回才退回。這一關通過 → 下一關的列變 `pending`（`state` 變成下一關的 `state`），沒有下一關 → instance `approved`、記錄進入 transition 的 `to`。退回 → instance `rejected`、還沒簽的列都變 `cancelled`、記錄回到 `reject_to`（之後重新送出是一張新的 instance，舊的保留在簽核鏈）。同一位核准人同時在這一關的多個群時，一次決定套用到他所有的群。
+- **核准人的檢視權**：被指派簽核某筆記錄的人（任何一張 instance、任何一關），即使不在讀取範圍內、甚至在這個應用沒有角色，也可以 `GET` 明細、`/history`、`/approvals` 與核准／退回。這些端點對沒有角色的人不先回 `APP_ACCESS_DENIED`，而是確認不是核准人之後才回。
+
+執行 transition 與核准／退回都回 `{record: Record, approvals: ApprovalView}`。`record` 不加讀取範圍（核准人或發動者事後不一定看得到），`record.actions` 是**呼叫者**對這筆的動作。
+
+**ApprovalView**（`GET .../records/{id}/approvals`；明細頁用，可見性同明細）：
+
+```json
+{
+  "record_id": "uuid", "entity": "work_request",
+  "state": {"code": "pending_manager", "name": "待主管核准", "editable": false, "final": false},
+  "transitions": [
+    {"code": "assign", "name": "指派", "to": {"code": "assigned", "name": "已指派", "editable": false, "final": false},
+     "require_comment": false, "has_approval": false,
+     "fields": [{"field": "assignee", "name": "處理人員", "required": true}]}
+  ],
+  "approval_actions": ["approve", "reject"],
+  "current_instance_id": "uuid",
+  "instances": [
+    {"id": "uuid", "transition": {"code": "submit", "name": "送出"}, "status": "in_progress",
+     "from_state": {"code": "draft", "...": "同 state"}, "target_state": {"code": "pending_assignment", "...": ""},
+     "reject_to": {"code": "returned", "...": ""},
+     "requested_by": {"id": "uuid", "name": "lee", "active": true},
+     "created_at": "...", "completed_at": null, "current_step": "manager_approval",
+     "steps": [
+       {"code": "manager_approval", "name": "主管核准", "state": "pending_manager", "seq": 0, "mode": "any",
+        "status": "pending", "skipped_reason": null, "activated_at": "...",
+        "groups": [{"index": 0, "type": "department_manager", "status": "pending",
+                    "approvers": [{"user": {"id": "uuid", "name": "wang", "active": true},
+                                   "status": "pending", "comment": null, "acted_at": null}]}]},
+       {"code": "it_review", "name": "資訊部評估", "state": "pending_it_review", "seq": 1, "mode": "any",
+        "status": "skipped", "skipped_reason": "condition", "activated_at": null, "groups": []}
+     ]}
+  ]
+}
+```
+
+- `state`：記錄目前的狀態（NULL 視為 `initial_state`）；沒有簽核流程的實體是 `null`，其他欄位是空的。
+- `transitions`：**我現在能執行**的 transition（角色在 `roles` 裡、記錄在這些角色的讀取範圍內、目前狀態在 `from`、沒有進行中的簽核、`condition` 成立），前端只顯示這些按鈕；`fields` 是對話框要填的欄位（依 DSL 順序，`name` 是欄位名稱），`require_comment` 決定意見是否必填，`has_approval` 表示執行後會進入簽核。
+- `approval_actions`：我是目前這一關、還沒簽的核准人時是 `["approve", "reject"]`，否則 `[]`。退回一律必填意見。
+- `instances`：這筆記錄所有簽核（新到舊），包含已退回的。`status`：`in_progress`、`approved`、`rejected`。`current_step` 只有 `in_progress` 時有值。
+- `steps[].status`：`waiting`（還沒輪到）、`pending`、`approved`、`rejected`、`cancelled`（單被退回時還沒輪到）、`skipped`（送出時條件不成立，`skipped_reason: "condition"`，`groups: []`）。`seq` 是 DSL `steps` 的索引。
+- `groups[].status` 與 `approvers[].status`：`waiting`、`pending`、`approved`、`rejected`、`skipped`（同群有人簽了、或這一關已經有結果，不需要他簽）、`cancelled`。`type` 是 `approvers[].type`。`user.active: false` 表示核准人已停用（前端標示「已停用」）；查不到的使用者 `name` 是「（已刪除的使用者）」。
+- 時間一律 ISO 8601 UTC。
+
+**InboxItem**（`GET /runtime/apps/{code}/inbox`；跨應用版本見 `/api/v1/me/inbox`，多一個 `app`）：
+
+```json
+{"instance_id": "uuid", "entity": {"code": "work_request", "name": "需求單"}, "record_id": "uuid",
+ "title": "新增報表", "state": {"code": "pending_manager", "name": "待主管核准"},
+ "transition": {"code": "submit", "name": "送出"}, "step": {"code": "manager_approval", "name": "主管核准"},
+ "requested_by": {"id": "uuid", "name": "lee"}, "requested_department": {"id": "uuid", "name": "資訊部"},
+ "submitted_at": "...", "pending_since": "..."}
+```
+
+只列 `approval_steps.status = pending`、我是核准人、instance 還在簽核中、而且就是目前這一關的項目；同一張單只列一次。`title` 是 `title_field` 的值（文字；沒有 `title_field` 為 `null`）。`pending_since` 是輪到這一關的時間，排序依它舊到新。沒有應用角色的人也可以呼叫（只會看到自己被指派的）。
+
+**DashboardData**（`GET /runtime/apps/{code}/dashboards/{dashboard}`）：
+
+```json
+{"code": "overview", "name": "需求總覽", "generated_at": "...",
+ "widgets": [
+   {"code": "closed_this_month", "type": "count", "title": "本月結案數", "entity": "work_request", "value": 3},
+   {"code": "hours", "type": "sum", "title": "工時", "entity": "work_request", "field": "estimated_hours", "value": "15.5"},
+   {"code": "by_state", "type": "group_by", "title": "各狀態件數", "entity": "work_request",
+    "group_by": "state", "aggregate": "count", "field": null,
+    "groups": [{"key": "draft", "label": "草稿", "value": 2}, {"key": null, "label": "（未填）", "value": 1}]}
+ ]}
+```
+
+- 只能查**看得到的 dashboard 頁**引用的 Dashboard：不存在 404 `NOT_FOUND`、看不到 403 `FORBIDDEN`。
+- 每個 widget 套用使用者對該實體的讀取範圍（和列表同一套聯集規則），不算軟刪除的記錄；對實體沒有 read 一律 0。沒有資料時 `count` 是 0、`sum` 是 0（decimal 是 `"0.0"` 這種字串）。
+- `value`：count 與 integer 加總是數字，decimal 加總是字串（依 `scale` 補齊，同 Record）。
+- `groups`：enum、`state`、boolean 列出全部選項（沒資料的是 0，依 DSL 順序；boolean 是 `true`「是」、`false`「否」）；user、department、reference 只列有資料的群，依數值大到小，`key` 是 id、`label` 是名稱（user 是 username、department 是部門名稱、reference 是 `title_field`，不在讀取範圍內為 `null`）。值是 null 的群排最後，`key: null`、`label: "（未填）"`。
+- 條件的 `within` 以 Asia/Taipei 的日曆計算（`this_week` 從週一開始）。
+
+**outbox 事件**（`outbox` 表，n8n 之後由發送程序取得；`published_at` 為 null 表示還沒送）：
+
+| `event_type` | 什麼時候 | payload 額外欄位 |
+|---|---|---|
+| `record.transitioned` | 沒有簽核步驟的 transition | — |
+| `record.submitted` | 送簽 | `next_approver_ids`（第一關的核准人） |
+| `approval.approved` | 某位核准人核准 | `step_completed`、`next_approver_ids`（下一關的核准人；這一關沒完成或沒有下一關時為 `[]`） |
+| `approval.rejected` | 某位核准人退回 | `step_rejected`（這一關是否因此退回）、`requested_by` |
+| `approval.completed` | 一張 instance 全部通過，記錄進入 `to` | — |
+| `record.closed` | 記錄進入 `final: true` 的狀態 | — |
+
+共同欄位：`app`、`environment`（`test`）、`entity`、`record_id`、`title`（`title_field` 的值）、`transition`、`from_state`、`to_state`、`actor_id`、`occurred_at`、`instance_id`、`step`。**不放姓名、email 等個資**，使用者一律用 id。
 
 **內部介面**一律要 `Authorization: Bearer <RUNTIME_INTERNAL_SECRET>`（常數時間比對）；沒帶、不符、runtime 沒有設定密鑰一律 401（使用者的登入 token 也是 401）。**不可經反向代理對外**，見 `SECURITY.md`。部署（`/runtime/internal/deployments`）回 `DeployResult`：`status`（`applied`／`noop`／`planned`／`rejected`）、`app_version_id`、`from_app_version_id`、`is_rollback`、`operations`、`destructive`、`retained`、`applied_at`；版本不存在或不屬於該應用 404 `NOT_FOUND`；DSL 驗證不過 422 `DSL_INVALID`；資料庫錯誤 500（整個交易 rollback）。`dry_run: true` 只回計畫（`planned`），不改任何東西。
 
@@ -865,13 +1005,16 @@ waiting_human → diagnosing（重新診斷）／auto_fixing（執行建議的�
 | 429 | `RATE_LIMITED` | 登入、refresh、SSO 超過限流 |
 | 503 | `SERVICE_UNAVAILABLE` | 依賴服務不可用（健康檢查）；任務佇列不可用（`POST /ai/generate`，任務記為 failed；`POST /ops/backups/run`，備份紀錄記為 failed；`POST /applications/{id}/deployments`，部署記為 failed）；專案摘要重新整理時模型失敗 |
 | 422 | `DSL_INVALID` | Application DSL 驗證失敗（`create_app_version`，之後由 Agent 與匯入腳本使用）；`details` 是 `[{path, code, message}]`，`path` 為 JSON 路徑如 `$.entities[0].type`；`app.code` 與應用代碼不同時是 `$.app.code`、`app.code_mismatch` |
-| 403 | `APP_ACCESS_DENIED` | runtime（manifest、記錄、名錄）：使用者在這個應用沒有任何應用角色（#82、#83） |
+| 403 | `APP_ACCESS_DENIED` | runtime（manifest、記錄、名錄）：使用者在這個應用沒有任何應用角色（#82、#83）；明細、異動紀錄、簽核鏈、核准／退回則是「沒有角色而且不是這筆的核准人」（#84） |
 | 404 | `APP_NOT_FOUND` | runtime：找不到這個應用（manifest、重設測試資料，#82） |
 | 409 | `RECORD_NOT_EDITABLE` | runtime：實體有簽核流程，記錄目前的狀態不是 `editable: true`，不能修改或刪除（PATCH、DELETE，#83） |
+| 409 | `INVALID_TRANSITION` | runtime：目前狀態不能執行這個 transition、`condition` 不成立、已有進行中的簽核、沒有進行中的簽核、這一關已經簽過（#84） |
+| 409 | `APPROVER_INACTIVE` | runtime：`all` 會簽時其他群的核准人都已停用，這一關無法全部同意（#84） |
+| 422 | `APPROVER_UNRESOLVED` | runtime：送出時解析不到核准人（找不到部門主管、user 欄位沒有值或停用、角色沒有成員、員工編號不存在），`details: [{step, group, type, message}]`（#84） |
 | 404／409 | `APP_NOT_DEPLOYED` | 還沒有部署到測試環境：runtime manifest 是 404；`POST /applications/{id}/test-data/reset` 沒有測試版本是 409 |
 | 409 | `DEPLOYMENT_IN_PROGRESS` | 這個應用有 `queued`／`running` 的部署：不能再部署、也不能重設測試資料 |
-| 503 | `RUNTIME_NOT_CONFIGURED` | 重設測試資料時 api 尚未設定 `RUNTIME_INTERNAL_SECRET` |
-| 503 | `RUNTIME_UNAVAILABLE` | 重設測試資料時 runtime 連不上、逾時或回錯誤（細節寫進稽核 `application.test_data_reset` 的 `error_code`） |
+| 503 | `RUNTIME_NOT_CONFIGURED` | 重設測試資料、`GET /me/inbox` 時 api 尚未設定 `RUNTIME_INTERNAL_SECRET` |
+| 503 | `RUNTIME_UNAVAILABLE` | 重設測試資料、`GET /me/inbox` 時 runtime 連不上、逾時或回錯誤（重設測試資料的細節寫進稽核 `application.test_data_reset` 的 `error_code`） |
 | 501 | `PUBLISH_NOT_AVAILABLE` | `POST /applications/{id}/publish`：正式發布在 Phase 5 才提供（ADR-0008），看得到應用的人一律回這個（Phase 4，P4-f #54） |
 | 503 | `GIT_NOT_CONFIGURED` | 重建應用 repo 時尚未設定 Gitea（`GITEA_URL`、`GITEA_ADMIN_TOKEN`） |
 | 503 | `GIT_PROVISION_FAILED` | 重建應用 repo 失敗（Gitea 不可用、權限不足等），原因在 `message` 與 `repo.last_error_code`：`GIT_UNAVAILABLE`、`GIT_PERMISSION_DENIED`、`GIT_CONFLICT`、`GIT_NOT_FOUND`、`GIT_REQUEST_REJECTED`（`integrations/git/jb_one_git/errors.py`） |

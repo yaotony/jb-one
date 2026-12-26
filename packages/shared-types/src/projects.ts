@@ -92,6 +92,10 @@ export interface DashboardSummary {
   last_backup?: LastBackup;
   /** 未關閉異常數（依嚴重度）；有 ops.incidents.read 才有，0 筆也回（#56） */
   open_incidents?: { open_total: number; by_severity: Record<"critical" | "high" | "medium" | "low", number> };
+  /** 「等我簽核」：所有應用等我處理的簽核數；runtime 取不到時不出現（#84） */
+  approvals_waiting_me?: number;
+  /** 「我的應用」：我有角色、已部署到測試環境的應用數；runtime 取不到時不出現（#84） */
+  my_apps_count?: number;
 }
 
 /** Dashboard「最近一次備份」。 */

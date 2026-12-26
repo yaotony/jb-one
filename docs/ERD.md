@@ -654,15 +654,15 @@ DSL 型別 → SQL：`string` → `varchar(max_length 或 255)`、`text` → `te
 
 **索引**：系統索引 `sx_<實體前 24 字>_<sha1 前 10 碼>` 建在 `(created_by)`、`(state)`；DSL `indexes` 的索引 `ix_...`；欄位 `unique: true` 的唯一索引 `ux_...`。唯一索引一律 `WHERE deleted_at IS NULL`（軟刪除的資料不佔用唯一值）。名稱的 sha1 輸入是 `實體|欄位(逗號)|unique`，同一個定義永遠是同一個名稱。
 
-**固定表**（每個應用 schema 都有，`runtime_schema_version = 1`，草案；#84 要改時提高版本號且只做加法）：
+**固定表**（每個應用 schema 都有，`runtime_schema_version = 2`；改這些表時提高版本號且只做加法。首次部署建最新版；已部署的 schema 在下一次部署（含同版本重跑）時以 `upgrade_fixed_table` 操作 `ADD COLUMN IF NOT EXISTS` 補上，見 `apps/runtime/jb_one_runtime/ddl/fixed_tables.py`）：
 
 | 表 | 用途與欄位 |
 |---|---|
 | `schema_meta` | 部署歷程，每次部署（含切版本）一列：`id`（bigserial）、`app_version_id`、`version`、`dsl_version`、`dsl`（jsonb，當時的 DSL）、`physical`（jsonb，見下）、`ddl`（jsonb，執行過的 SQL 清單）、`runtime_schema_version`、`deployment_id`、`applied_at`。**最新一列（`ORDER BY id DESC LIMIT 1`）就是目前狀態** |
-| `approval_instances` | 簽核實例：`entity`、`record_id`、`transition`、`status`、`current_step`、`requested_by`、`requested_department_id`、`created_at`、`completed_at`；索引 `(entity, record_id)` |
-| `approval_steps` | 簽核關卡：`instance_id`（FK → `approval_instances`，CASCADE）、`step_code`、`seq`、`mode`、`approver_user_id`、`status`、`comment`、`acted_at`、`created_at`；索引 `(approver_user_id, status)` |
-| `record_history` | 異動紀錄：`id`（bigserial）、`entity`、`record_id`、`action`、`actor_id`、`from_state`、`to_state`、`changes`（jsonb）、`comment`、`created_at`；索引 `(entity, record_id, created_at)` |
-| `outbox` | 事件 outbox：`id`（bigserial）、`event_type`、`payload`（jsonb）、`created_at`、`published_at`、`attempts`；部分索引 `(id) WHERE published_at IS NULL` |
+| `approval_instances` | 一次送簽（一張單）：`entity`、`record_id`、`transition`、`status`（`in_progress`／`approved`／`rejected`）、`current_step`（目前這一關的 `seq`）、`requested_by`、`requested_department_id`、`created_at`、`completed_at`；v2 加 `from_state`（送出時的狀態）、`target_state`（transition 的 `to`）、`reject_to`（送出當下的快照，DSL 之後改版不影響進行中的單）；索引 `(entity, record_id)` |
+| `approval_steps` | **每一關的每位核准人一列**（送出當下解析）：`instance_id`（FK → `approval_instances`，CASCADE）、`step_code`、`seq`（DSL `steps` 的索引）、`mode`（all／any）、`approver_user_id`、`status`（`waiting`／`pending`／`approved`／`rejected`／`skipped`／`cancelled`）、`comment`、`acted_at`、`created_at`；v2 加 `step_name`、`step_state`、`approver_group`（`approvers[]` 的索引）、`approver_type`、`activated_at`（輪到這一關的時間）；索引 `(approver_user_id, status)`、v2 加 `(instance_id, seq)` |
+| `record_history` | 異動紀錄：`id`（bigserial）、`entity`、`record_id`、`action`（`create`／`update`／`delete`／`transition`／`submit`／`approve`／`reject`）、`actor_id`、`from_state`、`to_state`、`changes`（jsonb）、`comment`、`created_at`；v2 加 `transition`、`step_code`；索引 `(entity, record_id, created_at)` |
+| `outbox` | 事件 outbox（簽核引擎在同一個交易寫入，事件型別與 payload 見 API_SPEC「簽核引擎」）：`id`（bigserial）、`event_type`、`payload`（jsonb）、`created_at`、`published_at`、`attempts`；部分索引 `(id) WHERE published_at IS NULL`。發送程序（轉給 n8n）尚未實作 |
 
 **`physical` 登錄表**（`schema_meta.physical`）記錄 schema 裡實際存在的表、欄位與索引，planner 以它（而不是 DSL）判斷哪些已建立；**被移除的欄位保留在裡面**（不實際 DROP）：
 

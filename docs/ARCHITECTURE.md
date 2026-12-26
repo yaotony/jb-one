@@ -224,7 +224,7 @@ middleware/   Request ID 與存取日誌
 
 ### 尚未建立的目錄
 
-`apps/generator` 只有 `code/`（程式碼服務模板，P4-b）；Metadata 生成還沒有。`apps/runtime` 有 `jb_one_runtime`（Metadata Runtime 的 manifest、部署與重設，#82）與 `sandbox/`（P4-c）；資料 CRUD、簽核引擎、Dashboard 查詢與程式碼服務代理搬遷由 #83 之後的 runtime 票接手。`integrations/{entra-id,n8n,storage}`（Entra ID 的 SSO 實作在 `apps/api/app/services/sso.py`，不在這個目錄）、`packages/{ui-components,api-client,config}`、`infrastructure/*`（`docker/` 的 Sandbox base image 除外）目前只有 README。前端的 API client 在 `apps/web/lib/api-client.ts`，不在 `packages/api-client`。
+`apps/generator` 只有 `code/`（程式碼服務模板，P4-b）；Metadata 生成還沒有。`apps/runtime` 有 `jb_one_runtime`（Metadata Runtime 的 manifest、部署與重設 #82、資料 CRUD #83、簽核引擎、我的待簽、Dashboard 與 outbox #84）與 `sandbox/`（P4-c）；outbox 的發送程序（轉給 n8n）與程式碼服務代理搬遷由之後的 runtime 票接手。`integrations/{entra-id,n8n,storage}`（Entra ID 的 SSO 實作在 `apps/api/app/services/sso.py`，不在這個目錄）、`packages/{ui-components,api-client,config}`、`infrastructure/*`（`docker/` 的 Sandbox base image 除外）目前只有 README。前端的 API client 在 `apps/web/lib/api-client.ts`，不在 `packages/api-client`。
 
 ## 監控層（#45，Phase 7 P7-a）
 
@@ -404,7 +404,7 @@ flowchart TB
     RT -.引用.-> CS["程式碼服務 container"]
 ```
 
-上圖中 API、Redis／Celery、agent-engine、AI Gateway、雲端模型已在 Phase 2 實作；Phase 4 補齊內部 Gitea（#47）、程式碼服務模板（#49）、Docker Sandbox 建置與品質檢查（#51）、Architect Agent 與服務合約（#52）、Database／Backend／Frontend Agent 與自動修正（#53）、合併、正式 image、`app_versions` 鎖 digest、測試環境部署與回復（#54）、應用程式中心的前端（#55），端到端流程見 [CODE_SERVICES.md](CODE_SERVICES.md)；**只有「Metadata Runtime 代理到程式碼服務 container」這一段仍暫放在 api**（Phase 3 的 runtime #82 沒有承接，搬遷留給 #83 之後的 runtime 票）。Metadata Runtime 的 manifest、部署與重設測試資料、各應用 schema 的建立在 #82 實作；資料 CRUD、簽核引擎、Dashboard 與 n8n 尚未。
+上圖中 API、Redis／Celery、agent-engine、AI Gateway、雲端模型已在 Phase 2 實作；Phase 4 補齊內部 Gitea（#47）、程式碼服務模板（#49）、Docker Sandbox 建置與品質檢查（#51）、Architect Agent 與服務合約（#52）、Database／Backend／Frontend Agent 與自動修正（#53）、合併、正式 image、`app_versions` 鎖 digest、測試環境部署與回復（#54）、應用程式中心的前端（#55），端到端流程見 [CODE_SERVICES.md](CODE_SERVICES.md)；**只有「Metadata Runtime 代理到程式碼服務 container」這一段仍暫放在 api**（Phase 3 的 runtime #82 沒有承接，搬遷留給 #83 之後的 runtime 票）。Metadata Runtime 的 manifest、部署與重設測試資料、各應用 schema 的建立在 #82 實作；資料 CRUD 在 #83；簽核引擎、我的待簽（含平台 `GET /api/v1/me/inbox`，經 runtime 內部介面取得）、應用 Dashboard 與 outbox 寫入在 #84；outbox 發送給 n8n 尚未。
 
 | 決策 | 內容 | 影響 |
 |---|---|---|
