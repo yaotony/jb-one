@@ -121,6 +121,14 @@ class DashboardSummary(BaseModel):
     ai_tasks_7d: AiTasks7d | None = Field(
         default=None, description="只有管理者的回應才有：近 7 日結束的任務（成功／失敗）"
     )
+    approvals_waiting_me: int | None = Field(
+        default=None,
+        description="所有應用等我處理的簽核數（runtime 內部介面；取不到時欄位不存在，#84）",
+    )
+    my_apps_count: int | None = Field(
+        default=None,
+        description="我有任何角色、已部署到測試環境的應用數（同上，#84）",
+    )
     last_backup: LastBackup | None = Field(
         default=None,
         description="有 ops.backups.read 且有備份紀錄才有：最後結束（成功或失敗）的一次備份",

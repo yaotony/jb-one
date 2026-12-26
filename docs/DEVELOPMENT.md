@@ -18,8 +18,8 @@
 
 ```bash
 cp .env.example .env   # 改密碼：POSTGRES_PASSWORD、REDIS_PASSWORD（DATABASE_URL、REDIS_URL 裡同一組）、RUNTIME_DB_PASSWORD、RUNTIME_ADMIN_DB_PASSWORD
-make up                # docker compose up -d --build：postgres、redis、api、worker、sandbox-worker、ops-worker、web、gitea、registry（COMPOSE_PROFILES=monitoring 時連監控元件）
-make migrate           # alembic upgrade head（用 migrate 服務；只有它拿得到 RUNTIME_* 密碼）
+make up                # docker compose up -d --build：postgres、redis、api、runtime、worker、sandbox-worker、ops-worker、web、gitea、registry（COMPOSE_PROFILES=monitoring 時連監控元件）
+make migrate           # alembic upgrade head（用 migrate 服務；設定 runtime、runtime_admin 角色的密碼；之後 `docker compose restart runtime`）
 make seed              # 冪等 seed（含 12 個 Agent；有設定 SEED_ADMIN_* 時建立初始 System Admin）
 curl -s http://127.0.0.1:8000/health/ready
 ```
@@ -27,13 +27,14 @@ curl -s http://127.0.0.1:8000/health/ready
 | 服務 | 主機位址 | 說明 |
 |---|---|---|
 | api | `127.0.0.1:8000` | FastAPI |
-| worker | 無 | Celery worker（queue `agents`），執行 AI 任務；沒有對外 port |
+| runtime | `127.0.0.1:8001` | Metadata Runtime（#82）：應用的 manifest、部署與重設測試資料；`/docs` 在開發環境開啟 |
+| worker | 無 | Celery worker（queue `agents`），執行 AI 任務與應用部署（#82）；沒有對外 port |
 | ops-worker | 無 | Celery worker（queue `ops`）＋內嵌 beat：每日資料庫備份（#46）、偵測任務卡住與熔斷、產生告警規則檔（#48），見 `docs/OPERATIONS.md`；只能一個實例 |
 | web | `127.0.0.1:3000` | Next.js |
 | postgres | `127.0.0.1:5432` | 只在開發 override 綁本機 |
 | redis | `127.0.0.1:6379` | 只在開發 override 綁本機 |
 | gitea | `127.0.0.1:3001` | 內部 Gitea（應用 repo）；首次啟動要設定管理 token，見下方 |
-| registry | `127.0.0.1:5001` | 內部 image registry（Phase 4 的 build 才會用到） |
+| registry | `127.0.0.1:5001` | 內部 image registry：Sandbox base image（選用）與合併後的正式服務 image（P4-f，主機 Docker daemon 推送與拉取） |
 | Grafana（監控） | `127.0.0.1:3002` | 帳號見 `infrastructure/monitoring/README.md` |
 | Prometheus（監控） | `127.0.0.1:9090` | |
 | Alertmanager（監控） | `127.0.0.1:9093` | |
@@ -63,8 +64,8 @@ compose 缺值拒絕啟動。啟動順序：`n8n-db-init`（建 n8n 的受限 DB
 | `AI_WORKER_CONCURRENCY` | 4 | 單一 worker container 的 Celery 並行數 |
 | `AI_CONTEXT_MAX_MESSAGES`、`AI_CONTEXT_MAX_TOKENS`、`AI_CONTEXT_SUMMARY_MAX_TOKENS` | 30、60000、800 | 專案上下文上限 |
 | `ATTACHMENT_ROOT`、`ATTACHMENT_MAX_BYTES` | `/data/attachments`、20 MB | 附件 volume 與單檔上限 |
-| `VOYAGE_API_KEY` | 空 | 知識庫 embedding 的供應商 key（Voyage AI，ADR-0015）；只有 Gateway 讀；沒設時知識文件處理失敗並標示原因 |
-| `AI_EMBEDDING_PROVIDER`、`AI_EMBEDDING_MODEL`、`AI_EMBEDDING_DIMENSIONS`、`AI_EMBEDDING_MAX_BATCH` | `voyage`、`voyage-3.5`、1024、64 | **維度要和資料庫 `vector(N)` 一致**：`make migrate` 跑 0020 時取這個值，之後改維度要新 migration 並重新處理全部文件 |
+| `VOYAGE_API_KEY` | 空 | 知識庫 embedding 的供應商 key（Voyage AI，ADR-0018）；只有 Gateway 讀；沒設時知識文件處理失敗並標示原因 |
+| `AI_EMBEDDING_PROVIDER`、`AI_EMBEDDING_MODEL`、`AI_EMBEDDING_DIMENSIONS`、`AI_EMBEDDING_MAX_BATCH` | `voyage`、`voyage-3.5`、1024、64 | **維度要和資料庫 `vector(N)` 一致**：`make migrate` 跑 0021 時取這個值，之後改維度要新 migration 並重新處理全部文件 |
 | `AI_EMBEDDING_PRICES_JSON` | 內建 | embedding 價格（USD／百萬 token），需 owner 確認後覆寫 |
 | `KNOWLEDGE_ROOT`、`KNOWLEDGE_MAX_BYTES` | `/data/knowledge`、20 MB | 知識文件 volume（api 可寫、worker 唯讀）與單檔上限 |
 | `KNOWLEDGE_CHUNK_TOKENS`、`KNOWLEDGE_CHUNK_OVERLAP` | 500、50 | 切段長度與重疊（重疊須小於段長） |
@@ -82,11 +83,32 @@ migration 0010 建立資料庫角色 `runtime`、`runtime_admin`（權限見 `do
 |---|---|
 | `RUNTIME_DB_PASSWORD`、`RUNTIME_ADMIN_DB_PASSWORD` | 只能英數與 `-_`（8～128 字元）；staging／production 必填且至少 16 字元；development 可以留空（migration 只會警告「沒有密碼的角色無法用密碼登入」，不會清掉既有密碼） |
 
-**只有 `migrate` 服務拿得到這兩個變數**（api、worker 都沒有），所以 `make migrate` 改成 `docker compose run --rm migrate`（compose profile `tools`，不隨 `make up` 啟動；開發時掛載原始碼，與 api 同一個 image）。改密碼後重跑 `make migrate` 即可。不用 docker 時，`make migrate-local` 直接讀目前 shell 的環境變數。
+**只有 `migrate` 與 `runtime` 服務拿得到這兩個變數**（api、worker 都沒有；runtime 用它們連資料庫），所以 `make migrate` 改成 `docker compose run --rm migrate`（compose profile `tools`，不隨 `make up` 啟動；開發時掛載原始碼，與 api 同一個 image）。改密碼後重跑 `make migrate` 即可。不用 docker 時，`make migrate-local` 直接讀目前 shell 的環境變數。
+
+### 啟動 Metadata Runtime（#82）
+
+runtime 是獨立的 FastAPI 服務（compose 服務 `runtime`，開發時 `127.0.0.1:8001`，hot reload）。第一次：
+
+1. `.env` 設好 `RUNTIME_DB_PASSWORD`、`RUNTIME_ADMIN_DB_PASSWORD`（英數與 `-_`），`make migrate` 把密碼套到 `runtime`、`runtime_admin` 角色（改密碼後重跑並 `docker compose restart runtime`）。
+2. `RUNTIME_INTERNAL_SECRET`（api、worker、runtime 共用）與 `JWT_SECRET`（api、runtime 相同）：開發 override 已給固定的開發用預設值，不用設定；要自己設時三個服務必須同一個值。
+3. 確認 `curl -s http://127.0.0.1:8001/runtime/health/ready` 回 200（`database` 檢查會確認 runtime 角色不是 superuser）。
+
+不用 docker 跑：在 `apps/api` 以 `RUNTIME_DATABASE_URL`、`RUNTIME_ADMIN_DATABASE_URL`、`REDIS_URL`、`JWT_SECRET`、`RUNTIME_INTERNAL_SECRET` 環境變數執行 `uv run --frozen uvicorn jb_one_runtime.main:create_app --factory --port 8001`；worker 要看得到 `RUNTIME_INTERNAL_URL`（預設 `http://runtime:8001`，本機改 `http://127.0.0.1:8001`）與 `RUNTIME_INTERNAL_SECRET`。
+
+**從範例 DSL 到開啟測試環境**：
+
+```bash
+make import-example-dsl PROJECT_ID=<project uuid>   # 建立應用版本 v1（見下方）
+# 瀏覽器：應用程式中心 → 這個應用 → 「版本」分頁 → v1 的「部署到測試環境」→ 確認
+#   部署由 worker 執行，狀態面板每 2 秒輪詢 GET /api/v1/deployments/{id}，成功後應用狀態變 testing
+# 應用明細頂部「開啟測試環境」→ http://127.0.0.1:3000/apps/<應用代碼>（頁面向 runtime 取 manifest）
+```
+
+進入測試環境需要應用角色：範例 DSL 的 `applicant` 是預設角色（所有啟用中的使用者都有）；`it_staff`、`manager` 要在應用明細的「應用角色」指派。要看部署做了什麼：`GET /api/v1/deployments/{id}` 的 `plan`（`operations` 是實際執行的 DDL）與 `log`；有破壞性變更時部署失敗、日誌列出欄位，可改用新的欄位代碼，或先「重設測試資料」再部署。
 
 ### 匯入範例 DSL（P3-b #81）
 
-在還沒有 Agent 產生版本之前，可以把套件內附的範例 DSL（預設 `it_request`）匯入成某個 Project 的應用版本，用來看應用程式中心：
+AI 生成流程（#86）會自己建立應用版本；不想花模型費用、或只想驗證 runtime（表單、列表、簽核、Dashboard）時，可以把套件內附的範例 DSL（預設 `it_request`，也是 MVP 驗收時比對 AI 產出的參考）匯入成某個 Project 的應用版本，再到應用程式中心「版本」分頁部署：
 
 ```bash
 make import-example-dsl PROJECT_ID=<project uuid>          # 在 api container 執行
@@ -95,6 +117,33 @@ make import-example-dsl-local PROJECT_ID=<project uuid>     # 在主機執行（
 ```
 
 腳本會把範例的 `app.code` 改成該應用的代碼、經 `jb_one_dsl.validate` 驗證後建立下一個版本；DSL 不合格時印出每個錯誤的路徑與說明並以 1 結束。進階參數：`--example <名稱>`、`--created-by <員工編號>`、`--change-summary <文字>`（直接執行 `database/seeds/import_example_dsl.py`）。匯入後用 `GET /api/v1/app-versions/{id}`（輸出的 `app_versions.id`）或應用程式中心的「版本」分頁查看 DSL 原文。
+
+### 重設測試資料與測試帳號（#82、#83、#84）
+
+測試環境的資料（實體表、簽核、異動紀錄、outbox）可以隨時清空重來，結構與 `schema_meta` 保留：
+
+```bash
+# 瀏覽器：應用程式中心 → 這個應用 → 概覽 → 「重設測試資料」→ 輸入應用代碼確認
+# 或 API（Project Owner 或有 applications.manage；有部署進行中時 409）：
+curl -s -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"confirm_code": "<應用代碼>"}' http://127.0.0.1:8000/api/v1/applications/<application id>/test-data/reset
+```
+
+重設不會動使用者、部門與應用角色指派（它們在平台表）。要整個重來（連 schema 都砍掉）只能直接刪資料庫的 `app_<code>_test` schema 與同名角色，部署會重新建立；這不是受支援的操作，只用在開發環境。
+
+要在測試環境走簽核流程，需要有部門、部門主管與不同應用角色的使用者：
+
+1. System Admin 在 `/settings/departments` 建部門、在編輯畫面「搜尋主管」設部門主管（`departments.manager_user_id`，ADR-0017；簽核的「申請人部門主管」從這裡解析，沒設而且上層部門也沒有時送出簽核回 422 `APPROVER_UNRESOLVED`）。
+2. 在 `/settings/users` 建使用者（員工編號、部門、平台角色 General User、密碼至少 12 字元並勾「允許帳號密碼登入」），或用 CSV 匯入。
+3. 應用明細「應用角色指派」把應用角色（例如 `it_staff`、`manager`）指派給個人、部門（可含下層）或平台角色；DSL 宣告 `default: true` 的角色（如 `applicant`）不用指派。
+4. 各使用者用自己的帳號登入，開 `http://127.0.0.1:3000/apps/<應用代碼>`。完整的兩部門劇本見 [MVP_ACCEPTANCE.md](MVP_ACCEPTANCE.md)。
+
+直接查看測試環境資料（開發環境，平台擁有者帳號）：
+
+```bash
+docker compose exec postgres psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c '\dt app_<code>_test.*'
+docker compose exec postgres psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c 'select entity, status, current_step from app_<code>_test.approval_instances'
+```
 
 ### Gitea 首次設定（應用 repo，P4-a #47）
 
@@ -135,6 +184,16 @@ make sandbox-images-push     # 選用：推到內部 registry（127.0.0.1:5001�
 - 建置日誌在 volume `build-logs`（`<service_id>/<build_id>.log`），`GET /api/v1/builds/{id}/log` 讀得到。
 - 服務要用 base image 快取裡沒有的套件時建置會失敗；改 `infrastructure/docker/sandbox-*/` 的相依清單並把 tag 加一（同步 `.env` 的 `SANDBOX_*_IMAGE`）。細節見 [CODE_SERVICES.md](CODE_SERVICES.md)「建置與品質檢查」。
 
+### 合併與測試環境部署（P4-f #54）
+
+建置全部通過後，worker 會自動合併 PR（用 `.env` 的 `GITEA_ADMIN_TOKEN`）、在 sandbox-worker 建正式 image 推到 registry、產生新的應用版本並部署到測試環境（啟動服務 container、健康檢查）。
+
+- registry 要讓**主機的 Docker daemon** 連得到：開發與正式都綁 `127.0.0.1:${REGISTRY_HOST_PORT:-5001}`，sandbox-worker 的 `CODE_SERVICE_REGISTRY` 預設就是 `127.0.0.1:5001`。
+- 服務 container 只接 compose 建立的 internal 網路 `jb-one-code-services`（`CODE_SERVICE_NETWORK`，名稱固定；`make up` 會建立）。用 `docker ps --filter label=jb-one.code-service=1` 看目前跑著的服務 container。
+- 服務需要的憑證（manifest 的 `required_secrets`）要由 IT Admin 在 `PUT /api/v1/applications/{id}/secrets` 填寫；沒填時部署停在「等待憑證」，填了會自動重新部署。
+- 服務要連應用資料庫時，先在 PostgreSQL 建一個可登入、只有 `app_<code>_test` schema 權限的角色，再把 `.env` 的 `CODE_SERVICE_DATABASE_URL_TEMPLATE` 設成例如 `postgresql://{role}_svc:<密碼>@postgres:5432/<資料庫>`；留空時不注入 `DATABASE_URL`。
+- 要暫停自動合併（例如調查問題時），把 `.env` 的 `CODE_AUTO_MERGE_ENABLED=false` 後重啟 worker；任務會停在「建置通過、待合併」。
+
 ### 不用 docker 跑應用
 
 PostgreSQL（含 pgvector）與 Redis 仍需另外提供。**worker 要連真的 Redis**（Celery 用到 Lua 腳本；測試用的 fakeredis 伺服器撐不起真正的 worker，只能配 eager 模式，見下方）。
@@ -155,7 +214,32 @@ worker 沒有 hot reload；改了 `apps/worker` 或 `apps/agent-engine` 要重�
 
 ## 環境變數
 
-完整清單與說明在 `.env.example`；後端的必填與預設值見 `apps/api/README.md`，Gateway 的見 `integrations/llm/README.md`，worker 的見 `apps/worker/README.md`。新增變數要同步更新 `.env.example` 與 `docker-compose.yml`（api 與 worker 共用同一組 `environment` anchor）。前端的 `NEXT_PUBLIC_API_URL` 在 build 時寫死。
+完整清單與說明在 `.env.example`；後端的必填與預設值見 `apps/api/README.md`，Gateway 的見 `integrations/llm/README.md`，worker 的見 `apps/worker/README.md`。新增變數要同步更新 `.env.example` 與 `docker-compose.yml`（api 與 worker 共用同一組 `environment` anchor；runtime 有自己的 `environment`，不共用）。前端的 `NEXT_PUBLIC_API_URL`、`NEXT_PUBLIC_RUNTIME_URL` 在 build 時寫死。runtime 的變數說明見 `apps/runtime/README.md`。
+
+### 程式碼服務（Phase 4）相關設定變數
+
+`.env.example` 是唯一的完整清單（每個變數有說明與預設值）；compose 只把下列變數轉給對應的服務，**沒有列在 `.env.example` 的只有程式碼裡的預設值**（最後一列）。誰讀＝哪個 compose 服務的程序會讀。
+
+| 變數 | 預設 | 誰讀 | 說明 |
+|---|---|---|---|
+| `SECRETS_ENCRYPTION_KEY` | 開發時隨機（正式必填，≥32 字元） | api、worker、sandbox-worker | 加密應用 repo 的 Agent token、應用憑證與交給 sandbox-worker 的服務環境變數 |
+| `SERVICE_SIGNING_SECRET` | 開發時隨機（正式必填，≥32 字元） | api、worker | 代理簽章主金鑰；服務拿到的是依應用衍生的金鑰 |
+| `SERVICE_PROXY_TIMEOUT_SECONDS`、`SERVICE_PROXY_MAX_BODY_BYTES` | 30、10 MB | api | 代理逾時與請求內容上限 |
+| `GITEA_URL`、`GITEA_ADMIN_TOKEN`、`GITEA_ORG` | `http://gitea:3000`、空、`jb-one-apps` | api、worker（sandbox-worker 只拿 `GITEA_URL`） | 內部 Gitea；沒有管理 token 時 Project 照建、repo 記為待重試 |
+| `GITEA_TIMEOUT_SECONDS`、`GITEA_PROVISION_TIMEOUT_SECONDS`、`GITEA_REQUIRED_STATUS_CONTEXT`、`GITEA_AGENT_EMAIL_DOMAIN`、`GITEA_ROOT_URL`、`GITEA_HOST_PORT`、`REGISTRY_HOST_PORT` | 10、30、`jb-one/checks`、`agents.jb-one.local`、`http://127.0.0.1:3001/`、3001、5001 | api、worker、compose | Gitea 逾時、分支保護的狀態檢查名稱、對外網址與主機 port |
+| `DOCKER_SOCKET_GID` | 0 | sandbox-worker（compose `group_add`） | Docker socket 的群組 id；Linux 正式環境必填 |
+| `SANDBOX_WORKER_CONCURRENCY`、`SANDBOX_MAX_CONCURRENT_BUILDS` | 2、2 | sandbox-worker | Celery 併發；全平台同時建置上限（Redis，超過的排隊） |
+| `SANDBOX_CPUS`、`SANDBOX_MEMORY_MB`、`SANDBOX_PIDS_LIMIT` | 1、1024、256 | sandbox-worker | 每個 Sandbox 容器的資源上限 |
+| `SANDBOX_BUILD_TIMEOUT_SECONDS`、`SANDBOX_CHECK_TIMEOUT_SECONDS`、`SANDBOX_BUILD_NETWORK` | 900、600、`none` | sandbox-worker | 建置與檢查時限；建置網路（只有 owner 接受風險時才改 `bridge`） |
+| `SANDBOX_PYTHON_IMAGE`、`SANDBOX_NODE_IMAGE`、`SANDBOX_POSTGRES_IMAGE` | `jb-one/sandbox-python:3.13.18-1`、`jb-one/sandbox-node:24.24-1`、`pgvector/pgvector:0.8.7-pg18-trixie` | sandbox-worker | base image 與臨時資料庫 image（固定 tag，不可用 `latest`） |
+| `BUILD_LOG_MAX_BYTES`、`BUILD_LOG_TAIL_BYTES` | 5 MB、512 KB | sandbox-worker、api | 建置日誌單次上限、`GET /builds/{id}/log` 回傳的結尾長度（`BUILD_LOG_ROOT` 在 compose 固定為 `/data/build-logs`） |
+| `CODE_GENERATION_TOKEN_BUDGET`、`CODE_BUILD_TOTAL_TIMEOUT_SECONDS`、`CODE_BUILD_POLL_SECONDS`、`CODE_AGENT_MAX_TURNS` | 2,000,000、3600、3、25 | worker | 一次生成的 Token 總預算、建置合計等待上限、輪詢間隔、工具迴圈輪數 |
+| `CODE_AUTO_MERGE_ENABLED` | true | worker | false＝緊急停用自動合併，任務停在「建置通過、待合併」 |
+| `CODE_SERVICE_DATABASE_URL_TEMPLATE` | 空（不注入 `DATABASE_URL`） | worker | 服務連應用資料庫的連線字串樣板（`{role}`、`{schema}`、`{code}`） |
+| `CODE_SERVICE_DEPLOY_TIMEOUT_SECONDS`、`CODE_SERVICE_DEPLOY_POLL_SECONDS` | 600、2 | worker | 等服務啟動與健康檢查的上限與輪詢間隔 |
+| `CODE_SERVICE_REGISTRY`、`CODE_SERVICE_REPOSITORY_PREFIX`、`CODE_SERVICE_NETWORK` | `127.0.0.1:5001`、`jb-one-apps`、`jb-one-code-services` | sandbox-worker、compose | 正式 image 推去哪裡；服務 container 唯一連接的 internal 網路 |
+| `CODE_SERVICE_HEALTH_TIMEOUT_SECONDS`、`CODE_SERVICE_MEMORY_MB`、`CODE_SERVICE_CPUS`、`CODE_SERVICE_PIDS_LIMIT`、`CODE_SERVICE_LOCK_WAIT_SECONDS` | 60、512、1、256、600 | sandbox-worker | 每個服務的健康檢查時限、資源上限、同應用工作排隊上限 |
+| `SANDBOX_MAX_SOURCE_FILES`、`SANDBOX_MAX_SOURCE_BYTES`、`SANDBOX_IMAGE_PREFIX`、`SANDBOX_PREVIEW_NETWORK`、`SANDBOX_PREVIEW_TTL_SECONDS` | 2000、20 MB、`jb-one-sandbox`、`jb-one-sandbox-preview`、3600 | sandbox-worker | **不在 `.env.example`、compose 也沒有轉傳**（`SANDBOX_WORKDIR` 在 compose 固定為 `/tmp/jb-one-sandbox`），只有 `jb_one_sandbox.settings` 的預設值；要改要同時改 compose |
 
 ## 測試與檢查
 
@@ -171,14 +255,15 @@ Python 的檢查都從 `apps/api` 執行（共用同一個 uv 環境），`make 
 | Gitea client | `integrations/git` | `../../integrations/git` | 同上 | `tests/test_git_client.py`、`tests/test_applications*.py`（在 api 的 tests 裡） |
 | agent-engine | `apps/agent-engine` | `../agent-engine` | 同上 | `../agent-engine/tests` |
 | worker | `apps/worker` | `../worker` | 同上 | `../worker/tests` |
-| codegen | `apps/generator/code` | `../generator/code` | `mypy ../../integrations/llm ../../integrations/git ../../packages/application-dsl ../generator/code ../runtime/sandbox ../agent-engine ../worker` | `../generator/code/tests`（快速測試）；`make test-templates`（工具鏈） |
+| codegen | `apps/generator/code` | `../generator/code` | `mypy ../../integrations/llm ../../integrations/git ../../packages/application-dsl ../generator/code ../runtime/sandbox ../runtime/jb_one_runtime ../runtime/tests ../agent-engine ../worker` | `../generator/code/tests`（快速測試）；`make test-templates`（工具鏈） |
 | sandbox | `apps/runtime/sandbox` | `../runtime/sandbox` | 同上 | `../runtime/sandbox/tests`；Docker 真實流程用 `scripts/code-service-smoke.py` |
+| runtime | `apps/runtime` | `../runtime/jb_one_runtime ../runtime/tests` | 同上 | `../runtime/tests`（planner、manifest、設定、token、內部介面驗證與模組邊界，不需要資料庫）；整合測試（部署、隔離、manifest、worker）在 api 的 `tests/test_runtime_*.py`、`test_deploy*.py`、`test_deployments_api.py`、`test_test_data_reset.py`，需要 PostgreSQL 與 Redis |
 
-（上表 mypy 欄的「同上」就是這一條：`mypy ../../integrations/llm ../../integrations/git ../../packages/application-dsl ../generator/code ../runtime/sandbox ../agent-engine ../worker`。）
+（上表 mypy 欄的「同上」就是這一條：`mypy ../../integrations/llm ../../integrations/git ../../packages/application-dsl ../generator/code ../runtime/sandbox ../runtime/jb_one_runtime ../runtime/tests ../agent-engine ../worker`。）
 
 ```bash
 make lint    # 上表的 ruff check、ruff format --check、三組 mypy
-make test    # pytest（api tests ＋ agent-engine tests ＋ worker tests，設定在 apps/api/pyproject.toml 的 testpaths）
+make test    # pytest（api tests ＋ agent-engine、worker、runtime tests 等，設定在 apps/api/pyproject.toml 的 testpaths）
 make format  # ruff format＋ruff check --fix（同樣的範圍）
 ```
 
@@ -206,6 +291,7 @@ make test-templates   # api：uv sync、ruff check、ruff format --check、mypy�
 - 後端透過 HTTP client 測對外行為；前端每個頁面至少有渲染測試。
 - `make lint`／`make test` 也涵蓋 `packages/application-dsl`（Application DSL 套件）；它的 TypeScript 對齊測試在 `pnpm test`（`packages/shared-types`）。改 DSL Schema 的規則見 `docs/APPLICATION_DSL.md`。
 - seed 冪等：`make seed-verify`。
+- runtime 的整合測試用 `tests/runtime_helpers.py` 的 `runtime_db` fixture：每個測試開始前用 superuser 重設 `runtime`、`runtime_admin` 的密碼（環境有 `RUNTIME_DB_PASSWORD`／`RUNTIME_ADMIN_DB_PASSWORD` 就用那個值，角色是 cluster 共用，`test_runtime_db_roles.py` 會把密碼改成隨機值），結束時刪掉測試建立的應用 schema 與角色；測試用的資料庫帳號必須是 superuser（compose 與 CI 的 `POSTGRES_USER` 都是）。
 
 ### 假 Provider（不連真模型）
 
@@ -244,7 +330,7 @@ fake.requests                                       # 每次收到的（已遮�
 export PATH=/opt/homebrew/opt/postgresql@15/bin:$PATH
 SCRATCH=$(mktemp -d)            # 用完整個刪掉即可，不碰任何專案資料
 
-# 1. 臨時 PostgreSQL（CI 用 pg18＋pgvector；migration 0020 起會 `CREATE EXTENSION vector`，臨時資料庫也要裝 pgvector）
+# 1. 臨時 PostgreSQL（CI 用 pg18＋pgvector；migration 0021 起會 `CREATE EXTENSION vector`，臨時資料庫也要裝 pgvector）
 initdb -D "$SCRATCH/pg" -U jb_one_test --auth=trust -E UTF8
 # unix_socket_directories 設空：路徑太長（>103 bytes）會讓 postgres 起不來
 pg_ctl -D "$SCRATCH/pg" -o "-p 55472 -c unix_socket_directories= -c listen_addresses=127.0.0.1" -l "$SCRATCH/pg.log" start
@@ -273,34 +359,73 @@ pg_ctl -D "$SCRATCH/pg" stop
 
 限制：fakeredis 伺服器不支援 `evalsha`，所以撐不起真正的 Celery worker（任務測試一律用 eager 模式，不受影響）；`scripts/verify-seed-idempotent.sh` 需要 `psql` 與 `PSQL_URL`（格式 `postgresql://jb_one_test@127.0.0.1:55472/jb_one_test`）。
 
-### code-service-smoke：Docker Sandbox 的真實流程（P4-c #51）
+### code-service-smoke：程式碼服務完整流程的真實環境驗證（P4-c #51、P4-h #58）
 
-`scripts/code-service-smoke.py` 對**本機 compose 的 Gitea 與主機 Docker** 跑一次真的建置：用平台模板渲染一個服務 → 在 Gitea 建臨時 repo（`smoke_<隨機>`，含 main 分支保護與 Agent token）→ 推到分支 → 用 `DockerSandboxRunner`（與 sandbox-worker 同一份程式，只用 Agent token）建 image、跑全部檢查 → 回報 Gitea 狀態檢查 → 印出每項結果。**CI 不跑**，owner 驗收時手動執行；必須設 `JB_ONE_CODE_SERVICE_SMOKE=1`，沒設就直接結束。
+`scripts/code-service-smoke.py` 在同一個程序內串起程式碼服務的完整流程（不經過平台的 api 與資料庫），用的是和平台同一份程式：
+
+| 段落 | 做什麼 | 真的外部系統 |
+|---|---|---|
+| 1 contract | Architect Agent（A03）提交服務合約，`parse_service_contract` 驗證 | 模型（旗標） |
+| 2 repo | 建 Gitea 臨時 repo（`smoke_<隨機>`）、main 分支保護、只限該 repo 的 Agent token | Gitea（旗標） |
+| 3 code | A05／A06／A07 在 feature branch 寫程式、開 PR、Sandbox 建置與品質檢查（含自動修正） | 模型、Gitea、Docker（旗標） |
+| 4 merge | 合併閘門＋管理 token 合併 PR（鎖 head commit、force_merge）＋ Gitea 狀態檢查 | Gitea |
+| 5 release | main commit 建正式 image、推到 registry、取得 digest | Docker、registry |
+| 6 deploy | 依 digest 啟動服務 container（非 root、唯讀、`cap_drop ALL`、不發布 port、只接 internal 網路）、健康檢查、簽章請求（有簽章 200、沒簽章 401） | Docker |
+| 7 upgrade | v2：Agent token 在 feature branch 改一行 → PR → 建置 → 合併 → 新 image（digest 必須不同）→ 部署新版、切換後移除舊版 | Gitea、Docker |
+| 8 rollback | 新版起不來（簽章金鑰太短）時只移除新 container、v2 仍健康；再手動回復到 v1（本機 image 先清掉，從 registry 依 digest 拉回） | Docker |
+
+**沒有的環境就略過對應段落**（印出 `SKIP` 與原因，略過不算失敗）。**CI 不跑**，owner 驗收時手動執行；必須先設總旗標 `JB_ONE_CODE_SERVICE_SMOKE=1`（沒設就直接結束，結束碼 2），三個「真」的環境各一個旗標：
+
+| 旗標 | 需要 | 沒設時 |
+|---|---|---|
+| `JB_ONE_SMOKE_GITEA=1` | `GITEA_URL`（主機上 `http://127.0.0.1:3001`）、`GITEA_ADMIN_TOKEN`（`make gitea-admin-token`） | 用記憶體假 Gitea（`--fake-git` 強制用假的） |
+| `JB_ONE_SMOKE_DOCKER=1` | 主機 Docker、`make sandbox-images` 建好的 base image | 第 3 段用假 Sandbox（腳本化的通過結果），第 5～8 段略過 |
+| `JB_ONE_SMOKE_MODEL=1` | `ANTHROPIC_API_KEY`（**會花錢**；只在本程序讀、經 AI Gateway 遮罩） | 合約與程式碼都是腳本化的（固定的假模型回覆），同一條流程照走 |
 
 ```bash
-make up && make sandbox-images          # Gitea 與 base image；GITEA_ADMIN_TOKEN 見「Gitea 首次設定」
+make up && make sandbox-images           # Gitea 與 base image；GITEA_ADMIN_TOKEN 見「Gitea 首次設定」
 cd apps/api
-JB_ONE_CODE_SERVICE_SMOKE=1 GITEA_URL=http://127.0.0.1:3001 GITEA_ADMIN_TOKEN=<管理 token> \
-  uv run --frozen python ../../scripts/code-service-smoke.py --kind api      # 或 --kind page
-# 只驗證 Docker 那一段（不連 Gitea，用記憶體假 repo）
-JB_ONE_CODE_SERVICE_SMOKE=1 uv run --frozen python ../../scripts/code-service-smoke.py --fake-git
+# 離線：假 Gitea、假 Sandbox、腳本化模型，只驗證腳本與流程的接線（約 1 秒）
+JB_ONE_CODE_SERVICE_SMOKE=1 uv run --frozen python ../../scripts/code-service-smoke.py
+# 真 Gitea＋真 Docker，模型腳本化（不花錢；api 服務約 2 分鐘，--kind page 的建置約 3～4 分鐘）
+JB_ONE_CODE_SERVICE_SMOKE=1 JB_ONE_SMOKE_GITEA=1 JB_ONE_SMOKE_DOCKER=1 \
+  GITEA_URL=http://127.0.0.1:3001 GITEA_ADMIN_TOKEN=<管理 token> \
+  uv run --frozen python ../../scripts/code-service-smoke.py --kind api
+# 再加上真模型（花錢；由模型決定合約裡有哪些服務）
+... JB_ONE_SMOKE_MODEL=1 ANTHROPIC_API_KEY=<key> \
+  uv run --frozen python ../../scripts/code-service-smoke.py --request "每週依規則算工時並匯出 Excel"
 ```
 
 | 選項 | 說明 |
 |---|---|
-| `--kind api`／`page` | 服務種類（預設 api） |
-| `--fake-git` | 不連 Gitea，用 `FakeGitClient` |
-| `--verbose` | 即時印出建置日誌 |
+| `--kind api`／`page` | 腳本化模式的服務種類（預設 api；真模型時由合約決定） |
+| `--request "…"` | 真模型時交給 Architect Agent 的需求 |
+| `--fake-git` | 強制用 `FakeGitClient`（即使設了真 Gitea 旗標） |
+| `--registry host:port` | 用現成的 registry（例如 compose 的 `127.0.0.1:5001`）；預設自己起一個臨時的 `registry:3.1.5` |
+| `--skip-upgrade` | 略過第 7、8 段（v2 升級與回復），page 服務建議加（每次建置約 3 分鐘） |
+| `--keep` | 結束時保留臨時 container 與網路（除錯用） |
+| `--verbose` | 結束時印出建置日誌 |
 
-結束碼：0 全部通過、1 有檢查失敗、2 環境不完整（沒設旗標、缺 Gitea 設定、Docker 或 base image 不可用）。Sandbox 設定（`SANDBOX_*`）照環境變數讀，預設值同 `.env.example`。臨時 repo 留在 Gitea，不需要時到網頁刪除。
+結束碼：0 執行到的段落全部通過；1 有段落失敗；2 環境不完整（沒設總旗標、旗標啟用了但缺設定、Docker 或 base image 不可用）。臨時 registry、internal 網路、container 與從 registry 拉回的 image 結束時移除；Gitea 的臨時 repo 留著，不需要時到網頁刪除。
+
+**限制**：只驗證 Git、Docker、container 與簽章這些「真的外部系統」；平台的資料庫狀態機（`app_versions`、`deployments`、`test_version_id` 切換、`waiting_secrets`）、api 代理、Celery 路徑的 sandbox-worker 與 `ServiceDeployer` 的 Redis 世代鎖，仍只有 pytest 以假實作驗證。結果與已知問題見 `PHASE_4_REPORT.md`。
+
+**Docker Desktop 的注意事項**（跑 smoke 時踩到）：
+
+- 臨時 registry 必須綁**固定的主機 port**（腳本自己挑一個空的）。用 `-p 127.0.0.1::5000`（動態指派）時，Docker Desktop 的 daemon 推送多層 image 會失敗：`failed to do request: Head "https://127.0.0.1:…": connection refused`。compose 的 registry 用固定的 `REGISTRY_HOST_PORT`，沒有這個問題。
+- 啟用 containerd image store 的 Docker（Docker Desktop 預設），push 的串流沒有 `aux.Digest`，只有最後一行 `<tag>: digest: sha256:… size: …`；`DockerSandboxRunner.push` 兩種都會讀（P4-h 補上，有單元測試）。
 
 ### ai-smoke：用真模型手動驗證
 
-`scripts/ai-smoke.py` 對「已啟動的本機 api＋worker」走一次「幫我建一套設備管理系統」並印出文件路徑、Token 與成本。**CI 不跑；真實模式會呼叫 Anthropic、花錢**，由 owner 或有授權的人手動執行。
+`scripts/ai-smoke.py` 對「已啟動的本機 api＋worker」走一次「幫我建一套設備管理系統」並印出文件路徑、Token 與成本。兩個情境（`--scenario`）：`requirement`（預設，到需求文件為止；任務停在確認文件閘門視為正常結束）與 `generate-deploy`（#86，確認文件、continue、生成應用並部署到測試環境）。**CI 不跑；真實模式會呼叫 Anthropic、花錢**，由 owner 或有授權的人手動執行。
 
 ```bash
 # 先確認參數與輸出格式（不連網路、不需要 key；用假 Provider 在程序內跑 Requirement Agent）
 cd apps/api && uv run --frozen python ../../scripts/ai-smoke.py --dry-run
+# #86：用假 Provider 跑四個 DSL Agent、組裝並驗證 DSL（不部署）
+uv run --frozen python ../../scripts/ai-smoke.py --dry-run --scenario generate-deploy
+# 同上，用 MVP 的需求文字
+uv run --frozen python ../../scripts/ai-smoke.py --dry-run --scenario generate-deploy --mvp
 
 # 真實模式：api 與 worker 已啟動、.env 已設 ANTHROPIC_API_KEY（由伺服器端讀，腳本不碰它）
 cd apps/api
@@ -311,16 +436,46 @@ uv run --frozen python ../../scripts/ai-smoke.py
 | 選項 | 說明 |
 |---|---|
 | `--dry-run` | 假 Provider、記憶體 runtime，不連 API、資料庫、Redis |
+| `--scenario` | `requirement`（預設）或 `generate-deploy`（#86）。後者真實模式需要 api、worker、runtime（`AI_SMOKE_RUNTIME_URL`，預設 `http://127.0.0.1:8001`）、部署相依（runtime 與測試環境資料庫）都已啟動；dry-run 不需要任何服務 |
 | `--request "…"` | 換需求（預設「幫我建一套設備管理系統」） |
+| `--mvp` | 改用 MVP 驗收的需求（「IT 工作需求管理系統」，與 [MVP_ACCEPTANCE.md](MVP_ACCEPTANCE.md) 第 3 步同一段文字，內容來自規格書 11.1）；不能和 `--request` 一起用 |
 | `--base-url` | api 位址；預設 `AI_SMOKE_BASE_URL`，再不然 `http://127.0.0.1:${API_HOST_PORT:-8000}` |
-| `--env-file PATH` | 指向 `.env`；只讀 `SEED_ADMIN_EMAIL`、`SEED_ADMIN_PASSWORD`、`AI_SMOKE_BASE_URL`、`API_HOST_PORT`，已存在的環境變數優先，不印出也不寫出內容 |
+| `--env-file PATH` | 指向 `.env`；只讀 `SEED_ADMIN_EMAIL`、`SEED_ADMIN_PASSWORD`、`AI_SMOKE_BASE_URL`、`AI_SMOKE_RUNTIME_URL`、`API_HOST_PORT`，已存在的環境變數優先，不印出也不寫出內容 |
 | `--output-dir DIR` | 文件輸出目錄（預設在系統暫存目錄建新資料夾） |
 | `--timeout 秒` | 整體逾時（預設 900） |
 | `--auto-reply`、`--max-replies N` | Agent 回問釐清問題時自動回覆的內容與次數上限（預設 2 次；0＝遇到回問就停止） |
 | `--archive-project` | 結束後封存這次建立的 Project（預設保留，方便在畫面上看） |
 | `--json` | 最後多印一行 JSON 摘要 |
 
-真實模式的步驟：以 `SEED_ADMIN_*` 登入 → `GET /ai/providers` 確認伺服器已設定 key → 建 Project → `POST /ai/generate` → `POST /ai/events/ticket` 換 ticket 訂閱任務 SSE 直到結束（自動回覆釐清問題）→ 把五份 Markdown 與 `REQUIREMENTS.json` 存到輸出目錄 → 印 Token 與成本。結束碼：0 成功（且有 5 份以上文件）、1 失敗、2 參數或設定錯誤、3 逾時或等待回覆未回覆。
+真實模式的步驟：以 `SEED_ADMIN_*` 登入 → `GET /ai/providers` 確認伺服器已設定 key → 建 Project → `POST /ai/generate` → `POST /ai/events/ticket` 換 ticket 訂閱任務 SSE 直到結束（自動回覆釐清問題）→ 把五份 Markdown 與 `REQUIREMENTS.json` 存到輸出目錄 → 印 Token 與成本。`generate-deploy` 在需求完成停在閘門後，對 `result.documents` 逐一 `POST /specifications/{id}/confirm`、再 `POST /ai/tasks/{id}/continue`，訂閱 SSE 直到父任務 succeeded 或停在 `confirm_contract`，印出版本號、deployment 狀態與 `/apps/{code}`，再用登入 token 讀 runtime `GET /runtime/apps/{code}/manifest?env=test` 印出選單與頁面數；有部署成功的版本才算成功。結束碼：0 成功（且有 5 份以上文件）、1 失敗、2 參數或設定錯誤、3 逾時或等待回覆未回覆。
+
+### 文件對照抽查（P3-g #85）
+
+`scripts/check-docs-alignment.py` 從文件抽出可以在程式碼找到對應的名稱，逐一對程式碼確認，列出找不到的（找得到的不印，`--verbose` 才印）。需要 uv（用 `apps/api` 的環境載入 api 與 runtime 兩個 FastAPI app 取得實際註冊的路由，不連資料庫、不需要 `.env`）：
+
+```bash
+python3 scripts/check-docs-alignment.py            # 有找不到的項目時結束碼為 1
+python3 scripts/check-docs-alignment.py --verbose  # 列出每一項的對照結果
+```
+
+| 文件 | 抽出 | 對照 |
+|---|---|---|
+| `API_SPEC.md` | inline code 的端點路徑（有寫方法就連方法一起比對）、錯誤碼與 SSE 事件名稱 | 兩個 app 的 OpenAPI 路由（加上 `include_in_schema=False` 的代理與 `/metrics`）、原始碼 |
+| `ERD.md` | 章節標題的資料表、應用 schema 的固定表 | ORM `__tablename__`、migration 的 `create_table`、`ddl/fixed_tables.py` |
+| `SECURITY.md` | 權限碼、錯誤碼與常數、資料庫角色 | `core/permissions.py`、原始碼、建立角色的 migration |
+| `AGENTS_CATALOG.md` | 清單表（代碼、名稱、implemented、模型、預算、逾時、重試） | `integrations/llm/jb_one_llm/agents_catalog.py` |
+| `DEVELOPMENT.md` | 環境變數 | `.env.example`、compose、Settings 類別、腳本 |
+
+另外反向列出「程式碼有、文件沒有」的路由與資料表（只提示，不算失敗）。**它只確認「名稱存在」**，不比對欄位、狀態碼與行為，內容對不對仍要靠 review。改了端點、資料表、權限碼或環境變數的 PR，請在送出前跑一次。
+
+文件的相對連結（檔案與標題錨點）另有 `scripts/check-doc-links.py`：
+
+```bash
+python3 scripts/check-doc-links.py          # 根目錄與 docs/ 的 *.md；有壞連結時結束碼為 1
+npx markdownlint-cli2                       # 規則與範圍在根目錄的 .markdownlint-cli2.jsonc（關掉中文長行等不適用的規則）
+```
+
+兩者 CI 都不跑。
 
 ## Migration
 
@@ -330,7 +485,7 @@ DATABASE_URL=postgresql+asyncpg://... uv run alembic -c ../../database/alembic.i
   revision --autogenerate --rev-id 0021 -m "說明"
 ```
 
-目前最新是 `0020`（鏈為 `0009` → `0011`～`0016` → `0010` → `0017` → `0018` → `0019` → `0020`；`0010` 沿用先前保留的編號（#81）、`0008` 未使用；Phase 7 的四個 migration 整合時重編為 `0013`～`0016`，Phase 6 從 `0018` 起編），下一個用 `0021`，`down_revision` 接 `0020`。檢查產出的內容、把檔名改成英文 slug，更新 `docs/ERD.md`。應用啟動不會執行 migration。
+目前最新是 `0021`（鏈為 `0001`～`0007` → `0009` → `0011`～`0016` → `0010` → `0017` → `0018` → `0019` → `0020` → `0021`；`0010` 沿用先前保留的編號；`0008` 未使用（原本保留給 #69，#69 的 event_outbox 最後接在 main 之後編為 `0019`）；Phase 7 的四個 migration 整合時重編為 `0013`～`0016`；`0020` 是外部連線 #61、`0021` 是知識庫 #70），下一個用 `0022`，`down_revision` 接 `0021`。檢查產出的內容、把檔名改成英文 slug，更新 `docs/ERD.md`。應用啟動不會執行 migration。
 
 ## 外部連線本機設定與 rekey 指令（#61）
 
@@ -366,6 +521,7 @@ uv run python ../../scripts/integrations-rekey.py               # 可加 --batch
 |---|---|
 | frontend | install、lint、typecheck、test、build |
 | backend | ruff（api、database、integrations/llm、integrations/git、application-dsl、generator/code、runtime/sandbox、agent-engine、worker）、mypy（三組）、`alembic upgrade head`、`alembic check`、seed 兩次比對、pytest（含真實 PostgreSQL／Redis；testpaths 含 agent-engine、worker、application-dsl、generator/code、runtime/sandbox） |
+| e2e | 跨服務 Playwright E2E（P5-g #71）：api、worker（`AI_PROVIDER=demo`）、web 直接在 runner 上啟動，跑登入、建 Project、工作區送需求、列表頁，不連真模型 |
 | templates | `make test-templates`：把渲染出的 api／page 程式碼服務真的裝起來跑 ruff／mypy／pytest 與 eslint／tsc／vitest（P4-b #49） |
 | infrastructure | `scripts/check-compose.sh`（含 sandbox-worker 加固、監控服務與解耦、主機 port 不重複檢查）、`scripts/check-monitoring.sh`（promtool、amtool、loki、儀表板 JSON）、gitleaks、pip-audit（排除 pillow 的 CVE-2026-137940，理由與解除條件見 `SECURITY.md`） |
 
@@ -373,7 +529,7 @@ uv run python ../../scripts/integrations-rekey.py               # 可加 --batch
 
 另有手動觸發的 `.github/workflows/loadtest.yml`（`workflow_dispatch`，不在必跑流程）：壓力測試與資安複檢，會 build image 並啟動 compose，見 [`OPERATIONS.md`](OPERATIONS.md)。
 
-> 截至 2026-12-25，三個 job 都因 GitHub 帳單問題沒有啟動，見 `PHASE_0_REPORT.md`、`PHASE_2_REPORT.md`。
+> 截至 2026-12-26，CI 已在 GitHub 上實際執行：main 的 push（`d3d1ee8`，P4-g 第二部分）六個 job（backend、infrastructure、e2e、restore-drill、frontend、templates）全部通過。Phase 0～2 期間因 GitHub 帳單問題整個沒有啟動的歷史見 `PHASE_0_REPORT.md`、`PHASE_2_REPORT.md`。
 
 ## 分支與派工（ADR-0007）
 

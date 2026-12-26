@@ -3,6 +3,8 @@ import { describe, expect, it, vi } from "vitest";
 import { jsonResponse } from "@/test/helpers";
 import { clientOptions, ok } from "@/test/project-fixtures";
 import {
+  compareVersions,
+  getAppSecrets,
   getAppVersion,
   getApplication,
   getProjectApplication,
@@ -11,6 +13,8 @@ import {
   listApplications,
   listDeployments,
   replaceRoleAssignments,
+  rollbackTestEnvironment,
+  updateAppSecrets,
   updateApplication,
 } from "./applications-api";
 
@@ -72,6 +76,24 @@ describe("applications-api", () => {
         method: "PUT",
         path: "/api/v1/applications/a1/role-assignments",
         body: { assignments: [{ role_code: "applicant", employee_no: "E1" }] },
+      },
+      {
+        call: (f) => rollbackTestEnvironment("a1", { app_version_id: "v1" }, clientOptions(f)),
+        method: "POST",
+        path: "/api/v1/applications/a1/environments/test/rollback",
+        body: { app_version_id: "v1" },
+      },
+      {
+        call: (f) => compareVersions("a1", "v1", "v2", clientOptions(f)),
+        method: "GET",
+        path: "/api/v1/applications/a1/versions/compare?from=v1&to=v2",
+      },
+      { call: (f) => getAppSecrets("a1", clientOptions(f)), method: "GET", path: "/api/v1/applications/a1/secrets" },
+      {
+        call: (f) => updateAppSecrets("a1", { secrets: { SMTP_PASSWORD: "x", OLD: null } }, clientOptions(f)),
+        method: "PUT",
+        path: "/api/v1/applications/a1/secrets",
+        body: { secrets: { SMTP_PASSWORD: "x", OLD: null } },
       },
     ];
     for (const { call, method, path, body } of cases) {

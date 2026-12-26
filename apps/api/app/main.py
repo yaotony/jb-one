@@ -142,6 +142,9 @@ def create_app(
 
     # 程式碼服務代理（#49）的 httpx transport；None 表示真的連線，測試注入 httpx.MockTransport
     app.state.service_proxy_transport = None
+    # 呼叫 runtime 內部介面（重設測試資料，#82）的 httpx transport；None 表示真的連線，
+    # 測試改成 httpx.ASGITransport 指向 runtime app
+    app.state.runtime_transport = None
     # Prometheus 指標端點的存取規則（來源網段＋bearer token，#45）；不連 Prometheus。
     app.state.metrics_access = MetricsAccess.from_settings(settings)
     if not app.state.metrics_access.enabled:

@@ -22,8 +22,12 @@ REDIS = "redis://127.0.0.1:1/0"
 BAD_KEY = "this-is-not-a-valid-key-value-xyz"
 
 
-# main 在 production 另外要求的平台秘密（P4-a／P4-b）；這裡給齊，只驗外部連線金鑰的規則
-_PLATFORM_SECRETS = {"SECRETS_ENCRYPTION_KEY": "s" * 40, "SERVICE_SIGNING_SECRET": "v" * 40}
+# main 在 production 另外要求的平台秘密（P4-a／P4-b、#82）；這裡給齊，只驗外部連線金鑰的規則
+_PLATFORM_SECRETS = {
+    "SECRETS_ENCRYPTION_KEY": "s" * 40,
+    "SERVICE_SIGNING_SECRET": "v" * 40,
+    "RUNTIME_INTERNAL_SECRET": "r" * 40,
+}
 
 
 def _env(monkeypatch: pytest.MonkeyPatch, **values: str) -> None:

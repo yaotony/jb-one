@@ -63,6 +63,13 @@ class GitClient(Protocol):
         self, repo: str, *, head: str, base: str = "main", title: str, body: str = ""
     ) -> PullRequest: ...
 
+    async def get_pr(self, repo: str, number: int) -> PullRequest:
+        """查詢 PR 目前的狀態（P4-f #54：合併前確認是否已被合併或關閉）。
+
+        不存在丟 `GitNotFoundError`。
+        """
+        ...
+
     async def get_diff(self, repo: str, number: int) -> str:
         """PR 的 unified diff。"""
         ...
@@ -72,9 +79,26 @@ class GitClient(Protocol):
         ...
 
     async def merge_pr(
-        self, repo: str, number: int, *, method: MergeMethod = "merge", message: str | None = None
+        self,
+        repo: str,
+        number: int,
+        *,
+        method: MergeMethod = "merge",
+        message: str | None = None,
+        force: bool = False,
+        head_commit_id: str | None = None,
     ) -> PullRequest:
-        """合併 PR；必要狀態檢查未通過丟 `GitMergeBlockedError`。"""
+        """合併 PR；必要狀態檢查未通過丟 `GitMergeBlockedError`。
+
+        `head_commit_id`（P4-f #54）：只在 PR 的 head 仍是這個 commit 時才合併，否則丟
+        `GitConflictError`（Gitea 回 409）。平台的合併閘門確認過哪個 commit，就只合併那個 commit。
+
+        `force=True`（P4-f #54）：以管理 token 略過 Gitea 分支保護的檢查
+        （狀態檢查、分支落後 base）。
+        只給平台的合併閘門用：呼叫前平台已自己確認每個服務最新建置 passed、建置的 commit 就是
+        分支 head；依序合併多個 PR 時，後面的 PR 一定落後 main（`block_on_outdated_branch`），
+        不用 force 會被擋。
+        """
         ...
 
     async def set_status(

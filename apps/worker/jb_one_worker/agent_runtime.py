@@ -7,6 +7,9 @@
   另外唯讀本專案 Application 的程式碼服務清單（名稱、種類、用途，不含程式碼與資料）。
 - 每次模型呼叫前檢查取消／接管（`TaskCancelledError`）與 Token 預算；呼叫後已用量超過預算也
   停止（`BudgetExceededError`）。Gateway 回報每月上限時改丟 `AgentError(MONTHLY_BUDGET_CODE)`。
+- Metadata 階段（#86）：`load_generation_inputs()` 讀已確認的五份需求文件（父任務 `result.documents`
+  指到的那一版）、前面階段的 DSL 片段（同父任務、`order_index` 較小的 succeeded 子任務）、
+  應用目前測試版本的 DSL（修改時）；不含任何應用資料列。
 - 每個操作用獨立的 session 立即 commit，事件 commit 後才 PUBLISH。
 """
 
@@ -27,6 +30,7 @@ from app.models import (
     AgentExecution,
     AgentTask,
     Application,
+    AppVersion,
     Attachment,
     CodeService,
     Conversation,
@@ -51,6 +55,8 @@ from jb_one_agents.agents import (
     ExistingService,
     ProjectContext,
 )
+from jb_one_agents.agents.base import GenerationInputs
+from jb_one_agents.orchestrator import GENERATION_STAGE_KEYS
 from jb_one_llm import (
     BudgetExceededError,
     GatewayError,
@@ -572,3 +578,99 @@ class DbAgentRuntime:
             )
         checkpoint = (result or {}).get("checkpoint")
         return checkpoint if isinstance(checkpoint, dict) else None
+
+    # ---- Metadata 階段的輸入（#86）----
+
+    async def _application(self, session: Any) -> Application:
+        application: Application | None = await session.scalar(
+            select(Application).where(Application.project_id == self._task.project_id).limit(1)
+        )
+        if application is None:
+            raise AgentError("APP_NOT_FOUND", "找不到這個專案的應用")
+        return application
+
+    async def _gate_documents(self, session: Any) -> list[Specification]:
+        """這次需求分析產出的那一版文件中，已確認的那幾份。
+
+        以需求分析子任務的 `result.documents` 為準（父任務的 `result` 在「重新執行」時會被清掉）；
+        沒有時才用父任務 `result.documents`（閘門時寫入）。
+        """
+        requirement = await session.scalar(
+            select(AgentTask).where(
+                AgentTask.parent_task_id == self._task.parent_task_id,
+                AgentTask.stage == "requirement",
+                AgentTask.status == "succeeded",
+            )
+        )
+        refs = ((requirement.result if requirement is not None else None) or {}).get("documents")
+        if not refs:
+            parent = await session.get(AgentTask, self._task.parent_task_id)
+            refs = ((parent.result if parent is not None else None) or {}).get("documents") or []
+        ids = [uuid.UUID(str(ref["id"])) for ref in refs if isinstance(ref, dict) and ref.get("id")]
+        if not ids:
+            return []
+        rows = await session.scalars(
+            select(Specification).where(
+                Specification.id.in_(ids), Specification.status == "confirmed"
+            )
+        )
+        return list(rows)
+
+    async def _stage_results(self, session: Any) -> dict[str, dict[str, Any]]:
+        """前面階段（`order_index` 比本階段小）已成功的 DSL 階段結果：stage → result。"""
+        current = await session.scalar(
+            select(AgentTask.order_index).where(AgentTask.id == self._task.id)
+        )
+        rows = await session.scalars(
+            select(AgentTask)
+            .where(
+                AgentTask.parent_task_id == self._task.parent_task_id,
+                AgentTask.stage.in_(GENERATION_STAGE_KEYS),
+                AgentTask.status == "succeeded",
+                AgentTask.order_index < (current if current is not None else 0),
+            )
+            .order_by(AgentTask.order_index)
+        )
+        return {row.stage: dict(row.result or {}) for row in rows if row.stage and row.result}
+
+    async def load_generation_inputs(self) -> GenerationInputs:
+        async with self._res.session_factory() as session:
+            application = await self._application(session)
+            specs = await self._gate_documents(session)
+            results = await self._stage_results(session)
+            previous: AppVersion | None = (
+                None
+                if application.test_version_id is None
+                else await session.get(AppVersion, application.test_version_id)
+            )
+            record = await contexts.get_project_context(session, self._task.project_id)
+            structured = next(
+                (s.structured for s in specs if s.document_type == "structured"), None
+            )
+            documents = tuple(
+                contexts.to_context_document(s)
+                for s in sorted(specs, key=lambda s: s.document_type)
+                if s.document_type != "structured"
+            )
+            inputs = GenerationInputs(
+                app_code=application.code,
+                app_name=application.name,
+                project_summary=record.summary if record is not None and record.summary else None,
+                documents=documents,
+                structured=structured,
+                fragments={
+                    stage: dict(result["dsl_fragment"])
+                    for stage, result in results.items()
+                    if isinstance(result.get("dsl_fragment"), dict)
+                },
+                previous_dsl=None if previous is None else dict(previous.dsl),
+                previous_version=None if previous is None else previous.version,
+            )
+        await self.log(
+            "context",
+            step="generation_inputs",
+            documents=len(inputs.documents),
+            fragments=sorted(inputs.fragments),
+            previous_version=inputs.previous_version,
+        )
+        return inputs

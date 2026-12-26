@@ -21,6 +21,7 @@ COMMON_CHECKS: tuple[str, ...] = (SECRET_SCAN, DOCKERFILE_USER)
 # 給人看的檢查名稱（畫面與 Gitea 狀態說明共用）
 CHECK_LABELS: dict[str, str] = {
     BUILD: "建置 image",
+    "push": "推送到內部 registry",
     SECRET_SCAN: "秘密掃描",
     DOCKERFILE_USER: "Dockerfile 非 root",
     "ruff": "Ruff（格式與 lint）",

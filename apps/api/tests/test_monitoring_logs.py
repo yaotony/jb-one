@@ -21,7 +21,15 @@ from jb_one_llm.testing import FakeProvider
 from jb_one_worker.tasks import RUN_AGENT_TASK
 from tests.conftest import ClientFactory
 from tests.project_helpers import create_department, create_user_in, make_project, sign_in
-from tests.task_helpers import GENERATE, agent_worker, contract_step, submit_step, summary_step
+from tests.task_helpers import (
+    GENERATE,
+    TASKS,
+    agent_worker,
+    contract_step,
+    generation_steps,
+    submit_step,
+    summary_step,
+)
 
 pytestmark = pytest.mark.integration
 
@@ -56,7 +64,9 @@ async def test_request_id_traces_from_api_to_worker_logs(
                 client, await create_user_in(migrated_database, department, GENERAL_USER)
             )
             project = await make_project(owner, "監控日誌專案")
-            fake = FakeProvider([submit_step(), summary_step(), contract_step()])
+            fake = FakeProvider(
+                [submit_step(), summary_step(), *generation_steps(), contract_step()]
+            )
             with agent_worker(
                 fake, database_url=migrated_database, redis_url=redis_url, attachment_root=tmp_path
             ):
@@ -65,22 +75,44 @@ async def test_request_id_traces_from_api_to_worker_logs(
                     headers={**owner.headers, "X-Request-ID": REQUEST_ID},
                     json={"project_id": str(project["id"]), "request": "幫我建一套設備管理系統"},
                 )
+                # 需求分析後停在確認文件閘門（#86）：確認文件並 continue（同一個 request id）
+                headers = {**owner.headers, "X-Request-ID": REQUEST_ID}
+                gate = response.json()["data"]["task"]
+                for document in gate["result"]["documents"]:
+                    confirmed = await client.post(
+                        f"/api/v1/specifications/{document['id']}/confirm", headers=headers, json={}
+                    )
+                    assert confirmed.status_code == 200, confirmed.text
+                continued = await client.post(
+                    f"{TASKS}/{gate['id']}/continue", headers=headers, json={}
+                )
+                assert continued.status_code == 202, continued.text
+                task_response = await client.get(f"{TASKS}/{gate['id']}", headers=owner.headers)
     finally:
         logging.getLogger().handlers = []
 
     assert response.status_code == 202, response.text
-    task = response.json()["data"]["task"]
+    task = task_response.json()["data"]
     assert task["status"] == "succeeded"
-    # 真正的 Agent 任務（eager）也記到 Celery 指標
-    assert REGISTRY.get_sample_value("jb_one_celery_tasks_total", succeeded) == before + 1
+    # 真正的 Agent 任務（eager；送出需求與 continue 各一次）也記到 Celery 指標
+    assert REGISTRY.get_sample_value("jb_one_celery_tasks_total", succeeded) == before + 2
     entries = [e for e in _json_lines(stream.getvalue()) if e.get("request_id") == REQUEST_ID]
 
     access = [e for e in entries if e["event"] == "http_request"]
     assert access and access[0]["path"] == GENERATE and access[0]["status_code"] == 202
 
     finished = [e for e in entries if e["event"] == "agent_stage_finished"]
-    # 需求分析（A02）與架構設計的服務合約（A03，#52）兩個階段都帶同一個 request_id
-    assert [e["stage"] for e in finished] == ["requirement", "architecture"]
+    # 需求分析（A02）、四個 DSL 階段與發布（#86）、架構設計的服務合約（A03，#52）
+    # 都帶同一個 request_id
+    assert [e["stage"] for e in finished] == [
+        "requirement",
+        "app_skeleton",
+        "data_model",
+        "ui",
+        "workflow",
+        "app_release",
+        "architecture",
+    ]
     stage = finished[0]
     assert stage["task_id"] == task["id"]
     # 父任務是 Orchestrator（A01），需求階段由 Requirement Agent（A02）執行

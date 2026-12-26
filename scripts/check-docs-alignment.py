@@ -1,0 +1,623 @@
+#!/usr/bin/env python3
+"""文件與程式碼的對照抽查（P3-g #85）。
+
+從文件抽出「可以在程式碼找到對應」的名稱，逐一確認程式碼裡真的有；列出找不到的。
+
+| 文件 | 抽出的東西 | 對照的程式碼 |
+|---|---|---|
+| docs/API_SPEC.md | 端點路徑（含方法）、錯誤碼、事件名稱 | FastAPI 實際註冊的路由（api 與 runtime 兩個 app）、原始碼裡的常數 |
+| docs/ERD.md | 資料表名稱 | ORM `__tablename__`、Alembic migration、應用 schema 固定表 DDL |
+| docs/SECURITY.md | 權限碼、錯誤碼與常數、資料庫角色 | `core/permissions.py`、原始碼、DB 角色 migration |
+| docs/DEVELOPMENT.md | 環境變數 | `.env.example`、compose、Settings 類別、腳本 |
+
+另外反向列出「程式碼有、文件沒有」的路由與資料表（只提示，不算失敗）。
+
+用法：
+    python3 scripts/check-docs-alignment.py            # 摘要與找不到的項目
+    python3 scripts/check-docs-alignment.py --verbose  # 同時列出每一項的對照結果
+結束碼：有找不到的項目為 1，否則 0。
+
+取得路由需要 `uv`（在 apps/api 的環境載入兩個 FastAPI app，不連資料庫、不需要 .env）。
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+from collections import defaultdict
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parent.parent
+DOCS = ROOT / "docs"
+
+SKIP_DIRS = {
+    ".git",
+    "node_modules",
+    ".venv",
+    ".next",
+    ".mypy_cache",
+    ".ruff_cache",
+    ".pytest_cache",
+    "__pycache__",
+    "dist",
+    "build",
+    "coverage",
+    ".turbo",
+}
+CODE_SUFFIXES = {
+    ".py",
+    ".ts",
+    ".tsx",
+    ".js",
+    ".mjs",
+    ".sql",
+    ".yml",
+    ".yaml",
+    ".sh",
+    ".toml",
+    ".json",
+    ".tmpl",
+}
+CODE_NAMES = {".env.example", "Makefile"}
+IGNORED_FILES = {"pnpm-lock.yaml", "uv.lock", "package-lock.json"}
+MAX_FILE_BYTES = 1_500_000
+
+
+# ---------------------------------------------------------------- 程式碼索引
+
+
+def iter_code_files():
+    for dirpath, dirnames, filenames in os.walk(ROOT):
+        rel = Path(dirpath).relative_to(ROOT)
+        dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
+        if rel.parts[:1] == ("docs",):
+            dirnames[:] = []
+            continue
+        for name in filenames:
+            path = Path(dirpath) / name
+            if name in IGNORED_FILES:
+                continue
+            if path.suffix in CODE_SUFFIXES or name in CODE_NAMES or name.startswith("Dockerfile"):
+                if path.stat().st_size <= MAX_FILE_BYTES:
+                    yield path
+
+
+class CodeIndex:
+    def __init__(self) -> None:
+        self.files: dict[Path, str] = {}
+        for path in iter_code_files():
+            try:
+                self.files[path] = path.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                continue
+        self.blob = "\n".join(self.files.values())
+
+    def word(self, name: str, *, ignore_case: bool = False) -> bool:
+        flags = re.IGNORECASE if ignore_case else 0
+        return (
+            re.search(rf"(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])", self.blob, flags)
+            is not None
+        )
+
+    def env(self, name: str) -> bool:
+        """環境變數：可能是 `.env.example`／compose 的大寫、pydantic 欄位的小寫，或 `GITEA__security__NAME` 這類前綴。"""
+        return (
+            re.search(
+                rf"(?<![A-Za-z0-9]){re.escape(name)}(?![A-Za-z0-9])", self.blob, re.IGNORECASE
+            )
+            is not None
+        )
+
+    def contains(self, needle: str) -> bool:
+        return needle in self.blob
+
+    def read(self, rel: str) -> str:
+        path = ROOT / rel
+        return path.read_text(encoding="utf-8", errors="ignore") if path.exists() else ""
+
+
+# ---------------------------------------------------------------- 路由
+
+
+ROUTE_PROBE = r"""
+import json, os, re
+from pathlib import Path
+for k, v in {
+    "DATABASE_URL": "postgresql+asyncpg://u:p@localhost/x",
+    "REDIS_URL": "redis://localhost:6379/0",
+    "RUNTIME_DATABASE_URL": "postgresql+asyncpg://u:p@localhost/x",
+    "RUNTIME_ADMIN_DATABASE_URL": "postgresql+asyncpg://u:p@localhost/x",
+    "JWT_SECRET": "x" * 40,
+}.items():
+    os.environ.setdefault(k, v)
+out = {"api": [], "runtime": []}
+from app.main import create_app as create_api
+for path, item in create_api().openapi()["paths"].items():
+    for method in item:
+        out["api"].append([method.upper(), path])
+from jb_one_runtime.main import create_app as create_runtime
+for path, item in create_runtime().openapi()["paths"].items():
+    for method in item:
+        out["runtime"].append([method.upper(), path])
+# include_in_schema=False 的路由不在 OpenAPI，從原始碼的裝飾器補上
+root = Path(os.environ["JB_ONE_ROOT"])
+for py in (root / "apps/api/app/api").rglob("*.py"):
+    text = py.read_text(encoding="utf-8")
+    if "include_in_schema=False" not in text:
+        continue
+    prefix = "/api/v1" if "v1" in py.parts else ""
+    for m in re.finditer(r"@router\.(get|post|put|patch|delete)\(\s*\"([^\"]+)\"", text):
+        out["api"].append([m.group(1).upper(), prefix + m.group(2).replace("{path:path}", "{path}")])
+    m = re.search(r"api_route\(\s*\"([^\"]+)\"[^)]*methods=\[([^\]]+)\]", text, re.S)
+    if m:
+        for method in re.findall(r"\"([A-Z]+)\"", m.group(2)):
+            out["api"].append([method, prefix + m.group(1).replace("{path:path}", "{path}")])
+from jb_one_llm.agents_catalog import AGENTS
+
+out["agents"] = [
+    {
+        "code": a.code,
+        "name": a.name,
+        "implemented": a.implemented,
+        "model": a.model_name,
+        "budget": a.token_budget,
+        "timeout": a.timeout_seconds,
+        "retries": a.max_retries,
+    }
+    for a in AGENTS
+]
+print("ROUTES_JSON=" + json.dumps(out))
+"""
+
+
+def load_routes() -> dict[str, Any]:
+    env = dict(os.environ, JB_ONE_ROOT=str(ROOT))
+    proc = subprocess.run(
+        ["uv", "run", "--frozen", "python", "-c", ROUTE_PROBE],
+        cwd=ROOT / "apps/api",
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    for line in proc.stdout.splitlines():
+        if line.startswith("ROUTES_JSON="):
+            data = json.loads(line[len("ROUTES_JSON=") :])
+            for key in ("api", "runtime"):
+                data[key] = [(m, p) for m, p in data[key]]
+            return data
+    sys.exit(f"無法載入 FastAPI 路由（需要 uv 與 apps/api 的相依套件）：\n{proc.stderr[-2000:]}")
+
+
+def norm_path(path: str) -> str:
+    return re.sub(r"\{[^}]*\}", "{}", path).rstrip("/") or "/"
+
+
+# ---------------------------------------------------------------- 文件抽取
+
+
+SPAN = re.compile(r"`([^`\n]+)`")
+METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE")
+METHOD_ALT = "|".join(METHODS)
+PATH_BODY = re.compile(r"(\.\.\.)?/[A-Za-z0-9_{}\-./*:]*")
+# 不是 API 端點的路徑（只用在沒寫方法的 inline code；寫了方法的一律檢查）：
+# 檔案系統、前端頁面、Gitea、registry、外部供應商
+NON_API_PREFIXES = (
+    "/srv/",
+    "/var/",
+    "/etc/",
+    "/tmp/",
+    "/usr/",
+    "/opt/",
+    "/dev/",
+    "/app/",
+    "/data/",
+    "/home/",
+    "/login",
+    "/apps/",
+    "/docs",
+    "/openapi.json",
+    "/api/v1/repos",  # Gitea API
+    "/api/v1/user",  # Gitea API
+    "/v2/",  # registry
+    "/v1/",  # 外部供應商 API
+)
+
+
+def spans_with_line(text: str):
+    """逐行產出 (行號, 整行, inline code)；略過 fenced code block。"""
+    in_fence = False
+    for lineno, line in enumerate(text.splitlines(), 1):
+        if line.lstrip().startswith("```"):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        for m in SPAN.finditer(line):
+            yield lineno, line, m.group(1).strip()
+
+
+def extract_endpoints(text: str) -> list[tuple[int, str | None, str]]:
+    """回傳 (行號, 方法或 None, 路徑)。只收「整段就是路徑」的 inline code。"""
+    found: list[tuple[int, str | None, str]] = []
+    text = text.split(STOP_HEADING, 1)[0]
+    for lineno, line, span in spans_with_line(text):
+        # 「沒有 `POST /agents`」這種明講不存在的端點不檢查
+        before = line[: line.find(f"`{span}`")]
+        if before.rstrip(" *").endswith(("沒有", "不做", "沒做", "例如")):
+            continue
+        method = None
+        body = span
+        m = re.match(rf"^({METHOD_ALT})\s+(.+)$", span)
+        if m:
+            method, body = m.group(1), m.group(2).strip()
+        body = body.split("?", 1)[0].replace("{path:path}", "{path}")
+        if body.endswith("/..."):  # `/apps/{app_code}/svc/...`：只看前綴
+            body = body[:-3] + "*"
+        if not PATH_BODY.fullmatch(body):
+            continue
+        if method is None:
+            row = re.match(rf"^\|\s*({METHOD_ALT})\s*\|", line)  # 表格第一欄是單一方法
+            if row and line.find(span) > row.end() - 1:
+                method = row.group(1)
+        found.append((lineno, method, body))
+    return found
+
+
+# 路由用一個 `{decision}` 參數涵蓋的兩條文件路徑
+ALIASES = {
+    "/approval/approve": "/approval/{decision}",
+    "/approval/reject": "/approval/{decision}",
+}
+# 這個標題之後的章節描述「還沒有」的端點，不檢查
+STOP_HEADING = "## 之後的端點"
+
+
+def is_non_api(method: str | None, path: str) -> bool:
+    if path == "/" or path.startswith("..."):
+        return path == "/"
+    return method is None and path.startswith(NON_API_PREFIXES)
+
+
+# ---------------------------------------------------------------- 對照
+
+
+class Result:
+    def __init__(self, title: str) -> None:
+        self.title = title
+        self.checked: list[tuple[str, str]] = []
+        self.missing: list[tuple[str, str]] = []
+        self.skipped: list[tuple[str, str]] = []
+
+    def ok(self, item: str, where: str = "") -> None:
+        self.checked.append((item, where))
+
+    def miss(self, item: str, where: str = "") -> None:
+        self.missing.append((item, where))
+
+    def skip(self, item: str, why: str) -> None:
+        self.skipped.append((item, why))
+
+
+def check_endpoints(routes: dict[str, Any]) -> tuple[Result, list[str]]:
+    res = Result("API_SPEC 端點")
+    text = (DOCS / "API_SPEC.md").read_text(encoding="utf-8")
+    by_path: dict[str, set[str]] = defaultdict(set)
+    for method, path in routes["api"] + routes["runtime"]:
+        by_path[norm_path(path)].add(method)
+
+    def candidates(method: str | None, doc_path: str) -> list[str]:
+        doc = norm_path(doc_path)
+        for short, full in ALIASES.items():
+            if doc.endswith(short):
+                doc = doc[: -len(short)] + norm_path(full)
+        if doc.endswith("*"):
+            prefix = doc[:-1].rstrip("/")
+            return [p for p in by_path if p.startswith(prefix) or p.startswith(f"/api/v1{prefix}")]
+        if doc.startswith("..."):
+            return [p for p in by_path if p.endswith(doc[3:])]
+        exact = [p for p in by_path if p in {doc, f"/api/v1{doc}"}]
+        if exact:
+            return exact
+        # 章節已經寫了前綴的簡寫：`/records/{id}/history`、`/directory/users`
+        short = [p for p in by_path if p.endswith(doc) and p.count("/") > doc.count("/")]
+        if short or method is not None:
+            return short
+        # 沒寫方法的分組前綴：`/api/v1/auth`、`/ops/backups`、`/api/v1`
+        return (
+            [p for p in by_path if p.startswith((doc + "/", f"/api/v1{doc}/"))]
+            if doc != "/"
+            else []
+        )
+
+    def matches(method: str | None, doc_path: str) -> bool:
+        cands = candidates(method, doc_path)
+        if not cands:
+            return False
+        if method is None or "*" in doc_path:
+            return True
+        return any(method in by_path[p] for p in cands)
+
+    seen: set[tuple[str | None, str]] = set()
+    doc_specs = extract_endpoints(text)
+    for lineno, method, path in doc_specs:
+        if is_non_api(method, path):
+            res.skip(path, "非 API 路徑（檔案、前端頁面、外部服務）")
+            continue
+        if (method, path) in seen:
+            continue
+        seen.add((method, path))
+        label = f"{method + ' ' if method else ''}{path}"
+        (res.ok if matches(method, path) else res.miss)(label, f"API_SPEC.md:{lineno}")
+
+    # 反向：程式碼有、文件沒有的路由（用「某個文件路徑能解析到這條路由」判斷）
+    covered: set[str] = set()
+    for _l, _m, path in doc_specs:
+        if not is_non_api(_m, path):
+            covered.update(candidates(_m or "ANY", path))  # 有方法的寫法不走「分組前綴」的寬鬆比對
+    undocumented = sorted(f"{m} {p}" for p, ms in by_path.items() if p not in covered for m in ms)
+    return res, undocumented
+
+
+def check_tables(idx: CodeIndex) -> tuple[Result, list[str]]:
+    res = Result("ERD 資料表")
+    text = (DOCS / "ERD.md").read_text(encoding="utf-8")
+
+    def non_test_blob(*prefixes: str) -> str:
+        return "\n".join(
+            c
+            for p, c in idx.files.items()
+            if "tests" not in p.parts and str(p.relative_to(ROOT)).startswith(prefixes)
+        )
+
+    orm_tables = set(
+        re.findall(
+            r"__tablename__\s*=\s*[\"']([a-z0-9_]+)[\"']", non_test_blob("apps/", "database/")
+        )
+    )
+    migration_tables = set(
+        re.findall(r"create_table\(\s*[\"']([a-z0-9_]+)[\"']", non_test_blob("database/"))
+    )
+    fixed_src = idx.read("apps/runtime/jb_one_runtime/ddl/fixed_tables.py")
+    # _FIXED_TABLES 的每一項是 ("表名", """欄位定義""", 索引)
+    fixed_tables = set(re.findall(r"\(\s*\"([a-z_]+)\",\s*\"\"\"", fixed_src))
+    known = orm_tables | migration_tables | fixed_tables
+
+    documented: set[str] = set()
+    for lineno, line in enumerate(text.splitlines(), 1):
+        # 章節標題：`## departments`、`## refresh_tokens（0002）`、`### approval_instances`
+        m = re.match(r"^#{2,4}\s+`?([a-z][a-z0-9_]*)`?\s*(?:[（(].*)?$", line)
+        if m:
+            name = m.group(1)
+            documented.add(name)
+            (res.ok if name in known else res.miss)(name, f"ERD.md:{lineno}")
+    # 表格第一欄的表名（固定表清單等）
+    for lineno, line in enumerate(text.splitlines(), 1):
+        m = re.match(r"^\|\s*`([a-z][a-z0-9_]*)`\s*\|", line)
+        if m and m.group(1) in known and m.group(1) not in documented:
+            documented.add(m.group(1))
+            res.ok(m.group(1), f"ERD.md:{lineno}（表格）")
+    # 應用 schema 的固定表（不在 Alembic）：「**固定表**」到「**`physical`」之間的表格第一欄
+    block = (
+        text.split("**固定表**", 1)[-1].split("**`physical`", 1)[0] if "**固定表**" in text else ""
+    )
+    for lineno, line in enumerate(text.splitlines(), 1):
+        m = re.match(r"^\|\s*`([a-z][a-z0-9_]*)`\s*\|", line)
+        if m and f"`{m.group(1)}`" in block and line in block and m.group(1) not in {"表"}:
+            name = m.group(1)
+            if name in fixed_tables:
+                res.ok(f"{name}（應用 schema 固定表）", f"ERD.md:{lineno}")
+            else:
+                res.miss(
+                    f"{name}（應用 schema 固定表）", f"ERD.md:{lineno}（fixed_tables.py 沒有）"
+                )
+            documented.add(name)
+    # mermaid 圖與內文反引號提到的表名
+    for _l, _line, span in spans_with_line(text):
+        if span in known:
+            documented.add(span)
+    for name in re.findall(r"^\s+([a-z][a-z0-9_]*)\s*\{", text, re.M):  # mermaid erDiagram 的實體
+        documented.add(name)
+        if name not in known and name not in {r for r in re.findall(r"\b[a-z_]+\b", fixed_src)}:
+            res.miss(name, "ERD.md（erDiagram）")
+    undocumented = sorted((orm_tables | migration_tables) - documented - {"alembic_version"})
+    return res, undocumented
+
+
+def check_security(idx: CodeIndex) -> Result:
+    res = Result("SECURITY 權限碼、錯誤碼與常數、資料庫角色")
+    text = (DOCS / "SECURITY.md").read_text(encoding="utf-8")
+    perms_src = idx.read("apps/api/app/core/permissions.py")
+    codes = set(re.findall(r"[\"']([a-z_]+\.[a-z_]+)[\"']", perms_src))
+    domains = {c.split(".")[0] for c in codes}
+    seen: set[str] = set()
+    for lineno, _line, span in spans_with_line(text):
+        if span in seen:
+            continue
+        if (
+            re.fullmatch(r"[a-z_]+\.[a-z_]+", span)
+            and span.split(".")[0] in domains
+            and not span.endswith((".py", ".ts", ".md", ".sh", ".yml"))
+        ):
+            seen.add(span)
+            if span in codes:
+                res.ok(span, f"SECURITY.md:{lineno}（權限碼）")
+            else:
+                res.miss(span, f"SECURITY.md:{lineno}（權限碼，permissions.py 沒有）")
+        elif re.fullmatch(r"[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+", span):
+            seen.add(span)
+            (res.ok if idx.env(span) else res.miss)(
+                span, f"SECURITY.md:{lineno}（錯誤碼、環境變數或常數）"
+            )
+    # 資料庫角色矩陣：表格第一欄的角色名
+    roles_migration = ""
+    for path, content in idx.files.items():
+        if "database" in path.parts and "versions" in path.parts and "CREATE ROLE" in content:
+            roles_migration += content
+    for lineno, line in enumerate(text.splitlines(), 1):
+        m = re.match(r"^\|\s*`([a-z_<>]+)`\s*\|", line)
+        if m and m.group(1) in {"api", "worker", "runtime", "runtime_admin", "migrator"}:
+            role = m.group(1)
+            (res.ok if re.search(rf"\b{role}\b", roles_migration) else res.miss)(
+                f"DB 角色 {role}", f"SECURITY.md:{lineno}"
+            )
+    return res
+
+
+def undocumented_error_codes(idx: CodeIndex) -> list[str]:
+    """`class ErrorCode` 裡宣告、但 API_SPEC.md 完全沒提到的錯誤碼（只提示，不算失敗）。"""
+    spec = (DOCS / "API_SPEC.md").read_text(encoding="utf-8")
+    found: set[str] = set()
+    for path, content in idx.files.items():
+        if path.suffix != ".py" or "tests" in path.parts:
+            continue
+        for block in re.findall(r"^class ErrorCode\b[^\n]*:\n((?:[ \t]+.*\n|\n)+)", content, re.M):
+            found.update(re.findall(r"^\s+[A-Z_]+\s*=\s*\"([A-Z][A-Z0-9_]+)\"", block, re.M))
+    return sorted(code for code in found if code not in spec)
+
+
+def check_api_spec_names(idx: CodeIndex) -> Result:
+    res = Result("API_SPEC 錯誤碼與事件名稱")
+    text = (DOCS / "API_SPEC.md").read_text(encoding="utf-8")
+    event_domains = {
+        "task",
+        "document",
+        "approval",
+        "application",
+        "deployment",
+        "service",
+        "build",
+        "notification",
+        "incident",
+    }
+    seen: set[str] = set()
+    for lineno, _line, span in spans_with_line(text):
+        if span in seen:
+            continue
+        if re.fullmatch(r"[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+", span):
+            seen.add(span)
+            (res.ok if idx.env(span) else res.miss)(span, f"API_SPEC.md:{lineno}")
+        elif (
+            re.fullmatch(r"[a-z][a-z_]*(?:\.[a-z_]+)+", span)
+            and span.split(".")[0] in event_domains
+        ):
+            seen.add(span)
+            (res.ok if idx.contains(span) else res.miss)(span, f"API_SPEC.md:{lineno}")
+    return res
+
+
+def check_agents(agents: list[dict[str, Any]]) -> Result:
+    res = Result("AGENTS_CATALOG 清單表（代碼、名稱、implemented、模型、預算、逾時、重試）")
+    text = (DOCS / "AGENTS_CATALOG.md").read_text(encoding="utf-8")
+    by_code = {a["code"]: a for a in agents}
+    seen: set[str] = set()
+    for lineno, line in enumerate(text.splitlines(), 1):
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if len(cells) < 9 or not re.fullmatch(r"A\d\d", cells[0]):
+            continue
+        code = cells[0]
+        seen.add(code)
+        agent = by_code.get(code)
+        if agent is None:
+            res.miss(code, f"AGENTS_CATALOG.md:{lineno}（agents_catalog.py 沒有）")
+            continue
+        problems = []
+        if cells[1] != agent["name"]:
+            problems.append(f"名稱 {cells[1]!r}≠{agent['name']!r}")
+        if cells[3].lstrip("*").startswith("是") != agent["implemented"]:
+            problems.append(f"implemented 文件寫 {cells[3]!r}，程式碼 {agent['implemented']}")
+        if cells[4].strip("`") != agent["model"]:
+            problems.append(f"模型 {cells[4]}≠{agent['model']}")
+        for label, cell, key in (
+            ("預算", cells[5], "budget"),
+            ("逾時", cells[6], "timeout"),
+            ("重試", cells[7], "retries"),
+        ):
+            if cell.replace(",", "") != str(agent[key]):
+                problems.append(f"{label} {cell}≠{agent[key]}")
+        if problems:
+            res.miss(code, f"AGENTS_CATALOG.md:{lineno}：" + "；".join(problems))
+        else:
+            res.ok(code, f"AGENTS_CATALOG.md:{lineno}")
+    for code in sorted(set(by_code) - seen):
+        res.miss(code, "agents_catalog.py 有、AGENTS_CATALOG.md 清單表沒有")
+    return res
+
+
+def check_env(idx: CodeIndex) -> Result:
+    res = Result("DEVELOPMENT 環境變數")
+    text = (DOCS / "DEVELOPMENT.md").read_text(encoding="utf-8")
+    names: dict[str, int] = {}
+    for lineno, line in enumerate(text.splitlines(), 1):
+        for m in re.finditer(r"(?:^|[\s;(])(?:export\s+)?([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)=", line):
+            names.setdefault(m.group(1), lineno)
+        for m in SPAN.finditer(line):
+            span = m.group(1).strip()
+            if re.fullmatch(r"[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+(?:=.*)?", span):
+                names.setdefault(span.split("=", 1)[0], lineno)
+    for name, lineno in sorted(names.items()):
+        # 環境變數常以 pydantic 欄位（小寫）宣告
+        found = idx.env(name)
+        (res.ok if found else res.miss)(name, f"DEVELOPMENT.md:{lineno}")
+    return res
+
+
+# ---------------------------------------------------------------- 輸出
+
+
+def report(res: Result, verbose: bool) -> int:
+    print(
+        f"\n== {res.title}：對照 {len(res.checked)} 項，找不到 {len(res.missing)} 項（略過 {len(res.skipped)} 項）"
+    )
+    if verbose:
+        for item, where in res.checked:
+            print(f"  ok      {item}    [{where}]")
+        for item, why in res.skipped:
+            print(f"  skipped {item}    [{why}]")
+    for item, where in res.missing:
+        print(f"  MISSING {item}    [{where}]")
+    return len(res.missing)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument("--verbose", action="store_true", help="列出每一項的對照結果")
+    args = parser.parse_args()
+
+    idx = CodeIndex()
+    routes = load_routes()
+    print(
+        f"程式碼索引：{len(idx.files)} 個檔案；"
+        f"路由：api {len(routes['api'])} 個、runtime {len(routes['runtime'])} 個（方法＋路徑）"
+    )
+
+    total_missing = 0
+    endpoint_res, undocumented_routes = check_endpoints(routes)
+    total_missing += report(endpoint_res, args.verbose)
+    total_missing += report(check_api_spec_names(idx), args.verbose)
+    table_res, undocumented_tables = check_tables(idx)
+    total_missing += report(table_res, args.verbose)
+    total_missing += report(check_security(idx), args.verbose)
+    total_missing += report(check_agents(routes["agents"]), args.verbose)
+    total_missing += report(check_env(idx), args.verbose)
+
+    print("\n== 反向提示（程式碼有、文件沒有；不算失敗）")
+    print(f"  路由 {len(undocumented_routes)} 條")
+    for r in undocumented_routes:
+        print(f"    {r}")
+    print(f"  資料表 {len(undocumented_tables)} 張：{', '.join(undocumented_tables) or '無'}")
+    codes = undocumented_error_codes(idx)
+    print(f"  `ErrorCode` 錯誤碼 {len(codes)} 個：{', '.join(codes) or '無'}")
+
+    print(f"\n結果：找不到 {total_missing} 項")
+    return 1 if total_missing else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

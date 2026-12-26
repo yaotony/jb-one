@@ -22,11 +22,25 @@ async function load(id: string, page: number): Promise<ApiResult<{ items: Deploy
   return { ...result, data: { items: result.data, total: Number(result.meta.total ?? result.data.length) } };
 }
 
-/** 部署紀錄分頁：唯讀；部署由 Agent 流程建立，這裡沒有建立部署的按鈕。 */
-export function ApplicationDeployments({ applicationId }: { applicationId: string }) {
+/** 部署紀錄分頁：唯讀（建立部署在「版本」分頁）；有排隊中或部署中的列時，每隔 `pollIntervalMs` 自動重新載入。 */
+export function ApplicationDeployments({
+  applicationId,
+  pollIntervalMs = 2000,
+}: {
+  applicationId: string;
+  pollIntervalMs?: number;
+}) {
   const [page, setPage] = React.useState(1);
   const deployments = useLoader(() => load(applicationId, page), [applicationId, page]);
   const state = deployments.state;
+  const reload = deployments.reload;
+  const hasActive =
+    state.status === "ready" && state.data.items.some((item) => item.status === "queued" || item.status === "running");
+  React.useEffect(() => {
+    if (!hasActive) return;
+    const timer = setTimeout(reload, pollIntervalMs);
+    return () => clearTimeout(timer);
+  }, [hasActive, pollIntervalMs, reload, state]);
   if (state.status === "loading") return <LoadingState label="正在載入部署紀錄…" />;
   if (state.status === "error") return <ErrorState title="無法載入部署紀錄">{describeFailure(state.result)}</ErrorState>;
   const { items, total } = state.data;
@@ -38,6 +52,7 @@ export function ApplicationDeployments({ applicationId }: { applicationId: strin
         <thead>
           <tr>
             <Th numeric>版本</Th>
+            <Th>類型</Th>
             <Th>環境</Th>
             <Th>狀態</Th>
             <Th>部署者</Th>
@@ -49,6 +64,7 @@ export function ApplicationDeployments({ applicationId }: { applicationId: strin
           {items.map((deployment) => (
             <Tr key={deployment.id}>
               <Td numeric>v{deployment.version}</Td>
+              <Td>{deployment.rollback_from ? "切回" : "部署"}</Td>
               <Td>{ENVIRONMENT_LABEL[deployment.environment] ?? deployment.environment}</Td>
               <Td>
                 <DeploymentPill status={deployment.status} />

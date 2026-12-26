@@ -310,6 +310,32 @@ VIOLATIONS: list[tuple[str, Mutation, str, str]] = [
         "ref.invalid_field_type",
     ),
     (
+        "widget 分組欄位不存在（#84）",
+        lambda d: d["dashboards"][0]["widgets"][0].__setitem__("group_by", "status"),
+        "$.dashboards[0].widgets[0].group_by",
+        "ref.unknown_field",
+    ),
+    (
+        "widget 加總欄位不存在（#84）",
+        lambda d: d["dashboards"][0]["widgets"].append(
+            {
+                "code": "sum_cost",
+                "type": "sum",
+                "title": "加總",
+                "entity": "work_request",
+                "field": "cost",
+            }
+        ),
+        "$.dashboards[0].widgets[3].field",
+        "ref.unknown_field",
+    ),
+    (
+        "widget 引用不存在的實體（#84）",
+        lambda d: d["dashboards"][0]["widgets"][2].__setitem__("entity", "ticket"),
+        "$.dashboards[0].widgets[2].entity",
+        "ref.unknown_entity",
+    ),
+    (
         "enum 預設值不在選項內",
         lambda d: d["entities"][0]["fields"][2]["default"].__setitem__("literal", "critical"),
         "$.entities[0].fields[2].default.literal",
@@ -731,3 +757,73 @@ def test_json_schema_is_a_valid_draft_2020_12_schema() -> None:
     assert json_schema()["title"] == "Application DSL 1.0"
     with pytest.raises(KeyError):
         json_schema("0.9")
+
+
+def test_validate_sections_checks_structure_only() -> None:
+    """只驗幾個段落的結構：不要求其他段落存在，也不做跨段落引用檢查。"""
+    from jb_one_dsl import validate_sections
+
+    example = mvp_example()
+    sections = {"app": example["app"], "roles": example["roles"], "menu": example["menu"]}
+    assert validate_sections(sections) == ()  # menu 引用的頁面不在這裡，也不報錯
+    bad = {**sections, "roles": [{"code": "Bad Code", "name": "x"}]}
+    issues = validate_sections(bad)
+    assert issues and issues[0].path.startswith("$.roles[0]")
+    with pytest.raises(KeyError):
+        validate_sections({"nope": []})
+
+
+# ---- pattern 的 ReDoS 防護 ----
+
+
+def _set_title_pattern(pattern: str) -> Mutation:
+    def mutate(d: Dsl) -> None:
+        d["entities"][0]["fields"][0]["pattern"] = pattern
+
+    return mutate
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        "(a+)+",
+        "(a*)*",
+        "(a|aa)+",
+        "^(\\d{4})+$",
+        "((ab)*c)*",
+        "(?:x+y?)+z",
+        "(?=(a+)+)b",
+        "x" * 201,
+        "(",
+    ],
+)
+def test_dangerous_or_invalid_pattern_is_rejected(pattern: str) -> None:
+    assert ("$.entities[0].fields[0].pattern", "ref.invalid_value") in _issues(
+        _set_title_pattern(pattern)
+    )
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        "^WR-[0-9]{4}$",
+        "^[A-Z]+$",
+        "(a|b)+",
+        "^(foo|bar)$",
+        "(?:ab)+",
+        "^[a-z0-9._%+-]+@[a-z0-9.-]+\\.[a-z]{2,}$",
+        "x" * 200,
+    ],
+)
+def test_safe_pattern_passes(pattern: str) -> None:
+    dsl = mvp_example()
+    _set_title_pattern(pattern)(dsl)
+    result = validate(dsl)
+    assert result.ok, result.issues
+
+
+def test_dangerous_pattern_message_explains_how_to_fix() -> None:
+    dsl = mvp_example()
+    _set_title_pattern("(a+)+")(dsl)
+    [issue] = [i for i in validate(dsl).issues if i.path.endswith(".pattern")]
+    assert "巢狀量詞" in issue.message

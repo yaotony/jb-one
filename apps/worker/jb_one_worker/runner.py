@@ -25,9 +25,13 @@
 `DbCodeRuntime`（應用 repo、建置）。合約裡有該 Agent 要處理的服務時才要求它已啟用
 （由 Agent 的圖檢查；建立任務時不檢查，多數需求不需要程式碼服務）；
 階段逾時＝Agent 的 `timeout_seconds`＋建置總時限（開始時寫回子任務）。
-跑到還沒有 Agent 的階段（測試環境部署，P4-f #54）就停下：父任務 `running → queued`、
-`result.code_status="awaiting_merge"`（「建置通過、待合併」），對話寫一則系統訊息；之後就算父任務
-被排入（例如 Celery 重送），下一個階段沒有 Agent 時 worker 也不接手（回傳 held，不改任何狀態）。
+測試環境部署（P4-f #54）：建置與檢查之後接著跑 `deployment` 階段（A11，平台邏輯），用
+`DbReleaseRuntime`：合併閘門 → 合併 PR → 正式 image → 產生版本 → 部署（含健康檢查與自動退回）。
+缺應用憑證時該階段 `waiting_user`（`waiting_reason=secrets`），IT Admin 補齊後 api 讓它重新排入。
+`CODE_AUTO_MERGE_ENABLED=false`（緊急停用自動合併）時把它當成還沒有執行者：
+父任務 `running → queued`、`result.code_status="awaiting_merge"`（「建置通過、待合併」），
+對話寫一則系統訊息；之後就算父任務被排入（例如 Celery 重送），worker 也不接手
+（回傳 held，不改任何狀態）。
 
 任務控制（#29）：
 - 同時執行上限：開始前向 Redis 取名額（`concurrency.acquire_slot`）；滿了任務留在 queued、
@@ -37,6 +41,18 @@
   （`DbAgentRuntime._check_cancelled`）檢查，停止後整棵任務樹轉 cancelled（接管時 API 已轉
   handed_over），之後不再呼叫 Provider。
 - 失敗原因一律用 `app.services.task_failures.failure()`（人話對照表）。
+
+確認文件閘門（#86）：任務樹有 Metadata 階段時，需求分析成功後不直接往下跑：父任務
+`running → waiting_user`（`result.waiting_reason=confirm_documents`、`documents_version`、
+`documents`），對話出現系統訊息請使用者確認這一版文件。Project Owner 或發起人確認文件後
+`POST /ai/tasks/{id}/continue`（在 `parent.input.generation_continue` 記錄）才繼續；閘門期間
+在對話回覆＝修改需求（需求分析重跑、產生新版文件後再停回閘門）。舊任務樹（沒有 Metadata
+階段）不受影響。與 #52 的合約確認是先後兩道閘門。
+
+Metadata 階段（#86）：應用架構（A03）→ 資料模型（A05）→ UI 生成（A04）→ 流程（A08）各產一段
+DSL 片段（存在子任務 `result.dsl_fragment`），`app_release` 組裝、建版本、dry-run、**在同一個
+worker 程序內**部署到測試環境（`DbAppReleaseRuntime`）。子任務 `result.artifact` 是產出卡，
+`stage.completed` 之後多推一個 `artifact.created`；片段與產出卡不合併進父任務 `result`。
 
 異常紀錄（#48）：階段失敗後檢查同一個 Agent 是否連續失敗達門檻、Gateway 是否熔斷
 （`ops_monitor.monitor.after_stage_failure`），達到就建立異常紀錄；檢查失敗不影響任務。
@@ -61,6 +77,9 @@ from app.services.task_events import EventType, publish_events, record_event
 from app.services.task_failures import (
     AGENT_ERROR,
     ATTACHMENT_PARSE_FAILED,
+    DEPLOY_FAILED,
+    DEPLOY_REJECTED,
+    DSL_INVALID,
     MONTHLY_BUDGET_EXCEEDED,
     TIMEOUT,
     failure,
@@ -69,10 +88,14 @@ from app.services.task_failures import (
 from jb_one_agents import engine_version
 from jb_one_agents.agents import AgentError, AgentResult, agent_for_stage
 from jb_one_agents.agents.code import AWAITING_MERGE
+from jb_one_agents.agents.registry import DEPLOY_STAGE
 from jb_one_agents.orchestrator import (
     CODE_STAGE_KEYS,
+    DOCUMENTS_WAITING_REASON,
+    RELEASE_STAGE_KEY,
     TERMINAL_STATUSES,
     aggregate_status,
+    documents_gate_pending,
     next_runnable,
 )
 from jb_one_llm import GatewayError
@@ -84,9 +107,11 @@ from jb_one_worker.agent_runtime import (
     TaskSnapshot,
     log_entry,
 )
+from jb_one_worker.app_release_runtime import DbAppReleaseRuntime
 from jb_one_worker.code_runtime import RUN_STARTED_KEY, DbCodeRuntime
 from jb_one_worker.concurrency import acquire_slot, release_and_dispatch
 from jb_one_worker.ops_monitor.monitor import after_stage_failure
+from jb_one_worker.release_runtime import DbReleaseRuntime
 from jb_one_worker.runtime import WorkerResources, open_resources
 
 logger = get_logger(__name__)
@@ -95,10 +120,22 @@ _AGENT_REASONS = {
     MONTHLY_BUDGET_CODE: MONTHLY_BUDGET_EXCEEDED,
     ATTACHMENT_UNREADABLE: ATTACHMENT_PARSE_FAILED,
     "CODE_BUILD_TIMEOUT": TIMEOUT,
+    "AI_DSL_INVALID": DSL_INVALID,
+    "APP_DEPLOY_REJECTED": DEPLOY_REJECTED,
+    "APP_DEPLOY_FAILED": DEPLOY_FAILED,
+    "APP_RUNTIME_UNAVAILABLE": DEPLOY_FAILED,
+    "APP_DEPLOYMENT_IN_PROGRESS": DEPLOY_FAILED,
 }
+# 子任務結果合併進父任務時略過：錯誤另存、DSL 片段與產出卡留在子任務（#86）
+_PARENT_RESULT_EXCLUDE = frozenset({"error", "dsl_fragment", "artifact"})
+DOCUMENTS_READY_MESSAGE = (
+    "需求文件 v{version} 已產出。請在右欄確認這一版文件，再按「開始生成應用」；"
+    "要修改需求，直接在這裡說明，AI 會產生新版文件。"
+)
 AWAITING_MERGE_MESSAGE = (
     "程式碼服務全部通過建置與品質檢查（{count} 個 PR），目前是「建置通過、待合併」；"
-    "合併、產生版本與部署到測試環境會在後續版本接手。需要調整的話，可以在程式碼服務頁對 PR 留意見。"
+    "平台的自動合併目前停用，請資訊中心開啟後重新執行。"
+    "需要調整的話，可以在程式碼服務頁對 PR 留意見。"
 )
 
 
@@ -137,7 +174,7 @@ class TaskRunner:
                 logger.info("agent_task_skipped", task_id=str(task_id), status=parent.status)
                 return "skipped"
             upcoming = next_runnable(await tasks.load_children(session, parent.id))
-            if upcoming is not None and agent_for_stage(upcoming.stage or "") is None:
+            if upcoming is not None and not self._has_executor(upcoming.stage):
                 # 下一個階段還沒有 Agent（合約確認後等 P4-e 的程式碼階段，#52）：不接手、不改狀態
                 logger.info("agent_task_held", task_id=str(task_id), stage=upcoming.stage)
                 return "held"
@@ -168,10 +205,19 @@ class TaskRunner:
                     if await self._cancel_requested(session, task_id):
                         await self._stop_cancelled(task_id)
                         break
-                    child = next_runnable(await tasks.load_children(session, task_id))
+                    loaded = await tasks.load_children(session, task_id)
+                    child = next_runnable(loaded)
                     child_id = None if child is None else child.id
-                    if child is not None and agent_for_stage(child.stage or "") is None:
+                    if child is not None and not self._has_executor(child.stage):
                         # 下一個階段還沒有 Agent（測試環境部署，#54）：停在這裡，由 _finish 處理
+                        child_id = None
+                    gate_parent = await session.get(AgentTask, task_id)
+                    if (
+                        child is not None
+                        and gate_parent is not None
+                        and documents_gate_pending(gate_parent.input, loaded, child)
+                    ):
+                        # 確認文件閘門（#86）：需求文件還沒 continue，不排生成
                         child_id = None
                 if child_id is None:
                     break
@@ -179,6 +225,12 @@ class TaskRunner:
             return await self._finish(task_id)
         finally:
             await release_and_dispatch(self._res, task_id)
+
+    def _has_executor(self, stage: str | None) -> bool:
+        """這個階段 worker 能不能執行：有註冊執行者，而且部署階段沒有被停用（P4-f #54）。"""
+        if agent_for_stage(stage or "") is None:
+            return False
+        return stage != DEPLOY_STAGE or self._res.settings.code_auto_merge_enabled
 
     def _slot_ttl(self, parent: AgentTask, children: list[AgentTask]) -> int:
         """名額過期時間：父任務逾時（只含建立時就執行的階段）＋還沒跑完的程式碼階段的逾時與建置總時限。"""
@@ -188,6 +240,11 @@ class TaskRunner:
             if c.stage in CODE_STAGE_KEYS and c.status in ("queued", "running")
         ]
         extra = sum(pending) + self._res.settings.code_build_total_timeout_seconds if pending else 0
+        if not pending and any(
+            c.stage == RELEASE_STAGE_KEY and c.status in ("queued", "running") for c in children
+        ):
+            # 產生版本與測試部署（#86）的逾時多了建置總時限（見 _start_stage）
+            extra = self._res.settings.code_build_total_timeout_seconds
         return parent.timeout_seconds + extra
 
     async def _cancel_requested(self, session: AsyncSession, task_id: uuid.UUID) -> bool:
@@ -217,11 +274,9 @@ class TaskRunner:
             children = await tasks.load_children(session, task_id)
             final = aggregate_status([c.status for c in children])
             held = next_runnable(children)
-            if (
-                final == "running"
-                and held is not None
-                and agent_for_stage(held.stage or "") is None
-            ):
+            if final == "running" and documents_gate_pending(parent.input, children, held):
+                return await self._await_documents(session, parent, children)
+            if final == "running" and held is not None and not self._has_executor(held.stage):
                 return await self._hold(session, parent, children, held)
             if final == parent.status:
                 return parent.status
@@ -231,7 +286,7 @@ class TaskRunner:
             }
             for c in children:
                 if c.status == "succeeded" and c.result:
-                    result.update({k: v for k, v in c.result.items() if k != "error"})
+                    result.update(_parent_result(c.result))
             if final == "waiting_user":
                 result.update(_waiting_result(children))
             tasks.transition(
@@ -251,6 +306,37 @@ class TaskRunner:
             await self._commit(session, [event])
             return final
 
+    async def _await_documents(
+        self, session: AsyncSession, parent: AgentTask, children: list[AgentTask]
+    ) -> str:
+        """需求分析完成、等使用者確認文件再 continue（#86）：父任務 running → waiting_user。"""
+        requirement = next(
+            (c for c in children if c.stage == "requirement" and c.status == "succeeded"), None
+        )
+        outcome = (requirement.result if requirement is not None else None) or {}
+        version = outcome.get("version")
+        result: dict[str, Any] = {
+            "stages": {c.stage: c.status for c in children if c.implemented},
+            "waiting_reason": DOCUMENTS_WAITING_REASON,
+            "waiting_stage": "requirement",
+            "documents_version": version,
+            "documents": list(outcome.get("documents") or []),
+        }
+        tasks.transition(parent, "waiting_user", result=result)
+        # 系統訊息會把對話改成 open，所以先發訊息，再把對話設成 waiting_user
+        events = [
+            await controls.post_system_message(
+                session, parent, DOCUMENTS_READY_MESSAGE.format(version=version)
+            )
+        ]
+        await tasks.set_conversation_status(session, parent.conversation_id, "waiting_user")
+        events.append(
+            await self._emit(session, parent, "task.status", tasks.task_status_payload(parent))
+        )
+        await self._commit(session, events)
+        logger.info("agent_task_awaiting_documents", task_id=str(parent.id), version=version)
+        return "waiting_user"
+
     async def _hold(
         self,
         session: AsyncSession,
@@ -264,7 +350,7 @@ class TaskRunner:
         }
         for c in children:
             if c.status == "succeeded" and c.result:
-                result.update({k: v for k, v in c.result.items() if k != "error"})
+                result.update(_parent_result(c.result))
         result["held_stage"] = held.stage
         tasks.transition(parent, "queued", result=result)
         events = [
@@ -307,9 +393,11 @@ class TaskRunner:
             )
             tasks.transition(child, "running")
             definition = agent_for_stage(child.stage or "")
-            if definition is not None and definition.code_stage:
+            if definition is not None and (definition.code_stage or definition.release_stage):
                 # 程式碼階段要等建置：階段逾時＝Agent 的逾時＋建置總時限（#53）。寫回子任務，
-                # 卡住偵測（#48）與畫面看到的都是實際上限；以 Agent 設定為準，重跑不會累加
+                # 卡住偵測（#48）與畫面看到的都是實際上限；以 Agent 設定為準，重跑不會累加。
+                # 產生版本與測試部署（#86）比照 #54 的部署階段：A11 的逾時只夠模型階段，部署
+                # （runtime 套用、服務 container、健康檢查、等鎖）另外給建置總時限
                 base = agent.timeout_seconds if agent is not None else child.timeout_seconds
                 child.timeout_seconds = base + self._res.settings.code_build_total_timeout_seconds
             execution = AgentExecution(
@@ -365,9 +453,18 @@ class TaskRunner:
                 select(AgentTask.timeout_seconds).where(AgentTask.id == child_id)
             )
         runtime: DbAgentRuntime
-        if definition is not None and definition.code_stage:
-            # 階段逾時已在 _start_stage 加上建置總時限
-            runtime = await DbCodeRuntime.create(
+        if definition is not None and definition.release_stage:
+            runtime = DbAppReleaseRuntime(
+                self._res,
+                snapshot,
+                execution_id=execution_id,
+                model_name=model_name,
+                used_tokens=used,
+            )
+        elif definition is not None and definition.code_stage:
+            # 階段逾時已在 _start_stage 加上建置總時限；部署階段多了合併與部署的能力（P4-f #54）
+            runtime_class = DbReleaseRuntime if snapshot.stage == DEPLOY_STAGE else DbCodeRuntime
+            runtime = await runtime_class.create(
                 self._res,
                 snapshot,
                 execution_id=execution_id,
@@ -463,6 +560,24 @@ class TaskRunner:
             payload = tasks.stage_payload(child)
             payload["result"] = None if child.status != "succeeded" else child.result
             events = [await self._emit(session, child, event_type, payload)]
+            artifact = (child.result or {}).get("artifact") if child.status == "succeeded" else None
+            if isinstance(artifact, dict):
+                # 產出卡（#86）：stage.completed 之後、同一個 commit
+                events.append(
+                    await self._emit(
+                        session,
+                        child,
+                        "artifact.created",
+                        {
+                            "task_id": child.id,
+                            "parent_task_id": child.parent_task_id,
+                            "conversation_id": child.conversation_id,
+                            "stage": child.stage,
+                            "agent_code": child.agent_code,
+                            "artifact": artifact,
+                        },
+                    )
+                )
             if child.status == "succeeded" and (child.result or {}).get("code_stages") == "skipped":
                 events += await self._skip_code_stages(session, child)
             await self._commit(session, events)
@@ -509,10 +624,22 @@ class TaskRunner:
         ]
         payload = tasks.task_status_payload(child)
         payload["questions"] = questions
-        for key in ("waiting_reason", "contract_id", "contract_version"):
+        for key in (
+            "waiting_reason",
+            "contract_id",
+            "contract_version",
+            "missing_secrets",
+            "deployment_id",
+            "version",
+        ):
             if result.data.get(key) is not None:
                 payload[key] = result.data[key]
         return await self._emit(session, child, "task.status", payload)
+
+
+def _parent_result(child_result: dict[str, Any]) -> dict[str, Any]:
+    """子任務結果合併進父任務 `result` 時略過錯誤、DSL 片段與產出卡。"""
+    return {k: v for k, v in child_result.items() if k not in _PARENT_RESULT_EXCLUDE}
 
 
 def _waiting_result(children: list[AgentTask]) -> dict[str, Any]:
@@ -524,7 +651,15 @@ def _waiting_result(children: list[AgentTask]) -> dict[str, Any]:
                 "questions": list(child.result.get("questions") or []),
             }
             # 等待 Project Owner 確認服務合約（#52）
-            for key in ("waiting_reason", "contract_id", "contract_version", "services"):
+            for key in (
+                "waiting_reason",
+                "contract_id",
+                "contract_version",
+                "services",
+                "missing_secrets",
+                "deployment_id",
+                "version",
+            ):
                 if child.result.get(key) is not None:
                     waiting[key] = child.result[key]
             return waiting
