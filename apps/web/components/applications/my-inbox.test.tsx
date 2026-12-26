@@ -67,9 +67,11 @@ describe("MyInbox", () => {
     expect(rows[0]).toHaveTextContent("2026-12-26 09:00");
     expect(within(rows[0]!).getByRole("link", { name: "申請新電腦" })).toHaveAttribute(
       "href",
-      "/apps/it_request/work_request/r-1",
+      "/apps/it_request/request_detail/r-1",
     );
-    expect(within(rows[1]!).getByRole("link", { name: "（未命名）" })).toHaveAttribute("href", "/apps/leave/leave_request/r-9");
+    // 沒有 detail 頁（detail_page 為 null）：只顯示文字，不給連結
+    expect(within(rows[1]!).queryByRole("link")).not.toBeInTheDocument();
+    expect(rows[1]).toHaveTextContent("（未命名）");
     expect(screen.getByTestId("inbox-total")).toHaveTextContent("共 3 筆等你簽核，先列出最早的 2 筆");
     expect(fetchImpl.mock.calls[0]?.[0]).toBe("http://api.test/api/v1/me/inbox?limit=50");
     expect(screen.queryByTestId("unavailable-apps")).not.toBeInTheDocument();

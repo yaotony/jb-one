@@ -6,7 +6,7 @@ import * as React from "react";
 import { Table, Td, Th, Tr } from "@/components/admin/table";
 import { useLoader } from "@/components/admin/use-loader";
 import { formatDateTime } from "@/components/runtime/field-format";
-import { inboxRecordHref } from "@/components/runtime/navigation";
+import { pageHref } from "@/components/runtime/navigation";
 import { EmptyState, ErrorState, LoadingState } from "@/components/ui/state";
 import type { AuthedClientOptions } from "@/lib/projects-api";
 import { describeFailure, getMeInbox } from "@/lib/projects-api";
@@ -61,12 +61,16 @@ export function MyInbox({ clientOptions }: { clientOptions?: AuthedClientOptions
                 <Tr key={`${item.instance_id}-${item.step.code}`}>
                   <Td>{item.app.name}</Td>
                   <Td>
-                    <Link
-                      href={inboxRecordHref(item.app.code, item.entity.code, item.record_id)}
-                      className="font-bold underline-offset-2 hover:underline"
-                    >
-                      {item.title ?? "（未命名）"}
-                    </Link>
+                    {item.detail_page ? (
+                      <Link
+                        href={pageHref(item.app.code, item.detail_page, item.record_id)}
+                        className="font-bold underline-offset-2 hover:underline"
+                      >
+                        {item.title ?? "（未命名）"}
+                      </Link>
+                    ) : (
+                      <span className="font-bold">{item.title ?? "（未命名）"}</span>
+                    )}
                     <span className="ml-2 text-ink-3">{item.entity.name}</span>
                   </Td>
                   <Td>

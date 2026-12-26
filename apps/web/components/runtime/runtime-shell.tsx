@@ -13,7 +13,6 @@ import { describeFailure } from "@/lib/projects-api";
 import { getManifest } from "@/lib/runtime-api";
 import { cn } from "@/lib/utils";
 
-import { resolvePageCode } from "./navigation";
 import { PageHeading } from "./page-heading";
 import { RuntimeDashboardPage } from "./runtime-dashboard";
 import { RuntimeDetailPage } from "./runtime-detail";
@@ -127,7 +126,7 @@ function FailureMessage({ result }: { result: Extract<Awaited<ReturnType<typeof 
 
 function RuntimeLayout({
   code,
-  pageCode: segment,
+  pageCode,
   recordId,
   manifest,
   clientOptions,
@@ -138,7 +137,6 @@ function RuntimeLayout({
   manifest: RuntimeManifest;
   clientOptions?: ApiClientOptions;
 }) {
-  const pageCode = resolvePageCode(manifest, segment, recordId);
   const links = flattenLinks(manifest);
   const fallbackPage = manifest.pages[0];
   const current = pageCode

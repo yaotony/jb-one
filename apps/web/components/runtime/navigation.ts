@@ -59,18 +59,3 @@ export function afterSaveHref(manifest: RuntimeManifest, code: string, entity: s
 export function afterDeleteHref(manifest: RuntimeManifest, code: string, entity: string): string {
   return pageHref(code, findEntityPage(manifest, entity, "list")?.code);
 }
-
-/**
- * 把網址的第一段解析成頁面代碼：先當頁面代碼；不是頁面時，若帶了記錄 id 就當成實體代碼
- * （「我的待簽」只知道實體與記錄 id），改用該實體的明細頁。
- */
-export function resolvePageCode(manifest: RuntimeManifest, segment: string | undefined, recordId: string | undefined): string | undefined {
-  if (!segment || !recordId) return segment;
-  if (manifest.pages.some((page) => page.code === segment)) return segment;
-  return findEntityPage(manifest, segment, "detail")?.code ?? segment;
-}
-
-/** 「我的待簽」點進記錄：`/apps/{app}/{entity}/{id}`，由 runtime 外殼找到明細頁。 */
-export function inboxRecordHref(appCode: string, entityCode: string, recordId: string): string {
-  return pageHref(appCode, entityCode, recordId);
-}

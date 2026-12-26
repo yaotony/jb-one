@@ -113,12 +113,6 @@ describe("RuntimeShell", () => {
     expect(screen.getByRole("link", { name: "報表" })).toHaveAttribute("aria-current", "page");
   });
 
-  it("網址第一段是實體代碼（我的待簽的連結）：改用該實體的明細頁", async () => {
-    render_(() => jsonResponse(apiOk(manifest)), "work_request", "r-1");
-    expect(await screen.findByRole("heading", { level: 1, name: /申請新電腦/ })).toBeInTheDocument();
-    expect(screen.getByRole("region", { name: "基本資料" })).toBeInTheDocument();
-  });
-
   it("指定的 page 不在選單也不在頁面清單：顯示找不到頁面", async () => {
     render_(() => jsonResponse(apiOk(manifest)), "nope");
     expect(await screen.findByRole("alert")).toHaveTextContent("找不到這個頁面");
