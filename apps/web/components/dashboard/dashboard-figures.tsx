@@ -54,6 +54,7 @@ const BACKUP_STATUS: Record<string, string> = { succeeded: "成功", failed: "�
  * 「使用者數」只有管理者；「進行中 AI 任務」「等待我回覆的對話」依 conversations.read；
  * 「本月模型成本／上限」「成功／失敗任務（7 日）」只有 ai.usage.read（管理者，#31）。
  * 「最近一次備份」只有 ops.backups.read，且至少有一筆結束的備份才出現（#46）。
+ * 「等我簽核」「我的應用」只有 runtime 取得到時才出現（#84），連到我的待簽頁與應用程式中心。
  * 「未關閉異常」只有 ops.incidents.read；0 筆是有資料的狀態，顯示「無異常」而不是隱藏（#56）。
  */
 export function DashboardFigures({ clientOptions }: { clientOptions?: AuthedClientOptions }) {
@@ -89,6 +90,28 @@ export function DashboardFigures({ clientOptions }: { clientOptions?: AuthedClie
   return (
     <dl className="figures mb-5" aria-label="我的數字">
       <Figure label="我的專案" value={summary.projects_count} testId="figure-projects" />
+      {isNumber(summary.approvals_waiting_me) ? (
+        <Figure
+          label="等我簽核"
+          value={
+            <Link href="/applications/inbox" className="underline-offset-2 hover:underline">
+              {summary.approvals_waiting_me}
+            </Link>
+          }
+          testId="figure-approvals-waiting"
+        />
+      ) : null}
+      {isNumber(summary.my_apps_count) ? (
+        <Figure
+          label="我的應用"
+          value={
+            <Link href="/applications/mine" className="underline-offset-2 hover:underline">
+              {summary.my_apps_count}
+            </Link>
+          }
+          testId="figure-my-apps"
+        />
+      ) : null}
       {isNumber(summary.users_count) ? (
         <Figure label="使用者數" value={summary.users_count} testId="figure-users" />
       ) : null}

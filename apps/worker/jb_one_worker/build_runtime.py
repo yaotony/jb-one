@@ -50,6 +50,16 @@ class BuildWorkerSettings(DatabaseSettings, BuildLogSettings):
         default=2, ge=1, le=64, description="全平台同時執行的建置上限，超過的排隊"
     )
     build_redis_key_prefix: str = Field(default="jb-one:builds")
+    # 合併後的正式 image（P4-f #54）推到內部 registry：
+    # `<CODE_SERVICE_REGISTRY>/<CODE_SERVICE_REPOSITORY_PREFIX>/<應用代碼>/<服務>@sha256:...`。
+    # 推送與部署時拉取的都是主機的 Docker daemon，所以位址要是主機連得到的
+    # （開發預設 127.0.0.1:5001）
+    code_service_registry: str = Field(
+        default="127.0.0.1:5001", pattern=r"^[a-z0-9][a-z0-9.:-]{0,100}$"
+    )
+    code_service_repository_prefix: str = Field(
+        default="jb-one-apps", pattern=r"^[a-z0-9][a-z0-9._/-]{0,60}$"
+    )
     log_level: str = "INFO"
 
     @field_validator("redis_url")

@@ -5,12 +5,75 @@
 
 from __future__ import annotations
 
+import importlib
 import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
+from typing import Any
 
 from jb_one_dsl.issues import PathPart, ValidationIssue, json_path
 from jb_one_dsl.v1_0 import models as m
+
+# 標準庫的正規表示式剖析器（`sre_parse` 已棄用、typeshed 沒有 `re._parser` 的型別，所以動態載入）。
+_sre_parser: Any = importlib.import_module("re._parser")
+
+MAX_PATTERN_LENGTH = 200
+_REPEAT_OPS = frozenset({"MAX_REPEAT", "MIN_REPEAT", "POSSESSIVE_REPEAT"})
+
+
+def _has_catastrophic_repeat(items: Any, inside_repeat: bool) -> bool:
+    """巢狀量詞（`(a+)+`、`(a*)*`、`(a{2})+`）或量詞內的多字元分支（`(a|aa)+`）→ True。
+
+    這兩種寫法在比對失敗時可能指數級回溯（ReDoS）。單一字元的分支（`(a|b)+`）等同字元類別，允許。
+    """
+    for op, av in items:
+        name = str(op)
+        if name in _REPEAT_OPS:
+            _, high, sub = av
+            repeating = high > 1
+            if repeating and inside_repeat:
+                return True
+            if _has_catastrophic_repeat(sub, inside_repeat or repeating):
+                return True
+        elif name == "BRANCH":
+            alternatives = av[1]
+            if inside_repeat and any(alt.getwidth() != (1, 1) for alt in alternatives):
+                return True
+            if any(_has_catastrophic_repeat(alt, inside_repeat) for alt in alternatives):
+                return True
+        elif name == "SUBPATTERN":
+            if _has_catastrophic_repeat(av[3], inside_repeat):
+                return True
+        elif name == "ATOMIC_GROUP":
+            if _has_catastrophic_repeat(av, inside_repeat):
+                return True
+        elif name in {"ASSERT", "ASSERT_NOT"}:
+            if _has_catastrophic_repeat(av[1], inside_repeat):
+                return True
+        elif name == "GROUPREF_EXISTS":
+            _, yes, no = av
+            if _has_catastrophic_repeat(yes, inside_repeat) or (
+                no is not None and _has_catastrophic_repeat(no, inside_repeat)
+            ):
+                return True
+    return False
+
+
+def pattern_problem(pattern: str) -> str | None:
+    """string 欄位的 `pattern` 有問題時回傳原因（給 `ref.invalid_value` 的訊息），沒問題回 None。"""
+    if len(pattern) > MAX_PATTERN_LENGTH:
+        return f"pattern 最長 {MAX_PATTERN_LENGTH} 個字"
+    try:
+        tree = _sre_parser.parse(pattern)
+    except re.error as exc:
+        return f"pattern 不是合法的正規表示式：{exc}"
+    if _has_catastrophic_repeat(tree, False):
+        return (
+            "pattern 不可有巢狀量詞或量詞內的多字元分支（例如 (a+)+、(a*)*、(a|aa)+），"
+            "這類寫法比對時可能耗盡 CPU；請改寫成單層量詞或字元類別"
+        )
+    return None
+
 
 # runtime 為每個實體自動建立的系統欄位（docs/APPLICATION_DSL.md「系統欄位」）
 SYSTEM_FIELD_TYPES: dict[str, str] = {
@@ -237,12 +300,9 @@ class _Checker:
         if isinstance(field, m.EnumField):
             self.unique((o.value for o in field.options), (*path, "options"), "value", "選項")
         if isinstance(field, m.StringField) and field.pattern is not None:
-            try:
-                re.compile(field.pattern)
-            except re.error as exc:
-                self.add(
-                    (*path, "pattern"), "ref.invalid_value", f"pattern 不是合法的正規表示式：{exc}"
-                )
+            problem = pattern_problem(field.pattern)
+            if problem is not None:
+                self.add((*path, "pattern"), "ref.invalid_value", problem)
         if (
             isinstance(field, (m.StringField, m.TextField))
             and field.min_length is not None

@@ -108,15 +108,25 @@ describe("ProjectDetail", () => {
     expect(within(block).getByText("IT 需求單")).toBeInTheDocument();
     expect(within(block).getByText("v2")).toBeInTheDocument();
     expect(within(block).getByText("已部署")).toBeInTheDocument();
-    expect(within(block).getByRole("link", { name: "開啟應用" })).toHaveAttribute("href", "/applications/a-1");
+    expect(within(block).getByRole("link", { name: "應用資訊" })).toHaveAttribute("href", "/applications/a-1");
+    expect(within(block).getByRole("link", { name: "開啟測試環境" })).toHaveAttribute("href", "/apps/it_request");
   });
 
   it("應用還沒有測試版本時顯示「—」", async () => {
     renderDetail(
-      newWorld({ application: makeApplication({ test_version: null, test_environment_status: null, status: "draft" }) }),
+      newWorld({
+        application: makeApplication({
+          test_version_id: null,
+          test_version: null,
+          test_environment_status: null,
+          status: "draft",
+        }),
+      }),
     );
     const block = await screen.findByRole("region", { name: "應用" });
     expect(within(block).getAllByText("—")).toHaveLength(2);
+    expect(within(block).getByRole("link", { name: "應用資訊" })).toHaveAttribute("href", "/applications/a-1");
+    expect(within(block).queryByRole("link", { name: "開啟測試環境" })).not.toBeInTheDocument();
   });
 
   it("取不到應用（404）：不顯示「應用」區塊，其他內容照常", async () => {

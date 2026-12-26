@@ -1,4 +1,4 @@
-"""migration 0022（通知偏好、寄送紀錄）、示範流程 seed 與推送時的內部簽章佔位字串（#63）。"""
+"""migration 0023（通知偏好、寄送紀錄）、示範流程 seed 與推送時的內部簽章佔位字串（#63）。"""
 
 from __future__ import annotations
 
@@ -47,9 +47,9 @@ SELECT '通知示範專案', id, department_id FROM usr RETURNING id
 
 
 @pytest.mark.integration
-async def test_migration_0022_upgrades_and_downgrades(scratch_database: str) -> None:
+async def test_migration_0023_upgrades_and_downgrades(scratch_database: str) -> None:
     url = scratch_database
-    _ok(alembic_args("upgrade", "0021"), url)
+    _ok(alembic_args("upgrade", "0022"), url)
     assert not TABLES & await _tables(url)
     _ok(alembic_args("upgrade", "head"), url)
     assert await _tables(url) >= TABLES
@@ -83,7 +83,7 @@ async def test_migration_0022_upgrades_and_downgrades(scratch_database: str) -> 
             "VALUES ('email', 'a@example.com', 'bounced')",
         )
 
-    _ok(alembic_args("downgrade", "0021"), url)
+    _ok(alembic_args("downgrade", "0022"), url)
     assert not TABLES & await _tables(url)
     _ok(alembic_args("upgrade", "head"), url)
     assert await _tables(url) >= TABLES

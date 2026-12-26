@@ -784,7 +784,8 @@ async def run_requirement_agent(runtime: AgentRuntime) -> AgentResult:
                 "mode": "qa",
                 "answered": qa.answered,
                 "citations": [c.model_dump() for c in citations_of(qa.sources)],
-                # 純問答沒有需求文件：架構設計與程式碼階段由 worker 改成 skipped，任務直接成功
+                # 純問答沒有需求文件：之後的生成、架構設計與程式碼階段由 worker 改成 skipped，
+                # 任務直接成功
                 REMAINING_STAGES_KEY: REMAINING_STAGES_SKIPPED,
             },
         )

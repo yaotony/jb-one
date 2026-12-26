@@ -1,10 +1,13 @@
-"""AI 任務控制 API（P2-e，#29）：取消、重新執行、人工接管。
+"""AI 任務控制 API（P2-e，#29）：取消、重新執行、人工接管；確認文件後開始生成（#86）。
 
 | 端點 | 權限 |
 |---|---|
 | `POST /ai/tasks/{id}/cancel` | `conversations.read`＋看得到專案＋（發起人或 `ai.tasks.manage`） |
 | `POST /ai/tasks/{id}/retry` | 同上；只接受 failed 的任務，`retry_count >= max_retries` 回 409 |
 | `POST /ai/tasks/{id}/handover` | `ai.tasks.manage`＋看得到專案 |
+| `POST /ai/tasks/{id}/continue`（#86） | `conversations.write`＋專案 Owner 或任務發起人 |
+
+continue 的檢查順序與狀態轉換見 `services/generation_gate.py`。
 
 `{id}` 可以是父任務或子任務（一律作用在整棵任務樹）。看不到專案或任務不存在 404；
 看得到但不是發起人也沒有 `ai.tasks.manage` 403；狀態不允許 409。三個操作都寫稽核。
@@ -31,6 +34,7 @@ from fastapi import APIRouter, Depends, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import CurrentUser, require_permissions
+from app.api.v1.ai_tasks import ensure_monthly_budget
 from app.core.database import get_session
 from app.core.errors import AppError
 from app.core.logging import get_logger
@@ -38,6 +42,7 @@ from app.models import AgentTask, Project
 from app.schemas.common import ErrorCode, ErrorResponse, SuccessResponse
 from app.schemas.tasks import TaskData
 from app.services import agent_tasks as tasks
+from app.services import generation_gate as gate
 from app.services import task_controls as controls
 from app.services.audit import AuditRecorder, get_audit_recorder
 from app.services.conversation_access import not_found
@@ -51,6 +56,7 @@ logger = get_logger(__name__)
 router = APIRouter(tags=["ai-tasks"])
 
 MANAGE = "ai.tasks.manage"
+WriteUser = Annotated[CurrentUser, Depends(require_permissions("conversations.write"))]
 ReadUser = Annotated[CurrentUser, Depends(require_permissions("conversations.read"))]
 Manager = Annotated[CurrentUser, Depends(require_permissions(MANAGE))]
 SessionDep = Annotated[AsyncSession, Depends(get_session)]
@@ -262,3 +268,52 @@ async def handover_task(
         {"project_id": parent.project_id, "previous_status": previous},
     )
     return await _respond(session, parent.id)
+
+
+# ---- 確認文件後開始生成（#86）----
+
+
+@router.post(
+    "/ai/tasks/{task_id}/continue",
+    status_code=202,
+    response_model=SuccessResponse[TaskData],
+    responses=_errors(401, 403, 404, 409, 429, 503),
+)
+async def continue_task(
+    request: Request, task_id: uuid.UUID, current: WriteUser, session: SessionDep, audit: AuditDep
+) -> SuccessResponse[TaskData]:
+    """需求文件都確認後開始生成應用：父任務 `waiting_user → queued`，交給 worker 跑 Metadata 階段。
+
+    只有專案 Owner 或任務發起人可以；這一版六份文件要全部已確認。
+    """
+    parent = await _locked_root(session, current, task_id)
+    root_id, project_id = parent.id, parent.project_id  # commit／expire 之後不能再讀 ORM 屬性
+    if parent.task_type != "generate" or project_id is None:
+        raise not_found(_TASK_NOT_FOUND)
+    version = await gate.validate_continue(session, current, parent)
+    await ensure_monthly_budget(request, audit, project_id)
+    events = await gate.apply_continue(session, current, parent, version)
+    await session.commit()
+    await publish_events(_redis(request), events)
+    await audit.record(
+        "ai.task.continue",
+        "agent_task",
+        root_id,
+        {"task_id": root_id, "project_id": project_id, "documents_version": version},
+    )
+    try:
+        await asyncio.to_thread(_enqueue, request, root_id)
+    except Exception:
+        logger.exception("agent_task_enqueue_failed", task_id=str(root_id))
+        reason = "背景工作佇列暫時無法使用，應用生成沒有開始；請稍後按「重新執行」"
+        session.expire_all()
+        locked = await session.get(AgentTask, root_id, with_for_update=True)
+        if locked is not None and locked.status == "queued":
+            error = failure(QUEUE_UNAVAILABLE, reason, detail_code="AI_QUEUE_UNAVAILABLE")
+            tasks.transition(locked, "failed", error=error)
+            await emit_task_outcome(session, locked)
+            event = await controls.status_event(session, locked)
+            await session.commit()
+            await publish_events(_redis(request), [event])
+        raise AppError(503, ErrorCode.SERVICE_UNAVAILABLE, reason) from None
+    return await _respond(session, root_id)

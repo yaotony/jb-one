@@ -1,4 +1,4 @@
-"""內部工具 `knowledge_search`：檢索企業知識庫（P6-g1，#64；ADR-0015）。
+"""內部工具 `knowledge_search`：檢索企業知識庫（P6-g1，#64；ADR-0018）。
 
 Agent 這一側只定義介面（名稱、參數 schema、回傳型別）；實際查詢由 runtime 提供
 （`AgentRuntime.search_knowledge`：worker 以發起者的身分與任務的專案呼叫 `search_knowledge()`）。

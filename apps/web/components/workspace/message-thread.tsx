@@ -1,7 +1,8 @@
 "use client";
 
 import type { Attachment, Message } from "@jb-one/shared-types";
-import { useEffect, useRef } from "react";
+import Link from "next/link";
+import { Fragment, useEffect, useRef, type ReactNode } from "react";
 
 import { Button } from "@/components/ui/button";
 import type { ApiClientOptions } from "@/lib/api-client";
@@ -20,6 +21,29 @@ export type ThreadMessage =
       created_at: string;
       error?: string;
     };
+
+/**
+ * 訊息裡的 `/apps/<code>`（測試環境入口）轉成站內連結；只認這個 pattern，
+ * 不對任意 URL 自動連結。前後不可緊接其他路徑或代碼字元，避免連到外部網址的一部分。
+ */
+const APP_PATH = /(?<![A-Za-z0-9_./:-])\/apps\/[a-z][a-z0-9_]{1,39}(?![A-Za-z0-9_/-])/g;
+
+export function linkifyAppPaths(content: string): ReactNode[] {
+  const nodes: ReactNode[] = [];
+  let last = 0;
+  for (const match of content.matchAll(APP_PATH)) {
+    const index = match.index ?? 0;
+    if (index > last) nodes.push(<Fragment key={`t${last}`}>{content.slice(last, index)}</Fragment>);
+    nodes.push(
+      <Link key={`l${index}`} href={match[0]} className="text-ink-2 underline">
+        {match[0]}
+      </Link>,
+    );
+    last = index + match[0].length;
+  }
+  if (last < content.length) nodes.push(<Fragment key={`t${last}`}>{content.slice(last)}</Fragment>);
+  return nodes;
+}
 
 export function threadKey(message: ThreadMessage): string {
   return message.state === "sent" ? (message.localId ?? message.id) : message.localId;
@@ -82,7 +106,7 @@ export function MessageThread({
                 <time dateTime={message.created_at}>{formatTime(message.created_at)}</time>
               )}
             </span>
-            {message.content ? <div className="b">{message.content}</div> : null}
+            {message.content ? <div className="b">{linkifyAppPaths(message.content)}</div> : null}
             {message.attachments.map((attachment) => (
               <AttachmentChip key={attachment.id} attachment={attachment} options={clientOptions} />
             ))}

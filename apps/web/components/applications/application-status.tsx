@@ -16,12 +16,14 @@ const DEPLOYMENT_LABEL: Record<DeploymentStatus, string> = {
   running: "部署中",
   queued: "排隊中",
   failed: "部署失敗",
+  waiting_secrets: "等待憑證",
 };
 const DEPLOYMENT_TONE: Record<DeploymentStatus, PillTone> = {
   succeeded: "ok",
   running: "info",
   queued: "gray",
   failed: "bad",
+  waiting_secrets: "warn",
 };
 
 /** 部署狀態膠囊；null（沒有部署）顯示「—」。 */

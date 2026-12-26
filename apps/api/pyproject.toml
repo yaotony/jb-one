@@ -18,6 +18,7 @@ dependencies = [
     "jb-one-dsl",
     "jb-one-git",
     "jb-one-llm",
+    "jb-one-runtime",
     "jb-one-sandbox",
     "jb-one-worker",
     "openpyxl>=3.1.5",
@@ -55,12 +56,13 @@ dev = [
 ]
 
 [tool.uv.sources]
-# AI Gateway、Agent 引擎、worker、Application DSL、程式碼服務模板、Docker Sandbox runner 都是獨立套件，與 api 共用同一個環境與 image
+# AI Gateway、Agent 引擎、worker、Application DSL、程式碼服務模板、Docker Sandbox runner、Metadata Runtime 都是獨立套件，與 api 共用同一個環境與 image
 jb-one-agents = { path = "../agent-engine", editable = true }
 jb-one-codegen = { path = "../generator/code", editable = true }
 jb-one-dsl = { path = "../../packages/application-dsl", editable = true }
 jb-one-llm = { path = "../../integrations/llm", editable = true }
 jb-one-git = { path = "../../integrations/git", editable = true }
+jb-one-runtime = { path = "../runtime", editable = true }
 jb-one-sandbox = { path = "../runtime/sandbox", editable = true }
 jb-one-worker = { path = "../worker", editable = true }
 
@@ -82,7 +84,7 @@ select = ["E", "F", "W", "I", "B", "UP", "N", "S", "ASYNC", "RUF", "SIM"]
 ignore = ["RUF001", "RUF002", "RUF003"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["app", "jb_one_agents", "jb_one_codegen", "jb_one_dsl", "jb_one_git", "jb_one_llm", "jb_one_sandbox", "jb_one_worker"]
+known-first-party = ["app", "jb_one_agents", "jb_one_codegen", "jb_one_dsl", "jb_one_git", "jb_one_llm", "jb_one_runtime", "jb_one_sandbox", "jb_one_worker"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101", "S105", "S106"]
@@ -108,6 +110,7 @@ testpaths = [
     "../../packages/application-dsl/tests",
     "../generator/code/tests",
     "../runtime/sandbox/tests",
+    "../runtime/tests",
 ]
 markers = [
     "integration: 需要真實 PostgreSQL／Redis 服務的測試（沒有服務時 skip，CI 必跑）",

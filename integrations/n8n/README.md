@@ -34,8 +34,8 @@
 | `event_type` | 觸發點 | `actor_user_id` | `data` |
 |---|---|---|---|
 | `specification.confirmed` | 規格文件標成已確認 | 確認的人 | `specification`（id、document_type、filename、version、status、conversation_id、superseded_ids）、`project`（id、name） |
-| `agent_task.completed` | AI 生成任務（父任務）成功 | 發起任務的人 | `task`（id、name、task_type、agent_code、status、conversation_id、retry_count、started_at、completed_at、stages）、`error`＝null、`project` |
-| `agent_task.failed` | AI 生成任務失敗（含佇列無法使用） | 發起任務的人 | 同上；`error`＝{code, stage, detail_code}（只有代碼，沒有訊息全文） |
+| `agent_task.completed` | AI 生成任務（父任務）成功：整次生成跑完（需求文件確認、continue 之後的 Metadata 階段與部署，#86）；停在確認文件閘門時不發 | 發起任務的人 | `task`（id、name、task_type、agent_code、status、conversation_id、retry_count、started_at、completed_at、stages）、`error`＝null、`project` |
+| `agent_task.failed` | AI 生成任務失敗（含送出或 continue 時佇列無法使用、等待憑證的部署被新部署取代） | 發起任務的人 | 同上；`error`＝{code, stage, detail_code}（只有代碼，沒有訊息全文） |
 
 | `schedule.tick` | 平台排程到期（#62）；**只送給該流程**，沒有廣播 | NULL | `flow_id`、`flow_name`、`scheduled_for`（應觸發的時間，ISO 8601）、`project`（id、name）；重跑時多 `rerun_of_run_id` |
 

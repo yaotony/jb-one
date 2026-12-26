@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import { jsonResponse } from "@/test/helpers";
@@ -31,6 +31,29 @@ describe("DashboardFigures", () => {
     const fetchImpl = asFetch(vi.fn(async () => jsonResponse(ok({ projects_count: 0, users_count: 0 }))));
     render(<DashboardFigures clientOptions={clientOptions(fetchImpl)} />);
     expect(await screen.findByTestId("figure-users")).toHaveTextContent("0");
+  });
+
+  it("等我簽核、我的應用（#84）：有欄位才顯示，0 也顯示，連到待簽頁與應用程式中心", async () => {
+    const fetchImpl = asFetch(
+      vi.fn(async () => jsonResponse(ok({ projects_count: 3, approvals_waiting_me: 0, my_apps_count: 2 }))),
+    );
+    render(<DashboardFigures clientOptions={clientOptions(fetchImpl)} />);
+    const waiting = await screen.findByTestId("figure-approvals-waiting");
+    expect(waiting).toHaveTextContent("等我簽核");
+    expect(waiting).toHaveTextContent("0");
+    expect(within(waiting).getByRole("link")).toHaveAttribute("href", "/applications/inbox");
+    const apps = screen.getByTestId("figure-my-apps");
+    expect(apps).toHaveTextContent("我的應用");
+    expect(apps).toHaveTextContent("2");
+    expect(within(apps).getByRole("link")).toHaveAttribute("href", "/applications/mine");
+  });
+
+  it("後端沒回這兩個欄位（runtime 取不到）：整格不顯示，不補 0", async () => {
+    const fetchImpl = asFetch(vi.fn(async () => jsonResponse(ok(summaryUser))));
+    render(<DashboardFigures clientOptions={clientOptions(fetchImpl)} />);
+    await screen.findByTestId("figure-projects");
+    expect(screen.queryByTestId("figure-approvals-waiting")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("figure-my-apps")).not.toBeInTheDocument();
   });
 
   it("載入中顯示 loading", () => {
