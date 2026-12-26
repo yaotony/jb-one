@@ -3,14 +3,20 @@
     START ─┬─ context（讀對話、附件、專案上下文）→ vision（圖片附件辨識）─┐
            └─ resume（等待釐清後接續：還原 checkpoint，只處理新附件）────────┤
                                                                             ↓
-           generate（組裝上下文，必要時先重摘要；模型選 submit_requirements 或 ask_clarification）
+           retrieve（#64：以使用者最新訊息檢索知識庫；失敗只記警告、沒命中就是空）
+                ↓
+           generate（組裝上下文，必要時先重摘要；模型選 submit_requirements、ask_clarification
+                     或 answer_question）
              ├─ ask_clarification → clarify（Agent 訊息列出問題）→ END（子任務轉 waiting_user）
-             └─ submit_requirements → documents（寫 specifications 新版本、回覆摘要）
+             ├─ answer_question → answer（純問答：依知識庫回答並附來源，查不到回固定訊息）→ END
+             └─ submit_requirements → documents（寫 specifications 新版本、回覆摘要；
+                                       末尾加「## 引用來源」）
                                        → summary（第二次模型呼叫更新專案摘要）→ END
 
 接續執行（checkpoint）：暫停時把 LangGraph state 中已完成步驟的結果（附件文字、釐清紀錄）序列化，
 由 worker 存在子任務的 `agent_tasks.result.checkpoint`；回覆後重新執行時從 `resume` 進入，
-已辨識的附件不再呼叫模型，`context`／`vision` 的模型呼叫不重跑。
+已辨識的附件不再呼叫模型，`context`／`vision` 的模型呼叫不重跑；知識庫檢索結果不存進 checkpoint，
+接續時用最新訊息重新檢索（`resume` → `retrieve`）。
 
 依賴（AgentRuntime）以 LangGraph 的 runtime context 注入，不放進 graph state。
 """
@@ -34,6 +40,8 @@ from jb_one_agents.agents.base import (
     ContextDocument,
     ConversationMessage,
     DocumentRef,
+    KnowledgePassage,
+    KnowledgeSearchError,
     ProjectContext,
 )
 from jb_one_agents.agents.context import (
@@ -41,6 +49,17 @@ from jb_one_agents.agents.context import (
     SUMMARY_STEP,
     build_summary_request,
     clean_summary,
+)
+from jb_one_agents.agents.requirement.knowledge import (
+    CITATION_HEADING,
+    NO_KNOWLEDGE_ANSWER,
+    NO_KNOWLEDGE_HINT,
+    CitedSource,
+    build_query,
+    citation_lines,
+    citations_of,
+    resolve_sources,
+    with_citations,
 )
 from jb_one_agents.agents.requirement.prompt import (
     CALL_TOOL_REMINDER,
@@ -53,15 +72,20 @@ from jb_one_agents.agents.requirement.prompt import (
     assemble_user_prompt,
 )
 from jb_one_agents.agents.requirement.schema import (
+    ANSWER_QUESTION_TOOL,
+    ANSWER_TOOL_NAME,
     ASK_CLARIFICATION_TOOL,
     ASK_TOOL_NAME,
     SUBMIT_REQUIREMENTS_TOOL,
     SUBMIT_TOOL_NAME,
+    AnswerOutput,
     ClarificationRequest,
     RequirementOutput,
 )
+from jb_one_agents.orchestrator import REMAINING_STAGES_KEY, REMAINING_STAGES_SKIPPED
 from jb_one_agents.tools.attachments import AttachmentText, read_attachment_text
 from jb_one_agents.tools.documents import write_document
+from jb_one_agents.tools.knowledge import knowledge_search
 from jb_one_llm import (
     GatewayError,
     GatewayRequest,
@@ -77,6 +101,8 @@ GENERATE_MAX_TOKENS = 32_000
 MAX_GENERATE_ATTEMPTS = 3
 # 同一個任務最多問幾輪；問滿後只給 submit_requirements（強制產出，缺的列進 open_issues）
 MAX_CLARIFICATION_ROUNDS = 2
+# 檢索知識庫最多取幾個段落（工具上限 8；放進 prompt 的量要在上下文預算內）
+KNOWLEDGE_LIMIT = 5
 CHECKPOINT_VERSION = 1
 _ERROR_DETAIL_LIMIT = 20
 
@@ -86,6 +112,15 @@ class RequirementContext:
     runtime: AgentRuntime
 
 
+@dataclass(frozen=True)
+class QaReply:
+    """純問答的回覆（#64）：`answered` 為 False 表示知識庫查不到，`message` 是固定訊息。"""
+
+    message: str
+    answered: bool
+    sources: tuple[CitedSource, ...] = ()
+
+
 class RequirementState(TypedDict, total=False):
     checkpoint: dict[str, Any] | None
     messages: list[ConversationMessage]
@@ -93,8 +128,10 @@ class RequirementState(TypedDict, total=False):
     texts: list[AttachmentText]
     project: ProjectContext
     summary: str | None
+    knowledge: list[KnowledgePassage]
     clarifications: list[Clarification]
     clarification: ClarificationRequest
+    qa: QaReply
     output: RequirementOutput
     version: int
     documents: list[DocumentRef]
@@ -244,6 +281,28 @@ async def resume_from_checkpoint(
     }
 
 
+def _latest_user_message(messages: list[ConversationMessage]) -> str:
+    return next(
+        (m.content for m in reversed(messages) if m.role == "user" and m.content.strip()), ""
+    )
+
+
+async def retrieve_knowledge(
+    state: RequirementState, runtime: Runtime[RequirementContext]
+) -> RequirementState:
+    """檢索知識庫（#64）：以任務發起者的可見範圍與專案查詢；失敗只記警告，不讓任務失敗。"""
+    rt = runtime.context.runtime
+    await _step(rt, "retrieve", "started")
+    query = build_query(_latest_user_message(state.get("messages", [])), state.get("summary"))
+    passages: list[KnowledgePassage] = []
+    try:
+        passages = await knowledge_search(rt, query, limit=KNOWLEDGE_LIMIT)
+    except (GatewayError, KnowledgeSearchError) as exc:
+        await rt.log("warning", step="retrieve", reason="knowledge_search_failed", code=exc.code)
+    await _step(rt, "retrieve", "completed", hits=len(passages))
+    return {"knowledge": passages}
+
+
 def _validation_summary(exc: ValidationError, tool: str) -> str:
     lines = [
         f"- {'.'.join(str(p) for p in error['loc'])}：{error['msg']}"
@@ -333,6 +392,7 @@ async def _assemble(rt: AgentRuntime, state: RequirementState) -> tuple[str, str
             documents=project.documents,
             previous=project.previous,
             clarifications=state.get("clarifications", []),
+            knowledge=state.get("knowledge", []),
             limits=project.limits,
             document_chars=chars,
             reminder=reminder,
@@ -358,6 +418,45 @@ async def _assemble(rt: AgentRuntime, state: RequirementState) -> tuple[str, str
     return assembled.text, summary
 
 
+def _check_answer(output: AnswerOutput, passages: list[KnowledgePassage]) -> QaReply | str:
+    """純問答的回答。沒有檢索結果或答不出來 → 固定訊息；有答案必須附有效來源（字串＝退回原因）。"""
+    if not passages or not output.answerable:
+        return QaReply(f"{NO_KNOWLEDGE_ANSWER}\n\n{NO_KNOWLEDGE_HINT}", answered=False)
+    sources, invalid = resolve_sources(passages, output.cited_sources)
+    if not output.answer.strip():
+        return "answer 不可空白：請依知識庫檢索結果回答，或把 answerable 填 false。"
+    if not sources:
+        labels = "、".join(f"K{i}" for i in range(1, len(passages) + 1))
+        rejected = f"（{'、'.join(invalid)} 不是檢索結果的編號）" if invalid else ""
+        return (
+            f"cited_sources 沒有有效的來源編號{rejected}。可用的編號：{labels}。"
+            "請在 cited_sources 填入實際引用的編號；檢索結果沒有答案時改填 answerable=false。"
+        )
+    lines = ["", CITATION_HEADING, "", *citation_lines(sources)]
+    return QaReply(
+        "\n".join([output.answer.strip(), *lines]), answered=True, sources=tuple(sources)
+    )
+
+
+async def _apply_citations(
+    rt: AgentRuntime, output: RequirementOutput, passages: list[KnowledgePassage]
+) -> tuple[RequirementOutput, list[CitedSource]]:
+    """依模型回報的編號對應檢索結果：五份文件末尾換成程式產生的「## 引用來源」，
+    `structured.citations` 同步。沒有有效來源時不留任何引用區塊（模型自己寫的也移除）。"""
+    sources, invalid = resolve_sources(passages, output.cited_sources)
+    if invalid:
+        await rt.log(
+            "warning", step="generate", reason="invalid_citation", sources=list(invalid)[:10]
+        )
+    updates: dict[str, Any] = {
+        doc: with_citations(output.markdown(doc), sources) for doc in MARKDOWN_DOCUMENTS
+    }
+    updates["structured"] = output.structured.model_copy(
+        update={"citations": citations_of(sources)}
+    )
+    return output.model_copy(update=updates), sources
+
+
 async def generate_documents(
     state: RequirementState, runtime: Runtime[RequirementContext]
 ) -> RequirementState:
@@ -372,8 +471,9 @@ async def generate_documents(
     prompt, summary = await _assemble(rt, state)
     can_ask = _can_ask(state)
     has_previous = bool(state["project"].previous)
+    passages = state.get("knowledge", [])
     if can_ask:
-        tools = [SUBMIT_REQUIREMENTS_TOOL, ASK_CLARIFICATION_TOOL]
+        tools = [SUBMIT_REQUIREMENTS_TOOL, ASK_CLARIFICATION_TOOL, ANSWER_QUESTION_TOOL]
         choice = ToolChoice(type="any")
         reminder = CHOOSE_TOOL_REMINDER
     else:
@@ -395,10 +495,12 @@ async def generate_documents(
         truncated = response.stop_reason == "max_tokens"
         calls = response.tool_calls
         submit = next((c for c in calls if c.name == SUBMIT_TOOL_NAME), None)
-        ask = None
+        ask = answer = None
         if submit is None and can_ask:
             ask = next((c for c in calls if c.name == ASK_TOOL_NAME), None)
-        chosen = submit or ask
+            if ask is None:
+                answer = next((c for c in calls if c.name == ANSWER_TOOL_NAME), None)
+        chosen = submit or ask or answer
         if chosen is None:
             if truncated:
                 raise _truncated()
@@ -413,6 +515,19 @@ async def generate_documents(
                 clarification = ClarificationRequest.model_validate(ask.input)
                 await _step(rt, "generate", "completed", attempts=attempt, clarification=True)
                 return {"clarification": clarification, "summary": summary}
+            if answer is not None:
+                checked = _check_answer(AnswerOutput.model_validate(answer.input), passages)
+                if isinstance(checked, str):
+                    await rt.log(
+                        "warning", step="generate", attempt=attempt, reason="invalid_answer"
+                    )
+                    conversation += [
+                        _assistant_turn(response),
+                        _tool_feedback(calls, chosen, checked),
+                    ]
+                    continue
+                await _step(rt, "generate", "completed", attempts=attempt, qa=True)
+                return {"qa": checked, "summary": summary}
             output = RequirementOutput.model_validate(chosen.input)
         except ValidationError as exc:
             if truncated:
@@ -446,7 +561,10 @@ async def generate_documents(
                 ),
             ]
             continue
-        await _step(rt, "generate", "completed", attempts=attempt, mode=output.mode)
+        output, sources = await _apply_citations(rt, output, passages)
+        await _step(
+            rt, "generate", "completed", attempts=attempt, mode=output.mode, citations=len(sources)
+        )
         return {"output": output, "summary": summary}
     raise AgentError(
         "AI_INVALID_OUTPUT",
@@ -456,7 +574,9 @@ async def generate_documents(
 
 
 def route_after_generate(state: RequirementState) -> str:
-    return "documents" if state.get("output") is not None else "clarify"
+    if state.get("output") is not None:
+        return "documents"
+    return "answer" if state.get("qa") is not None else "clarify"
 
 
 def clarification_message(clarification: ClarificationRequest) -> str:
@@ -485,6 +605,25 @@ async def ask_user(
     return {"clarifications": [*state.get("clarifications", []), asked]}
 
 
+async def answer_from_knowledge(
+    state: RequirementState, runtime: Runtime[RequirementContext]
+) -> RequirementState:
+    """純問答（#64）：把依知識庫產生的回答（或「知識庫沒有相關文件」）寫成 Agent 訊息，不產文件。"""
+    rt = runtime.context.runtime
+    qa = state["qa"]
+    await rt.post_message(qa.message)
+    await rt.log(
+        "tool",
+        tool=ANSWER_TOOL_NAME,
+        answered=qa.answered,
+        sources=[
+            {"document_id": str(s.passage.document_id), "chunk_id": str(s.passage.chunk_id)}
+            for s in qa.sources
+        ],
+    )
+    return {}
+
+
 def _names(items: list[Any]) -> str:
     return "、".join(str(item.name) for item in items)
 
@@ -505,6 +644,7 @@ def summary_message(
     lines = [first]
     if output.mode == "revision" and output.change_summary.strip():
         lines += ["", "這一版改了什麼：", output.change_summary.strip()]
+    cited = {c.document_id: c.title for c in structured.citations}
     lines += [
         "",
         f"- 功能模組：{len(structured.modules)} 個（{_names(structured.modules)}）",
@@ -513,6 +653,8 @@ def summary_message(
         f"- 待釐清問題：{len(structured.open_issues)} 個",
         f"- 需求衝突：{len(structured.conflicts)} 個",
     ]
+    if cited:
+        lines.append(f"- 引用知識庫：{len(cited)} 份文件（{'、'.join(cited.values())}）")
     if structured.open_issues:
         lines += ["", "需要你確認的問題："]
         lines += [f"{i}. {issue.question}" for i, issue in enumerate(structured.open_issues, 1)]
@@ -604,16 +746,22 @@ def build_requirement_graph() -> Any:
     builder.add_node("context", load_context)
     builder.add_node("vision", recognize_attachments)
     builder.add_node("resume", resume_from_checkpoint)
+    builder.add_node("retrieve", retrieve_knowledge)
     builder.add_node("generate", generate_documents)
     builder.add_node("clarify", ask_user)
+    builder.add_node("answer", answer_from_knowledge)
     builder.add_node("documents", save_documents)
     builder.add_node(SUMMARY_STEP, update_project_summary)
     builder.add_conditional_edges(START, route_start, ["context", "resume"])
     builder.add_edge("context", "vision")
-    builder.add_edge("vision", "generate")
-    builder.add_edge("resume", "generate")
-    builder.add_conditional_edges("generate", route_after_generate, ["clarify", "documents"])
+    builder.add_edge("vision", "retrieve")
+    builder.add_edge("resume", "retrieve")
+    builder.add_edge("retrieve", "generate")
+    builder.add_conditional_edges(
+        "generate", route_after_generate, ["clarify", "documents", "answer"]
+    )
     builder.add_edge("clarify", END)
+    builder.add_edge("answer", END)
     builder.add_edge("documents", SUMMARY_STEP)
     builder.add_edge(SUMMARY_STEP, END)
     return builder.compile()
@@ -628,6 +776,19 @@ async def run_requirement_agent(runtime: AgentRuntime) -> AgentResult:
     final: RequirementState = await REQUIREMENT_GRAPH.ainvoke(
         initial, context=RequirementContext(runtime=runtime)
     )
+    if final.get("output") is None and final.get("qa") is not None:
+        qa = final["qa"]
+        return AgentResult(
+            summary="已依知識庫回答" if qa.answered else NO_KNOWLEDGE_ANSWER,
+            data={
+                "mode": "qa",
+                "answered": qa.answered,
+                "citations": [c.model_dump() for c in citations_of(qa.sources)],
+                # 純問答沒有需求文件：之後的生成、架構設計與程式碼階段由 worker 改成 skipped，
+                # 任務直接成功
+                REMAINING_STAGES_KEY: REMAINING_STAGES_SKIPPED,
+            },
+        )
     if final.get("output") is None:
         clarification = final["clarification"]
         return AgentResult(
@@ -649,6 +810,8 @@ async def run_requirement_agent(runtime: AgentRuntime) -> AgentResult:
             "mode": output.mode,
             "change_summary": output.change_summary.strip() or None,
             "clarification_rounds": len(final.get("clarifications", [])),
+            "knowledge_hits": len(final.get("knowledge", [])),
+            "citations": [c.model_dump() for c in structured.citations],
             "project_summary_updated": bool(final.get("summary_updated")),
             "documents": [
                 {"id": str(d.id), "document_type": d.document_type, "version": d.version}

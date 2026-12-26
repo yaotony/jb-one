@@ -165,6 +165,23 @@ class GenerationInputs:
 
 
 @dataclass(frozen=True)
+class KnowledgePassage:
+    """知識庫檢索命中的一個段落（P6-g1，#64）。
+
+    只由 `AgentRuntime.search_knowledge` 回傳；Agent 拿不到資料表，也看不到使用者沒有權限的文件。
+    `classification` 只用於日誌與顯示，是否送雲端已在檢索時依分級過濾。
+    """
+
+    chunk_id: uuid.UUID
+    document_id: uuid.UUID
+    document_title: str
+    ordinal: int
+    content: str
+    score: float
+    classification: str = "internal"
+
+
+@dataclass(frozen=True)
 class AgentResult:
     """Agent 結束的摘要（寫進 `agent_tasks.result`）。
 
@@ -179,6 +196,15 @@ class AgentResult:
 
 class AgentError(Exception):
     """Agent 無法完成；`message` 是給使用者看的人話原因（寫進任務 error 與 stage.failed）。"""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+class KnowledgeSearchError(Exception):
+    """知識庫檢索失敗（資料庫等非 Gateway 的原因）；Agent 只記警告並在沒有知識庫的情況下繼續。"""
 
     def __init__(self, code: str, message: str) -> None:
         super().__init__(message)
@@ -264,4 +290,15 @@ class AgentRuntime(Protocol):
 
     async def load_generation_inputs(self) -> GenerationInputs:
         """已確認的需求文件、前面階段的 DSL 片段與應用目前的測試版 DSL（唯讀，沒有應用資料列）。"""
+        ...
+
+    # ---- #64：知識庫檢索 ----
+
+    async def search_knowledge(self, query: str, *, limit: int) -> list[KnowledgePassage]:
+        """以「任務發起者」的可見範圍與本任務的專案檢索知識庫，回傳相似度由高到低的段落。
+
+        Agent 只能經這個介面讀知識庫（不直連資料表、不能指定使用者）。查詢句經 Gateway 的
+        `embed()`（遮罩、記 `llm_calls`）；Gateway 未設定 embedding 或暫時不可用時丟
+        `GatewayError`，資料庫等其他原因丟 `KnowledgeSearchError`，呼叫端自行決定是否繼續。
+        """
         ...

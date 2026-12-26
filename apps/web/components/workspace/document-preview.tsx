@@ -2,14 +2,17 @@
 
 import type { Specification, SpecificationItem, SpecificationStatus } from "@jb-one/shared-types";
 import { X } from "lucide-react";
+import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 
+import { useCan } from "@/components/admin/use-can";
 import { Button } from "@/components/ui/button";
 import { Pill, type PillTone } from "@/components/ui/pill";
 import { ErrorState, LoadingState } from "@/components/ui/state";
 import type { ApiClientOptions } from "@/lib/api-client";
+import { knowledgeDocumentHref, splitCitations, type ParsedCitation } from "@/lib/citations";
 import { describeFailure } from "@/lib/projects-api";
 import { confirmSpecification, getSpecification, listSpecifications } from "@/lib/tasks-api";
 import { ContractView, normalizeContract } from "./contract-view";
@@ -31,6 +34,34 @@ export function applyConfirmed(list: SpecificationItem[], confirmed: Specificati
     }
     return item;
   });
+}
+
+/**
+ * 「## 引用來源」清單（#64）：有 `knowledge.manage` 的人可以點標題開知識庫文件，
+ * 其他人只看到標題（沒有權限的人點了也只會被擋，所以不給連結）。
+ */
+export function CitationList({ citations }: { citations: ParsedCitation[] }) {
+  const canOpen = useCan("knowledge.manage");
+  return (
+    <section aria-labelledby="citations-title" className="doc-citations" data-testid="citations">
+      <h2 id="citations-title">引用來源</h2>
+      <ul>
+        {citations.map((item, index) => (
+          <li key={`${item.documentId}-${index}`} data-testid="citation-item">
+            {item.label ? <span className="ws-tag mr-2">{item.label}</span> : null}
+            {canOpen ? (
+              <Link href={knowledgeDocumentHref(item.documentId)} className="underline underline-offset-2">
+                {item.title}
+              </Link>
+            ) : (
+              <span>{item.title}</span>
+            )}
+            {item.ordinal !== null ? <span className="text-ink-3">（段落 {item.ordinal}）</span> : null}
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
 }
 
 /**
@@ -205,9 +236,7 @@ export function DocumentPreview({
           {contract ? <ContractView contract={contract} /> : null}
           {state.phase === "ready" ? (
             state.spec.content !== null ? (
-              <div className="md" data-testid="markdown-preview">
-                <Markdown remarkPlugins={[remarkGfm]}>{state.spec.content}</Markdown>
-              </div>
+              <PreviewMarkdown content={state.spec.content} />
             ) : contract ? null : (
               <pre className="data doc-json">{JSON.stringify(state.spec.structured, null, 2)}</pre>
             )
@@ -239,6 +268,16 @@ export function DocumentPreview({
           </div>
         ) : null}
       </div>
+    </div>
+  );
+}
+
+function PreviewMarkdown({ content }: { content: string }) {
+  const { body, citations } = splitCitations(content);
+  return (
+    <div className="md" data-testid="markdown-preview">
+      <Markdown remarkPlugins={[remarkGfm]}>{body}</Markdown>
+      {citations.length ? <CitationList citations={citations} /> : null}
     </div>
   );
 }

@@ -264,6 +264,16 @@ _避免使用_：知識條目、wiki 文章。
 
 _避免使用_：搜尋（容易和列表的關鍵字篩選混淆）、RAG（只在談實作手法時用）。
 
+## 引用來源
+
+Requirement Agent 產出的文件所依據的知識文件段落（#64）。五份 Markdown 文件末尾的「## 引用來源」與 `structured.citations` 由程式依檢索結果產生（文件標題、段落序號、文件 ID），只在有命中且 Agent 實際引用時才有；Agent 不能自己編來源。
+
+_避免使用_：參考資料、出處（和附件、規格文件混淆）。
+
+## 純問答
+
+使用者只是詢問公司規定或流程、沒有要建立或修改系統時，Requirement Agent 依知識庫檢索結果直接回答並附來源，不產生規格文件；查不到時回「知識庫沒有相關文件」（`answer_question`，#64）。
+
 ## 資料分級
 
 知識文件的機敏程度：`public`、`internal`、`confidential`。設定 `KNOWLEDGE_CLOUD_BLOCKED_CLASSIFICATIONS` 可指定哪些分級不送雲端：這些文件不產生向量、不可被 AI 使用（`ai_usable = false`）。見 ADR-0004、0015。

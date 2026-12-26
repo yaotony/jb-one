@@ -22,6 +22,8 @@ from jb_one_agents.agents.base import (
     DocumentType,
     ExistingService,
     GenerationInputs,
+    KnowledgePassage,
+    KnowledgeSearchError,
     ProjectContext,
 )
 from jb_one_agents.agents.database.dsl import (
@@ -98,6 +100,8 @@ __all__ = [
     "DryRunOutcome",
     "ExistingService",
     "GenerationInputs",
+    "KnowledgePassage",
+    "KnowledgeSearchError",
     "MaintenanceAgentDefinition",
     "PagesFragment",
     "ProjectContext",

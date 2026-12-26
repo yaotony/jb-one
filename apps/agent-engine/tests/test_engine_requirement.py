@@ -73,7 +73,11 @@ async def test_full_graph_produces_five_documents_and_json() -> None:
     # 一定要呼叫工具（submit_requirements 或 ask_clarification），metadata 帶任務資訊
     request = fake.requests[0]
     assert request.tool_choice is not None and request.tool_choice.type == "any"
-    assert [t.name for t in request.tools] == [SUBMIT_TOOL_NAME, "ask_clarification"]
+    assert [t.name for t in request.tools] == [
+        SUBMIT_TOOL_NAME,
+        "ask_clarification",
+        "answer_question",
+    ]
     assert request.metadata.task_id == runtime.task_id
     assert request.metadata.agent_code == "A02"
     assert request.metadata.task_budget_remaining_tokens == 300_000
@@ -84,6 +88,8 @@ async def test_full_graph_produces_five_documents_and_json() -> None:
         "context",
         "vision",
         "vision",
+        "retrieve",
+        "retrieve",
         "generate",
         "generate",
         "documents",

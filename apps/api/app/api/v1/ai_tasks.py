@@ -407,6 +407,7 @@ async def get_task_logs(
     for row in rows:
         execution = tasks.serialize_execution(row, stages.get(row.task_id))
         execution.log = sanitize_log(execution.log, mask)
+        execution.knowledge = tasks.knowledge_hits_from_log(execution.log)
         data.append(execution)
     return SuccessResponse(data=data)
 

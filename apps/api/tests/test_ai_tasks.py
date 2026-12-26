@@ -237,8 +237,8 @@ async def test_generate_runs_requirement_agent_to_completion(world: World) -> No
         task = (await world.member.get(f"{TASKS}/{data['task_id']}")).json()["data"]
     assert task["status"] == "succeeded"
     assert task["agent_code"] == "A01" and task["task_type"] == "generate"
-    # 需求分析 5 步＋四個 DSL 階段各 3 步＋發布 4 步＋架構設計 3 步（#52、#86）
-    assert data["estimated_steps"] == 5 + 4 * 3 + 4 + 3
+    # 需求分析 6 步（#64 含知識庫檢索）＋四個 DSL 階段各 3 步＋發布 4 步＋架構設計 3 步（#52、#86）
+    assert data["estimated_steps"] == 6 + 4 * 3 + 4 + 3
     assert data["message"]["role"] == "user" and data["message"]["task_id"] == task["id"]
     children = task["children"]
     assert [c["stage"] for c in children] == [

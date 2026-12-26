@@ -723,3 +723,7 @@ button.gate-doc-name:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--
 .artifact-items { list-style: none; margin: 10px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; font-size: 13.5px; }
 .artifact-items li { padding-top: 6px; border-top: 1px dashed var(--rule); }
 .artifact-items li:first-child { border-top: 0; padding-top: 0; }
+
+.doc-citations { margin-top: 24px; border-top: 1px dashed var(--rule); padding-top: 4px; }
+.doc-citations ul { list-style: none; padding-left: 0; }
+.doc-citations li { padding: 2px 0; }

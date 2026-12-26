@@ -7,6 +7,7 @@ Agent 能用的工具；測試以註冊表斷言 A12 沒有任何 `database` 類
 |---|---|---|---|
 | `read_attachment_text` | attachments | A02 | 讀本對話附件的文字（圖片經 Gateway 辨識並遮罩） |
 | `write_document` | documents | A02、A03 | 把一份規格文件寫成 `specifications` 的新版本 |
+| `knowledge_search` | knowledge | A02 | 檢索企業知識庫（#64）：發起者的可見範圍，只經 runtime |
 | `query_logs` | logs | A12 | 唯讀查 Loki 日誌（`tools/ops.py`） |
 | `query_metrics` | metrics | A12 | 唯讀查 Prometheus 指標 |
 | `query_task_records` | task_records | A12 | 唯讀查 Agent 任務與執行紀錄的中繼資料 |
@@ -20,18 +21,19 @@ Agent 能用的工具；測試以註冊表斷言 A12 沒有任何 `database` 類
 | `contract.read`、`dsl.read` | contract、dsl | A05～A07 | 讀已確認的合約與 DSL（#53） |
 | `read_dsl_schema` | dsl_schema | A03、A04、A05、A08 | 唯讀查 DSL 的 JSON Schema（#86） |
 
-A02 的兩個工具、A03 的 `write_document` 與 A12 的 `execute_remediation` 由 LangGraph 節點
+A02 的三個工具、A03 的 `write_document` 與 A12 的 `execute_remediation` 由 LangGraph 節點
 直接呼叫，不交給模型自由呼叫；交給模型的只有輸出用的結構化工具（A02 的 `submit_requirements`／
-`ask_clarification`、A03 的 `submit_service_contract`、A12 的 `submit_diagnosis`、A05～A07 的
-`submit_work`）、A12 的四個唯讀查詢，與 A05～A07 的程式碼工具（`repo.open_pr`、`sandbox.run_checks`
-由流程呼叫，不交給模型；細節見 `tools/code.py`）。
+`ask_clarification`／`answer_question`、A03 的 `submit_service_contract`、
+A12 的 `submit_diagnosis`、A05～A07 的 `submit_work`）、A12 的四個唯讀查詢，
+與 A05～A07 的程式碼工具（`repo.open_pr`、`sandbox.run_checks` 由流程呼叫，
+不交給模型；細節見 `tools/code.py`）。
 沒有任何資料庫、HTTP（網路）、shell 或讀取應用 schema／資料的工具（`read_dsl_schema` 查的是
 DSL 的 JSON Schema，是純函式，不是應用的資料庫 schema）；Agent 需要的上下文（需求文件、
 既有服務清單、合約、DSL）一律由 worker 的 runtime 唯讀提供。
 
 | Agent／階段 | 內部工具 |
 |---|---|
-| A02 需求分析 | `read_attachment_text`、`write_document` |
+| A02 需求分析 | `read_attachment_text`、`write_document`、`knowledge_search` |
 | A03 架構設計（服務合約，#52） | `write_document` |
 | A03 應用架構（DSL，#86） | `read_dsl_schema` |
 | A05 資料模型（DSL，#86）、A04 UI、A08 流程 | `read_dsl_schema` |
@@ -65,6 +67,12 @@ from jb_one_agents.tools.code import (
     SANDBOX_RUN_CHECKS,
 )
 from jb_one_agents.tools.documents import write_document
+from jb_one_agents.tools.knowledge import (
+    KNOWLEDGE_SEARCH_MAX_LIMIT,
+    KNOWLEDGE_SEARCH_TOOL,
+    KNOWLEDGE_SEARCH_TOOL_NAME,
+    knowledge_search,
+)
 from jb_one_agents.tools.ops import (
     QUERY_DEPLOYMENTS,
     QUERY_LOGS,
@@ -77,6 +85,7 @@ from jb_one_agents.tools.ops import (
 ToolCategory = Literal[
     "attachments",
     "documents",
+    "knowledge",
     "logs",
     "metrics",
     "task_records",
@@ -198,13 +207,22 @@ TOOLS: dict[str, ToolSpec] = {
         read_only=True,
         model_callable=True,
     ),
+    KNOWLEDGE_SEARCH_TOOL_NAME: ToolSpec(
+        KNOWLEDGE_SEARCH_TOOL_NAME,
+        "檢索企業知識庫（任務發起者的可見範圍；只經 runtime 介面）",
+        "knowledge",
+    ),
 }
 if not all(name in TOOLS for name in CODE_TOOL_NAMES) or not all(
     TOOLS[name].internal and not TOOLS[name].model_callable for name in INTERNAL_CODE_TOOLS
 ):  # pragma: no cover - 定義錯誤時讓 import 直接失敗
     raise RuntimeError("TOOLS 與 tools/code.py 的程式碼工具清單不一致")
 
-REQUIREMENT_TOOLS: tuple[str, ...] = ("read_attachment_text", "write_document")
+REQUIREMENT_TOOLS: tuple[str, ...] = (
+    "read_attachment_text",
+    "write_document",
+    KNOWLEDGE_SEARCH_TOOL_NAME,
+)
 ARCHITECT_CONTRACT_TOOLS: tuple[str, ...] = ("write_document",)
 MAINTENANCE_TOOLS: tuple[str, ...] = (
     QUERY_LOGS,
@@ -254,6 +272,9 @@ __all__ = [
     "FRONTEND_TOOLS",
     "GENERATION_TOOLS",
     "IMAGE_MAX_BYTES",
+    "KNOWLEDGE_SEARCH_MAX_LIMIT",
+    "KNOWLEDGE_SEARCH_TOOL",
+    "KNOWLEDGE_SEARCH_TOOL_NAME",
     "MAINTENANCE_TOOLS",
     "READ_DSL_SCHEMA",
     "READ_ONLY_TOOL_DEFINITIONS",
@@ -264,6 +285,7 @@ __all__ = [
     "AttachmentText",
     "ToolCategory",
     "ToolSpec",
+    "knowledge_search",
     "read_attachment_text",
     "write_document",
 ]
