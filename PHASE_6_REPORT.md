@@ -151,7 +151,9 @@ Phase 6 各 PR 分支最新一次 run（每個 run 的三個 job（frontend、ba
 - 在已啟動的實例用 CLI `import:workflow`／`update:workflow --active=true` 後要重啟 n8n 才會註冊 webhook（compose 的 `n8n-import` 在 n8n 啟動前執行，不受影響）。
 - 節點套件沒有在 2.x 上安裝測試（需要重啟 owner 的實例）；n8n 2.x 已把 Code 節點改走 task runner，升級評估仍列待決定。
 
-沒有驗證的仍是：真 SMTP／Teams、真 Voyage／Anthropic、`make up` 全套 compose（含 `n8n-nodes-build`、`n8n-db-init`）、CI。
+**真 SMTP（2026-12-26）**：以 Gmail（`smtp.gmail.com:587` STARTTLS、應用程式密碼）建立 smtp 外部連線 → 「測試連線」回 ok（SMTP 握手與登入、未寄信）→ 關閉 `NOTIFICATIONS_REDIRECT_TO`、Project Owner 的 email 設為 owner 的 Gmail → `phase6-smoke.py notify` 跑完整鏈，n8n 執行 succeeded、`notification_deliveries` status=sent（Gmail 接受投遞）。憑證在 API 回應只顯示 `****` 末 4 碼。信件是否出現在收件匣（而非垃圾郵件）需 owner 自行確認；腳本與平台都驗證不到這一步。
+
+沒有驗證的仍是：真 Teams webhook、真 Voyage／Anthropic、`make up` 全套 compose（含 `n8n-nodes-build`、`n8n-db-init`）、CI。
 
 ## 5. 尚未驗證項目（共 35 項）
 
