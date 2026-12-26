@@ -11,6 +11,7 @@ from app.models.application import (
 from app.models.audit import AuditLog
 from app.models.auth import RefreshToken
 from app.models.base import Base
+from app.models.code_service import CodeService, CodeServiceBuild
 from app.models.conversation import Attachment, Conversation, Message
 from app.models.identity import (
     Department,
@@ -41,6 +42,8 @@ __all__ = [
     "Attachment",
     "AuditLog",
     "Base",
+    "CodeService",
+    "CodeServiceBuild",
     "Conversation",
     "Department",
     "Deployment",

@@ -390,3 +390,44 @@ def test_secret_cipher_round_trip_and_wrong_key() -> None:
     with pytest.raises(SecretDecryptionError):
         cipher.decrypt("not-a-fernet-token")
     assert "k" * 40 not in repr(cipher)
+
+
+async def test_resolve_ref_branch_then_commit_and_not_found() -> None:
+    """P4-c #51：分支名稱 → head sha；不是分支時當 commit sha 查；都找不到丟 GitNotFoundError。"""
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url.path)
+        path = request.url.path
+        if path.endswith("/branches/feature%2Fx") or path.endswith("/branches/feature/x"):
+            return httpx.Response(200, json={"name": "feature/x", "commit": {"id": "a" * 40}})
+        if "/branches/" in path:
+            return httpx.Response(404, json={"message": "branch not found"})
+        if path.endswith(f"/git/commits/{'b' * 40}"):
+            return httpx.Response(200, json={"sha": "b" * 40})
+        return httpx.Response(404, json={"message": "not found"})
+
+    client = _client(handler)
+    assert await client.resolve_ref(REPO, "feature/x") == "a" * 40
+    assert await client.resolve_ref(REPO, "b" * 40) == "b" * 40
+    with pytest.raises(GitNotFoundError):
+        await client.resolve_ref(REPO, "missing")
+    await client.aclose()
+    assert any("/git/commits/" in path for path in seen)
+
+
+async def test_fake_accepts_commit_sha_as_ref() -> None:
+    fake = FakeGitClient()
+    info = await fake.create_repo("demo")
+    first = await fake.commit_files(info.full_name, "feature/a", {"a.txt": "1"}, "one")
+    await fake.commit_files(info.full_name, "feature/a", {"a.txt": "2"}, "two")
+    assert await fake.resolve_ref(info.full_name, "feature/a") != first.sha
+    assert await fake.resolve_ref(info.full_name, first.sha) == first.sha
+    assert await fake.read_file(info.full_name, "a.txt", first.sha) == "1"
+    assert await fake.read_file(info.full_name, "a.txt", "feature/a") == "2"
+    assert {e.path for e in await fake.get_tree(info.full_name, first.sha)} == {
+        "README.md",
+        "a.txt",
+    }
+    with pytest.raises(GitNotFoundError):
+        await fake.resolve_ref(info.full_name, "nope")
