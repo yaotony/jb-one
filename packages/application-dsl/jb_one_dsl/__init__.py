@@ -11,7 +11,7 @@ api、Metadata Runtime、agent-engine 都只透過這個套件解讀 DSL：
 """
 
 from jb_one_dsl.examples import MVP_EXAMPLE, example_names, load_example, mvp_example
-from jb_one_dsl.issues import DslValidationError, ValidationIssue, ValidationResult
+from jb_one_dsl.issues import DslValidationError, ValidationIssue, ValidationResult, json_path
 from jb_one_dsl.service_references import check_service_references
 from jb_one_dsl.v1_0.references import SYSTEM_FIELD_TYPES, WITHIN_VALUES
 from jb_one_dsl.validation import (
@@ -21,6 +21,7 @@ from jb_one_dsl.validation import (
     json_schema,
     load_dsl,
     validate,
+    validate_sections,
 )
 
 __all__ = [
@@ -35,9 +36,11 @@ __all__ = [
     "ValidationResult",
     "check_service_references",
     "example_names",
+    "json_path",
     "json_schema",
     "load_dsl",
     "load_example",
     "mvp_example",
     "validate",
+    "validate_sections",
 ]

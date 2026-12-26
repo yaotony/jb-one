@@ -28,13 +28,10 @@ import re
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
-from jsonschema import Draft202012Validator
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from jb_one_agents.agents.base import GenerationInputs
-from jb_one_dsl import ValidationIssue, json_schema, mvp_example, validate
-from jb_one_dsl.issues import json_path
-from jb_one_dsl.schema_errors import schema_issues
+from jb_one_dsl import ValidationIssue, json_path, mvp_example, validate, validate_sections
 
 STAGE_SKELETON = "app_skeleton"
 STAGE_DATA_MODEL = "data_model"
@@ -293,21 +290,13 @@ def _check_codes(
 def _skeleton_issues(
     inputs: GenerationInputs, fragment: Mapping[str, Any]
 ) -> list[ValidationIssue]:
-    schema = json_schema()
-    sections = ("app", "roles", "menu")
-    sub: dict[str, Any] = {
-        "$schema": schema.get("$schema"),
-        "type": "object",
-        "properties": {key: schema["properties"][key] for key in sections},
-        "required": list(sections),
-        "$defs": schema["$defs"],
-    }
+    # 這時還沒有實體與頁面（Schema 要求至少一個），只驗這三段的結構；引用由下面的自訂檢查負責
     instance = {
         "app": {"code": inputs.app_code, **(fragment.get("app") or {})},
         "roles": fragment.get("roles"),
         "menu": fragment.get("menu"),
     }
-    found = schema_issues(Draft202012Validator(sub), sub, instance)
+    found = list(validate_sections(instance))
     out = _Issues()
     out.items.extend(found)
 

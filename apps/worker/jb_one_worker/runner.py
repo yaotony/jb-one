@@ -91,6 +91,7 @@ from jb_one_agents.agents.registry import DEPLOY_STAGE
 from jb_one_agents.orchestrator import (
     CODE_STAGE_KEYS,
     DOCUMENTS_WAITING_REASON,
+    RELEASE_STAGE_KEY,
     TERMINAL_STATUSES,
     aggregate_status,
     documents_gate_pending,
@@ -238,6 +239,11 @@ class TaskRunner:
             if c.stage in CODE_STAGE_KEYS and c.status in ("queued", "running")
         ]
         extra = sum(pending) + self._res.settings.code_build_total_timeout_seconds if pending else 0
+        if not pending and any(
+            c.stage == RELEASE_STAGE_KEY and c.status in ("queued", "running") for c in children
+        ):
+            # 產生版本與測試部署（#86）的逾時多了建置總時限（見 _start_stage）
+            extra = self._res.settings.code_build_total_timeout_seconds
         return parent.timeout_seconds + extra
 
     async def _cancel_requested(self, session: AsyncSession, task_id: uuid.UUID) -> bool:
@@ -384,9 +390,11 @@ class TaskRunner:
             )
             tasks.transition(child, "running")
             definition = agent_for_stage(child.stage or "")
-            if definition is not None and definition.code_stage:
+            if definition is not None and (definition.code_stage or definition.release_stage):
                 # 程式碼階段要等建置：階段逾時＝Agent 的逾時＋建置總時限（#53）。寫回子任務，
-                # 卡住偵測（#48）與畫面看到的都是實際上限；以 Agent 設定為準，重跑不會累加
+                # 卡住偵測（#48）與畫面看到的都是實際上限；以 Agent 設定為準，重跑不會累加。
+                # 產生版本與測試部署（#86）比照 #54 的部署階段：A11 的逾時只夠模型階段，部署
+                # （runtime 套用、服務 container、健康檢查、等鎖）另外給建置總時限
                 base = agent.timeout_seconds if agent is not None else child.timeout_seconds
                 child.timeout_seconds = base + self._res.settings.code_build_total_timeout_seconds
             execution = AgentExecution(

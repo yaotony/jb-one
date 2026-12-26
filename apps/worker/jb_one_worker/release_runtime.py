@@ -26,14 +26,16 @@ from jb_one_codegen.manifest import MANIFEST_FILENAME, validate_manifest
 from jb_one_git import GitClient, GitConflictError, GitError
 from sqlalchemy import func, select
 
+from app.core.errors import AppError
 from app.core.logging import get_logger
-from app.models import AgentTask, Application, AppVersion, AuditLog, CodeServiceBuild, Deployment
+from app.models import AgentTask, AppVersion, AuditLog, CodeServiceBuild, Deployment
 from app.models.code_service import TERMINAL_BUILD_STATUSES
+from app.schemas.common import ErrorCode
 from app.services.app_secrets import missing_secrets
 from app.services.app_versions import create_app_version
 from app.services.audit import sanitize_details
 from app.services.code_services import create_build, upsert_service
-from app.services.deployments import IN_PROGRESS_STATUSES, log_entry, supersede_waiting
+from app.services.deployments import prepare_test_deployment
 from app.services.task_events import publish_events
 from jb_one_agents.agents import AgentError
 from jb_one_agents.agents.architect.contract.schema import ContractService
@@ -351,35 +353,24 @@ class DbReleaseRuntime(DbCodeRuntime):
     async def _new_deployment(self, app_version_id: uuid.UUID) -> uuid.UUID:
         async with self._res.session_factory() as session:
             app_row = await self._application(session)
-            application = await session.scalar(
-                select(Application)
-                .where(Application.id == app_row.id)
-                .with_for_update()
-                .execution_options(populate_existing=True)
-            )
-            assert application is not None  # noqa: S101 - 剛讀過
-            busy = await session.scalar(
-                select(Deployment.id)
-                .where(
-                    Deployment.application_id == application.id,
-                    Deployment.status.in_(IN_PROGRESS_STATUSES),
+            version = await session.get(AppVersion, app_version_id)
+            assert version is not None  # noqa: S101 - 剛建立
+            try:
+                deployment, superseded = await prepare_test_deployment(
+                    session,
+                    app_row.id,
+                    version,
+                    deployed_by=self._task.created_by,
+                    message="AI 任務合併 PR 後部署到測試環境",
                 )
-                .limit(1)
-            )
-            if busy is not None:
-                raise AgentError(
-                    "DEPLOYMENT_IN_PROGRESS", "這個應用有其他部署正在進行，請等它完成後重新執行"
-                )
-            superseded = await supersede_waiting(session, application.id)
-            deployment = Deployment(
-                application_id=application.id,
-                app_version_id=app_version_id,
-                environment="test",
-                status="queued",
-                deployed_by=self._task.created_by,
-                log=[log_entry("info", "queued", "AI 任務合併 PR 後部署到測試環境")],
-            )
-            session.add(deployment)
+            except AppError as exc:
+                await session.rollback()
+                if exc.code == ErrorCode.DEPLOYMENT_IN_PROGRESS:
+                    raise AgentError(
+                        "DEPLOYMENT_IN_PROGRESS",
+                        "這個應用有其他部署正在進行，請等它完成後重新執行",
+                    ) from None
+                raise
             await session.commit()
             deployment_id = deployment.id
         await publish_events(self._res.redis, superseded)

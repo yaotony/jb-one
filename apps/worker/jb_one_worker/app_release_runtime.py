@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from datetime import UTC, datetime
 from typing import Any
@@ -24,7 +25,11 @@ from pydantic import ValidationError
 from sqlalchemy import func, select
 
 from app.core.errors import AppError
-from app.models import AgentTask, Application, AppVersion, Deployment
+from app.core.logging import get_logger
+from app.models import AgentTask, AppVersion, Deployment
+from app.schemas.common import ErrorCode
+from app.services.deployments import prepare_test_deployment
+from app.services.task_events import publish_events
 from jb_one_agents.agents import AgentError
 from jb_one_agents.agents.generation.release import (
     AppReleaseInputs,
@@ -37,6 +42,7 @@ from jb_one_worker.agent_runtime import DbAgentRuntime
 from jb_one_worker.deploy_runtime import open_deploy_resources
 from jb_one_worker.deploys import run_deployment
 
+logger = get_logger(__name__)
 _IN_PROGRESS = ("queued", "running")
 
 
@@ -179,53 +185,38 @@ class DbAppReleaseRuntime(DbAgentRuntime):
         async with self._res.session_factory() as session:
             parent = await session.get(AgentTask, self._task.parent_task_id)
             assert parent is not None  # noqa: S101
-            application = await session.scalar(
-                select(Application)
-                .where(Application.project_id == self._task.project_id)
-                .with_for_update()
-                .execution_options(populate_existing=True)
-            )
-            if application is None:
-                raise AgentError("APP_NOT_FOUND", "找不到這個專案的應用")
-            running = await session.scalar(
-                select(Deployment.id)
-                .where(
-                    Deployment.application_id == application.id,
-                    Deployment.status.in_(_IN_PROGRESS),
-                )
-                .limit(1)
-            )
-            if running is not None:
-                await session.rollback()
-                raise AgentError(
-                    "APP_DEPLOYMENT_IN_PROGRESS",
-                    "這個應用有部署正在進行，請等它完成後按「重新執行」",
-                )
+            application = await self._application(session)
             version = await session.get(AppVersion, app_version_id)
             assert version is not None  # noqa: S101 - 剛剛才建立
-            rollback_from: uuid.UUID | None = None
-            if application.test_version_id is not None:
-                current = await session.scalar(
-                    select(AppVersion.version).where(AppVersion.id == application.test_version_id)
+            try:
+                # 與 api 的 create_deployment 共用：檢查進行中、取代「等待憑證」的舊部署、
+                # 決定 rollback_from、建 queued 的部署
+                deployment, superseded = await prepare_test_deployment(
+                    session,
+                    application.id,
+                    version,
+                    deployed_by=parent.created_by,
+                    message="由生成流程排入部署",
                 )
-                if current is not None and version.version < current:
-                    rollback_from = application.test_version_id
-            deployment = Deployment(
-                application_id=application.id,
-                app_version_id=app_version_id,
-                environment="test",
-                status="queued",
-                deployed_by=parent.created_by,
-                rollback_from=rollback_from,
-                log=[_entry("info", "queued", "由生成流程排入部署")],
-            )
-            session.add(deployment)
-            await session.flush()
+            except AppError as exc:
+                await session.rollback()
+                if exc.code == ErrorCode.DEPLOYMENT_IN_PROGRESS:
+                    raise AgentError(
+                        "APP_DEPLOYMENT_IN_PROGRESS",
+                        "這個應用有部署正在進行，請等它完成後按「重新執行」",
+                    ) from None
+                raise
             deployment_id = deployment.id
             await session.commit()
+        await publish_events(self._res.redis, superseded)
         await self.log("tool", tool="deploy", deployment_id=str(deployment_id))
         # 同一個 worker 程序直接執行；不排 Celery 再輪詢（單一並行名額時會自己等自己）
-        status = await run_deployment(deployment_id)
+        try:
+            status = await run_deployment(deployment_id)
+        except asyncio.CancelledError:
+            # 階段逾時（asyncio.wait_for）或任務被取消：部署不能停在 running，不然之後都會 409
+            await asyncio.shield(self._abort_deployment(deployment_id))
+            raise
         async with self._res.session_factory() as session:
             row = await session.get(Deployment, deployment_id, populate_existing=True)
             message: str | None = None
@@ -242,6 +233,31 @@ class DbAppReleaseRuntime(DbAgentRuntime):
             status="succeeded" if status == "succeeded" else "failed",
             error_message=message,
         )
+
+    async def _abort_deployment(self, deployment_id: uuid.UUID) -> None:
+        """還在 queued／running 的部署標成 failed 並寫日誌（測試版本不切換）。"""
+        async with self._res.session_factory() as session:
+            row = await session.scalar(
+                select(Deployment)
+                .where(Deployment.id == deployment_id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+            if row is None or row.status not in _IN_PROGRESS:
+                return
+            row.status = "failed"
+            row.completed_at = datetime.now(UTC)
+            row.log = [
+                *row.log,
+                _entry(
+                    "error",
+                    "aborted",
+                    "生成流程的發布階段逾時或被取消，部署已中止；請按「重新執行」",
+                    error_code="DEPLOY_ABORTED",
+                ),
+            ]
+            await session.commit()
+        logger.warning("app_release_deployment_aborted", deployment_id=str(deployment_id))
 
 
 def _runtime_error(response: httpx.Response) -> AgentError:

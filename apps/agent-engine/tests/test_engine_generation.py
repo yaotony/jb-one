@@ -743,3 +743,25 @@ async def test_demo_provider_completes_all_four_dsl_stages_and_release() -> None
     )
     response = await demo.complete(request, timeout=1.0)
     assert response.content[0].type == "text"
+
+
+def test_stub_approvals_pass_approval_schema_and_references() -> None:
+    """ui 階段用的 stub 簽核（由 skeleton 的 approval_states 產生）本身要通過 `$.approvals` 的
+    Schema 與引用檢查，不然 stub 的錯誤會擋住 state 欄位的引用。改 Approval Schema 時要同步改
+    `fragments._stub_approvals`（#84 交接）。"""
+    from jb_one_agents.agents.generation.fragments import _stub_approvals, provisional_dsl
+    from jb_one_agents.testing import sample_generation_inputs, sample_stored_fragments
+    from jb_one_dsl import validate_sections
+
+    inputs = sample_generation_inputs("ui")
+    skeleton = inputs.fragments["app_skeleton"]
+    stubs = _stub_approvals(skeleton["skeleton"], skeleton["roles"])
+    assert stubs, "MVP 範例的 skeleton 有簽核狀態，應該產生 stub"
+    assert validate_sections({"approvals": stubs}) == ()
+
+    fragment = sample_stored_fragments(upto="workflow")["ui"]
+    dsl = provisional_dsl("ui", inputs, fragment)
+    assert dsl["approvals"] == stubs
+    result = validate(dsl)
+    assert [i for i in result.issues if i.path.startswith("$.approvals")] == []
+    assert result.ok, result.issues

@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import uuid
 from collections.abc import AsyncIterator
@@ -16,11 +17,12 @@ from typing import Any
 
 import pytest
 from fastapi import FastAPI
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from app.core.permissions import GENERAL_USER
 from app.models import (
+    Agent,
     AgentTask,
     Application,
     AppVersion,
@@ -30,7 +32,7 @@ from app.models import (
 )
 from jb_one_agents.testing import sample_fragments
 from jb_one_llm.testing import FakeProvider, FakeStep
-from tests.application_helpers import application_of
+from tests.application_helpers import application_of, make_version
 from tests.conftest import ClientFactory
 from tests.project_helpers import (
     Actor,
@@ -551,6 +553,89 @@ async def test_retry_after_deploy_failure_reuses_documents_and_fragments(world: 
     assert [v.version for v in versions] == [1, 2]
     application = await world.application()
     assert application.test_version_id == versions[-1].id
+
+
+async def test_release_supersedes_deployment_waiting_for_secrets(world: World) -> None:
+    """生成流程部署前，同應用還在「等待憑證」的舊部署要被取代（不然補齊憑證後會把舊版蓋回）。"""
+    application = await world.application()
+    old_version = await make_version(
+        world.database_url, {"id": str(application.id), "code": application.code}
+    )
+    engine = create_async_engine(world.database_url)
+    try:
+        async with AsyncSession(engine) as session:
+            waiting = Deployment(
+                application_id=application.id,
+                app_version_id=old_version,
+                environment="test",
+                status="waiting_secrets",
+                log=[],
+            )
+            session.add(waiting)
+            await session.flush()
+            waiting_id = waiting.id
+            await session.commit()
+    finally:
+        await engine.dispose()
+
+    fake = world.script(contract_step())
+    with world.worker(fake):
+        data = await world.generate()
+        await confirm_and_continue(world.owner, data["task_id"])
+        task = await world.task(data["task_id"])
+
+    assert task["status"] == "succeeded", task.get("error")
+    deployments = {d.id: d for d in await world.deployments()}
+    old = deployments[waiting_id]
+    assert old.status == "failed"
+    assert old.log[-1]["event"] == "superseded" and old.log[-1]["error_code"] == "SUPERSEDED"
+    [new] = [d for d in deployments.values() if d.id != waiting_id]
+    assert new.status == "succeeded"
+    assert (await world.application()).test_version_id == new.app_version_id
+
+
+async def test_release_timeout_aborts_deployment_instead_of_leaving_it_running(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """發布階段的逾時＝A11 的逾時＋建置總時限；逾時時部署標成 failed，不會卡在 running。"""
+    import jb_one_worker.app_release_runtime as release_runtime
+
+    async def hang(deployment_id: uuid.UUID) -> str:
+        await asyncio.sleep(60)
+        return "succeeded"
+
+    monkeypatch.setattr(release_runtime, "run_deployment", hang)
+    engine = create_async_engine(world.database_url)
+    try:
+        async with engine.begin() as conn:
+            original = (
+                await conn.execute(select(Agent.timeout_seconds).where(Agent.code == "A11"))
+            ).scalar_one()
+            await conn.execute(update(Agent).where(Agent.code == "A11").values(timeout_seconds=1))
+        try:
+            fake = world.script()
+            with world.worker(fake, worker_settings={"code_build_total_timeout_seconds": 1}):
+                data = await world.generate()
+                await confirm_and_continue(world.owner, data["task_id"])
+                task = await world.task(data["task_id"])
+        finally:
+            async with engine.begin() as conn:
+                await conn.execute(
+                    update(Agent).where(Agent.code == "A11").values(timeout_seconds=original)
+                )
+    finally:
+        await engine.dispose()
+
+    assert task["status"] == "failed"
+    release = _child(task, "app_release")
+    assert release["status"] == "failed"
+    assert release["timeout_seconds"] == 2  # A11 的 1 秒＋建置總時限 1 秒
+    assert task["error"]["code"] == "timeout"
+    [deployment] = await world.deployments()
+    assert deployment.status == "failed"
+    assert deployment.log[-1]["event"] == "aborted"
+    assert deployment.log[-1]["error_code"] == "DEPLOY_ABORTED"
+    assert (await world.application()).test_version_id is None
 
 
 # ---- 7. 合約沒有服務 → 後端、前端 skipped ----

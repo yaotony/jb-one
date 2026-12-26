@@ -303,7 +303,7 @@ async def continue_task(
         await asyncio.to_thread(_enqueue, request, root_id)
     except Exception:
         logger.exception("agent_task_enqueue_failed", task_id=str(root_id))
-        reason = "背景工作佇列暫時無法使用，任務沒有開始執行；請稍後按「開始生成應用」重試"
+        reason = "背景工作佇列暫時無法使用，應用生成沒有開始；請稍後按「重新執行」"
         session.expire_all()
         locked = await session.get(AgentTask, root_id, with_for_update=True)
         if locked is not None and locked.status == "queued":

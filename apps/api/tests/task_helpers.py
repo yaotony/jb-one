@@ -228,6 +228,7 @@ def agent_worker(
     max_concurrent_tasks: int = 10,
     task_key_prefix: str | None = None,
     deploy_runtime: bool = True,
+    worker_settings: dict[str, Any] | None = None,
     **gateway_settings: object,
 ) -> Iterator[FakeRuntime]:
     """worker 環境。`deploy_runtime`（預設開）同時裝上假 runtime（`runtime_ok()`）並回傳它。"""
@@ -245,20 +246,21 @@ def agent_worker(
             providers=[fake],
         )
 
-    worker_settings = WorkerSettings(
+    settings = WorkerSettings(
         database_url=database_url,
         redis_url=redis_url,
         attachment_root=str(attachment_root),
         ai_max_concurrent_tasks=max_concurrent_tasks,
         # 每個測試用自己的併發名額集合，互不影響
         task_redis_key_prefix=task_key_prefix or f"jb-one-test:tasks:{uuid.uuid4().hex}",
+        **(worker_settings or {}),
     )
     previous = celery_app.conf.task_always_eager
     celery_app.conf.task_always_eager = True
     try:
         with ExitStack() as stack:
             stack.enter_context(
-                override_runtime(settings=worker_settings, gateway_factory=gateway_factory)
+                override_runtime(settings=settings, gateway_factory=gateway_factory)
             )
             if deploy_runtime:
                 runtime = stack.enter_context(runtime_ok(database_url, redis_url))

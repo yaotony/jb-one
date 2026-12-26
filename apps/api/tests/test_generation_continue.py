@@ -342,6 +342,14 @@ async def test_continue_queue_failure_marks_task_failed(world: World) -> None:
     parent = await world.parent(task["task_id"])
     assert parent.status == "failed"
     assert parent.error is not None and parent.error["code"] == "queue_unavailable"
+    assert "重新執行" in response.json()["error"]["message"]
+    # 任務已 failed、閘門按鈕不在了：照訊息按「重新執行」，continue 的標記保留，直接接續生成
+    assert parent.input is not None and parent.input.get(CONTINUE_INPUT_KEY)
+    world.app.state.enqueue_agent_task = world.enqueued.append
+    retried = await world.member.post(f"{TASKS}/{task['task_id']}/retry", {})
+    assert retried.status_code in (200, 202), retried.text
+    assert world.enqueued == [uuid.UUID(task["task_id"])]
+    assert (await world.parent(task["task_id"])).status == "queued"
 
 
 # ---- 閘門期間的回覆＝修改需求 ----
