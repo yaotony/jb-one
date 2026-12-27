@@ -220,7 +220,7 @@ jb-one-svc-v1\n{timestamp}\n{app_code}\n{service}\n{user_id}\n{department_id}
 
 簽章＝`"v1=" + HMAC-SHA256(key, 上面的字串).hexdigest()`。**不簽 method、path 與 body**（原因與重放風險見 SECURITY.md）。
 
-**金鑰是應用專屬的衍生金鑰**：`key = HMAC-SHA256(SERVICE_SIGNING_SECRET, "jb-one/service-signing/v1/" + app_code).hexdigest()`（`derive_app_signing_key`）。部署時注入服務環境變數 `JB_ONE_SIGNING_KEY` 的是這個衍生值，**不是平台主金鑰**；一個應用的服務被攻破，偽造不了別的應用的身分。同一個應用的所有服務共用同一把金鑰（簽章裡的 `service` 欄位區分目標）。
+**金鑰是應用專屬的衍生金鑰**：`key = HMAC-SHA256(SERVICE_SIGNING_SECRET, "jb-one/service-signing/v1/" + app_code).hexdigest()`（`derive_app_signing_key`）。**正式環境的金鑰不同**（P5-e1 #139）：`derive_app_signing_key(secret, app_code, "production")` 的 context 是 `"jb-one/service-signing/v1/production/" + app_code`；測試環境維持上面的 context（既有 container 不用重建）。兩個環境的金鑰不同，測試容器簽不出能通過正式容器驗章的簽章。部署時注入服務環境變數 `JB_ONE_SIGNING_KEY` 的是這個衍生值，**不是平台主金鑰**；一個應用的服務被攻破，偽造不了別的應用的身分。同一個應用的所有服務共用同一把金鑰（簽章裡的 `service` 欄位區分目標）。
 
 **時效**：預設 60 秒（`JB_ONE_SIGNATURE_MAX_AGE_SECONDS`，api 服務限制 1～300 秒，超出範圍啟動失敗；page 服務超出範圍時退回 60；平台代理與服務在同一台主機，時鐘一致）。
 
@@ -253,7 +253,7 @@ jb-one-svc-v1\n{timestamp}\n{app_code}\n{service}\n{user_id}\n{department_id}
 `GET／POST／PUT／PATCH／DELETE /api/v1/apps/{app_code}/svc/{service}/{path}`（不在 OpenAPI；文件在 [API_SPEC.md](API_SPEC.md)）。
 
 - **權限**：登入（Bearer）→ 應用要看得到（`visible_application`，沿用 403／404 慣例）→ 必須是專案成員（有 `applications.read` 但不是成員的 IT Admin 回 403）→ 專案已封存回 404。
-- **位址**：只讀 `applications.test_version_id` 對應的最新一筆 `succeeded` 的 `test` 部署的 `plan.services[<service>].base_url`；使用者無法指定轉送位址。
+- **位址**：只讀 `applications.test_version_id` 對應的最新一筆 `succeeded` 的 `test` 部署的 `plan.services[<service>].base_url`；使用者無法指定轉送位址。**代理目前只轉到測試環境**（P5-e1 #139）：正式環境的服務 container 已啟動並通過健康檢查，但正式環境的服務代理還沒做，使用者從 `/apps/<代碼>`（正式）呼叫不到服務；等代理搬到 runtime 時一併處理（依環境讀 `current_version_id` 對應的 `production` 部署）。
 - **轉送**：路徑去掉前綴後轉給服務（路徑會 percent-encode；含 `.`、`..` 段落回 404）；query string 原樣；body 讀進記憶體（上限 `SERVICE_PROXY_MAX_BODY_BYTES`，預設 10 MB，超過 413）；平台用 httpx 每個請求建一個 client（逾時 `SERVICE_PROXY_TIMEOUT_SECONDS`，預設 30 秒），不跟隨 redirect，回應以串流轉回。
 - **移除的請求 header**：hop-by-hop（`Connection` 與它列出的、`Keep-Alive`、`Proxy-Authenticate`、`Proxy-Authorization`、`TE`、`Trailer`、`Transfer-Encoding`、`Upgrade`）、`Host`、`Content-Length`、`Authorization`、`Cookie`、`X-Request-ID`（換成平台的），以及**所有 `X-JB-One-*`**（防偽造）與 Next.js 內部用的 `x-middleware-*`、`x-nextjs-*`，再加上平台簽的六個 header。
 - **移除的回應 header**：hop-by-hop、`Set-Cookie`、`Access-Control-*`（CORS 由平台負責）。服務的狀態碼、body 與其他 header 原樣轉回。
@@ -522,19 +522,37 @@ Owner（或 `applications.manage`）在平台呼叫 `POST /services/{id}/pull-re
 
 **結果**：成功 → 階段 `result.code_status=deployed`，父任務 succeeded；健康檢查失敗 → 自動退回上一版，任務 failed（「v2 部署到測試環境失敗：…；已自動退回 v1。PR 已合併，修正後請重新執行或在程式碼服務頁對 PR 留意見」）；缺應用憑證 → 階段 `waiting_user`（`waiting_reason=secrets`），IT Admin 補齊後接續。
 
+### 正式環境的服務 container 與限制（P5-e1 #139，ADR-0020）
+
+正式部署（`deploy_production`）在 schema 套用之後用同一個 `ServicesDeployStep` 啟動服務，差別只在環境參數：
+
+| 項目 | 測試環境 | 正式環境 |
+|---|---|---|
+| 容器名稱 | `jb-one-svc-<18 hex>` | `jb-one-svc-prod-<18 hex>` |
+| 標籤 | `jb-one.environment=test` | `jb-one.environment=production` |
+| 應用憑證 | `app_secrets.environment=test` | `app_secrets.environment=production`（缺少時 `waiting_secrets`，補齊後自動重新部署；`PUT /applications/{id}/secrets?environment=production`） |
+| `JB_ONE_SIGNING_KEY` | context `jb-one/service-signing/v1/` + code | context `jb-one/service-signing/v1/production/` + code（兩個環境金鑰不同） |
+| `APP_DB_SCHEMA`、`DATABASE_URL` 樣板的 `{role}`／`{schema}` | `app_<code>_test` | `app_<code>` |
+| 健康檢查 | `CODE_SERVICE_HEALTH_TIMEOUT_SECONDS` | 重試 `PROD_HEALTH_CHECK_RETRIES` 次、每次 `PROD_HEALTH_CHECK_TIMEOUT_SECONDS` 秒，另有 runtime 的應用健康檢查（`ProductionHealthStep`，錯誤碼 `APP_HEALTH_CHECK_FAILED`） |
+| 切換指標 | `test_version_id` | `current_version_id`（第一次成功時 `status=published`、寫 `published_at`） |
+| 失敗 | 自動退回上一版（`rollback_from`） | schema 套用後任何一步失敗都自動回復（`triggered_by=auto_rollback`、`rollback_reason`）；第一次發布沒有上一版時只標失敗並移除這次啟動的正式容器 |
+
+- **`migrations` 標記與正式環境的限制**：合併 PR 產生新版本時，依 repo 樹在每個服務的 `app_versions.services[*]` 記 `migrations`（布林：有沒有 `<服務>/migrations/versions/*.py`）。**版本只要有任何服務的 `migrations` 為 true，或服務沒有這個欄位（P5-e1 之前建立的版本，無法確認）就不能部署到正式環境**：部署直接 `failed`（`SERVICE_MIGRATION_UNSUPPORTED`），不備份、不碰 schema、不啟動 container。原因是服務的 migration 目前測試環境也沒有執行（見〈尚未處理〉），正式環境不能沿用這個缺口；服務專用的資料庫角色與平台執行的 migration 步驟完成後，這條限制才會移除（要改寫 ADR-0020 第 7 點）。沒有資料表的服務（沒有 `migrations/versions/*.py`）不受影響。
+- **服務代理只到測試環境**：平台的程式碼服務代理（`/api/v1/apps/{code}/svc/...`）只讀測試部署的 `plan.services`；正式環境的服務 container 雖然啟動並健康，但正式環境的畫面還呼叫不到它們，見〈代理〉。
+
 ### `app_versions.services`
 
 ```json
 {"report_api": {"kind": "api", "image": "127.0.0.1:5001/jb-one-apps/it_request_a1b2c3/report_api@sha256:…",
   "image_digest": "sha256:…", "port": 8000, "health_path": "/healthz", "required_secrets": ["ERP_API_KEY"],
-  "build_id": "…"}}
+  "build_id": "…", "migrations": false}}
 ```
 
-`port`、`health_path`、`required_secrets`、`api_service` 取自 main 的 manifest。**只改 DSL 的版本不重新 build**：`create_app_version` 沒有帶 `services` 時沿用**目前測試版本**（還沒有測試版本時用最大版本號那一版）的 `services` 與 `git_commit_hash`，和合併後的版本一樣以測試版本為基準；部署時 container 指紋相同，直接沿用執行中的 container。取捨：若有新合併、還在等憑證而沒部署的版本，之後再做的只改 DSL 版本會沿用測試版本的舊 image。
+`port`、`health_path`、`required_secrets`、`api_service` 取自 main 的 manifest；`migrations`（P5-e1 起，合併 PR 產生版本時依 repo 樹寫入）表示服務目錄有沒有 `migrations/versions/*.py`，正式部署用它判斷能不能部署。**只改 DSL 的版本不重新 build**：`create_app_version` 沒有帶 `services` 時沿用**目前測試版本**（還沒有測試版本時用最大版本號那一版）的 `services` 與 `git_commit_hash`，和合併後的版本一樣以測試版本為基準；部署時 container 指紋相同，直接沿用執行中的 container。取捨：若有新合併、還在等憑證而沒部署的版本，之後再做的只改 DSL 版本會沿用測試版本的舊 image。
 
 ### 部署流程（`deploy_flow.execute_deployment`）
 
-手動部署（`POST /applications/{id}/deployments`）、回復（`POST …/environments/test/rollback`）與 AI 任務的部署階段都走同一個流程：
+手動部署（`POST /applications/{id}/deployments`）、回復（`POST …/environments/test/rollback`）與 AI 任務的部署階段都走同一個流程（測試環境）。**正式環境**（P5-e1 #139）用同一套 `deploy_flow.execute_deployment` 與 `ServicesDeployStep`，但只由內部函式 `jb_one_worker.production.deploy_production`／`rollback_production` 觸發（沒有公開端點），前面多了備份與回復前的 dry-run，後面多了應用健康檢查，見下方〈正式環境的服務 container〉：
 
 1. **等待憑證**：目標版本需要、但 `app_secrets` 還沒設定的憑證 → 部署 `waiting_secrets`，不呼叫 runtime、不啟動 container。
 2. `DeploymentRunner(resources, steps=[ServicesDeployStep])`（#82 的介面，不變）：runtime 套用 schema → 部署步驟啟動服務 → 成功才切換 `test_version_id`。
@@ -548,20 +566,20 @@ agents worker 沒有 Docker socket，所以部署步驟用 `DispatchAndPollStep`
 | 環境變數 | 內容 |
 |---|---|
 | `JB_ONE_APP_CODE`、`JB_ONE_SERVICE_NAME` | 應用代碼、服務名稱 |
-| `JB_ONE_SIGNING_KEY` | `derive_app_signing_key(SERVICE_SIGNING_SECRET, app_code)`（主金鑰不注入） |
-| `APP_DB_SCHEMA` | `app_<code>_test`（#82 建立的 schema） |
-| `DATABASE_URL` | `CODE_SERVICE_DATABASE_URL_TEMPLATE`（`{role}`、`{schema}`、`{code}`）；沒設定就不注入，見〈尚未處理〉 |
+| `JB_ONE_SIGNING_KEY` | `derive_app_signing_key(SERVICE_SIGNING_SECRET, app_code, environment)`（主金鑰不注入；正式環境的 context 不同） |
+| `APP_DB_SCHEMA` | 測試 `app_<code>_test`、正式 `app_<code>`（#82、P5-e1 建立的 schema） |
+| `DATABASE_URL` | `CODE_SERVICE_DATABASE_URL_TEMPLATE`（`{role}`、`{schema}`、`{code}`；正式環境的 `{role}`／`{schema}` 是 `app_<code>`）；沒設定就不注入，見〈尚未處理〉 |
 | `PORT` | manifest 的 port |
 | `API_SERVICE_URL` | page 服務：同版本 `api_service` 的 `base_url` |
-| manifest 的 `required_secrets` | 只注入**這個服務**宣告的應用憑證 |
+| manifest 的 `required_secrets` | 只注入**這個服務**宣告的應用憑證，且只取**同一個環境**的值（測試容器用測試憑證、正式容器用正式憑證） |
 
 sandbox-worker 端（`service_deploys.ServiceDeployer`）：
 
-- 容器名稱 `jb-one-svc-<18 hex>`＝`sha256(應用代碼/服務/指紋)`，指紋＝image digest＋環境變數的雜湊。同名而且執行中就沿用（只改 DSL、回復時舊版還在跑）；換 image 或換憑證一定是新 container。
+- 容器名稱 `jb-one-svc-<18 hex>`（測試環境；P4-f 起不變）＝`sha256(應用代碼/服務/指紋)`，指紋＝image digest＋環境變數的雜湊；**正式環境**是 `jb-one-svc-prod-<18 hex>`，並加標籤 `jb-one.environment=production`（測試是 `test`；P5-e1 之前建立的沒有標籤，視為測試），所以兩個環境不會撞名。同名而且執行中就沿用（只改 DSL、回復時舊版還在跑）；換 image 或換憑證一定是新 container。
 - 啟動參數（`ContainerSpec`）：`user 10001:10001`、`read_only`、`/tmp` tmpfs（`nosuid,nodev,noexec,size=64m`）、`cap_drop ALL`、`no-new-privileges`、`CODE_SERVICE_MEMORY_MB`／`CODE_SERVICE_CPUS`／`CODE_SERVICE_PIDS_LIMIT`、只 expose manifest port、不發布到主機、只接 `CODE_SERVICE_NETWORK`、`restart unless-stopped`。image 依 digest 拉取。
 - 健康檢查：`http://<容器名稱>:<port><health_path>`，`CODE_SERVICE_HEALTH_TIMEOUT_SECONDS` 內回 2xx。
 - 全部健康 → 回報成功，**不移除舊版**；任一失敗或任何例外 → 只移除這次新建的 container，舊版繼續服務。
-- 舊版的移除：部署成功、`test_version_id` 已經切到新版之後，`deploy_flow` 另派一份清理工作（`jb_one.run_service_cleanup`），移除同應用不在新版名單上的 container。派送失敗時，多出來的 container 會在下一次成功部署的清理時移除。
+- 舊版的移除：部署成功、`test_version_id`（正式環境是 `current_version_id`）已經切到新版之後，`deploy_flow` 另派一份清理工作（`jb_one.run_service_cleanup`），移除同應用、**同一個環境**不在新版名單上的 container（測試部署不動正式容器，反之亦然；世代 key 也分環境）。派送失敗時，多出來的 container 會在下一次成功部署的清理時移除。
 - 同一個應用的工作互不干擾：部署步驟派工時把 `SERVICE_DEPLOY_REDIS_KEY_PREFIX:latest:<應用代碼>` 設成這次的部署 id（世代）；sandbox 端在開始、回報成功前、清理前都檢查世代，比較舊的工作（例如逾時後還在排隊、已經自動退回）直接放棄、只移除自己新建的 container。工作另有期限（＝部署步驟的等待上限），過了就不執行。同一個應用的啟動與清理以 Redis 鎖排成一列（等待上限 `CODE_SERVICE_LOCK_WAIT_SECONDS`）。
 - image 必須是 `CODE_SERVICE_REGISTRY` 底下、以 digest 鎖定（`repository@sha256:…`），否則不啟動（`SERVICE_IMAGE_REJECTED`）。
 
@@ -616,7 +634,7 @@ manifest 的 `required_secrets`（例如 `ERP_API_KEY`）由 IT Admin（`app_sec
 - **服務的資料庫帳號**（P4-f）：#82 的 `app_<code>_test` 是 NOLOGIN、沒有密碼，平台沒有發給服務的資料庫帳密；`DATABASE_URL` 目前只能由維運另外建立可登入的角色後填 `CODE_SERVICE_DATABASE_URL_TEMPLATE`。之後由 runtime 為每個應用建立服務專用的登入角色。
 - **網路**（P4-f）：所有應用的服務共用一個 internal 網路 `code-services`，彼此連得到；之後改成每個應用一個網路。
 - **Docker 真實流程**（P4-f、P4-h）：CI 沒有真 Docker 的測試；`scripts/code-service-smoke.py`（手動）在 P4-h 涵蓋了真 Gitea、真 Docker 的建置與檢查、合併、正式 image 與 push、container 啟動與健康檢查、簽章請求、升級與回復（模型是腳本化的）。沒有涵蓋：經 Celery 的 sandbox-worker（掛 socket 的容器內執行）、`ServiceDeployer` 的 Redis 世代與鎖、compose 的 `code-services` 網路、平台資料庫的版本與部署狀態機。
-- **服務資料表在測試環境沒有被建立**（P4-h 核對發現）：A05 寫的 Alembic migration 只在 Sandbox 的臨時 PostgreSQL 裡跑過（驗證用）；測試環境部署只由 runtime 套用 DSL 的 schema，服務 container 啟動時（`uvicorn`）與部署流程都沒有執行 `alembic upgrade`，所以有資料表的 api 服務在測試環境沒有自己的資料表。需要一個由平台執行的「服務 migration」部署步驟（用服務專用的資料庫角色，見上一條）。
+- **服務資料表在測試與正式環境都沒有被建立**（P4-h 核對發現；P5-e1 起正式環境直接擋下有 migration 的版本，見〈正式環境的服務 container 與限制〉）：A05 寫的 Alembic migration 只在 Sandbox 的臨時 PostgreSQL 裡跑過（驗證用）；測試環境部署只由 runtime 套用 DSL 的 schema，服務 container 啟動時（`uvicorn`）與部署流程都沒有執行 `alembic upgrade`，所以有資料表的 api 服務在測試環境沒有自己的資料表。需要一個由平台執行的「服務 migration」部署步驟（用服務專用的資料庫角色，見上一條）。
 - **服務 container 沒有對外網路**（P4-h 核對發現）：`code-services` 是 internal 網路（沒有對外路由，這是隔離設計），所以服務**不能呼叫公司內部其他系統的 API**（#40 user story 12）；憑證注入已完成，但外連的網路路徑（例如只放行設定的 base URL 的 egress proxy）還沒設計，待 owner 決定。
 - **服務 API 的 DSL 權限檢查**：代理只驗證「專案成員」並簽章使用者與部門身分；依 DSL 的應用角色決定誰能呼叫服務的哪個端點，要等 runtime 承接代理後在那一層做（#40 user story 14 部分完成）。
 - **前端**：版本頁（比較、回復）、憑證設定頁、工作區部署事件已在 #55（#122、#127）完成；瀏覽器端沒有實機（Playwright）驗證，只有 vitest。預覽網址只顯示代理路徑（`/api/v1/apps/{code}/svc/{service}/`），不是可點的連結。

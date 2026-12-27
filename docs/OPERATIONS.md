@@ -1,6 +1,6 @@
 # 維運手冊
 
-平台上線後的日常維運：[備份與還原](#備份與還原)、[異常紀錄與告警](#異常紀錄與告警)、[Maintenance Agent 與自動修復](#maintenance-agent-與自動修復)、[維運報告](#維運報告)、[效能測試](#效能測試)、[正式上線前資安複檢清單](#正式上線前資安複檢清單)。之後的票會再補上 runbook 與災難復原手冊（母單 #43）。
+平台上線後的日常維運：[備份與還原](#備份與還原)（含[應用正式環境的備份與還原](#應用正式環境的備份與還原)）、[異常紀錄與告警](#異常紀錄與告警)、[Maintenance Agent 與自動修復](#maintenance-agent-與自動修復)、[維運報告](#維運報告)、[效能測試](#效能測試)、[Nginx 反向代理（正式環境）](#nginx-反向代理正式環境)、[正式上線前資安複檢清單](#正式上線前資安複檢清單)。之後的票會再補上 runbook 與災難復原手冊（母單 #43）。
 
 ## 備份與還原
 
@@ -100,6 +100,77 @@ COMPOSE="docker compose -f docker-compose.yml -f docker-compose.prod.yml" ./infr
 6. **驗證**：`docker compose run --rm api alembic -c /srv/database/alembic.ini current` 應為備份當時的版本；若映像比備份新，再跑 `make migrate`。抽查幾張表的筆數與 manifest（`<備份檔>.manifest.json`）一致。
 7. **恢復服務**：`docker compose up -d`，確認 `/health/ready` 正常、可以登入、Dashboard 數字合理。
 8. **記錄**：在稽核或維運紀錄寫下還原的備份檔、原因、執行人與時間。
+
+### 應用正式環境的備份與還原
+
+P5-e1（#139，ADR-0020）起，**每次**部署到應用正式環境（含回復）在套用任何 DDL 之前，先對該應用的正式 schema 做一次 `pg_dump`；備份失敗就不部署（部署 `failed`、`APP_BACKUP_FAILED`，runtime 沒被呼叫、schema 完全不動）。第一次發布時 schema 還不存在，沒有資料需要備份，這一步略過（`deployments.backup_path` 為空）。這份備份和上面的平台資料庫備份是兩套：平台備份每天一次、整個資料庫；應用備份只含單一應用的正式 schema，在每次正式部署前產生，用來把單一應用救回部署前一刻。
+
+- **位置與檔名**：`<BACKUP_DIR>/apps/<應用代碼>/<部署 id>.dump`（`BACKUP_DIR` 預設 `/data/backups`，同一個 volume `backups`，只有 ops-worker 掛載可寫），格式 `pg_dump --format=custom --schema=app_<code>`。同目錄的 `<部署 id>.dump.manifest.json` 記錄備份當下該 schema 每張表的筆數（與 pg_dump 同一個 snapshot），還原後以它比對。`deployments.backup_path` 存這個路徑；`GET /deployments/{id}` 與稽核 `application.production_deployed` 都看得到。
+- **誰做**：agents worker 的正式部署流程派工到 `ops` 佇列的 `jb_one.backup.app_schema`（`AppBackupStep`），由 ops-worker 執行並輪詢到完成；等待上限 `APP_BACKUP_TIMEOUT_SECONDS`。
+- **保留份數**：每個應用保留最近 `APP_BACKUP_KEEP` 份，每次備份成功後刪除更舊的（連同 manifest）。清除只看檔名是 `<uuid>.dump` 的檔案，不會動到平台備份（`jb-one-platform-*.dump`）。
+- **磁碟空間**：約需「單份備份大小 × `APP_BACKUP_KEEP` × 應用數」；大應用的備份會拉長部署時間（上限 `APP_BACKUP_TIMEOUT_SECONDS`）。備份檔含該應用的**完整正式業務資料且沒有加密**，主機與備份磁碟的存取權限要和資料庫同等級；跟平台備份一樣，建議把 volume `backups` 放到另一顆磁碟或同步到異地。
+
+設定值（`.env`，compose 轉給 worker；ops-worker 用既有的 `DATABASE_URL`、`BACKUP_DIR`、`BACKUP_TIMEOUT_SECONDS`、`REDIS_URL`）：
+
+| 變數 | 預設 | 說明 |
+|---|---|---|
+| `APP_BACKUP_KEEP` | `10` | 每個應用保留最近幾份備份 |
+| `APP_BACKUP_TIMEOUT_SECONDS` | `1800` | worker 等 ops-worker 完成一次應用備份的上限（秒） |
+| `PROD_HEALTH_CHECK_RETRIES` | `3` | 正式部署的健康檢查（runtime 應用健康與每個服務）重試次數 |
+| `PROD_HEALTH_CHECK_TIMEOUT_SECONDS` | `60` | 每次健康檢查的時限（秒） |
+
+**什麼時候需要還原**：正式環境的回復（版本切回舊版、部署當下的自動回復）**只切版本指標與程式碼服務的 image、不還原資料**（因為正式環境從不 DROP，舊版本讀得到它需要的欄位），所以一般的發布失敗不需要用到備份。備份檔是給資料被誤刪、被錯誤程式寫壞、或 schema 損毀這類災難用的，**平台不會自動還原**，由維運人工執行下列步驟。
+
+#### 人工還原步驟（單一應用的正式 schema）
+
+以下以 `<code>` 代表應用代碼，開發組合示範；正式環境把 `docker compose` 換成 `docker compose -f docker-compose.yml -f docker-compose.prod.yml`。還原會**覆蓋**該應用目前的正式資料，備份時間點之後使用者輸入的資料會遺失，務必先通知該應用的使用者停機。
+
+1. **選備份**：`docker compose exec ops-worker ls -lt /data/backups/apps/<code>/` 列出備份；每份對應一次部署（`GET /applications/{id}/deployments` 的 `backup_path`），內容是**那次部署開始前**的狀態。看 manifest 的表筆數確認是你要的時間點。
+2. **先在臨時資料庫驗證**（強烈建議）：建一個拋棄式資料庫，用同一份備份還原並比對 manifest 的筆數，確認備份檔可用、資料是你要的：
+
+   ```bash
+   docker compose run --rm --no-deps ops-worker sh -c '
+     base="$(echo "$DATABASE_URL" | sed "s/+asyncpg//")"
+     admin="$(echo "$base" | sed "s#/[^/]*$#/postgres#")"
+     psql "$admin" -c "CREATE DATABASE restore_check_<code>"
+     tmp="$(echo "$base" | sed "s#/[^/]*$#/restore_check_<code>#")"
+     pg_restore --no-owner --no-privileges --exit-on-error --dbname="$tmp" /data/backups/apps/<code>/<部署 id>.dump
+     psql "$tmp" -c "SELECT count(*) FROM app_<code>.<某張表>"
+     psql "$admin" -c "DROP DATABASE restore_check_<code>"'
+   ```
+
+3. **停止寫入**：停掉會寫這個應用正式資料的程序。`docker compose stop runtime worker`（runtime 停止後正式與測試環境的請求都會停；worker 停止避免同時有正式部署），並停掉該應用的正式程式碼服務容器：`docker ps --filter label=jb-one.environment=production --filter name=jb-one-svc-prod` 找出後 `docker stop`。
+4. **保留現況**（強烈建議）：先把目前的 schema 另存一份，還原錯了還能回來：
+
+   ```bash
+   docker compose run --rm --no-deps ops-worker sh -c \
+     'pg_dump --format=custom --schema=app_<code> \
+        --file=/data/backups/apps/<code>/before-restore-$(date -u +%Y%m%dT%H%M%SZ).dump.keep \
+        "$(echo "$DATABASE_URL" | sed "s/+asyncpg//")"'
+   ```
+
+   （副檔名不是 `.dump`，所以不會被自動清除）。
+5. **還原**：先刪掉目前的正式 schema，再從備份整份重建（備份檔含 `CREATE SCHEMA`、擁有者、請求角色的權限與預設權限，以及所有表與資料）。用平台擁有者帳號（`POSTGRES_USER`）執行，**不要加 `--no-owner`／`--no-privileges`**：
+
+   ```bash
+   docker compose run --rm --no-deps ops-worker sh -c '
+     url="$(echo "$DATABASE_URL" | sed "s/+asyncpg//")"
+     psql "$url" -v ON_ERROR_STOP=1 -c "DROP SCHEMA app_<code> CASCADE" &&
+     pg_restore --exit-on-error --dbname="$url" /data/backups/apps/<code>/<部署 id>.dump'
+   ```
+
+   不用 `pg_restore --clean`：它只會刪掉備份裡有的物件，**備份之後那次部署新增的表會留下來**，而還原後的 `schema_meta` 不記得它們，下一次部署會因為重複建立而失敗。先 `DROP SCHEMA … CASCADE` 才會完整回到備份當下（已在 PostgreSQL 18 實測：擁有者、請求角色的 DML 權限、`schema_meta` 只讀、預設權限都會還原，之後新增的表會消失）。資料庫角色（`app_<code>_owner`、`app_<code>`）是 cluster 層級，**不在備份檔裡**；同一個資料庫叢集上它們還在。若是還原到全新的叢集，要先照 ADR-0020 的定義建立兩個角色（NOLOGIN NOINHERIT，擁有者 GRANT 給 `runtime_admin`、請求角色 GRANT 給 `runtime`，皆 `WITH SET`）。
+6. **對齊版本指標與 `schema_meta`**：還原後 `app_<code>.schema_meta` 回到備份時間點，**最新一列的 `app_version_id` 就是 schema 目前實際對應的版本**，`applications.current_version_id` 必須和它一致，否則 runtime 會用新版 DSL 讀舊 schema：
+
+   ```sql
+   SELECT app_version_id, version FROM app_<code>.schema_meta ORDER BY id DESC LIMIT 1;
+   UPDATE applications SET current_version_id = '<上面查到的 app_version_id>' WHERE code = '<code>';
+   ```
+
+   之後要再往前部署新版時照常走正式部署流程（會重新備份、重新套用新增的欄位與表）。
+7. **驗證**：以請求角色確認權限（`docker compose exec postgres psql -U "$POSTGRES_USER" -c "SET ROLE app_<code>; SELECT count(*) FROM app_<code>.schema_meta"` 應成功，`CREATE TABLE app_<code>.x(i int)` 應被拒）；抽查幾張表的筆數與 manifest 一致。
+8. **恢復服務並讓快取失效**：`docker compose start runtime worker`、啟動該應用的正式程式碼服務容器（或對目前版本重新部署一次）。runtime 的應用快取（`RUNTIME_APP_CACHE_TTL_SECONDS`，預設 300 秒）重啟 runtime 就會清空，不重啟要等 TTL 過期；確認 `GET /runtime/internal/apps/<code>/health?environment=production` 的 `status` 是 `ok`、`schema_version_id` 與 `current_version_id` 一致，且可以用正式環境的畫面登入操作。
+9. **記錄**：在維運紀錄寫下還原的備份檔、原因、資料遺失的時間範圍、執行人與時間。
 
 ### 常見問題
 
@@ -609,6 +680,20 @@ GitHub 標準 runner 只有 4 vCPU，100 人的結果僅供參考，正式驗收
 
 `make loadtest-down` 移除容器與 volume；`loadtest-results/` 在 `.gitignore`。本次實測結束後已執行，沒有留下臨時容器或資料。
 
+## Nginx 反向代理（正式環境）
+
+P5-e1（#139）起，`docker-compose.prod.yml` 有一個 `nginx` 服務：終結 TLS、把 `/` 轉給 web、`/api/` 轉給 api、`/runtime/` 轉給 runtime；**prod 組合中只有它對主機發布 80／443**（`NGINX_HTTP_PORT`、`NGINX_HTTPS_PORT`），其他服務只綁 `127.0.0.1`。設定檔與部署步驟、路由、擋下的端點清單、限流與 container 加固都寫在 [`infrastructure/nginx/README.md`](../infrastructure/nginx/README.md)，資安說明見 [`SECURITY.md`](SECURITY.md)〈Nginx 反向代理〉。開發環境沒有 Nginx。
+
+部署重點（細節看 README）：
+
+1. 把 TLS 憑證鏈與私鑰放在主機上只有 root 讀得到的位置，`.env` 設定 `NGINX_TLS_CERT_FILE`、`NGINX_TLS_KEY_FILE`（主機路徑，唯讀掛進 container；container 以 uid 101 執行，檔案權限要讓它讀得到）。
+2. web image 建置時 `NEXT_PUBLIC_API_URL`、`NEXT_PUBLIC_RUNTIME_URL` 都設成對外的 https origin（同一個網域），`.env` 的 `CORS_ORIGINS`、`FRONTEND_URL` 也用這個 origin。
+3. `.env` 的 `NGINX_EDGE_IP`（預設 `172.31.250.10`）與 `EDGE_SUBNET`（預設 `172.31.250.0/24`）：nginx 在 `edge` 網路的固定位址，api 與 runtime 的 `FORWARDED_ALLOW_IPS` 只信任它，**兩個變數要一起改**，否則登入限流與稽核的來源 IP 會變成 Nginx 的位址。
+4. `docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d`；更新憑證後 `docker compose -f docker-compose.yml -f docker-compose.prod.yml restart nginx`。
+5. 驗證：`./scripts/security-recheck.sh --nginx-conf infrastructure/nginx`（靜態檢查，**必須通過**），上線後再加 `--base-url https://<網域>` 做實際探測；`./scripts/check-compose.sh` 第 12 項檢查 nginx 服務的設定。
+
+新增或修改內部端點（只給 compose 內部網路呼叫的端點）時，要同步更新 `nginx.conf` 的 `deny all` 清單、README 的表與 `security-recheck.sh` 的模擬清單，否則新端點會經 Nginx 對外。公司 NAT 後面大量使用者共用同一個 IP 時，依實際流量調高 `nginx.conf` 的限流 `rate`／`burst`。
+
 ## 正式上線前資安複檢清單
 
 上線前（以及每次大改之後）照這份清單走一遍：能自動化的由 `scripts/security-recheck.sh` 執行，其餘人工逐項確認並簽核。
@@ -621,7 +706,7 @@ GitHub 標準 runner 只有 4 vCPU，100 人的結果僅供參考，正式驗收
 # 測試會建立帳號與資料，部分測試假設資料庫是空的（例如稽核 action 清單），已有資料的庫會誤報失敗
 export DATABASE_URL=postgresql+asyncpg://user:pass@127.0.0.1:5432/jb_one_test REDIS_URL=redis://:pass@127.0.0.1:6379/0
 make security-recheck
-./scripts/security-recheck.sh --base-url https://jb-one.example.com --nginx-conf /etc/nginx/conf.d --strict --report recheck.md
+./scripts/security-recheck.sh --base-url https://jb-one.example.com --nginx-conf infrastructure/nginx --strict --report recheck.md
 ```
 
 輸出每一項的 `[通過]`／`[失敗]`／`[略過]` 與原因，最後一行統計；有任何失敗結束碼為 1，`--strict` 會把「略過」也視為失敗（上線前最後一次請加）。
@@ -634,10 +719,10 @@ make security-recheck
 | Python 相依弱點 | `pip-audit`（版本與 CI 相同），依 `uv.lock` | 有已知弱點的套件，升級或評估後記錄例外 |
 | 前端相依弱點 | `pnpm audit --prod --audit-level high` | 有 high 以上的弱點 |
 | Compose 暴露面 | `scripts/check-compose.sh`（PostgreSQL／Redis 不發布 port、prod 固定 tag、無 privileged／Docker socket、監控只有 Grafana 綁 127.0.0.1）；另確認 prod 組合 `AI_FAKE_PROVIDER=false`、`APP_ENV=production`、`AUTH_COOKIE_SECURE=true`、內部服務沒有發布 port | 有內部服務對主機開放，或壓測用的設定被帶進正式組合 |
-| Nginx 暴露面 | 掃 `infrastructure/nginx`（或 `--nginx-conf` 指定的正式設定）：有 `proxy_pass` 的設定必須擋掉 `/metrics`（`deny all` 或 `return 403／404`），且不可公開 `/health`（含版本與環境名稱，只開 `/health/live`） | 指標或版本資訊經反向代理公開。**目前 repo 還沒有 Nginx 設定（`infrastructure/nginx` 只有 README），這一項會顯示「略過」，上線前必須以 `--nginx-conf` 指向正式設定** |
+| Nginx 暴露面 | 掃 `infrastructure/nginx`（或 `--nginx-conf` 指定的設定）：有 `proxy_pass` 的設定必須擋掉 `/metrics`、`/health`（只開 `/health/live`）、`/runtime/internal/*`、告警 webhook、n8n 平台節點用的 resolve／render／send／invoke 等內部端點（依 Nginx 的 location 選擇規則逐一模擬網址，含 `//`、`%XX`、`./` 與結尾 `/` 的變形），且 `ticket` 在 access log 遮蔽、`/runtime/` 與登入端點有限流、`X-Forwarded-For` 覆寫成 `$remote_addr` | 指標、版本資訊或內部端點經反向代理公開，或限流與來源 IP 設定被改掉。**上線前必須以 `--nginx-conf infrastructure/nginx`（或實際部署使用的設定）通過，不可 `--skip nginx`** |
 | 已部署環境探測 | 指定 `--base-url` 才做：`/metrics` 無 token 與錯誤 token 都被拒（403／404）、`/health` 沒有洩漏版本與環境、`/docs` 關閉（404）、`/health/live` 200 | 實際對外的服務與設定不一致 |
 
-**2026-12-26 本機跑一次的結果**（本分支，`--skip nginx`：repo 尚無 Nginx 設定）：
+**2026-12-26 本機跑一次的結果**（P5-e1 之前的紀錄，當時 repo 還沒有 Nginx 設定，所以沒有 Nginx 這一項；現在 `--nginx-conf infrastructure/nginx` 必須通過）：
 
 | 項目 | 結果 |
 |---|---|
@@ -654,7 +739,7 @@ make security-recheck
 
 | 類別 | 項目 | 怎麼確認 | 確認人／日期 |
 |---|---|---|---|
-| HTTPS | 全站只走 HTTPS：HTTP 一律 301 到 HTTPS；憑證有效、不會在 30 天內到期；TLS 只開 1.2 以上；有 HSTS（`Strict-Transport-Security`） | `curl -I http://…`、`curl -I https://…`、SSL Labs 或 `openssl s_client` | |
+| HTTPS | 全站只走 HTTPS：HTTP（80）只回 `/health/live`，其他一律 301 到 HTTPS（Nginx 已設定，見〈Nginx 反向代理（正式環境）〉）；憑證有效、不會在 30 天內到期；TLS 只開 1.2 以上；有 HSTS（`Strict-Transport-Security`） | `curl -I http://…`、`curl -I https://…`、SSL Labs 或 `openssl s_client` | |
 | HTTPS | Grafana 若對外：經反向代理＋HTTPS（直接綁 `127.0.0.1:3001` 不對外） | 外部網段連 3001 應連不到 | |
 | Cookie | refresh token cookie 為 `Secure`、`HttpOnly`、`SameSite=Strict`、路徑 `/api/v1/auth`，名稱 `jb_one_refresh`；prod 的 `AUTH_COOKIE_SECURE` 固定 `true` | 登入後看瀏覽器開發者工具的 Cookie 欄位；前端與 API 必須同站（same-site），否則 refresh 帶不到 cookie | |
 | Cookie | SSO 的 state cookie 為 `HttpOnly`、`SameSite=Lax`，callback 結束後清除 | 走一次 Entra 登入 | |
@@ -663,10 +748,10 @@ make security-recheck
 | 密鑰 | `.env` 內沒有任何範例值（`change-me…`、`dev-only…`）：`POSTGRES_PASSWORD`、`REDIS_PASSWORD`、`JWT_SECRET`（≥ 32 字元）、`METRICS_TOKEN`、`GRAFANA_ADMIN_PASSWORD`、`ENTRA_CLIENT_SECRET`、`SEED_ADMIN_PASSWORD`（建完初始管理員後改密碼或清除） | 人工核對；`SECURITY.md` 記載後端不會拒絕 `change-me` 開頭的密碼 | |
 | 壓測殘留 | 正式環境沒有壓測用設定：`AI_FAKE_PROVIDER=false`、rate limit 為預設（`LOGIN_RATE_LIMIT_*`、`REFRESH_RATE_LIMIT_*`）、`AI_MONTHLY_BUDGET_TWD` 是核定值；沒有 `LT…` 開頭的測試帳號 | 看 `docker compose config` 的輸出與使用者列表 | |
 | 網路 | 防火牆只對外開 443（及必要的 80 轉址）；PostgreSQL、Redis、Prometheus、Alertmanager、Loki 沒有任何對外 port；只有 Grafana 在 `127.0.0.1` | 從外部網段做 port scan | |
-| 指標 | `METRICS_ALLOWED_CIDRS` 只含監控網段；`METRICS_TOKEN` 已換成正式值並同步給 Prometheus；Nginx 擋掉 `/metrics` | 外部 `curl https://…/metrics` 回 403／404 | |
+| 指標 | `METRICS_ALLOWED_CIDRS` 只含監控網段；`METRICS_TOKEN` 已換成正式值並同步給 Prometheus；Nginx 擋掉 `/metrics`（`security-recheck.sh --nginx-conf` 已驗證設定，這裡確認實際部署） | 外部 `curl https://…/metrics` 回 403／404 | |
 | 帳號 | System Admin 只有必要人數；已停用離職與測試帳號；SSO 綁定名單正確（ADR-0013，不自動建帳號） | 使用者管理頁 | |
 | 資料庫 | 平台使用受限 DB Role，而非 PostgreSQL 超級使用者（`SECURITY.md` 的已知風險，上線前處理或簽核接受風險） | `\du` 與連線字串 | |
-| 備份 | 資料庫與 Gitea 備份已排程並做過還原演練（P7-d 完成後） | 看備份紀錄與演練報告 | |
+| 備份 | 資料庫與 Gitea 備份已排程並做過還原演練（P7-d 完成後）；應用正式環境的備份目錄 `/data/backups/apps/` 有空間，並依〈應用正式環境的備份與還原〉演練過一次人工還原 | 看備份紀錄與演練報告 | |
 | 稽核 | 稽核日誌（`audit_logs`）可查、append-only 觸發器存在；試跑一次登入失敗、權限變更，確認有紀錄 | 稽核頁 | |
 | Agent 邊界 | Agent 讀不到應用正式資料（ADR-0004）；模型呼叫只經 AI Gateway；正式發布需人工核准（ADR-0008） | 抽測一個應用的發布流程 | |
 
