@@ -14,6 +14,10 @@
   是四個 DSL Agent（共用 `agents/generation/` 的生成子圖，工具只有提交工具與 `read_dsl_schema`）；
   `app_release`（A11）是平台邏輯（組裝、驗證、建版本、dry-run、部署測試環境，`release_stage=True`
   需要 `AppReleaseRuntime`（worker 的 `DbAppReleaseRuntime`）、`uses_model=False`、沒有任何工具）。
+- 自動化流程（P6-g2 #72）：`automation`（A08 的第二個子圖）依部署後的 DSL、已確認需求與知識庫檢索
+  產生 n8n 流程草稿；需要 `AutomationRuntime`（`automation_stage=True`，worker 的
+  `DbAutomationRuntime`）。內部工具只有 `knowledge_search`（由節點呼叫）；交給模型的只有
+  `submit_automation_flows`。
 - 測試（P5-b1 #75）：`testing`（A09，平台邏輯、不呼叫模型）依 DSL 產生 api／permission／workflow
   案例並引用建置結果的 unit 案例，經 runtime 的 QA 內部介面執行；需要 `QaStageRuntime`
   （`qa_stage=True`，worker 的 `DbQaStageRuntime`）、`uses_model=False`、沒有任何工具。
@@ -76,11 +80,18 @@ from jb_one_agents.agents.ui import UI_AGENT_CODE, run_ui_agent
 from jb_one_agents.agents.ui.schema import SUBMIT_PAGES_TOOL_NAME
 from jb_one_agents.agents.workflow import STEP_LABELS as WORKFLOW_STEP_LABELS
 from jb_one_agents.agents.workflow import WORKFLOW_AGENT_CODE, run_workflow_agent
+from jb_one_agents.agents.workflow.automation import (
+    AUTOMATION_STAGE,
+    SUBMIT_AUTOMATION_TOOL_NAME,
+    run_automation_agent,
+)
+from jb_one_agents.agents.workflow.automation import STEP_LABELS as AUTOMATION_STEP_LABELS
 from jb_one_agents.agents.workflow.schema import SUBMIT_APPROVALS_TOOL_NAME
 from jb_one_agents.orchestrator.stages import QA_STAGE_KEY
 from jb_one_agents.tools import (
     AGENT_TOOLS,
     ARCHITECT_CONTRACT_TOOLS,
+    AUTOMATION_TOOLS,
     BACKEND_TOOLS,
     BUILD_STAGE_TOOLS,
     DATABASE_TOOLS,
@@ -117,6 +128,8 @@ class AgentDefinition:
     release_stage: bool = False
     # 測試階段（P5-b1 #75）：需要 QaStageRuntime（建立並執行一次 QA）
     qa_stage: bool = False
+    # 自動化流程階段（P6-g2 #72）：需要 AutomationRuntime（讀部署後的 DSL、寫流程草稿）
+    automation_stage: bool = False
 
 
 AGENT_DEFINITIONS: dict[str, AgentDefinition] = {
@@ -168,6 +181,15 @@ AGENT_DEFINITIONS: dict[str, AgentDefinition] = {
         run=run_app_release,
         uses_model=False,
         release_stage=True,
+    ),
+    AUTOMATION_STAGE: AgentDefinition(
+        code=WORKFLOW_AGENT_CODE,
+        stage=AUTOMATION_STAGE,
+        tools=AUTOMATION_TOOLS,
+        steps=AUTOMATION_STEP_LABELS,
+        run=run_automation_agent,
+        model_tools=(SUBMIT_AUTOMATION_TOOL_NAME,),
+        automation_stage=True,
     ),
     "architecture": AgentDefinition(
         code=ARCHITECT_AGENT_CODE,

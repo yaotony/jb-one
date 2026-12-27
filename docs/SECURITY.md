@@ -276,6 +276,7 @@ Agent 能做什麼完全由程式碼裡的工具清單決定（`apps/agent-engin
 | A02 需求分析 | `submit_requirements`、`ask_clarification` | `read_attachment_text`、`write_document` | 本任務對話的訊息、附件、文件、專案摘要 |
 | A03 服務合約（`architecture`） | `submit_service_contract` | `write_document` | 需求文件、既有服務清單（名稱、種類、用途） |
 | A03 應用架構（`app_skeleton`）、A05 資料模型（`data_model`）、A04 UI（`ui`）、A08 流程（`workflow`） | 各自的提交工具（`submit_app_skeleton`、`submit_data_model`、`submit_pages`、`submit_approvals`）與唯讀的 `read_dsl_schema` | — | 已確認的需求文件、專案摘要、前面階段的 DSL 片段、上一版 DSL；`read_dsl_schema` 回傳的是 DSL 的 JSON Schema（純函式，沒有 IO），不是資料庫 schema |
+| A08 自動化流程（`automation`，P6-g2 #72） | 提交工具 `submit_automation_flows` | `knowledge_search`（節點呼叫，發起者可見範圍） | 已確認的需求文件、部署後的 DSL、平台登記的事件型別、先前產生的流程規格；**沒有**呼叫 n8n、外部連線、HTTP、資料庫的工具，沒有連線 ID 與應用資料列；草稿由 runtime 經平台服務寫入 |
 | A05 資料庫設計（`database`）、A06 後端、A07 前端 | `repo.read_tree`、`repo.read_file`、`repo.write_files`、`contract.read`、`dsl.read`、`sandbox.read_result`、`submit_work`（A05 不含 `sandbox.read_result`、寫入限 migration 與合成資料；細節見〈程式碼階段的 Agent 工具邊界〉） | `repo.open_pr`、`sandbox.run_checks`（A06、A07） | 該應用的 repo（Agent token）、已確認的合約與 DSL、建置結果 |
 | A12 維運 | `query_logs`、`query_metrics`、`query_task_records`、`query_deployments`、`submit_diagnosis` | `execute_remediation` | 日誌、指標、任務與部署的中繼資料 |
 | `app_release`、`build`、`deployment`（A11，平台邏輯、不呼叫模型；P5-e2 #77 起 A11 標為已實作） | 無 | `app_release`：無工具；`build`、`deployment`：註冊表只記 `sandbox.read_result` | — |
@@ -489,6 +490,12 @@ QA 不跑在 Project Owner 試用的 `app_<code>_test`，而是跑在**每次重
   503、簽章錯 401，只記日誌不寫稽核。只能回報到存在的流程、而且 `event_id` 必須是送給該流程的副本。
 - **n8n API 錯誤**：回給使用者的訊息只含 HTTP 狀態與 n8n 回應訊息前 200 字，不含 API key 或請求內容。
 - **邊界總則**見 ADR-0019：平台是流程定義的唯一真實來源、事件只由 outbox 送出、n8n 不碰憑證；以下風險表的 n8n 相關項目都是這個邊界的已知缺口。
+- **Workflow Agent 產生的流程（P6-g2 #72，ADR-0022）**：
+  - **不能用 Code 節點（兩層白名單）**：Agent 只能用 6 種節點（`AGENT_NODE_TYPES`：收件人解析、送 Email、送 Teams、呼叫外部連線／匯出報表、等待、IF），比上面的 `ALLOWED_NODE_TYPES` 窄，沒有 Code（可發任意 HTTP 請求）、Webhook、Set、Merge、Switch。模型交的是流程規格而不是 n8n JSON，由 `compile.py` 編譯；提交時 `flow_issues()` 驗，寫入草稿前 `save_agent_drafts` 再用 `validate_definition` 與「編譯得出的節點型別」驗一次。Agent 的工具沒有任何能呼叫 n8n、外部連線或資料庫的工具。
+  - **一律草稿、人確認**：不啟用、不同步 n8n；Project Owner 在「確認啟用」時才推送。定義裡沒有憑證與連線 ID，只有 `__JB_ONE_CONNECTION_<KEY>__` 佔位，還有佔位的流程不能啟用（409 `AUTOMATION_CONNECTION_REQUIRED`）。
+  - **外部連線由人選**：確認啟用的選單只列**啟用中、允許這個 Project、類型相符**的連線，而且只有**名稱與 ID**，沒有設定與憑證；連線清單本身（`GET /integrations/connections`）仍只有 `integrations.manage` 看得到。指定不在選單內的連線 ID → 422。綁定的連線 ID 只記在流程的 `agent_spec`，不回傳給前端。
+  - **收件人只用規則**：申請人、部門主管、目前簽核人、專案角色、DSL 的應用角色；不能指定使用者，也不能寫死 Email。預設只處理正式環境的應用事件，避免測試資料寄給真人。
+  - 寫入草稿是系統操作：稽核 `automation.flow.create`／`automation.flow.version.create`（`details.source="agent"`、`source_task_id`）；確認啟用的綁定與啟用由操作者寫稽核。
 
 ### 通知與平台節點（#63）
 
@@ -591,7 +598,7 @@ QA 不跑在 Project Owner 試用的 `app_<code>_test`，而是跑在**每次重
 | 內部端點要在反向代理層擋外部來源（#63） | **已處理（P5-e1）**：Nginx 對 `/api/v1/automation/recipients/resolve`、`/api/v1/automation/runs/report`、`/api/v1/notifications/render`、`/api/v1/notifications/send`、`/api/v1/integrations/connections/{id}/invoke` `deny all`；呼叫者（n8n 平台節點）直接連 `api:8000`。剩下：新增內部端點時要同步改 `nginx.conf` 與 README 清單（`security-recheck.sh` 的清單要一起補） | 新增內部端點時同步 |
 | 平台節點套件 build 時要連 npm registry（#63） | `n8n-nodes-build` 每次 up 都 `npm ci`（devDependencies：typescript、n8n-workflow 型別、jest），相依套件鎖在 `package-lock.json`、`.npmrc` 關閉 install script；執行期零相依。`npm audit` 回報 4 項（form-data、zod 等，2 high、2 critical），全部來自 devDependency `n8n-workflow`（只用型別，不進 `dist`、不在 n8n 執行） | 離線環境改成預先 build；之後可做成獨立 image；n8n-workflow 跟著 n8n 版本升級 |
 | n8n 1.123.112 image 的 CRITICAL（CVE-2025-68668、CVE-2026-25115 Code 節點 Python 命令執行／沙箱逃逸，以及 alpine brotli、openssh、node-tar 等，隨 Trivy DB 更新持續增加） | 都要 n8n 2.x 才修，1.123.112 已是 1.x 最新，平台固定在 1.x（ADR-0019） | 白名單檢查拒絕 `language` 不是 JavaScript 的 Code 節點；n8n 不對外、經平台代理；`scripts/scan-images.sh` 把這個 image 列為只回報不失敗（到 2027-03-31），n8n 2.x 升級見 #144 |
-| Code 節點可以發任意 HTTP 請求（#62，ADR-0019） | Code 節點在白名單內（驗章、回報需要），能管理流程的人（Project owner 也算）可以寫程式從 n8n 內部網路連平台 API 或其他內部服務；n8n 已關閉環境變數存取，但看得到推送時注入的 webhook secret | #63 已提供平台節點（驗章、收件人、寄送、代呼叫、回報）可取代 Code 節點；白名單仍保留 Code（相容既有流程），之後評估移除或只允許 IT Admin 啟用含 Code 節點的流程 |
+| Code 節點可以發任意 HTTP 請求（#62，ADR-0019） | Code 節點在白名單內（驗章、回報需要），能管理流程的人（Project owner 也算）可以寫程式從 n8n 內部網路連平台 API 或其他內部服務；n8n 已關閉環境變數存取，但看得到推送時注入的 webhook secret | #63 已提供平台節點（驗章、收件人、寄送、代呼叫、回報）可取代 Code 節點；白名單仍保留 Code（相容既有流程），之後評估移除或只允許 IT Admin 啟用含 Code 節點的流程；**Workflow Agent 產生的流程不能用 Code 節點**（兩層白名單，P6-g2 #72，見〈自動化流程〉） |
 | n8n 介面停用不會同步回平台（#62） | 在 n8n 直接停用 workflow，平台仍顯示啟用中，副本事件會投遞失敗（404）並退避重試 | 一律從平台停用；之後可加定期比對 |
 | Redis 密碼出現在行程參數與 container 環境變數 | 能進 container 或 `docker inspect` 的人看得到 | 可改用設定檔或 Secret Manager |
 | 測試連線的私網放行與 DNS rebinding（#61） | 私有網段不擋（內網系統是目的）；解析與實際連線之間有時間差（TOCTOU），惡意 DNS 可能在檢查後改指向內部位址 | 必要時改成「解析一次、用解析出的 IP 連線」，或加 egress 防火牆 |

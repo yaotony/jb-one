@@ -302,13 +302,13 @@ AI Agent 中心 › 模型管理頁使用。所有回應都不含 API key。
 ## AI 任務與 SSE（`/api/v1`）
 
 ```
-POST /ai/generate ──► 父任務（A01 generate）＋ 13 個階段子任務（需求分析、四個 Metadata DSL 階段、`app_release`、架構設計由 worker 執行；五個程式碼階段待服務合約確認，最後是 `testing` 的 QA）
+POST /ai/generate ──► 父任務（A01 generate）＋ 14 個階段子任務（需求分析、四個 Metadata DSL 階段、`app_release`、`automation`（自動化流程草稿）、架構設計由 worker 執行；五個程式碼階段待服務合約確認，最後是 `testing` 的 QA）
                       └─ worker 逐階段執行；進度經 SSE 推給前端
 ```
 
 | Method | Path | 說明 | 權限 |
 |---|---|---|---|
-| POST | `/ai/generate` | `{project_id, conversation_id?, request, attachment_ids?}`：寫入使用者訊息（沒給對話就新建）、建立父任務＋全部階段子任務（`requirement`、`app_skeleton`、`data_model`、`ui`、`workflow`、`app_release`、`architecture` 由 worker 執行，需求分析之後停在確認文件閘門，見「AI 任務規則」；`database`、`backend`、`frontend`、`build`、`deployment` 為程式碼階段，建立時 `queued`，由服務合約決定略過或執行），交給 Celery worker；回 202 `{task_id, conversation_id, message, estimated_steps, task}`。對話已有進行中任務 409；需求分析、四個 Metadata DSL 階段或架構設計的 Agent 停用 409（`app_release` 是平台邏輯，不看 Agent 啟停）；佇列無法使用 503（任務記為 failed）；本月成本達上限 429 `AI_MONTHLY_BUDGET_EXCEEDED` | `conversations.write`＋可寫入 |
+| POST | `/ai/generate` | `{project_id, conversation_id?, request, attachment_ids?}`：寫入使用者訊息（沒給對話就新建）、建立父任務＋全部階段子任務（`requirement`、`app_skeleton`、`data_model`、`ui`、`workflow`、`app_release`、`automation`、`architecture` 由 worker 執行，需求分析之後停在確認文件閘門，見「AI 任務規則」；`database`、`backend`、`frontend`、`build`、`deployment` 為程式碼階段，建立時 `queued`，由服務合約決定略過或執行），交給 Celery worker；回 202 `{task_id, conversation_id, message, estimated_steps, task}`。對話已有進行中任務 409；需求分析、四個 Metadata DSL 階段、自動化流程（`automation`，A08）或架構設計的 Agent 停用 409（`app_release` 是平台邏輯，不看 Agent 啟停；A08 的 `workflow` 與 `automation` 是同一個 Agent，停用就兩個階段都不能跑）；佇列無法使用 503（任務記為 failed）；本月成本達上限 429 `AI_MONTHLY_BUDGET_EXCEEDED` | `conversations.write`＋可寫入 |
 | GET | `/ai/tasks/{id}` | 任務樹（children 為各階段）、status、error、累計 usage（Token／成本）、`last_event_id`。需求分析子任務的 `result`：產文件時有 `version`、`documents`、`counts`、`knowledge_hits`（檢索到的段落數）、`citations`；純問答（#64）時是 `{mode: "qa", answered, citations, remaining_stages: "skipped"}`（沒有文件；之後的四個 Metadata DSL 階段、發布、架構設計與程式碼階段子任務都是 `skipped`，也不停在確認文件閘門） | `conversations.read`＋看得到 |
 | GET | `/ai/tasks/{id}/logs` | 每次執行：模型、Token、成本、`engine_version`、`log`（不含 prompt 原文）、`knowledge`（#64：這次執行檢索到的知識文件 `[{document_id, chunk_id, title, score}]`，同一份文件取最高分、分數高的在前，沒檢索或沒命中為 `[]`；由已清理的 `log` 中 `type=tool, tool=knowledge_search` 的紀錄整理而來，`log` 裡的那筆另有 `query_chars`、`limit`、`hit_count`、`hits[]`，不含查詢句與段落全文）。輸出前再清一次金鑰（`api_key`、`Authorization`、`sk-ant-…`、Bearer／JWT）、遮罩前原文欄位（`prompt`、`raw`、`messages`…）與個資（#31） | 同上，且須是發起人或有 `ai.tasks.manage`／`agents.read`；同專案其他成員 403、看不到專案 404 |
 | GET | `/ai/tasks` | 任務管理列表（#31，只列父任務、全平台；#57 起含 A12 的異常診斷任務：`task_type` diagnose、`project_id`／`project_name` 為 null、`incident_id` 連回異常）：`id`、`project_id`／`project_name`、`incident_id`、`task_type`、`created_by`／`creator_username`／`creator_employee_no`、`agent_code`（A01）、`current_agent_code`／`current_stage`／`current_stage_name`（目前或最後的階段）、`status`、`error`、`cancel_requested`、`retry_count`／`max_retries`、`queue_position`、`created_at`／`started_at`／`completed_at`、`input_tokens`／`output_tokens`／`cost_twd`（所有階段 `agent_executions` 彙總）。篩選 `status`、`project_id`、`agent_code`（父任務或任一階段）、`from`／`to`（建立時間，含）；`page`（1 起）、`page_size`（1～200，預設 20）、`sort`（`created_at`、`started_at`、`completed_at`、`status`、`project`、`input_tokens`、`output_tokens`、`cost_twd`，前面加 `-` 由大到小，預設 `-created_at`）；`meta` 有 `page`、`page_size`、`total`。不支援的排序、未知狀態、`from` 晚於 `to` 422 | `ai.tasks.manage`（管理）或 `agents.read`（唯讀，例如 Auditor），否則 403 |
@@ -329,7 +329,7 @@ A12 的異常診斷任務（#57，沒有專案）：`GET /ai/tasks/{id}`、`/log
 
 ticket 無效／已用過／過期 401；ticket 不是這個專案或使用者已看不到該專案 404。事件 `id` 是 `task_events.id`；沒有事件時每 15 秒送 `event: heartbeat`（不帶 id）。事件型別與 payload 見下表。
 
-一次到底的事件順序（#86 之後）：`message.created`（使用者）→ `task.status` queued → running → `stage.started` → `usage.updated`（generate）→ `document.created` ×5 → `message.created`（Agent 摘要）→ `usage.updated`（summary，更新專案摘要）→ `stage.completed`（需求分析）→ **確認文件閘門**：系統訊息 `message.created` → 父任務 `task.status` waiting_user（`waiting_reason=confirm_documents`）。Owner 或發起人確認六份文件並 `POST /ai/tasks/{id}/continue` 後：`task.status` queued（父）＋系統訊息 → running → 四個 DSL 階段各一組 `stage.started` → `usage.updated` → `stage.completed` → `artifact.created`（依序 `app_skeleton`、`data_model`、`pages`、`approvals`）→ `app_release`：`stage.started` → `message.created`（Agent：已部署 vN，開啟測試環境 `/apps/{code}`）→ `stage.completed` → `artifact.created`（`app_version`）；接著架構設計：`stage.started` → `usage.updated` → `document.created`（`service_contract`）→ `message.created`（Agent 的合約摘要）。合約沒有任何服務：`stage.completed` → 每個程式碼階段各一個 `task.status`（skipped）→ 父任務 `task.status` succeeded。合約有服務：架構設計子任務 `task.status` waiting_user（帶 `waiting_reason=confirm_contract`）→ 父任務 waiting_user，等 Project Owner 確認或在對話給修改意見（見「服務合約確認」）。確認後進入程式碼階段（#53）：父任務 queued → running → 資料庫設計、後端、前端、建置與檢查各一組 `stage.started` … `stage.completed`；後端／前端階段每個服務一個 `pr.opened`，每次建置一組 `build.*`（失敗時 `build.failed` 之後是修正的 `usage.updated` 與下一組 `build.*`）→ 測試環境部署階段（P4-f #54，平台邏輯）：`stage.started` → 每個 PR 一個 `pr.merged` → 每個服務一組正式 image 的 `build.*`（`trigger=merge`，檢查只有 `build`、`push`）→ `deploy.completed` → `stage.completed` → 測試階段（P5-b1 #75，平台邏輯，A09）：`stage.started` → `qa.started` → `qa.case.completed` ×N → `qa.completed` → `message.created`（Agent：QA 通過與 QA 執行連結）→ `stage.completed` → 父任務 `task.status` succeeded（`result.code_status=deployed`）；QA 沒有通過時 `stage.failed`（`error.code=qa_failed`、`detail_code=QA_FAILED`）→ 父任務 `task.status` failed。合約沒有服務時，測試階段接在程式碼階段的 skipped 之後、父任務 succeeded 之前。服務健康檢查失敗時是 `deploy.rolled_back` → `stage.failed`；缺應用憑證時部署子任務 `task.status` waiting_user（`waiting_reason=secrets`、`missing_secrets`）→ 父任務 waiting_user，IT Admin 補齊後接續。worker 設 `CODE_AUTO_MERGE_ENABLED=false` 時不跑部署階段，改成父任務 `task.status` queued（`result.code_status=awaiting_merge`）＋系統訊息（建置通過、待合併）。失敗時改為 `stage.failed` → `task.status` failed，`error.message` 是給使用者看的原因。
+一次到底的事件順序（#86 之後）：`message.created`（使用者）→ `task.status` queued → running → `stage.started` → `usage.updated`（generate）→ `document.created` ×5 → `message.created`（Agent 摘要）→ `usage.updated`（summary，更新專案摘要）→ `stage.completed`（需求分析）→ **確認文件閘門**：系統訊息 `message.created` → 父任務 `task.status` waiting_user（`waiting_reason=confirm_documents`）。Owner 或發起人確認六份文件並 `POST /ai/tasks/{id}/continue` 後：`task.status` queued（父）＋系統訊息 → running → 四個 DSL 階段各一組 `stage.started` → `usage.updated` → `stage.completed` → `artifact.created`（依序 `app_skeleton`、`data_model`、`pages`、`approvals`）→ `app_release`：`stage.started` → `message.created`（Agent：已部署 vN，開啟測試環境 `/apps/{code}`）→ `stage.completed` → `artifact.created`（`app_version`）；接著自動化流程（P6-g2 #72）：`stage.started` → `usage.updated` → `message.created`（Agent：產生了哪些流程草稿、需人工提供的項目、確認啟用的提示）→ `stage.completed` → `artifact.created`（`automation_flows`）；需求沒有自動化需要時只有 `stage.started` 與 `task.status`（子任務 `running → skipped`；沒有 `stage.completed`、`artifact.created`，也可能沒有 `usage.updated`）；接著架構設計：`stage.started` → `usage.updated` → `document.created`（`service_contract`）→ `message.created`（Agent 的合約摘要）。合約沒有任何服務：`stage.completed` → 每個程式碼階段各一個 `task.status`（skipped）→ 父任務 `task.status` succeeded。合約有服務：架構設計子任務 `task.status` waiting_user（帶 `waiting_reason=confirm_contract`）→ 父任務 waiting_user，等 Project Owner 確認或在對話給修改意見（見「服務合約確認」）。確認後進入程式碼階段（#53）：父任務 queued → running → 資料庫設計、後端、前端、建置與檢查各一組 `stage.started` … `stage.completed`；後端／前端階段每個服務一個 `pr.opened`，每次建置一組 `build.*`（失敗時 `build.failed` 之後是修正的 `usage.updated` 與下一組 `build.*`）→ 測試環境部署階段（P4-f #54，平台邏輯）：`stage.started` → 每個 PR 一個 `pr.merged` → 每個服務一組正式 image 的 `build.*`（`trigger=merge`，檢查只有 `build`、`push`）→ `deploy.completed` → `stage.completed` → 測試階段（P5-b1 #75，平台邏輯，A09）：`stage.started` → `qa.started` → `qa.case.completed` ×N → `qa.completed` → `message.created`（Agent：QA 通過與 QA 執行連結）→ `stage.completed` → 父任務 `task.status` succeeded（`result.code_status=deployed`）；QA 沒有通過時 `stage.failed`（`error.code=qa_failed`、`detail_code=QA_FAILED`）→ 父任務 `task.status` failed。合約沒有服務時，測試階段接在程式碼階段的 skipped 之後、父任務 succeeded 之前。服務健康檢查失敗時是 `deploy.rolled_back` → `stage.failed`；缺應用憑證時部署子任務 `task.status` waiting_user（`waiting_reason=secrets`、`missing_secrets`）→ 父任務 waiting_user，IT Admin 補齊後接續。worker 設 `CODE_AUTO_MERGE_ENABLED=false` 時不跑部署階段，改成父任務 `task.status` queued（`result.code_status=awaiting_merge`）＋系統訊息（建置通過、待合併）。失敗時改為 `stage.failed` → `task.status` failed，`error.message` 是給使用者看的原因。
 
 SSE 事件的 wire 格式：`id: <task_events.id>`、`event: <event_type>`、`data: <JSON>`；`data` 是 `{id, task_id, project_id, event_type, payload, created_at}`。連線一開始先送 `retry: 3000`（毫秒）。型別定義：`packages/shared-types/src/tasks.ts`（`TaskEvent`）。
 
@@ -338,7 +338,7 @@ SSE 事件的 wire 格式：`id: <task_events.id>`、`event: <event_type>`、`da
 | `task.status` | 任務（父或子）狀態改變 | `task_id`、`parent_task_id`（父任務為 null）、`conversation_id`、`stage`、`status`、`error`、`queue_position`、`waiting_reason`（任務 `waiting_user` 時取 `result.waiting_reason`，否則 null；#86）；子任務進入 `waiting_user` 時另帶 `questions`（釐清問題清單）；架構設計子任務等服務合約確認時改帶 `waiting_reason`（`confirm_contract`）、`contract_id`、`contract_version`；需求分析完成後父任務停在確認文件閘門：`waiting_user`、`waiting_reason=confirm_documents`，`result` 另有 `waiting_stage`（`requirement`）、`documents_version`、`documents`（六份 `{id, document_type, version}`）；父任務的 `result` 另有 `waiting_stage`、`waiting_reason`、`contract_id`、`contract_version`、`services`（合約裡的服務）、`questions`（固定 `[]`）。程式碼階段被略過時，每個被略過的子任務各推一個 `task.status`（`status=skipped`） |
 | `stage.started` | 階段開始 | 子任務的 `task_id`、`stage`、`agent_code`、`name`、`order_index`、`status`、`error`，另帶 `steps`（進度清單 `{key, label}`）、`execution_id`、`engine_version` |
 | `stage.completed` | 階段完成 | 同上，帶 `result` |
-| `artifact.created` | Metadata 階段（`app_skeleton`／`data_model`／`ui`／`workflow`／`app_release`）完成後的產出卡（#86；在 `stage.completed` 之後、同一個 commit 推） | `task_id`（子任務）、`parent_task_id`、`conversation_id`、`stage`、`agent_code`、`artifact`：`{kind（app_skeleton／data_model／pages／approvals／app_version）, title, summary（≤500 字）, counts, items[{label, detail}], link（/apps/{code} 或 null）}`；同一份也在子任務 `result.artifact`，重新載入任務樹就看得到 |
+| `artifact.created` | Metadata 階段（`app_skeleton`／`data_model`／`ui`／`workflow`／`app_release`）與自動化流程階段（`automation`，P6-g2 #72）完成後的產出卡（#86；在 `stage.completed` 之後、同一個 commit 推） | `task_id`（子任務）、`parent_task_id`、`conversation_id`、`stage`、`agent_code`、`artifact`：`{kind（app_skeleton／data_model／pages／approvals／app_version／automation_flows）, title, summary（≤500 字）, counts, items[{label, detail}], link（/apps/{code} 或 null）}`；同一份也在子任務 `result.artifact`，重新載入任務樹就看得到 |
 | `stage.failed` | 階段失敗 | 同上，`error` 為 `{code, message, stage, suggestion, detail_code}` |
 | `message.created` | 對話新增訊息（使用者、Agent、系統） | `message`（同訊息 API 格式） |
 | `document.created` | 產生一份規格文件 | `task_id`、`parent_task_id`、`specification`（同文件列表格式；需求的五份 Markdown 與 `service_contract` 會推，`REQUIREMENTS.json` 不推） |
@@ -374,10 +374,18 @@ SSE 事件的 wire 格式：`id: <task_events.id>`、`event: <event_type>`、`da
 
 確認文件閘門與 Metadata 階段（#86）：
 
-- **閘門**：任務樹的階段順序是 `requirement` → `app_skeleton` → `data_model` → `ui` → `workflow` → `app_release` → `architecture` → 程式碼階段。需求分析成功後，worker 不繼續往下跑，父任務 `running → waiting_user`（`result.waiting_reason=confirm_documents`），對話出現系統訊息「需求文件 vN 已產出。請在右欄確認這一版文件，再按「開始生成應用」…」。沒有 Metadata 階段的舊任務樹（#86 之前建立）不受影響。
+- **閘門**：任務樹的階段順序是 `requirement` → `app_skeleton` → `data_model` → `ui` → `workflow` → `app_release` → `automation` → `architecture` → 程式碼階段。需求分析成功後，worker 不繼續往下跑，父任務 `running → waiting_user`（`result.waiting_reason=confirm_documents`），對話出現系統訊息「需求文件 vN 已產出。請在右欄確認這一版文件，再按「開始生成應用」…」。沒有 Metadata 階段的舊任務樹（#86 之前建立）不受影響。
 - **閘門期間回覆＝修改需求**：在對話送訊息時，需求分析子任務 `succeeded → queued`（Token 預算重算、`result` 清空），父任務維持 `waiting_user`，worker 接手後同一個任務重跑需求分析、產新版文件，再停回閘門（`documents_version` 加一）。Owner 要確認的是最新那一版。
 - **continue**：見 `POST /ai/tasks/{id}/continue`。之後的重新執行不會再停在閘門。
-- **Metadata 階段**：四個 DSL 階段（A03 應用架構、A05 資料模型、A04 UI 生成、A08 流程）依序交 DSL 片段，驗證不合格會回饋重交（上限＝`agents.max_retries`＋1）；`app_release`（A11，平台邏輯）組裝、驗證、建立應用版本、呼叫 runtime dry-run、在同一個 worker 程序內部署到測試環境。dry-run 回 `rejected`（有破壞性的資料結構變更）→ 版本標 `rejected`、任務 failed（`deploy_rejected`）、測試環境維持原版本。完成後對話出現「應用「X」vN 已部署到測試環境…開啟測試環境：/apps/{code}」。
+- **Metadata 階段**：四個 DSL 階段（A03 應用架構、A05 資料模型、A04 UI 生成、A08 流程）依序交 DSL 片段，驗證不合格會回饋重交（上限＝`agents.max_retries`＋1）；`app_release`（A11，平台邏輯）組裝、驗證、建立應用版本、呼叫 runtime dry-run、在同一個 worker 程序內部署到測試環境。dry-run 回 `rejected`（有破壞性的資料結構變更）→ 版本標 `rejected`、任務 failed（`deploy_rejected`）、測試環境維持原版本。完成後對話出現「應用「X」vN 已部署到測試環境…開啟測試環境：/apps/{code}」。報表（`reports`）由 A04 一併產生（P6-g2 #72）：A03 的 skeleton 頁面型別多 `report`，A04 的 `submit_pages` 交 `pages`、`dashboards`、`reports`，`app_release` 組裝時用 UI 片段的 `reports`（舊任務的片段沒有 `reports` 鍵時沿用上一版）；UI 產出卡（`kind=pages`）的 `counts` 多 `report`（報表頁數）與 `reports`（報表定義數）。
+- **自動化流程階段（`automation`，A08，P6-g2 #72、ADR-0022）**：`app_release` 之後，A08 依部署後的 DSL、已確認需求與知識庫檢索，產生 n8n 自動化流程**草稿**（寫入 `automation_flows`，見「自動化流程」的〈AI 產生的流程〉），不啟用、不同步 n8n。子任務 `result`：
+  - `summary`（模型的摘要，≤2000 字）、`mode`（`new`／`revision`）、`attempts`（提交次數）。
+  - `flows[]`：`id`、`key`、`name`、`trigger_event_type`、`trigger_label`、`cron`、`summary`、`manual_inputs[{item, reason}]`、`connections[{key, type, purpose}]`、`version`、`change`（`created`／`updated`／`unchanged`）、`status`（寫入當下）、`trigger_kept`（流程啟用中，觸發條件的變更沒有套用）。右欄「自動化流程草稿」以這份清單為索引，狀態以 `GET /automation-flows/{id}` 的即時資料為準。
+  - `manual_inputs[]`：全部流程的需人工提供項目（`flow`、`item`、`reason`），含每條外部連線一項。
+  - `knowledge[]`：檢索命中的文件（`document_id`、`title`）。
+  - `artifact`：產出卡 `kind=automation_flows`，`counts` 為 `flows`、`nodes`、`manual_inputs`，`items` 每條流程一項（`label` 是流程名稱，`detail` 是變更、觸發、節點數與需人工提供的項目），`link` 為 null。
+  - **跳過**：需求沒有自動化關鍵字（而且專案沒有 Agent 先前產生的流程）時不呼叫模型；模型判斷不需要（`flows` 給空陣列）也略過。`result` 為 `{summary, stage_status: "skipped", skip_reason: "no_signal"｜"no_flows"}`，子任務 `running → skipped`（推 `task.status`），父任務照常往下跑；這些欄位與 `flows`、`manual_inputs`、`knowledge`、`artifact` 一樣留在子任務，不合併進父任務 `result`。
+  - **失敗**：模型多次修正仍交不出合格的流程定義，或平台寫入前的驗證不通過 → 階段 failed、父任務 failed，`error.code=automation_invalid`、`detail_code=AI_AUTOMATION_INVALID`；應用已部署在測試環境可以使用，「重新執行」只重跑這個階段之後的部分。舊任務樹（P6-g2 之前建立）沒有 `automation` 子任務，照樣顯示。
 - **與服務合約確認的關係**：兩道閘門先後獨立。合約沒有服務時後端、前端等程式碼階段 `skipped`（Metadata 應用不需要），父任務 succeeded；合約有服務才會停在 `confirm_contract`。
 
 釐清問答與修改指令（#28）：
@@ -392,7 +400,7 @@ SSE 事件的 wire 格式：`id: <task_events.id>`、`event: <event_type>`、`da
 - **確認**：`POST /specifications/{id}/confirm`（`{id}` 是 `service_contract`）。權限與一般文件不同：專案 owner 成員，或具 `contracts.confirm` 且可寫入該專案的管理者（System Admin、IT Admin）；其他人 403，包含一般成員，以及平台角色是 Project Owner 但不是這個專案 owner 的人。任務正在等的是別版合約 → 409「任務正在等待確認服務合約 vN，請確認最新版」；合約正在依修改意見重產（架構設計子任務 queued／running）→ 409；worker 剛把子任務轉 waiting_user、還沒彙總父任務的瞬間 → 409「任務狀態正在更新，請稍候再確認」。確認後：架構設計子任務 waiting_user → succeeded（`stage.completed`）、父任務 waiting_user → queued（`result.contract_status=confirmed`、`code_stages=queued`）、對話狀態改回 open 並寫一則系統訊息、寫稽核 `contract.confirm`（取代 `specification.confirm`；`details`：`project_id`、`conversation_id`、`version`、`services`（服務數）、`task_id`、`superseded`）。commit 後**父任務交給 worker** 執行程式碼階段（#53，見下方「程式碼階段」）；佇列無法使用時父任務改 failed（`queue_unavailable`），可以「重新執行」。任務已結束（例如已取消）時只確認文件本身。
 - **建置通過、待合併的父任務不算進行中**（#53；#52 時是「合約已確認」就不算）：`POST /ai/generate` 的「這段對話已有進行中的任務」409 不算它；同一段對話送出新需求時，它會被取消（系統訊息「任務已取消」，合約文件與 PR 保留），新任務照常執行。Dashboard 的 `ai_tasks_running` 也不算它。合約確認後、程式碼階段執行中的父任務算進行中。
 - **修改意見**：Owner 在同一段對話 `POST /conversations/{id}/messages`（可帶 `reply_to_task_id`，值是父任務）：架構設計子任務重新排隊，Agent 以 checkpoint 之後的使用者訊息當修改意見產出新版（v1 保留，新版的 `supersedes_id` 指向上一版），再次進入等待確認。
-- **任務狀態 `skipped`**：只出現在程式碼階段子任務，表示服務合約沒有任何服務而略過；不參與父任務彙總（同 `not_implemented`），也不能再轉成其他狀態。
+- **任務狀態 `skipped`**：出現在兩種子任務：程式碼階段（服務合約沒有任何服務而略過，`queued → skipped`），以及 `automation` 階段（P6-g2 #72：需求沒有自動化需要，階段自己判斷略過，`running → skipped`，狀態機的 `TRANSITIONS["running"]` 因此多了 `skipped`）；不參與父任務彙總（同 `not_implemented`），也不能再轉成其他狀態。
 
 程式碼階段（#53；流程、工具與修正迴圈見 [CODE_SERVICES.md](CODE_SERVICES.md)「程式碼階段」）：
 
@@ -404,7 +412,7 @@ SSE 事件的 wire 格式：`id: <task_events.id>`、`event: <event_type>`、`da
 
 任務控制：`/ai/tasks/{id}/cancel|retry|handover` 的 `{id}` 可為父任務或子任務，一律作用在整棵任務樹，三者都寫稽核（`ai.task.cancel`／`ai.task.retry`／`ai.task.handover`）。
 
-- **失敗原因**：`error` ＝ `{code, message, stage, suggestion, detail_code}`。`code` 是原因代碼：`budget_exceeded`（Token 預算用完）、`timeout`（模型逾時）、`provider_unavailable`（供應商暫時不可用）、`provider_error`（模型拒絕請求）、`attachment_parse_failed`（文件解析失敗）、`monthly_budget_exceeded`（本月成本上限）、`agent_error`（Agent 無法完成）、`queue_unavailable`（佇列無法使用）、`dsl_invalid`（AI 多次修正後應用定義仍沒有通過驗證，#86）、`deploy_rejected`（有破壞性的資料結構變更，測試環境只允許加法，#86）、`deploy_failed`（部署到測試環境失敗或 runtime 暫時不可用，#86）、`qa_failed`（QA 測試沒有通過：應用已在測試環境可以試用，但不能申請發布，P5-b1 #75）、`qa_error`（QA 環境無法使用，平台問題，P5-b1 #75）；`suggestion` 是下一步建議，`detail_code` 是原始錯誤代碼（`AI_PROVIDER_UNAVAILABLE`、`AI_TASK_TIMEOUT`…）。對照表：`apps/api/app/services/task_failures.py`，前端同一份在 `packages/shared-types/src/tasks.ts` 的 `TASK_FAILURE_REASONS`。
+- **失敗原因**：`error` ＝ `{code, message, stage, suggestion, detail_code}`。`code` 是原因代碼：`budget_exceeded`（Token 預算用完）、`timeout`（模型逾時）、`provider_unavailable`（供應商暫時不可用）、`provider_error`（模型拒絕請求）、`attachment_parse_failed`（文件解析失敗）、`monthly_budget_exceeded`（本月成本上限）、`agent_error`（Agent 無法完成）、`queue_unavailable`（佇列無法使用）、`dsl_invalid`（AI 多次修正後應用定義仍沒有通過驗證，#86）、`deploy_rejected`（有破壞性的資料結構變更，測試環境只允許加法，#86）、`deploy_failed`（部署到測試環境失敗或 runtime 暫時不可用，#86）、`qa_failed`（QA 測試沒有通過：應用已在測試環境可以試用，但不能申請發布，P5-b1 #75）、`qa_error`（QA 環境無法使用，平台問題，P5-b1 #75）、`automation_invalid`（AI 多次修正後自動化流程仍沒有通過驗證：應用已在測試環境可以使用，只有流程沒有產生，P6-g2 #72）；`suggestion` 是下一步建議，`detail_code` 是原始錯誤代碼（`AI_PROVIDER_UNAVAILABLE`、`AI_TASK_TIMEOUT`…）。對照表：`apps/api/app/services/task_failures.py`，前端同一份在 `packages/shared-types/src/tasks.ts` 的 `TASK_FAILURE_REASONS`。
 - **同時執行上限**：`AI_MAX_CONCURRENT_TASKS`（預設 10，全平台）。超過時任務維持 queued，`result.queue_position` 與 `task.status` 的 `queue_position` 為第幾位（依建立時間）；前面的任務結束後自動開始。
 - **預算與逾時**：建立任務時從 Agent 設定帶入 `budget_tokens`、`timeout_seconds`、`max_retries`；每次模型呼叫前傳 `task_budget_remaining_tokens` 給 Gateway，用量超過預算 → failed `budget_exceeded`；階段超過 `timeout_seconds` → failed `timeout`。
 - **SSE 重連**：前端 EventSource 出錯時關閉，指數退避（1 秒起、每次加倍、最多 30 秒）換新 ticket 並帶 `last_event_id` 重連；任務串流補發時以父任務目前狀態判斷是否結束（重新執行過的任務會補發到最新）。
@@ -1508,7 +1516,8 @@ request：`{project_id, application_code, environment?: "test"｜"production"（
 | GET | `/automation-flows/{id}/versions` | `VersionData[]`（不含定義），新到舊 | read |
 | GET | `/automation-flows/{id}/versions/{version}` | `VersionDetail`（含 `definition`） | read |
 | POST | `/automation-flows/{id}/versions` | `{definition, note?}` → 版本號＝current+1；啟用中的流程**不會**自動推送。201。稽核 `automation.flow.version.create` `{version, node_count}` | 管理 |
-| POST | `/automation-flows/{id}/activate` | 推送目前版本到 n8n 並啟用（見下方「啟用」）；已啟用時用最新版本覆寫 | 管理 |
+| POST | `/automation-flows/{id}/activate` | 推送目前版本到 n8n 並啟用（見下方「啟用」）；已啟用時用最新版本覆寫。AI 產生的流程定義裡還有外部連線佔位時 409 `AUTOMATION_CONNECTION_REQUIRED`（P6-g2 #72，要用 `confirm`） | 管理 |
+| POST | `/automation-flows/{id}/confirm` | 確認啟用 AI 產生的流程（P6-g2 #72，見下方〈AI 產生的流程〉）：body `{connections?: {連線 key: 外部連線 ID}}`，綁定外部連線（必要時產新版本）後推送並啟用，回 `FlowData` | 管理 |
 | POST | `/automation-flows/{id}/deactivate` | 平台先停，再盡力停用 n8n（見下方「停用」）。草稿 409；已停用 200 | 管理 |
 | DELETE | `/automation-flows/{id}` | 只能刪 draft／disabled（啟用中 409「流程啟用中，請先停用再刪除」）；有 n8n workflow 且 key 已設定時盡力刪除 n8n 那邊。硬刪除（版本、執行紀錄、副本事件一起刪）。稽核 `automation.flow.delete` `{name, status, n8n_deleted}` | 管理 |
 | POST | `/projects/{pid}/automation-flows/disable-all` | 一鍵停用 Project 全部啟用中的流程（一個交易），再逐一盡力停用 n8n。回 `{disabled_count, flow_ids, n8n_failed: [{flow_id, message}]}`。稽核 `automation.flows.disable_all`（resource_type `project`） | 只有 `automation.manage` |
@@ -1519,7 +1528,7 @@ request：`{project_id, application_code, environment?: "test"｜"production"（
 `FlowData`：`id`、`project {id, name}`、`name`、`description`、`trigger_event_type`、`cron`、`status`
 （draft／active／disabled）、`source`、`current_version`、`active_version`、`n8n_workflow_id`、`next_run_at`、
 `last_run {id, status, started_at, finished_at, created_at} | null`、`can_manage`、`created_by {id, username} | null`、
-`activated_at`、`created_at`、`updated_at`。列表的 `last_run` 用 `DISTINCT ON (flow_id)` 一次查完。
+`activated_at`、`created_at`、`updated_at`、`source_task_id`（AI 產生的流程：產生它最新一版的生成任務，否則 null；任務刪除後為 null）、`agent`（只有 `source=agent` 才有，否則 null；P6-g2 #72）：`{key, summary, manual_inputs: [{item, reason}], connections: [{key, type（smtp／teams_webhook／http）, purpose}]}`，來自 Agent 交的流程規格（`automation_flows.agent_spec`；連線 ID 不回傳）。列表的 `last_run` 用 `DISTINCT ON (flow_id)` 一次查完。
 `VersionData`：`id`、`flow_id`、`version`、`node_types`、`node_count`、`note`、`created_by`、`created_at`；
 `VersionDetail` 另有 `definition`。`RunData`：`id`、`flow_id`、`flow_version`、`event_id`、`event_type`、
 `n8n_execution_id`、`status`（queued／running／succeeded／failed）、`started_at`、`finished_at`、`error`、
@@ -1562,6 +1571,28 @@ status: running|succeeded|failed, error?(≤4000，存前 2000 字), started_at?
 `automation.run.rerun` `{flow_id, run_id, new_run_id, event_id}`。
 
 稽核的 `resource_type` 一律 `automation_flow`（`resource_id`＝流程 ID），一鍵停用是 `project`。
+
+### AI 產生的流程（Workflow Agent，P6-g2 #72，ADR-0022）
+
+任務樹的 `automation` 階段（A08）把需求裡的通知、提醒、排程寄送報表與外部串接設計成流程，由 worker 寫成**草稿**：`source=agent`、`status=draft`、版本 1，不啟用、不同步 n8n。流程的 `agent_key`（同 Project 唯一）讓後續的需求修改沿用同一條流程：同 key 的流程定義或觸發有變才產新版本（`current_version` 加一、舊版本不改），沒變不產新版本；**流程啟用中時不改觸發事件型別與 cron**（已在 n8n 跑的版本是照原本的觸發設計的），新版本也不會自動推送，要按「啟用新版本」（`activate`）。名稱與同 Project 其他流程重複時加「（AI）」「（AI 2）」…。Agent 只能使用 6 種節點（收件人解析、送 Email、送 Teams、呼叫外部連線／匯出報表、等待、IF），**不能用 Code 節點**；觸發節點、篩選事件的 IF 與回報執行結果節點由平台編譯時補上。寫入前平台再用 `validate_definition`、`normalize_cron` 驗一次，節點限於 Agent 編譯得出的型別。
+
+Agent 不知道外部連線的 ID，定義裡放佔位 `__JB_ONE_CONNECTION_<KEY>__`（`<KEY>` 是規格裡連線 key 的大寫）。有佔位的流程不能啟用，要先「確認啟用」。
+
+**`POST /automation-flows/{id}/confirm`**（工作區右欄「自動化流程草稿」的「確認啟用」）：
+
+- **權限**：同 `activate`，「管理」（`automation.manage`，或 Project 的 owner 成員、部門範圍內的 `projects.manage`）；看不到流程 404、不是管理者 403、Project 已封存 409。
+- **請求**：`{connections?: {<連線 key>: <外部連線 ID>}}`，可省略或給 `{}`。每個佔位要換成一條**啟用中、允許這個 Project、類型相符**（`smtp`／`teams_webhook`／`http`）的外部連線：請求有指定就驗證後使用；沒指定而且剛好一條可用就自動用；沒有或有多條可用而沒指定 → 409。
+- **流程**：鎖住流程列 → 有佔位就換成連線 ID、經 `validate_definition` 後產新版本（`current_version` 加一，`note`＝「確認啟用：綁定外部連線」），綁定記在 `agent_spec.connections[].connection_id`（Agent 之後重新產生同一條流程、同 key 同類型時沿用，不用再選一次）→ 沒有佔位（已綁過）就不產新版本 → 推送目前版本到 n8n 並啟用（同 `activate`，見上方「啟用」）。
+- **回應**：200 `SuccessResponse[FlowData]`（`status=active`、`active_version`＝綁定後的版本）。
+- **稽核**：有產新版本時 `automation.flow.version.create` `{version, node_count, connections: {key: 連線 ID}}`，之後是 `automation.flow.activate`（同 `activate`）。
+- **錯誤**：
+  - 409 `AUTOMATION_CONNECTION_REQUIRED`：還有佔位沒有可用的連線。`details` 是每個缺的連線 `[{key, type, purpose, candidates: [{id, name}]}]`（`type` 是規格宣告的連線類型，查不到宣告時為 null；`candidates` 是這個專案可用的同類型連線，只有 `id` 與 `name`，沒有設定與憑證，可能是空陣列）。訊息請使用者選擇連線；`candidates` 為空時要請 IT Admin 在「自動化中心 › API 整合」建立連線並允許這個專案。
+  - 409 `CONFLICT`：流程不是 AI 產生的（`source` 不是 `agent`，請直接用 `activate`）、Project 已封存。
+  - 422 `VALIDATION_ERROR`：`connections` 的 key 不是這條流程的佔位（`details: [{key}]`）、指定的連線不存在、已停用、類型不符或沒有允許這個專案（`details: [{key, type, purpose, candidates}]`）；綁定後的定義沒通過驗證時為 `AUTOMATION_DEFINITION_INVALID`／`AUTOMATION_NODE_NOT_ALLOWED`。
+  - 502 `N8N_SYNC_FAILED`、503 `N8N_NOT_CONFIGURED`：同 `activate`。推送失敗時流程狀態不變，但已綁定連線的新版本會保留（已沒有佔位），排除 n8n 問題後再按一次確認啟用或 `activate` 即可。
+  - 401、404 同其他流程端點。
+
+**稽核**：Agent 寫入草稿是**系統**操作（`actor` 為系統）：新流程 `automation.flow.create`（`details`：`project_id`、`name`、`trigger_event_type`、`cron`、`node_types`、`source: "agent"`、`source_task_id`），新版本 `automation.flow.version.create`（`details`：`version`、`node_count`、`source: "agent"`、`source_task_id`、`trigger_kept`）。人手動建立的流程沒有 `details.source`。
 
 ## 錯誤碼
 
@@ -1632,7 +1663,8 @@ status: running|succeeded|failed, error?(≤4000，存前 2000 字), started_at?
 |---|---|---|
 | 422 | `AUTOMATION_NODE_NOT_ALLOWED` | 定義含有不在白名單的節點；`details` 是全部違規 `[{name, type}]` |
 | 422 | `AUTOMATION_DEFINITION_INVALID` | 定義格式錯誤、觸發節點不是剛好一個；`details` 是 `[{index, problem}]` |
-| 502 | `N8N_SYNC_FAILED` | 啟用時推送到 n8n 失敗（狀態不變）；`details` 是 `[{step, status, message}]` |
+| 409 | `AUTOMATION_CONNECTION_REQUIRED` | AI 產生的流程（P6-g2 #72）還有外部連線佔位沒有換成連線：`POST /automation-flows/{id}/confirm` 沒指定且沒有剛好一條可用的連線，或 `POST /automation-flows/{id}/activate` 遇到佔位；`details` 是 `[{key, type, purpose, candidates: [{id, name}]}]` |
+| 502 | `N8N_SYNC_FAILED` | 啟用（含確認啟用）時推送到 n8n 失敗（狀態不變）；`details` 是 `[{step, status, message}]` |
 | 503 | `N8N_NOT_CONFIGURED` | 啟用時 `N8N_API_KEY` 未設定 |
 
 cron 格式錯誤、觸發型別不在白名單是 422 `VALIDATION_ERROR`；回報簽章錯誤 401 `UNAUTHORIZED`。
@@ -1730,7 +1762,7 @@ cron 格式錯誤、觸發型別不在白名單是 422 `VALIDATION_ERROR`；回�
 
 ### 任務失敗原因（`agent_tasks.error.code`，不是 HTTP 錯誤碼）
 
-`budget_exceeded`、`timeout`、`provider_unavailable`、`provider_error`、`attachment_parse_failed`、`monthly_budget_exceeded`、`agent_error`、`queue_unavailable`、`dsl_invalid`、`deploy_rejected`、`deploy_failed`、`qa_failed`、`qa_error`（P5-b1 #75）；對照表見「AI 任務規則」的失敗原因。`detail_code` 可能是 Gateway 錯誤碼，或 `AI_TASK_TIMEOUT`、`AI_QUEUE_UNAVAILABLE`、`AI_ATTACHMENT_UNREADABLE`、`AI_AGENT_ERROR`、`AI_INVALID_OUTPUT`、`AI_NO_REQUIREMENTS`（架構設計找不到需求文件）、`AI_DSL_INVALID`、`AI_NO_PREVIOUS_STAGE`（Metadata 階段找不到前面階段的產出，請重新執行任務）、`AI_OUTPUT_TRUNCATED`、`APP_DEPLOY_REJECTED`、`APP_DEPLOY_FAILED`、`APP_RUNTIME_UNAVAILABLE`、`APP_DEPLOYMENT_IN_PROGRESS`（#86 的 Metadata 階段）、`QA_FAILED`、`QA_ENVIRONMENT_UNAVAILABLE`（P5-b1 #75 的測試階段）。另外 Agent 流程自己丟的代碼：`AI_EMPTY_REQUEST`（對話裡沒有可以分析的需求內容）、`AI_AGENT_NOT_IMPLEMENTED`（階段對應的 Agent 尚未提供）、`AI_CODE_TURNS_EXCEEDED`（程式碼階段的工具迴圈超過輪數上限）、`CODE_BUILD_NOT_PASSED`（建置與檢查階段發現服務的最新建置沒有通過或不是分支 head，例如有人在 Gitea 直接 push）、`AI_TASK_STUCK`（Maintenance Agent 的白名單動作停止「卡住超過逾時」的任務、準備重跑時，舊任務記下的原因）；`AI_GATEWAY_ERROR` 是 Gateway 錯誤的基底代碼。
+`budget_exceeded`、`timeout`、`provider_unavailable`、`provider_error`、`attachment_parse_failed`、`monthly_budget_exceeded`、`agent_error`、`queue_unavailable`、`dsl_invalid`、`deploy_rejected`、`deploy_failed`、`qa_failed`、`qa_error`（P5-b1 #75）、`automation_invalid`（P6-g2 #72）；對照表見「AI 任務規則」的失敗原因。`detail_code` 可能是 Gateway 錯誤碼，或 `AI_TASK_TIMEOUT`、`AI_QUEUE_UNAVAILABLE`、`AI_ATTACHMENT_UNREADABLE`、`AI_AGENT_ERROR`、`AI_INVALID_OUTPUT`、`AI_NO_REQUIREMENTS`（架構設計找不到需求文件）、`AI_DSL_INVALID`、`AI_NO_PREVIOUS_STAGE`（Metadata 階段找不到前面階段的產出，請重新執行任務）、`AI_OUTPUT_TRUNCATED`、`APP_DEPLOY_REJECTED`、`APP_DEPLOY_FAILED`、`APP_RUNTIME_UNAVAILABLE`、`APP_DEPLOYMENT_IN_PROGRESS`（#86 的 Metadata 階段）、`QA_FAILED`、`QA_ENVIRONMENT_UNAVAILABLE`（P5-b1 #75 的測試階段）、`AI_AUTOMATION_INVALID`（P6-g2 #72 的自動化流程階段：多次修正後流程規格仍不合格，或寫入草稿前平台驗證不通過）。另外 Agent 流程自己丟的代碼：`AI_EMPTY_REQUEST`（對話裡沒有可以分析的需求內容）、`AI_AGENT_NOT_IMPLEMENTED`（階段對應的 Agent 尚未提供）、`AI_CODE_TURNS_EXCEEDED`（程式碼階段的工具迴圈超過輪數上限）、`CODE_BUILD_NOT_PASSED`（建置與檢查階段發現服務的最新建置沒有通過或不是分支 head，例如有人在 Gitea 直接 push）、`AI_TASK_STUCK`（Maintenance Agent 的白名單動作停止「卡住超過逾時」的任務、準備重跑時，舊任務記下的原因）；`AI_GATEWAY_ERROR` 是 Gateway 錯誤的基底代碼。
 
 ### 外部連線（#61）
 

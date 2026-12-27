@@ -4,7 +4,7 @@
 
 ## 摘要
 
-Phase 6 母票（#41）要讓 AI 生成的應用長成「完整的企業管理系統」：簽核與資料異動會可靠地發出事件、n8n 執行通知／排程／外部串接、Email 與 Teams 通知、外部系統整合、報表、知識庫與 Workflow Agent。其中**依賴 Phase 3（Metadata Runtime、Application DSL、簽核引擎）的四張子票**（P6-a2、P6-d2、P6-e、P6-g2）當時不能做；Phase 3 現已完成（`PHASE_3_REPORT.md`），這四張可以開工但**尚未實作**。本報告涵蓋**已完成的六張**（P6-a、d、f、b、g1、c，皆已 squash 合併進 `main`）與文件對齊（P6-h，本票）。
+Phase 6 母票（#41）要讓 AI 生成的應用長成「完整的企業管理系統」：簽核與資料異動會可靠地發出事件、n8n 執行通知／排程／外部串接、Email 與 Teams 通知、外部系統整合、報表、知識庫與 Workflow Agent。其中**依賴 Phase 3（Metadata Runtime、Application DSL、簽核引擎）的四張子票**（P6-a2、P6-d2、P6-e、P6-g2）當時不能做；Phase 3 現已完成（`PHASE_3_REPORT.md`），其中 P6-g2（#72）已實作（第 0b 節）；P6-a2（#68）見第 0a 節。本報告涵蓋**已完成的六張**（P6-a、d、f、b、g1、c，皆已 squash 合併進 `main`）與文件對齊（P6-h，本票）。
 
 已完成的部分：平台層的事件 outbox 與投遞程序、內建 n8n 執行器（compose、HMAC 簽章、編輯器反向代理）、自動化流程（版本、啟用同步 n8n、事件分送、平台排程、執行回報與重跑）與自動化中心、外部連線管理（憑證加密）、n8n 平台節點套件與 Email／Teams 通知（收件人解析、通知偏好、測試環境改寄）、知識庫（pgvector、Gateway `embed()`、Voyage、部門與分級過濾）、Requirement Agent 引用知識庫與純問答。
 
@@ -26,6 +26,16 @@ Phase 6 母票（#41）要讓 AI 生成的應用長成「完整的企業管理�
 - **端到端**：`apps/api/tests/test_app_events_e2e.py` 以假 n8n＋假 SMTP 跑「差旅申請送出 → 主管收到通知 → 逾期提醒 → 核准 → 申請人收到通知」（月報寄出屬 P6-e #66，仍未做）。真 n8n、真 SMTP 沒有跑。
 - 摘要第 1 點的端到端驗收因此只剩「月報寄出」與真環境驗證。
 
+## 0b. P6-g2（#72）：Workflow Agent 產生自動化流程草稿、Orchestrator 的 `automation` 階段（2026-12-28）
+
+- **決定**見 [ADR-0022](docs/adr/0022-workflow-agent-compiles-flow-specs-into-drafts.md)：A08 同一個代碼兩個子圖（`workflow`、`automation`）；`automation` 排在 `app_release` 之後、`architecture` 之前，任務樹變成 **14 個階段**；需求沒有自動化需要時階段 `skipped`（狀態機新增 `running → skipped`）；模型交流程規格、`compile.py` 編成 n8n 定義，**兩層白名單**（Agent 只用 6 種節點，不能用 Code 節點）；產出寫成 `draft`、不啟用、不同步 n8n；外部連線用 `__JB_ONE_CONNECTION_<KEY>__` 佔位，Project Owner 在工作區右欄「確認啟用」時選（`POST /automation-flows/{id}/confirm`）。
+- **migration `0030`**：`automation_flows` 加 `source_task_id`、`agent_key`（同 Project 唯一）、`agent_spec`，資料表數不變（58 張）。下一個 migration 用 `0031`。
+- **報表改由 A04 產生**（#66 留下的）：skeleton 的頁面型別多 `report`，`submit_pages` 一起交 `reports`，`read_dsl_schema` 多 `reports` 段落；`app_release` 用 UI 片段的 `reports`（舊片段沒有這個鍵時沿用上一版）。
+- **修改**：沿用需求修改機制，同一段對話說「逾期三天再提醒一次」＝新的生成任務，`automation` 沿用 key 產新版本，並由程式比對兩版規格在對話說明差異；流程啟用中時不改觸發事件型別與 cron。
+- **前端**：工作區右欄「自動化流程草稿」（需人工提供、外部連線選單、確認啟用／啟用新版本）、流程詳情的「AI 產生」區塊、`automation` 階段卡與產出卡、失敗原因 `automation_invalid`。
+- **未驗證**：真 Claude 產生的流程品質（prompt 與範例只用假 Provider 測過）；編出來的 IF（`typeVersion` 2）與 Wait（`typeVersion` 1.1，`resume=timeInterval`）參數沒有在真的 n8n 上跑過，owner 驗證步驟見 `integrations/n8n/README.md`「owner 驗證」第 8 項。
+- 第 11 節的 #72 阻擋已解除並完成；仍未決定的是手動建立流程的環境過濾（第 6 節第 12 項）。
+
 ## 0. 合併前依 `main` 現況的更新（2026-12-27）
 
 本票原本寫在 #109 的分支上（舊 base `c195343`）；#98～#109 squash 進 `main`（`7c90ecb`）後，本票以 `main` 為底重新套用，並把報告與文件裡的數字依 `main` 重新核對：
@@ -38,7 +48,7 @@ Phase 6 母票（#41）要讓 AI 生成的應用長成「完整的企業管理�
 | OpenAPI | 107 個 method＋path | **173 個**（不含不在 OpenAPI 的 n8n 編輯器代理與程式碼服務代理） |
 | ADR 編號 | embedding＝0015、n8n＝0016 | embedding＝**ADR-0018**（`main` 已改號）；n8n 受控執行器＝**ADR-0019**（`main` 已有 0016 runtime 認證、0017 部門主管；本票改號，所有引用一併改） |
 | Phase 狀態 | Phase 3～5 尚未開始 | Phase 3、4、7 已完成；**Phase 5（#73～#79）尚未開始**；Phase 6 依賴 Phase 3 的四張（#68、#67、#66、#72）可以開工 |
-| A08 Workflow Agent | 尚未實作 | Phase 3（#86）已實作**簽核流程 DSL**；產生自動化流程（P6-g2 #72）仍未實作 |
+| A08 Workflow Agent | 尚未實作 | Phase 3（#86）已實作**簽核流程 DSL**；產生自動化流程（P6-g2 #72）已實作（`automation` 階段，第 0b 節） |
 
 **已知待處理、不在本票修（已開票）**：
 
@@ -279,7 +289,7 @@ docs/adr/                      新增 0018（embedding，原 0015）、0019（n8
 9. **n8n 2.x 升級**：目前固定 1.123.112；2.x 已到 2.50 並有破壞性變更，是否另開票評估（#98）。
 10. ~~migration 編號衝突的處理方式與合併順序~~：已處理，Phase 6 接在 `main` 之後最終編為 `0019`～`0023`（第 9 節）。
 11. ~~應用 schema 的 `outbox`（Phase 3 #84）由誰投遞~~：已由 #68 決定（owner 授權），runtime 在應用交易裡直接寫平台 `event_outbox`，見 ADR-0021 與第 0a 節。
-12. **測試環境的應用事件要不要送出**（#68）：目前測試與正式環境都送（payload 帶 `environment`、主旨標「測試環境」），流程沒有過濾時測試資料的通知會寄給真人；是否改成預設只送正式環境、或在自動化流程加「環境」條件。
+12. **測試環境的應用事件要不要送出**（#68）：目前測試與正式環境都送（payload 帶 `environment`、主旨標「測試環境」），流程沒有過濾時測試資料的通知會寄給真人；是否改成預設只送正式環境、或在自動化流程加「環境」條件。**Agent 產生的流程已用「篩選事件」IF 預設只處理正式環境**（#72，ADR-0022）；手動建立的流程仍沒有過濾，平台層的預設尚未決定。
 13. **DSL 欄位分級**（#68）：DSL 1.0 沒有欄位分級，應用事件一律只帶 `title`；要讓通知顯示金額、日期等欄位，需要新的 `dsl_version`（欄位分級或「可出現在通知的欄位」白名單）。
 14. **逾期門檻**（#68）：目前是平台設定 `APPROVAL_OVERDUE_HOURS`（預設 24 小時、同一關只提醒一次）；是否要 DSL 每一關各自的期限、或重複提醒。
 
@@ -294,7 +304,7 @@ docs/adr/                      新增 0018（embedding，原 0015）、0019（n8
 - Teams 第一版只有 Incoming Webhook（部門頻道），沒有 Graph API 個人訊息；通知偏好在「設定」頁，不在應用內。
 - n8n 編輯器不支援 WebSocket（`N8N_PUSH_BACKEND=sse`）；內部端點（resolve、收件人解析、通知、代呼叫）要在 Nginx 層擋外部來源（Phase 5，已列風險表）。
 - 知識庫：沒有 OCR、多語系、圖片理解；沒有本地 embedding，被封鎖的分級就是不可被 AI 使用；`knowledge_chunks.content` 在資料庫是未遮罩原文；向量維度寫死在 migration（換模型要新 migration 並全部重新處理）；沒有病毒掃描。
-- 只有 Requirement Agent 會檢索知識庫；Workflow Agent（A08）目前只產簽核流程 DSL（Phase 3 #86），不讀知識庫，產生自動化流程（P6-g2 #72）尚未實作。
+- Requirement Agent 與 Workflow Agent 的 `automation` 階段（P6-g2 #72）會檢索知識庫；A08 的 `workflow` 階段（簽核流程 DSL，Phase 3 #86）不讀知識庫。
 - 測試連線的私網放行與 DNS rebinding（TOCTOU）、worker／event-dispatcher 也拿到 `INTEGRATIONS_ENCRYPTION_KEY`（共用 compose anchor）：已列入 `SECURITY.md` 風險表。
 - 平台節點套件 build 要連 npm registry（離線環境要改成預先 build）。
 - `scripts/ai-smoke.py` 有 17 個 E501 行寬違規（2026-12-27 在 `main` 上計數；`scripts/` 不在 `make lint` 範圍）；`scripts/check-docs-alignment.py` 在 `main` 上也有 ruff 9 項、mypy 6 項（本票沒有增加）。
@@ -342,7 +352,7 @@ Phase 6 的 migration 接在 `main`（Phase 3／4／7）之後，**實際鏈**�
 
 | 驗收 | 狀態 |
 |---|---|
-| 在 AI 工作區描述一套含表單、多層簽核、Email／Teams 通知、每月統計報表的企業管理系統，平台生成的應用在測試環境能完整跑一遍（送出、通知主管、核准、通知申請人、逾期提醒、月報自動寄出） | **無法驗證**：Phase 3 的 Metadata Runtime 與簽核引擎已完成，但簽核事件還沒接進 n8n 管線（P6-a2 #68）、沒有 DSL 報表（P6-e #66）、Workflow Agent 還不會產自動化流程（P6-g2 #72） |
+| 在 AI 工作區描述一套含表單、多層簽核、Email／Teams 通知、每月統計報表的企業管理系統，平台生成的應用在測試環境能完整跑一遍（送出、通知主管、核准、通知申請人、逾期提醒、月報自動寄出） | **無法驗證**：Phase 3 的 Metadata Runtime 與簽核引擎已完成，但簽核事件還沒接進 n8n 管線（P6-a2 #68）、沒有 DSL 報表（P6-e #66）、Workflow Agent 的自動化流程草稿已做（P6-g2 #72，第 0b 節；真模型與真 n8n 未驗證） |
 | AI 的需求分析有引用知識庫裡的公司差旅規範 | **機制完成，真模型未驗證**：假 Provider 測試驗證引用區塊、`citations`、無命中不捏造；真 Voyage／Claude 的檢索品質、門檻與引用貼切度見第 5.3 節 |
 | 文件確認 → outbox 事件 → n8n → 通知 Project Owner | **機制完成，真環境未驗證**：第 5.1、5.2 節；手動驗證用 `scripts/phase6-smoke.py notify` |
 
@@ -350,12 +360,12 @@ Phase 6 的 migration 接在 `main`（Phase 3／4／7）之後，**實際鏈**�
 
 | 範圍 | 狀態 |
 |---|---|
-| 自動化流程與事件（1～14） | 6、7（outbox、冪等）：平台層完成（Runtime 的簽核事件等 P6-a2）；8、9、10、11、13、14：完成（稽核只記失敗的執行）；12：完成，但在「設定」頁而不是應用內；4：草稿→人工啟用已做，正式環境隨發布核准等 Phase 5；5：機制完成，「一分鐘內」未實測；1、2、3：等 P6-g2 |
+| 自動化流程與事件（1～14） | 6、7（outbox、冪等）：平台層完成（Runtime 的簽核事件等 P6-a2）；8、9、10、11、13、14：完成（稽核只記失敗的執行）；12：完成，但在「設定」頁而不是應用內；4：草稿→人工啟用已做，正式環境隨發布核准等 Phase 5；5：機制完成，「一分鐘內」未實測；1、2、3：P6-g2（#72）已做草稿產生與確認啟用（假 Provider 與假 n8n 測試，真模型、真 n8n 未驗證） |
 | Email 與 Teams 通知（15～19） | 15、16、18、19 完成（Teams 只有 Incoming Webhook；`current_approver` 等 P6-a2 #68）；17：依 Project 可見性過濾，應用欄位級權限尚未接（Phase 3 已有 DSL 欄位與角色，待 #68） |
-| API 管理與外部整合（20～27） | 21、22 完成、27 的連線部分完成；23、24、25、27 的 API 金鑰部分：等 P6-d2（#67）；20：等 P6-g2；26：部分（ADR-0004 的機制成立，受控 API 等 P6-d2） |
+| API 管理與外部整合（20～27） | 21、22 完成、27 的連線部分完成；23、24、25、27 的 API 金鑰部分：等 P6-d2（#67）；20：P6-g2（#72）已做（外部連線由 Project Owner 在確認啟用時選）；26：部分（ADR-0004 的機制成立，受控 API 等 P6-d2） |
 | 報表（28～33） | 全部等 P6-e（#66） |
 | 知識庫與文件檢索（34～43） | 完成（40 的範圍規則待決定第 1 項；41 遮罩與封鎖分級完成；38 只含 Requirement Agent） |
-| Workflow Agent 與 AI Agent 中心（44～47） | 47 的檢索文件日誌完成；44、45、46：等 P6-g2（#72） |
+| Workflow Agent 與 AI Agent 中心（44～47） | 47 的檢索文件日誌完成（A02 與 A08 的 `automation` 階段）；44、45、46：P6-g2（#72）已做（機制完成，真模型未驗證） |
 | Dashboard 與自動化中心（48～49） | 49 完成；**48（Dashboard 顯示自動化執行數、失敗數、知識庫文件數）沒有任何子票涵蓋**，需補票 |
 
 ## 11. 原本等 Phase 3 的子票（Phase 3 已完成，可以開工）
@@ -365,7 +375,7 @@ Phase 6 的 migration 接在 `main`（Phase 3／4／7）之後，**實際鏈**�
 | #68 P6-a2 | Runtime 簽核與資料異動事件接進 outbox、`current_approver` 收件人解析、端到端驗收 | Metadata Runtime、簽核引擎（ADR-0011） |
 | #67 P6-d2 | 應用對外 API 金鑰、速率限制、呼叫紀錄、OpenAPI 頁 | Metadata Runtime 的資料 API、DSL |
 | #66 P6-e | DSL 報表區段、Runtime 報表查詢與匯出、排程寄送 | DSL、Runtime |
-| #72 P6-g2 | Workflow Agent（A08）與 Orchestrator 階段；修改指令產新版、工作區右欄流程清單 | DSL 與簽核定義；依賴 P6-b、P6-c、P6-g1（已完成） |
+| #72 P6-g2 | Workflow Agent（A08）與 Orchestrator 階段；修改指令產新版、工作區右欄流程清單（**已實作**，第 0b 節） | DSL 與簽核定義；依賴 P6-b、P6-c、P6-g1（已完成） |
 
 Phase 3 已完成（`PHASE_3_REPORT.md`），這四張的阻擋已解除；issue 標題仍寫「等 Phase 3」，開工前請 owner 更新標題與標籤。#68 要一併決定應用 schema `outbox` 的投遞方式（第 0 節）。
 
@@ -387,4 +397,4 @@ Phase 3 已完成（`PHASE_3_REPORT.md`），這四張的阻擋已解除；issue
 3. 在有 Docker 的機器照 `integrations/n8n/README.md` 的「owner 驗證」與 `README.md`「Phase 6 手動驗證」完整走一次：compose 全部服務、第 5.1、5.2、5.4 節；用 `scripts/phase6-smoke.py notify` 驗證文件確認 → 通知。
 4. owner 用真 key 跑 `scripts/phase6-smoke.py knowledge` 與 `scripts/ai-smoke.py`：確認 Voyage 維度與價格、校準 `KNOWLEDGE_AGENT_MIN_SCORE`、測 prompt injection（第 5.3 節）。
 5. 回答第 6 節的待決定事項（含應用 schema `outbox` 的投遞方式）；為第 4 節與 Dashboard（User Story 48）開單。
-6. 開工原本等 Phase 3 的 #68、#67、#66、#72（第 11 節）。銜接點已備好：事件管線（`emit_event` 在業務交易裡呼叫）、`current_approver` 規則的介面、自動化流程的節點白名單與 draft 狀態、知識檢索介面 `search_knowledge()`。Phase 5（#73～#79）尚未開始。
+6. 開工原本等 Phase 3 的 #68、#67、#66、#72（第 11 節；#72 已完成，第 0b 節）。銜接點已備好：事件管線（`emit_event` 在業務交易裡呼叫）、`current_approver` 規則的介面、自動化流程的節點白名單與 draft 狀態、知識檢索介面 `search_knowledge()`。Phase 5（#73～#79）尚未開始。

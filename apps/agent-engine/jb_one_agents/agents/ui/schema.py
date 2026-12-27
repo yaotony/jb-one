@@ -1,4 +1,7 @@
-"""A04 UI 片段（#86）：`submit_pages` 的輸入（DSL 的 pages、dashboards 段落）。"""
+"""A04 UI 片段（#86）：`submit_pages` 的輸入（DSL 的 pages、dashboards）。
+
+P6-g2 #72 起加上 reports（報表頁與報表 widget 引用的報表定義）。
+"""
 
 from __future__ import annotations
 
@@ -22,13 +25,18 @@ class PagesFragment(FragmentModel):
         description="DSL dashboards 段落（Dashboard[]）：dashboard 頁引用的 Dashboard 與 widgets；"
         "結構用 read_dsl_schema（section=dashboards）查",
     )
+    reports: list[dict[str, Any]] = Field(
+        default_factory=list,
+        description="DSL reports 段落（Report[]）：report 頁與 report widget 引用的報表；"
+        "需求沒有報表就給空陣列。結構用 read_dsl_schema（section=reports）查",
+    )
 
 
 SUBMIT_PAGES_TOOL = ToolDefinition(
     name=SUBMIT_PAGES_TOOL_NAME,
     description=(
-        "提交頁面：列表、表單、明細與儀表板頁面，以及 Dashboard 的數字卡與統計。"
-        "結構用 read_dsl_schema 查（pages、dashboards、conditions）。"
+        "提交頁面：列表、表單、明細、儀表板與報表頁面，Dashboard 的數字卡與統計，以及報表定義。"
+        "結構用 read_dsl_schema 查（pages、dashboards、reports、conditions）。"
     ),
     input_schema=tool_schema(PagesFragment),
 )

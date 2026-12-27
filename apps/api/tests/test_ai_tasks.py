@@ -91,6 +91,9 @@ EXPECTED_SEQUENCE = [
     ("stage.completed", "workflow"),
     ("stage.started", "app_release"),
     ("stage.completed", "app_release"),
+    # 自動化流程（A08，P6-g2 #72）：需求沒有通知、排程或串接 → 不呼叫模型、skipped
+    # （子任務的 task.status 不列）
+    ("stage.started", "automation"),
     # 架構設計（A03，#52）：合約沒有服務 → 程式碼階段 skipped（子任務的 task.status 不列）
     ("stage.started", "architecture"),
     ("usage.updated", "generate"),
@@ -240,9 +243,9 @@ async def test_generate_runs_requirement_agent_to_completion(world: World) -> No
         task = (await world.member.get(f"{TASKS}/{data['task_id']}")).json()["data"]
     assert task["status"] == "succeeded"
     assert task["agent_code"] == "A01" and task["task_type"] == "generate"
-    # 需求分析 6 步（#64 含知識庫檢索）＋四個 DSL 階段各 3 步＋發布 4 步＋架構設計 3 步（#52、#86）
-    # ＋測試 3 步（P5-b1 #75）
-    assert data["estimated_steps"] == 6 + 4 * 3 + 4 + 3 + 3
+    # 需求分析 6 步（#64 含知識庫檢索）＋四個 DSL 階段各 3 步＋發布 4 步
+    # ＋自動化流程 4 步（P6-g2 #72）＋架構設計 3 步（#52、#86）＋測試 3 步（P5-b1 #75）
+    assert data["estimated_steps"] == 6 + 4 * 3 + 4 + 4 + 3 + 3
     assert data["message"]["role"] == "user" and data["message"]["task_id"] == task["id"]
     children = task["children"]
     assert [c["stage"] for c in children] == [
@@ -252,6 +255,7 @@ async def test_generate_runs_requirement_agent_to_completion(world: World) -> No
         "ui",
         "workflow",
         "app_release",
+        "automation",
         "architecture",
         "database",
         "backend",
@@ -261,12 +265,14 @@ async def test_generate_runs_requirement_agent_to_completion(world: World) -> No
         "testing",
     ]
     assert children[0]["stage"] == "requirement" and children[0]["status"] == "succeeded"
-    assert {c["status"] for c in children[1:7]} == {"succeeded"}
+    assert {c["status"] for c in children[1:6]} == {"succeeded"}
+    # 需求沒有通知、排程或串接：自動化流程（P6-g2 #72）不呼叫模型、skipped
+    assert children[6]["stage"] == "automation" and children[6]["status"] == "skipped"
     # 合約沒有服務（全部由 DSL 涵蓋）：架構設計完成、程式碼階段 skipped、父任務 succeeded（#52）
-    assert children[6]["status"] == "succeeded" and children[6]["agent_code"] == "A03"
-    assert {c["status"] for c in children[7:12]} == {"skipped"}
+    assert children[7]["status"] == "succeeded" and children[7]["agent_code"] == "A03"
+    assert {c["status"] for c in children[8:13]} == {"skipped"}
     # 測試（P5-b1 #75）：接在架構設計之後對測試版本跑 QA
-    assert children[12]["stage"] == "testing" and children[12]["status"] == "succeeded"
+    assert children[13]["stage"] == "testing" and children[13]["status"] == "succeeded"
     assert task["result"]["code_stages"] == "skipped"
     generation_in, generation_out = GENERATION_INPUT_TOKENS * 4, GENERATION_OUTPUT_TOKENS * 4
     assert task["usage"] == {
@@ -295,7 +301,7 @@ async def test_generate_runs_requirement_agent_to_completion(world: World) -> No
 
     task_id = uuid.UUID(task["id"])
     child_id = uuid.UUID(children[0]["id"])
-    architecture_id = uuid.UUID(children[6]["id"])
+    architecture_id = uuid.UUID(children[7]["id"])
     conversation_id = uuid.UUID(data["conversation_id"])
 
     # 五份文件＋JSON 存為 v1（draft；continue 前已全部確認，#86）
@@ -366,7 +372,7 @@ async def test_generate_runs_requirement_agent_to_completion(world: World) -> No
 
     # 任務查詢與執行日誌
     detail = (await world.member.get(f"{TASKS}/{task_id}")).json()["data"]
-    assert detail["status"] == "succeeded" and len(detail["children"]) == 13
+    assert detail["status"] == "succeeded" and len(detail["children"]) == 14
     logs = (await world.member.get(f"{TASKS}/{task_id}/logs")).json()["data"]
     assert [entry["stage"] for entry in logs] == [
         "requirement",
@@ -375,6 +381,7 @@ async def test_generate_runs_requirement_agent_to_completion(world: World) -> No
         "ui",
         "workflow",
         "app_release",
+        "automation",
         "architecture",
         "testing",
     ]

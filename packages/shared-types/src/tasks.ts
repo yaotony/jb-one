@@ -52,7 +52,9 @@ export type TaskFailureCode =
   /** QA 測試沒有通過（P5-b1 #75）：應用已部署到測試環境可試用，但不能申請發布 */
   | "qa_failed"
   /** QA 環境無法使用（平台問題，不是應用的錯誤） */
-  | "qa_error";
+  | "qa_error"
+  /** 自動化流程（P6-g2 #72）：AI 多次修正仍交不出合格的自動化流程 */
+  | "automation_invalid";
 
 export interface TaskError {
   /** 原因代碼（TaskFailureCode；舊資料可能是其他字串） */
@@ -124,6 +126,11 @@ export const TASK_FAILURE_REASONS: Record<TaskFailureCode, { title: string; sugg
   qa_error: {
     title: "QA 環境無法使用",
     suggestion: "這是平台問題，不是應用的錯誤。請稍後在應用的「測試」分頁重新執行 QA；持續發生請聯絡資訊中心。",
+  },
+  automation_invalid: {
+    title: "自動化流程沒有通過驗證",
+    suggestion:
+      "應用已部署到測試環境可以使用，只有自動化流程沒有產生。請把通知、排程或串接的需求描述得更具體後按「重新執行」，或到自動化中心手動建立流程。",
   },
 };
 

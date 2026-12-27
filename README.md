@@ -6,7 +6,7 @@
 
 最新一段是 **Phase 3 Metadata 生成引擎與 MVP**（程式與文件已完成，MVP 的真環境驗收劇本待 owner 實跑；完成項目、測試結果與尚未驗證的部分見 [PHASE_3_REPORT.md](PHASE_3_REPORT.md)）。員工在 Project 的 AI 工作區用一句話描述需求，Requirement Agent 產出需求文件，**Project Owner 確認文件後**，Architect、Database、UI、Workflow 四個 Agent 各產一段 Application DSL，平台組裝、驗證並**自動部署到測試環境**；Metadata Runtime 直接讀 DSL 執行，提供動態表單、列表、CRUD、依部門的資料列範圍、簽核流程（含「我的待簽」）與應用 Dashboard，不產生程式碼（ADR-0001、0011、0012）。MVP「IT 工作需求管理系統」的完整驗收步驟在 [docs/MVP_ACCEPTANCE.md](docs/MVP_ACCEPTANCE.md)。
 
-**Phase 6 已完成的部分**：事件 outbox 與內建 n8n 執行器、自動化流程（版本、啟用同步 n8n、事件分送、平台排程、執行紀錄與重跑）與自動化中心、外部連線管理（憑證加密）、Email／Teams 通知與通知偏好、n8n 平台節點套件、知識庫與文件檢索（pgvector、Voyage embedding）、Requirement Agent 引用知識庫；n8n 只當受控執行器（ADR-0019）；Metadata Runtime 的資料異動與簽核事件在同一個應用交易裡寫進平台 outbox、收件人規則「目前簽核人」、簽核逾期提醒（P6-a2 #68，[ADR-0021](docs/adr/0021-runtime-writes-platform-event-outbox.md)）；應用對外 API 金鑰（權限碼、每把金鑰的速率限制、呼叫紀錄、由 DSL 產生的 OpenAPI 與應用明細的「API」分頁，P6-d2 #67）；DSL 報表（統計與明細報表、表格／長條／折線／圓餅／數字卡、日期與部門篩選、Excel／PDF 匯出、Dashboard 的報表 widget），以及以收件人本人權限匯出的排程寄送報表（P6-e #66）。其餘子票（Workflow Agent 產生自動化流程與報表：#72）可以開工。完成狀況、測試數、尚未驗證與待 owner 決定的項目見 [PHASE_6_REPORT.md](PHASE_6_REPORT.md)。
+**Phase 6 已完成的部分**：事件 outbox 與內建 n8n 執行器、自動化流程（版本、啟用同步 n8n、事件分送、平台排程、執行紀錄與重跑）與自動化中心、外部連線管理（憑證加密）、Email／Teams 通知與通知偏好、n8n 平台節點套件、知識庫與文件檢索（pgvector、Voyage embedding）、Requirement Agent 引用知識庫；n8n 只當受控執行器（ADR-0019）；Metadata Runtime 的資料異動與簽核事件在同一個應用交易裡寫進平台 outbox、收件人規則「目前簽核人」、簽核逾期提醒（P6-a2 #68，[ADR-0021](docs/adr/0021-runtime-writes-platform-event-outbox.md)）；應用對外 API 金鑰（權限碼、每把金鑰的速率限制、呼叫紀錄、由 DSL 產生的 OpenAPI 與應用明細的「API」分頁，P6-d2 #67）；DSL 報表（統計與明細報表、表格／長條／折線／圓餅／數字卡、日期與部門篩選、Excel／PDF 匯出、Dashboard 的報表 widget），以及以收件人本人權限匯出的排程寄送報表（P6-e #66）。Workflow Agent 產生自動化流程草稿與 A04 產生報表（任務樹的 `automation` 階段，Project Owner 在工作區右欄「確認啟用」，P6-g2 #72，[ADR-0022](docs/adr/0022-workflow-agent-compiles-flow-specs-into-drafts.md)）。完成狀況、測試數、尚未驗證與待 owner 決定的項目見 [PHASE_6_REPORT.md](PHASE_6_REPORT.md)。
 
 建立在 Phase 0 工程底座、Phase 1 身分／權限／專案、Phase 2 AI 工作區與需求分析之上；**Phase 4 程式碼服務**與 Phase 7 的監控與維運底座也已併入（見下）：DSL 做不到的需求由 Architect 拆成**服務合約**（Project Owner 確認後才進入程式碼階段），Agent 在內部 Gitea 的應用 repo 開 feature branch 與 PR 寫程式、在 Docker Sandbox 建置與品質檢查（失敗自動修正）、合併後建正式 image 並部署到測試環境（鎖定 image digest 的新版本、健康檢查失敗自動退回、可手動回復），進度經 SSE 即時顯示；IT Admin 有 AI Agent 中心、應用程式中心的程式碼服務、版本與憑證設定。正式環境發布、QA 與資安閘門在 Phase 5 完成（見下方「Phase 5」）。Phase 4 的完成狀況與尚未驗證項目見 [PHASE_4_REPORT.md](PHASE_4_REPORT.md)（前期見 [PHASE_2_REPORT.md](PHASE_2_REPORT.md)、[PHASE_0_REPORT.md](PHASE_0_REPORT.md)）。
 
@@ -18,7 +18,7 @@
 apps/
   api/            FastAPI 後端
   web/            Next.js 前端
-  agent-engine/   Agent 引擎：Orchestrator（A01）、Requirement（A02，含知識庫檢索工具）、Architect（A03）、UI（A04）、Database（A05）、Backend／Frontend（A06、A07，只用於程式碼服務）、Workflow（A08）、Maintenance（A12）；A03／A05／A04／A08 在 Metadata 階段各產一段 DSL，`agents/generation/` 組裝與驗證
+  agent-engine/   Agent 引擎：Orchestrator（A01）、Requirement（A02，含知識庫檢索工具）、Architect（A03）、UI（A04）、Database（A05）、Backend／Frontend（A06、A07，只用於程式碼服務）、Workflow（A08）、Maintenance（A12）；A03／A05／A04／A08 在 Metadata 階段各產一段 DSL，A08 另在 `automation` 階段產生自動化流程草稿，`agents/generation/` 組裝與驗證
   worker/         Celery worker：AI 任務、知識文件處理、程式碼階段、建置（sandbox-worker）、合併與部署、備份與維運（ops-worker）；事件投遞程序 event-dispatcher（與 api 同一個 image）
   generator/      code/：程式碼服務模板（api＝FastAPI、page＝Next.js）、manifest、簽章協定
   runtime/        jb_one_runtime（Metadata Runtime：manifest、部署、表單／列表／CRUD、簽核引擎、Dashboard）、sandbox/（Docker Sandbox runner）
@@ -101,7 +101,7 @@ uv run --frozen python ../../scripts/ai-smoke.py
 
 ## Metadata 應用生成與測試環境（Phase 3）
 
-流程：需求文件（Requirement Agent）→ **確認文件閘門**（Project Owner 或任務發起人逐份確認，再按「開始生成應用」，即 `POST /api/v1/ai/tasks/{id}/continue`）→ 四個 Agent 各產一段 DSL（A03 應用架構、A05 資料模型、A04 UI、A08 簽核流程，每段完成就在右欄出現一張產出卡）→ 組裝、驗證 DSL 並建立應用版本 → runtime 乾跑確認沒有破壞性變更 → 自動部署到測試環境（為應用建立獨立的資料庫 schema 與角色）→ 對話出現測試環境連結 `/apps/<應用代碼>`。DSL 全涵蓋需求時程式碼服務階段直接略過。語法見 [docs/APPLICATION_DSL.md](docs/APPLICATION_DSL.md)，端點見 [docs/API_SPEC.md](docs/API_SPEC.md)「Metadata Runtime API」。
+流程：需求文件（Requirement Agent）→ **確認文件閘門**（Project Owner 或任務發起人逐份確認，再按「開始生成應用」，即 `POST /api/v1/ai/tasks/{id}/continue`）→ 四個 Agent 各產一段 DSL（A03 應用架構、A05 資料模型、A04 UI、A08 簽核流程，每段完成就在右欄出現一張產出卡）→ 組裝、驗證 DSL 並建立應用版本 → runtime 乾跑確認沒有破壞性變更 → 自動部署到測試環境（為應用建立獨立的資料庫 schema 與角色）→ 對話出現測試環境連結 `/apps/<應用代碼>` → 需求有通知、提醒、排程或串接時，A08 再依部署後的 DSL 產生自動化流程草稿（`automation` 階段，右欄「自動化流程草稿」逐條確認啟用）。DSL 全涵蓋需求時程式碼服務階段直接略過。語法見 [docs/APPLICATION_DSL.md](docs/APPLICATION_DSL.md)，端點見 [docs/API_SPEC.md](docs/API_SPEC.md)「Metadata Runtime API」。
 
 在測試環境（`/apps/<應用代碼>`，頂端有「資料可能被重設」條）可以：依應用角色看到的選單與頁面、新增與編輯表單、列表（篩選、排序、搜尋、分頁）、軟刪除與異動紀錄、依資料列範圍（本人、本部門、部門含下層、全部）隔離資料、簽核流程（送出、核准、退回、補件重送）、「我的待簽」（`/applications/inbox`）與應用 Dashboard。應用角色由管理者或 Project Owner 在應用程式中心的「應用角色指派」設定；部門主管在 `/settings/departments` 設定（簽核的「申請人部門主管」從這裡解析）。
 

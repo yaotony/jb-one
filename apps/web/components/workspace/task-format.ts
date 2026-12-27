@@ -49,12 +49,21 @@ export const RELEASE_STEPS: StepDefinition[] = [
 ];
 
 /** Metadata 生成階段（#86）：應用架構、資料模型、UI、流程，最後是產生版本與測試部署。 */
-export const METADATA_STAGES = ["app_skeleton", "data_model", "ui", "workflow", "app_release"];
+export const METADATA_STAGES = ["app_skeleton", "data_model", "ui", "workflow", "app_release", "automation"];
+
+/** 自動化流程階段（automation，A08）的流程節點（與 apps/agent-engine 一致；stage.started 也會帶）。 */
+export const AUTOMATION_STEPS: StepDefinition[] = [
+  { key: "context", label: "讀取需求與應用定義" },
+  { key: "retrieve", label: "檢索知識庫" },
+  { key: "generate", label: "產生自動化流程" },
+  { key: "save", label: "寫入流程草稿" },
+];
 
 /** 依階段代碼選預設細項（stage.started 沒帶 steps 時用）。 */
 export function defaultSteps(stage: string | null | undefined): StepDefinition[] {
   if (stage === "architecture") return ARCHITECT_STEPS;
   if (stage === "app_release") return RELEASE_STEPS;
+  if (stage === "automation") return AUTOMATION_STEPS;
   if (stage && stage in GENERATION_SECTION) {
     return GENERATION_STEPS.map((step) =>
       step.key === "generate" ? { ...step, label: `產生${GENERATION_SECTION[stage]}` } : step,

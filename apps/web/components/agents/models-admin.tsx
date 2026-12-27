@@ -108,6 +108,7 @@ const STAGE_LABEL: Record<string, string> = {
   ui: "UI 生成",
   workflow: "流程",
   app_release: "產生版本與測試部署",
+  automation: "自動化流程",
   architecture: "架構設計",
   database: "資料庫設計",
   backend: "後端",

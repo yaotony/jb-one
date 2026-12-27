@@ -9,6 +9,8 @@ export const flow = (over: Partial<FlowData> = {}): FlowData => ({
   cron: null,
   status: "draft",
   source: "manual",
+  source_task_id: null,
+  agent: null,
   current_version: 1,
   active_version: null,
   n8n_workflow_id: null,

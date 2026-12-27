@@ -2,7 +2,7 @@
 
 平台的 12 個 Agent（規格書 2.3，代碼 A01～A12）。Agent 的 prompt、工具與流程定義在程式碼（ADR-0005），資料庫 `agents` 表只存執行設定；清單的**唯一來源**是 [`integrations/llm/jb_one_llm/agents_catalog.py`](../integrations/llm/jb_one_llm/agents_catalog.py)，`database/seeds/seed.py` 依它同步 `agents` 表。規則與工具見 [AGENT_RULES.md](AGENT_RULES.md)，API 見 [API_SPEC.md](API_SPEC.md) 的 Agent 管理。
 
-**implemented**：程式碼是否已實作。`false` 的 Agent 會出現在清單與任務樹上，但資料庫 CHECK 與 API 都不允許啟用（啟用、調整回 409）。目前 12 個都是 `true`：A01～A08（#52、#53、#86）、A09（P5-b1 #75，平台邏輯）、A10（P5-c #74，平台邏輯）、A11（P5-e2 #77，平台邏輯）與 A12（預設停用）。A11 掛在 `app_release`、`build`、`deployment` 三個任務樹階段，都是平台邏輯、不呼叫模型，**沒有任何發布工具**；正式環境的發布由人工核准觸發（ADR-0008，見 [RELEASE_PROCESS.md](RELEASE_PROCESS.md)）。
+**implemented**：程式碼是否已實作。`false` 的 Agent 會出現在清單與任務樹上，但資料庫 CHECK 與 API 都不允許啟用（啟用、調整回 409）。目前 12 個都是 `true`：A01～A08（#52、#53、#86；A08 的自動化流程是 P6-g2 #72）、A09（P5-b1 #75，平台邏輯）、A10（P5-c #74，平台邏輯）、A11（P5-e2 #77，平台邏輯）與 A12（預設停用）。A11 掛在 `app_release`、`build`、`deployment` 三個任務樹階段，都是平台邏輯、不呼叫模型，**沒有任何發布工具**；正式環境的發布由人工核准觸發（ADR-0008，見 [RELEASE_PROCESS.md](RELEASE_PROCESS.md)）。
 
 **platform_logic**（P5-c #74 建立，A11〔P5-e2 #77〕、A09〔P5-b1 #75〕沿用）：Agent 的程式碼定義（`agents_catalog.py` 的 `AgentDefinition.platform_logic`，ADR-0005）標示「這個 Agent 的工作由平台程式碼完成、不呼叫模型」。`GET /agents` 回傳這個欄位；Agent 中心對這類 Agent 顯示「平台邏輯，不呼叫模型」，不顯示模型、Token 預算、逾時、重試設定；`PATCH /agents/{id}` 帶任何執行設定欄位回 409 `AGENT_PLATFORM_LOGIC`。啟停照常可以改，但**不影響流程**（平台邏輯階段不看啟停，沿用現行 `app_release`、`build`、`deployment` 的行為），畫面上有註明。目前 A09、A10、A11 是 `true`。
 
@@ -19,7 +19,7 @@
 | A05 | Database Agent | 資料庫設計 | **是** | `claude-sonnet-5-5` | 300,000 | 900 | 3 | 3（資料模型 DSL，#86）、4（程式碼服務的 migration，#53；見下） |
 | A06 | Backend Agent | 後端開發 | **是** | `claude-sonnet-5-5` | 600,000 | 1,800 | 3 | 4（#53） |
 | A07 | Frontend Agent | 前端開發 | **是** | `claude-sonnet-5-5` | 600,000 | 1,800 | 3 | 4（#53） |
-| A08 | Workflow Agent | 流程自動化 | **是**（簽核流程 DSL；產生自動化流程尚未實作，P6-g2 #72） | `claude-sonnet-5-5` | 200,000 | 600 | 2 | 3（簽核流程 DSL，#86）、6（自動化流程，#72；見下） |
+| A08 | Workflow Agent | 流程自動化 | **是**（兩個子圖：簽核流程 DSL〔`workflow` 階段〕與自動化流程草稿〔`automation` 階段，P6-g2 #72〕） | `claude-sonnet-5-5` | 200,000 | 600 | 2 | 3（簽核流程 DSL，#86）、6（自動化流程，P6-g2 #72；見下） |
 | A09 | QA Agent | 自動測試（平台邏輯：依 DSL 產生 API、權限、流程測試並在 QA 環境執行） | **是**（平台邏輯，不呼叫模型；右邊的模型、預算、逾時、重試只是 seed 的初值，不使用，見下；P5-b1 #75） | `claude-sonnet-5-5` | 200,000 | 600 | 2 | 5（P5-b1 #75；模型版 P5-b2 #140） |
 | A10 | Security Agent | 資安檢查（平台邏輯：Semgrep、Trivy、gitleaks 掃描閘門） | **是**（平台邏輯，不呼叫模型；右邊的模型、預算、逾時、重試只是 seed 的初值，不使用，見下） | `claude-sonnet-5-5` | 200,000 | 600 | 2 | 5（P5-c #74） |
 | A11 | DevOps Agent | 建置及部署（平台邏輯：建置與檢查、合併、測試環境部署；正式發布需人工核准） | **是**（平台邏輯，不呼叫模型；右邊的模型、預算、逾時、重試只是 seed 的初值，不使用，見下；P5-e2 #77） | `claude-sonnet-5-5` | 200,000 | 600 | 2 | 5 |
@@ -38,11 +38,11 @@
 | 項目 | 內容 |
 |---|---|
 | 位置 | `apps/agent-engine/jb_one_agents/orchestrator/`（`stages.py`、`planner.py`） |
-| 工作 | 依 `POST /ai/generate` 建立任務樹：一個父任務（A01、`task_type` generate）＋ 13 個階段子任務；決定下一個可執行階段；由子任務彙總父任務狀態；定義合法的狀態轉換（`TRANSITIONS`） |
+| 工作 | 依 `POST /ai/generate` 建立任務樹：一個父任務（A01、`task_type` generate）＋ 14 個階段子任務；決定下一個可執行階段；由子任務彙總父任務狀態；定義合法的狀態轉換（`TRANSITIONS`） |
 | 輸入 | 一句話需求、對話、附件 id（由 API 層交給 Orchestrator 規劃） |
 | 輸出 | 任務樹（`agent_tasks`）、狀態與 SSE 事件、`estimated_steps`；不產出文件，不呼叫模型 |
 | 工具 | 無 |
-| 階段 | 13 個，依序：`requirement`（A02）→ 確認文件閘門 → `app_skeleton`（A03）→ `data_model`（A05）→ `ui`（A04）→ `workflow`（A08）→ `app_release`（A11）→ `architecture`（A03，服務合約）→ `database`（A05）→ `backend`（A06）→ `frontend`（A07）→ `build`（A11）→ `deployment`（A11）→ `testing`（A09，P5-b1 #75）。`requirement` 之後父任務停在**確認文件閘門**（`waiting_user`、`waiting_reason=confirm_documents`），專案 Owner 或發起人確認六份文件後 `POST /ai/tasks/{id}/continue`，worker 才依序執行四個 DSL 階段與 `app_release`（Metadata 階段，#86，見下）；之後 `architecture` 產出服務合約：沒有任何服務時 `database`／`backend`／`frontend`／`build`／`deployment` 改成 `skipped`（Metadata 應用不需要程式碼服務）；有服務時等 Project Owner 確認合約（第二道閘門），確認後 worker 依序執行 `database`（A05）、`backend`（A06）、`frontend`（A07）、`build`（建置與檢查）、`deployment`（測試環境部署：合併閘門、合併 PR、正式 image、新版本（DSL 沿用測試版本）、部署，P4-f #54）。`app_release`、`build` 與 `deployment` 都是平台邏輯、不呼叫模型（A11 在 AI Agent 中心顯示「平台邏輯，不呼叫模型」，模型、預算等設定對這些階段沒有作用）。worker 設 `CODE_AUTO_MERGE_ENABLED=false` 時不執行 `deployment`，停在「建置通過、待合併」（父任務 queued、`result.code_status=awaiting_merge`）。`testing`（A09）是最後一個階段（平台邏輯，見下方 A09）：`deployment` 成功之後、或程式碼階段全部 skipped 時接在 `architecture` 之後執行，QA 沒有通過時父任務 `failed`（`qa_failed`）。`security`（A10）不在新任務樹上，但保留 key 與名稱給舊任務樹（Phase 2 建立的 `not_implemented` 子任務）顯示；舊任務樹上 `not_implemented` 的 `testing` 子任務也照樣顯示（不改舊資料）。安全檢查（P5-c #74）併入 `build`／`deployment` 的建置（A10 平台邏輯），不另建階段。#86 之前建立的任務樹沒有 Metadata 階段，不受閘門影響。A12 不在任務樹上 |
+| 階段 | 14 個，依序：`requirement`（A02）→ 確認文件閘門 → `app_skeleton`（A03）→ `data_model`（A05）→ `ui`（A04）→ `workflow`（A08）→ `app_release`（A11）→ `automation`（A08，自動化流程，P6-g2 #72）→ `architecture`（A03，服務合約）→ `database`（A05）→ `backend`（A06）→ `frontend`（A07）→ `build`（A11）→ `deployment`（A11）→ `testing`（A09，P5-b1 #75）。`requirement` 之後父任務停在**確認文件閘門**（`waiting_user`、`waiting_reason=confirm_documents`），專案 Owner 或發起人確認六份文件後 `POST /ai/tasks/{id}/continue`，worker 才依序執行四個 DSL 階段與 `app_release`（Metadata 階段，#86，見下）；`app_release` 之後 `automation`（A08）依部署後的 DSL 產生自動化流程草稿，需求沒有自動化需要時 `skipped`（見下方「A08 自動化流程」）；之後 `architecture` 產出服務合約：沒有任何服務時 `database`／`backend`／`frontend`／`build`／`deployment` 改成 `skipped`（Metadata 應用不需要程式碼服務）；有服務時等 Project Owner 確認合約（第二道閘門），確認後 worker 依序執行 `database`（A05）、`backend`（A06）、`frontend`（A07）、`build`（建置與檢查）、`deployment`（測試環境部署：合併閘門、合併 PR、正式 image、新版本（DSL 沿用測試版本）、部署，P4-f #54）。`app_release`、`build` 與 `deployment` 都是平台邏輯、不呼叫模型（A11 在 AI Agent 中心顯示「平台邏輯，不呼叫模型」，模型、預算等設定對這些階段沒有作用）。worker 設 `CODE_AUTO_MERGE_ENABLED=false` 時不執行 `deployment`，停在「建置通過、待合併」（父任務 queued、`result.code_status=awaiting_merge`）。`testing`（A09）是最後一個階段（平台邏輯，見下方 A09）：`deployment` 成功之後、或程式碼階段全部 skipped 時接在 `architecture` 之後執行，QA 沒有通過時父任務 `failed`（`qa_failed`）。`security`（A10）不在新任務樹上，但保留 key 與名稱給舊任務樹（Phase 2 建立的 `not_implemented` 子任務）顯示；舊任務樹上 `not_implemented` 的 `testing` 子任務也照樣顯示（不改舊資料）。安全檢查（P5-c #74）併入 `build`／`deployment` 的建置（A10 平台邏輯），不另建階段。#86 之前建立的任務樹沒有 Metadata 階段，不受閘門影響；P6-g2 之前建立的任務樹沒有 `automation` 階段，照樣顯示。`automation` 失敗時父任務 `failed`（失敗原因 `automation_invalid`），但應用已部署在測試環境。A12 不在任務樹上 |
 | 併發 | 全平台同時執行上限由 worker 的 `concurrency` 控制（`AI_MAX_CONCURRENT_TASKS`，預設 10） |
 
 ### A02 Requirement Agent
@@ -75,18 +75,19 @@
 
 ### Metadata 階段：A03／A05／A04／A08 的 DSL 子圖與 `app_release`（#86）
 
-需求文件確認後（continue），任務樹依序產生 Application DSL 的四個段落並部署到測試環境。四個 Agent 共用同一個生成迴圈（`agents/generation/core.py`），各自只交自己負責的段落：
+需求文件確認後（continue），任務樹依序產生 Application DSL 的四個階段並部署到測試環境。四個 Agent 共用同一個生成迴圈（`agents/generation/core.py`），各自只交自己負責的段落；A08 另有第二個子圖 `automation`（部署後產生自動化流程草稿，P6-g2 #72，見「A08 自動化流程」）：
 
 | 階段 | Agent | 位置 | 提交工具 | 交付的段落（DSL 片段） | 產出卡 |
 |---|---|---|---|---|---|
-| `app_skeleton` | A03 | `agents/architect/dsl/` | `submit_app_skeleton` | `app`（名稱、說明，沒有 code）、`roles`、`menu`，加上給後面階段的 `skeleton`（modules、entities、pages、row_scopes） | 模組與選單 |
+| `app_skeleton` | A03 | `agents/architect/dsl/` | `submit_app_skeleton` | `app`（名稱、說明，沒有 code）、`roles`、`menu`，加上給後面階段的 `skeleton`（modules、entities、pages、row_scopes；pages 的型別含 `report`，P6-g2 #72） | 模組與選單 |
 | `data_model` | A05 | `agents/database/dsl/` | `submit_data_model` | `entities`、`permissions` | 資料模型 |
-| `ui` | A04 | `agents/ui/` | `submit_pages` | `pages`、`dashboards` | 頁面 |
+| `ui` | A04 | `agents/ui/` | `submit_pages` | `pages`、`dashboards`、`reports`（P6-g2 #72 起報表由 A04 產生） | 頁面（counts 含 `report`、`reports`） |
 | `workflow` | A08 | `agents/workflow/` | `submit_approvals` | `approvals`（可為空陣列） | 簽核流程 |
 
-- **工具**：只有模型的提交工具與唯讀的 `read_dsl_schema`（`section` 為 `app`／`roles`／`menu`／`entities`／`fields`／`permissions`／`pages`／`dashboards`／`approvals`／`conditions`，回傳 `jb_one_dsl.json_schema()` 對應段落）。**沒有資料庫、HTTP、shell、repo 工具，輸入不含任何應用資料列**；工具邊界由 `apps/agent-engine/tests/test_engine_generation.py` 固定（每個階段 `tools ⊆ {read_dsl_schema}`、`GenerationInputs` 欄位固定）。
+- **工具**：只有模型的提交工具與唯讀的 `read_dsl_schema`（`section` 為 `app`／`roles`／`menu`／`entities`／`fields`／`permissions`／`pages`／`dashboards`／`approvals`／`reports`／`conditions`，回傳 `jb_one_dsl.json_schema()` 對應段落）。**沒有資料庫、HTTP、shell、repo 工具，輸入不含任何應用資料列**；工具邊界由 `apps/agent-engine/tests/test_engine_generation.py` 固定（每個階段 `tools ⊆ {read_dsl_schema}`、`GenerationInputs` 欄位固定）。
 - **輸入**：已確認的五份 Markdown 與 `REQUIREMENTS.json` 的 `structured`、專案摘要、前面階段的 `dsl_fragment`、應用代碼與名稱，以及（修改時）測試環境目前版本的 DSL。
 - **流程**：LangGraph `context → generate → finish`。`generate` 強制呼叫工具；提交後先過 Pydantic 與「段落驗證」（用 `jb_one_dsl.validate` 組一份暫時 DSL，只保留路徑落在本階段段落的錯誤，再加自訂檢查），不合格就回 `is_error` 的 tool_result（列出 JSON 路徑與訊息，最多 20 條）讓模型重交。提交次數上限＝`max(agents.max_retries, 0) + 1`，回合上限 12（含查 Schema）；超過 → `AI_DSL_INVALID`（任務失敗原因 `dsl_invalid`，訊息列出前 5 條路徑）；`max_tokens` 截斷 → `AI_OUTPUT_TRUNCATED`。
+- **報表（P6-g2 #72）**：報表（`reports`，P6-e #66）改由 A04 產生。A03 的 skeleton 在需求提到報表時為每份報表規劃一個 `report` 頁（`report` 欄位填報表代碼）並放進選單；A04 的 `submit_pages` 一起交 report 頁、報表 widget 與 `reports` 報表定義（`read_dsl_schema` 的 `pages`、`dashboards` 不再隱藏 `report` 型別，也可查 `reports`），三者放同一個片段才能一起驗證引用。`app_release` 組裝時用 UI 片段的 `reports`；**舊任務的 UI 片段沒有 `reports` 鍵時沿用上一版 DSL 的報表**（P6-g2 之前的行為）。修改時保留既有報表代碼（自動化流程的「匯出報表」節點會引用它們）。
 - **修改（修改既有應用）**：有上一版 DSL 時 `mode=revision`，prompt 要求**保留既有 code 與欄位型別、只做加法**（ADR-0015）。
 - **子任務 `result`**：`summary`、`dsl_fragment`、`artifact`（產出卡，由程式從片段產生、不靠模型）、`attempts`、`mode`；片段不寫進 `specifications`、也不發訊息。
 - `max_tokens`：A03／A08 16,000、A05／A04 32,000。每次成功的階段至少 1 次模型呼叫。
@@ -172,11 +173,33 @@ API 只能啟用／停用與調每小時上限（`PUT /ops/settings`），不能
 | 不做的事 | 不做自動修正迴圈、不產生 E2E、不用模型產生案例（P5-b2 #140）；QA 失敗只回報，使用者處理後手動重跑 |
 | 細節 | [APPLICATION_DSL.md](APPLICATION_DSL.md)「平台自動測試」、[ARCHITECTURE.md](ARCHITECTURE.md)「QA 執行環境」、[API_SPEC.md](API_SPEC.md)〈QA 執行〉、[SECURITY.md](SECURITY.md)「QA 執行環境與合成身分」 |
 
-**A08 的自動化流程產生（P6-g2，#72，尚未實作）**：A08 目前只在 Metadata 階段產簽核流程 DSL（#86）。P6-g2 規劃的輸入是已確認需求的 `processes`、`roles`、應用 DSL（資料模型、簽核定義、頁面）與知識庫檢索結果；輸出是自動化流程定義清單（觸發、節點圖、收件人規則、需要的外部連線，以 draft 寫入 `automation_flows`）與「需人工提供」清單。簽核定義屬於 DSL，不由它產生自動化流程；簽核在 Metadata Runtime（ADR-0011），n8n 只做周邊。產出前以白名單驗證節點（ADR-0019），**不得使用 Code 節點**；平台側的流程表、API、節點與收件人解析已在 P6-b、P6-c 完成。這張票原本等 Phase 3，Phase 3 已完成，可以開工。
+### A08 自動化流程（`automation` 階段，P6-g2 #72，ADR-0022）
+
+A08 有兩個子圖、同一個 Agent 代碼：`workflow`（Metadata 階段，產 DSL 的 `approvals`，#86）與 `automation`（部署後產生 n8n 自動化流程**草稿**）。兩個階段共用 A08 的模型、Token 預算、逾時與重試設定（Agent 管理頁只有一列 A08）。簽核本身屬於 DSL、由 Metadata Runtime 執行（ADR-0011），自動化流程只做簽核與資料異動周邊的通知、提醒、排程寄送報表與外部串接（n8n 只當受控執行器，ADR-0019）。
+
+| 項目 | 內容 |
+|---|---|
+| 位置 | `apps/agent-engine/jb_one_agents/agents/workflow/automation/`（`catalog.py` 節點與參數目錄、`schema.py` 提交工具的輸入、`validate.py` 驗證、`compile.py` 流程規格 → n8n 定義、`graph.py` 子圖、`prompt.py`、`summary.py` 對話訊息與產出卡、`ports.py` 與 worker 的介面、`examples.py` prompt 範例）；worker `jb_one_worker/automation_runtime.py`（`DbAutomationRuntime`）；平台寫入 `apps/api/app/services/automation_drafts.py` |
+| 階段 | 任務樹的第七個階段 `automation`，排在 `app_release` 之後、`architecture` 之前：流程要引用**部署後**的 DSL（實體、狀態、動作、簽核關卡、角色、報表）；不排在程式碼階段之後，因為 `CODE_AUTO_MERGE_ENABLED=false` 時任務會停在 `deployment` 之前，流程永遠等不到；`testing`（A09）仍是最後一個階段 |
+| 輸入 | 已確認的需求文件與 `REQUIREMENTS.json` 的 `structured`、這次 `app_release` 部署版本的 DSL（沒有就用應用目前的測試版本）、平台登記的事件型別（`EVENT_TYPES`）、這個專案先前由 Agent 產生的流程與規格（修改時沿用 key）、對話最新一則使用者訊息、知識庫檢索結果。**沒有任何應用資料列、使用者 ID 或外部連線 ID** |
+| 輸出 | 自動化流程草稿：寫入 `automation_flows`（`source='agent'`、`status='draft'`）與 `automation_flow_versions`，不啟用、不同步 n8n；對話裡的說明訊息（新增或差異、需人工提供的項目、確認啟用的提示）；產出卡 kind `automation_flows`；子任務 `result`：`summary`、`flows`、`manual_inputs`、`knowledge`、`artifact`、`attempts`、`mode`（`new`／`revision`），欄位見 [API_SPEC.md](API_SPEC.md) 的 `automation` 子任務 |
+| 流程 | LangGraph `context → retrieve → generate → save`：`context` 讀輸入並判斷有沒有自動化訊號；`retrieve` 檢索知識庫；`generate` 強制呼叫 `submit_automation_flows`，驗證不合格以 `tool_result(is_error)` 帶 JSON 路徑重交；`save` 編譯並寫成草稿、發對話訊息 |
+| 模型與工具 | 模型只有提交工具 `submit_automation_flows`（沒有 `read_dsl_schema`：DSL 的實體、狀態、動作、關卡、角色、報表代碼直接寫在 prompt）；內部工具只有節點呼叫的 `knowledge_search`。**沒有任何能呼叫 n8n、外部連線、HTTP、shell 或資料庫的工具**；草稿由 worker 的 runtime 寫入 |
+| 流程規格 | 模型交的是**流程規格**（`flows`，最多 20 條），不是 n8n JSON：`key`（小寫代碼，修改時沿用）、`name`、`description`、`trigger`（`event_type`、`entity`、`cron`、`environment`，預設 `production`）、`connections`（外部連線的 key、類型 `smtp`／`teams_webhook`／`http`、用途）、`nodes`（最多 30 個，`after`／`branch` 組成樹狀分支）、`manual_inputs`（外部連線以外需人工提供的項目） |
+| 節點白名單 | Agent 只能用 6 種節點（`AGENT_NODE_TYPES`）：收件人解析 `jbOneRecipients`、送 Email `jbOneSendEmail`、送 Teams `jbOneSendTeams`、呼叫外部連線／匯出報表 `jbOneExternalCall`（`operation` 為 `invoke` 或 `reportExport`）、等待 `wait`、IF `if`。比平台的 `ALLOWED_NODE_TYPES` 窄：**不能用 Code 節點**（可發任意 HTTP 請求）、Webhook、Set、Merge、Switch。觸發節點、篩選事件的 IF 與回報執行結果節點由平台編譯時補（模型放了會被擋）；`baseUrl`、簽章金鑰佔位、`flowId` 等固定參數也由平台補 |
+| 驗證規則 | 先過 Pydantic（工具的 JSON Schema），再過 `flow_issues()`：節點型別在白名單；觸發事件型別存在於平台登記的事件；`record.*`／`approval.*` 要指定存在於 DSL 的實體，其他事件不能指定實體；`schedule.tick` 要有合法的 5 欄位 cron（`Asia/Taipei`），其他事件不能有 cron；收件人規則合法（不能指定個別使用者；`role` 只能是 `project:owner`、`project:member`；`app_role` 要是 DSL 的角色；`current_approver` 只能用在應用事件）；IF 的欄位值（狀態、動作、簽核關卡）要在 DSL，且只能用在應用事件；`reportExport` 的報表代碼要在 DSL；引用的連線要已宣告且類型相符、宣告的連線要被用到；節點名稱不重複也不用保留名稱；`after`／`branch` 找得到對象；送 Email／Teams 前要先有收件人解析；至少一個動作節點。寫入前平台再驗一次：`validate_definition`、`normalize_cron`、節點 ⊆ `COMPILED_NODE_TYPES`（兩層白名單） |
+| 提交與重試 | 沿用 Metadata 階段的提交迴圈（`submit_loop`）：提交次數上限＝`max(agents.max_retries, 0) + 1`，回合上限 12；超過 → `AI_AUTOMATION_INVALID`（任務失敗原因 `automation_invalid`，父任務 `failed`，但應用已部署在測試環境，重新執行只重跑這個階段之後的部分）；`max_tokens`（16,000）截斷 → `AI_OUTPUT_TRUNCATED` |
+| 跳過規則 | 先看已確認的需求文件、結構化需求與最新訊息有沒有「通知、提醒、排程、每月、逾期、Email、Teams、串接、API、報表…」等關鍵字（`SIGNAL_KEYWORDS`；英文要完整的字，避免 `rapid` 誤判 `api`），都沒有而且專案沒有 Agent 先前產生的流程 → **不呼叫模型**直接略過；模型判斷不需要（`flows` 給空陣列）也略過。Agent 回 `stage_status="skipped"`、`skip_reason`（`no_signal`／`no_flows`），worker 把子任務 `running → skipped`（`TRANSITIONS["running"]` 多了 `skipped`），父任務照常往下跑 |
+| 草稿寫入 | `save_agent_drafts`：新 key → `draft` v1；既有 key → 定義或觸發有變才產新版本（舊版本不改），沒變就 `unchanged`；**流程啟用中時不改觸發事件型別與 cron**（已在 n8n 跑的版本是照原本的觸發設計的），對話說明要停用後再改；新版本不會自動推送，要「啟用新版本」。名稱撞到既有流程時加「（AI）」。一律不啟用、不同步 n8n；系統稽核 `automation.flow.create`／`automation.flow.version.create` 帶 `details.source="agent"` |
+| 確認啟用 | Agent 不知道連線 ID，定義裡放 `__JB_ONE_CONNECTION_<KEY>__` 佔位。Project Owner（有流程管理權限者）在工作區右欄「自動化流程草稿」按「確認啟用」（`POST /automation-flows/{id}/confirm`）：每個佔位換成一條啟用中、允許這個 Project、類型相符的外部連線（剛好一條可用就自動用，多條要選，沒有就 409 `AUTOMATION_CONNECTION_REQUIRED` 請 IT Admin 建立），產新版本後走既有的啟用流程。綁定記在 `agent_spec.connections[].connection_id`，Agent 之後重新產生同一條流程時沿用。還有佔位的流程 `POST /activate` 也回 409 |
+| 修改 | 沿用需求修改機制：在同一段對話說「逾期三天再提醒一次」＝新的生成任務（需求文件新版 → 確認 → continue → DSL 修改 → 部署 → `automation`）。`automation` 拿到先前的流程規格與最新訊息，沿用 key 產新版本；程式（不靠模型）比對兩版規格，在對話說明差異（觸發、節點增減與調整、新的外部連線） |
+| 知識庫 | 以系統摘要、流程名稱與最新訊息（加上「通知 提醒 時限 簽核」，最多 600 字）檢索（`knowledge_search`，最多 5 段，任務發起者的可見範圍，ADR-0018），命中段落以來源編號放進 prompt；檢索失敗只記警告、不中斷。**執行日誌**（`agent_executions.log`）：`knowledge_search`（`query_chars`、`limit`、`hit_count`、`hits`，不寫段落全文與查詢句）、`save_automation_drafts`（寫入的流程 id、名稱、版本、`created`／`updated`／`unchanged`），以及各步驟（`context`、`retrieve`、`generate`、`save`）的 `started`／`completed` |
+| 預設環境 | 規格的 `environment` 預設 `production`：Agent 產生的流程預設只處理**正式環境**的應用事件，避免測試資料寄給真人（ADR-0021）；需求明確要測試環境才用 `test` |
+| 細節 | [ADR-0022](adr/0022-workflow-agent-compiles-flow-specs-into-drafts.md)、[API_SPEC.md](API_SPEC.md)「自動化流程」、[integrations/n8n/README.md](../integrations/n8n/README.md)「AI 產生的流程」、[AGENT_RULES.md](AGENT_RULES.md) |
 
 ## Gateway 與知識庫給 Agent 的能力（P6-f，#70）
 
-Agent 只透過 `AgentRuntime` 與 AI Gateway 取得下列能力，不直連任何供應商或資料表。Requirement Agent 已在 #64 接上知識庫檢索（見上方 A02 的「知識庫」）；Workflow Agent（A08）目前只產簽核流程 DSL、不讀知識庫；產生自動化流程與接知識庫是 P6-g2（#72），**尚未實作**。
+Agent 只透過 `AgentRuntime` 與 AI Gateway 取得下列能力，不直連任何供應商或資料表。Requirement Agent 已在 #64 接上知識庫檢索（見上方 A02 的「知識庫」）；Workflow Agent（A08）的 `automation` 階段在 P6-g2（#72）也接上知識庫檢索（見上方「A08 自動化流程」）；A08 的 `workflow` 階段（簽核流程 DSL）仍不讀知識庫。
 
 ### Gateway：`embed()`
 

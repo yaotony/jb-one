@@ -12,6 +12,8 @@ from jb_one_agents.orchestrator.planner import (
     INACTIVE_STATUSES,
     REMAINING_STAGES_KEY,
     REMAINING_STAGES_SKIPPED,
+    STAGE_SKIPPED,
+    STAGE_STATUS_KEY,
     TASK_STATUSES,
     TERMINAL_STATUSES,
     TRANSITIONS,
@@ -24,9 +26,11 @@ from jb_one_agents.orchestrator.planner import (
     next_runnable,
     plan_generation,
     skips_remaining_stages,
+    stage_skipped,
     stages_after,
 )
 from jb_one_agents.orchestrator.stages import (
+    AUTOMATION_STAGE_KEY,
     CODE_STAGE_KEYS,
     DEFERRED_STAGES,
     GENERATION_STAGE_KEYS,
@@ -40,6 +44,7 @@ from jb_one_agents.orchestrator.stages import (
 )
 
 __all__ = [
+    "AUTOMATION_STAGE_KEY",
     "CODE_STAGE_KEYS",
     "CONTINUE_INPUT_KEY",
     "DEFERRED_STAGES",
@@ -55,6 +60,8 @@ __all__ = [
     "REMAINING_STAGES_SKIPPED",
     "STAGES",
     "STAGES_BY_KEY",
+    "STAGE_SKIPPED",
+    "STAGE_STATUS_KEY",
     "TASK_STATUSES",
     "TERMINAL_STATUSES",
     "TRANSITIONS",
@@ -71,5 +78,6 @@ __all__ = [
     "next_runnable",
     "plan_generation",
     "skips_remaining_stages",
+    "stage_skipped",
     "stages_after",
 ]

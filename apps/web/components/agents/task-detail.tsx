@@ -66,6 +66,15 @@ export function describeLogEntry(entry: Record<string, unknown>): string {
       if (entry.tool === "knowledge_search" && Array.isArray(entry.hits)) {
         return `knowledge_search：命中 ${entry.hits.length} 個段落`;
       }
+      if (entry.tool === "save_automation_drafts" && Array.isArray(entry.flows)) {
+        const change = { created: "新增", updated: "新版本", unchanged: "未變更" } as Record<string, string>;
+        const items = entry.flows.map((flow) => {
+          const f = (flow ?? {}) as Record<string, unknown>;
+          const label = change[String(f.change)] ?? text(f.change) ?? "";
+          return `${text(f.name) ?? "—"}（${label}${label ? " " : ""}v${num(f.version) ?? "?"}）`;
+        });
+        return `寫入自動化流程草稿：${items.join("、")}`;
+      }
       return text(entry.tool) ?? "工具呼叫";
     }
     case "warning":

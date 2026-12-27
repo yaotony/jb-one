@@ -21,6 +21,10 @@
 - `automation_flow_runs`：執行紀錄，由 n8n 回報（`POST /automation/runs/report`）或平台重跑時建立。
 - `event_outbox.target_flow_id`：NULL＝廣播事件（送 `jb-one-events`）；有值＝某條流程的副本
   （送 `jb-one-flows/{flow_id}`）。
+
+Workflow Agent 的草稿（P6-g2，#72）：`source='agent'` 的流程多三個欄位——`source_task_id`
+（產生它的生成任務）、`agent_key`（Agent 的流程代碼，同 Project 唯一；修改時同 key 產新版本）、
+`agent_spec`（Agent 交的流程規格：觸發、節點圖、需要的外部連線、需人工提供的項目）。
 """
 
 from __future__ import annotations
@@ -132,6 +136,7 @@ class AutomationFlow(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         CheckConstraint(_in("status", FLOW_STATUSES), name="status_valid"),
         CheckConstraint(_in("source", FLOW_SOURCES), name="source_valid"),
         CheckConstraint("current_version >= 1", name="current_version_positive"),
+        CheckConstraint("agent_key IS NULL OR source = 'agent'", name="agent_key_source"),
         CheckConstraint(
             f"(trigger_event_type = '{SCHEDULE_TICK_EVENT}') = (cron IS NOT NULL)",
             name="cron_matches_trigger",
@@ -150,6 +155,14 @@ class AutomationFlow(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             "project_id",
             "trigger_event_type",
             postgresql_where=text("status = 'active'"),
+        ),
+        # Agent 的流程代碼在同一個 Project 內唯一（P6-g2 #72）
+        Index(
+            "uq_automation_flows_project_agent_key",
+            "project_id",
+            "agent_key",
+            unique=True,
+            postgresql_where=text("agent_key IS NOT NULL"),
         ),
     )
 
@@ -171,6 +184,12 @@ class AutomationFlow(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     created_by: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
+    # Workflow Agent 的草稿（P6-g2 #72）
+    source_task_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("agent_tasks.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    agent_key: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    agent_spec: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
 
 
 class AutomationFlowVersion(UUIDPrimaryKeyMixin, Base):

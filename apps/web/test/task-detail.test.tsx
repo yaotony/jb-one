@@ -299,6 +299,20 @@ describe("任務明細頁 /agents/tasks/[id]", () => {
     expect(describeLogEntry({ type: "tool", tool: "knowledge_search", hits: [] })).toBe("knowledge_search：命中 0 個段落");
   });
 
+  it("describeLogEntry：寫入自動化流程草稿", () => {
+    expect(
+      describeLogEntry({
+        type: "tool",
+        tool: "save_automation_drafts",
+        flows: [
+          { name: "簽核逾期提醒", version: 1, change: "created" },
+          { name: "結案通知", version: 2, change: "updated" },
+          { name: "月報", version: 3, change: "unchanged" },
+        ],
+      }),
+    ).toBe("寫入自動化流程草稿：簽核逾期提醒（新增 v1）、結案通知（新版本 v2）、月報（未變更 v3）");
+  });
+
   it("describeLogEntry：未知 type 原樣顯示，缺欄位不會壞", () => {
     expect(describeLogEntry({ type: "mystery", foo: 1 })).toBe('{"type":"mystery","foo":1}');
     expect(describeLogEntry({ type: "llm_call" })).toContain("未知模型");

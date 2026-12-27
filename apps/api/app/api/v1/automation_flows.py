@@ -7,6 +7,7 @@
 | `POST /projects/{pid}/automation-flows` | 管理；未封存 |
 | `GET /automation-flows/{id}`、`…/versions`、`…/versions/{v}`、`…/runs` | read＋可見性 |
 | `PATCH /automation-flows/{id}`、`POST …/versions`、`POST …/activate` | 管理；未封存 |
+| `POST /automation-flows/{id}/confirm`（AI 流程：綁定連線並啟用，P6-g2 #72） | 管理；未封存 |
 | `POST /automation-flows/{id}/deactivate`、`DELETE /automation-flows/{id}` | 管理 |
 | `POST /projects/{pid}/automation-flows/disable-all` | 只有 `automation.manage` |
 | `POST /automation/runs/report` | n8n 的 HMAC 簽章（不需要登入） |
@@ -16,6 +17,8 @@
 （`services.automation_flows`）。看不到 Project 一律 404。
 
 啟用：平台把目前版本推送到 n8n（建立或更新 workflow → activate），任何一步失敗回 502、狀態不變。
+定義裡還有外部連線佔位（Workflow Agent 的草稿，P6-g2 #72）時回 409
+`AUTOMATION_CONNECTION_REQUIRED`，要用「確認啟用」選連線（`services.automation_drafts`）。
 停用：平台先停（狀態 disabled、未送出的副本事件改 failed），再盡力停用 n8n 的 workflow；
 n8n 失敗仍回 200，`meta.n8n_synced=false`。
 """
@@ -48,11 +51,13 @@ from app.models import (
 )
 from app.schemas.auth import MessageData
 from app.schemas.automation import (
+    AgentFlowInfo,
     AutomationCatalog,
     CatalogEventType,
     CreatorRef,
     DisableAllFailure,
     DisableAllResult,
+    FlowConfirm,
     FlowCreate,
     FlowData,
     FlowStatus,
@@ -68,6 +73,7 @@ from app.schemas.automation import (
     VersionDetail,
 )
 from app.schemas.common import ErrorCode, ErrorResponse, SuccessResponse
+from app.services import automation_drafts as drafts
 from app.services import automation_flows as flows
 from app.services.audit import AuditRecorder, get_audit_recorder, system_entry
 from app.services.automation_schedule import next_fire, normalize_cron
@@ -174,9 +180,29 @@ async def _serialize(
                 activated_at=flow.activated_at,
                 created_at=flow.created_at,
                 updated_at=flow.updated_at,
+                source_task_id=flow.source_task_id,
+                agent=_agent_info(flow),
             )
         )
     return items
+
+
+def _agent_info(flow: AutomationFlow) -> AgentFlowInfo | None:
+    """Workflow Agent 產生的流程（P6-g2 #72）：從 `agent_spec` 取摘要、連線與需人工提供的項目。"""
+    spec = flow.agent_spec
+    if flow.source != "agent" or not isinstance(spec, dict) or flow.agent_key is None:
+        return None
+    try:
+        return AgentFlowInfo.model_validate(
+            {
+                "key": flow.agent_key,
+                "summary": str(spec.get("description") or flow.description or ""),
+                "manual_inputs": spec.get("manual_inputs") or [],
+                "connections": spec.get("connections") or [],
+            }
+        )
+    except ValidationError:
+        return None
 
 
 async def _flow_data(session: AsyncSession, current: CurrentUser, flow_id: uuid.UUID) -> FlowData:
@@ -650,20 +676,21 @@ async def activate_flow(
     session: SessionDep,
     audit: AuditDep,
 ) -> SuccessResponse[FlowData]:
-    """把目前版本推送到 n8n 並啟用；已啟用時用最新版本覆寫（重新啟用）。"""
-    settings = _settings(request)
+    """把目前版本推送到 n8n 並啟用；已啟用時用最新版本覆寫（重新啟用）。
+
+    AI 產生、還沒綁外部連線的流程回 409 `AUTOMATION_CONNECTION_REQUIRED`（要用「確認啟用」）。
+    """
     flow, project, can_manage = await flows.load_flow_for_read(
         session, current, flow_id, for_update=True
     )
     flows.require_manage(can_manage)
     flows.ensure_not_archived(project)
-    api_key = settings.n8n_api_key_value
-    if api_key is None:
-        raise AppError(
-            503,
-            ErrorCode.N8N_NOT_CONFIGURED,
-            "尚未設定 N8N_API_KEY，無法把流程推送到 n8n（請 IT Admin 在 n8n 建立 API key）",
-        )
+    version = await _current_version(session, flow)
+    await drafts.ensure_connections_bound(session, flow, version.definition)
+    return await _push_and_activate(request, session, audit, current, flow, project, version)
+
+
+async def _current_version(session: AsyncSession, flow: AutomationFlow) -> AutomationFlowVersion:
     version = await session.scalar(
         select(AutomationFlowVersion).where(
             AutomationFlowVersion.flow_id == flow.id,
@@ -671,6 +698,27 @@ async def activate_flow(
         )
     )
     assert version is not None  # noqa: S101 - 版本與流程同交易建立
+    return version
+
+
+async def _push_and_activate(
+    request: Request,
+    session: AsyncSession,
+    audit: AuditRecorder,
+    current: CurrentUser,
+    flow: AutomationFlow,
+    project: Project,
+    version: AutomationFlowVersion,
+) -> SuccessResponse[FlowData]:
+    """推送 `version` 到 n8n 並啟用（建立或更新 workflow → activate）；失敗回 502、狀態不變。"""
+    settings = _settings(request)
+    api_key = settings.n8n_api_key_value
+    if api_key is None:
+        raise AppError(
+            503,
+            ErrorCode.N8N_NOT_CONFIGURED,
+            "尚未設定 N8N_API_KEY，無法把流程推送到 n8n（請 IT Admin 在 n8n 建立 API key）",
+        )
     secret = (
         settings.n8n_webhook_secret.get_secret_value()
         if settings.n8n_webhook_secret is not None
@@ -726,6 +774,64 @@ async def activate_flow(
         {"version": flow.active_version, "n8n_workflow_id": flow.n8n_workflow_id},
     )
     return SuccessResponse(data=await _flow_data(session, current, flow.id))
+
+
+@router.post(
+    "/automation-flows/{flow_id}/confirm",
+    response_model=SuccessResponse[FlowData],
+    responses=_errors(401, 403, 404, 409, 422, 502, 503),
+)
+async def confirm_flow(
+    request: Request,
+    flow_id: uuid.UUID,
+    payload: FlowConfirm,
+    current: ReadUser,
+    session: SessionDep,
+    audit: AuditDep,
+) -> SuccessResponse[FlowData]:
+    """確認啟用 Workflow Agent 產生的流程（P6-g2 #72）：綁定外部連線（必要時產新版本）後推送並啟用。
+
+    `connections`：連線 key → 外部連線 ID；只有一條可用連線的 key 可以省略。缺連線回 409
+    `AUTOMATION_CONNECTION_REQUIRED`（`details` 列出可選的連線），指定的連線不能用回 422。
+    """
+    flow, project, can_manage = await flows.load_flow_for_read(
+        session, current, flow_id, for_update=True
+    )
+    flows.require_manage(can_manage)
+    flows.ensure_not_archived(project)
+    if flow.source != drafts.AGENT_SOURCE:
+        raise AppError(
+            409, ErrorCode.CONFLICT, "只有 AI 產生的流程需要確認；這條流程請直接按「啟用」"
+        )
+    version = await _current_version(session, flow)
+    bound = await drafts.bind_connections(session, flow, version.definition, payload.connections)
+    if bound is not None:
+        definition, connections = bound
+        normalized = flows.validate_definition(definition)
+        flow.current_version += 1
+        version = AutomationFlowVersion(
+            flow_id=flow.id,
+            version=flow.current_version,
+            definition=normalized.definition,
+            node_types=normalized.node_types,
+            note="確認啟用：綁定外部連線",
+            created_by=current.user.id,
+        )
+        session.add(version)
+        # 記下綁定的連線：Agent 之後重新產生同一條流程時沿用，不用再選一次
+        flow.agent_spec = drafts.with_bindings(flow.agent_spec or {}, connections)
+        await session.flush()
+        await audit.record(
+            "automation.flow.version.create",
+            RESOURCE,
+            flow.id,
+            {
+                "version": flow.current_version,
+                "node_count": len(normalized.definition["nodes"]),
+                "connections": connections,
+            },
+        )
+    return await _push_and_activate(request, session, audit, current, flow, project, version)
 
 
 async def _deactivate_in_n8n(request: Request, workflow_id: str | None) -> tuple[bool, str | None]:

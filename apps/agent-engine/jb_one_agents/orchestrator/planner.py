@@ -7,7 +7,9 @@ handed_over`。不參與彙總的狀態（`INACTIVE_STATUSES`）：
 
 - `not_implemented`：舊任務樹上尚未實作的佔位階段（固定狀態）。
 - `skipped`（#52）：服務合約沒有任何服務，程式碼階段由 worker 從 queued 改成 skipped；
-  需求階段是純問答（#64，結果帶 `remaining_stages="skipped"`）時，之後的階段全部改成 skipped。
+  需求階段是純問答（#64，結果帶 `remaining_stages="skipped"`）時，之後的階段全部改成 skipped；
+  自動化流程階段（P6-g2 #72）判斷需求沒有自動化需要時回 `stage_status="skipped"`，
+  worker 把它從 running 改成 skipped（`STAGE_STATUS_KEY`）。
 
 服務合約有服務時（#52）：架構設計子任務 `waiting_user` 等 Project Owner 確認合約；確認後子任務
 `succeeded`、父任務 `waiting_user → queued` 並交給 worker，依序執行程式碼階段（#53）。
@@ -58,8 +60,9 @@ TRANSITIONS: dict[str, frozenset[str]] = {
     # skipped：服務合約沒有服務時，程式碼階段直接略過（#52）
     "queued": frozenset({"running", "failed", "cancelled", "handed_over", "skipped"}),
     # queued：程式碼階段完成、停在「建置通過、待合併」等下一個 Agent（#53）
+    # skipped：自動化流程階段判斷不需要（P6-g2 #72，`STAGE_STATUS_KEY`）
     "running": frozenset(
-        {"queued", "waiting_user", "succeeded", "failed", "cancelled", "handed_over"}
+        {"queued", "waiting_user", "succeeded", "failed", "cancelled", "handed_over", "skipped"}
     ),
     # 使用者回覆釐清後子任務改回 queued 等 worker 接手（#28）；父任務由 worker 轉 running
     # Project Owner 確認服務合約時，等待確認的架構設計子任務直接 succeeded（#52）
@@ -83,6 +86,10 @@ GENERATE_TASK_TYPE = "generate"
 # 之後的 Metadata 生成、發布、架構設計與程式碼階段都沒有東西可做。
 REMAINING_STAGES_KEY = "remaining_stages"
 REMAINING_STAGES_SKIPPED = "skipped"
+# 階段結果的旗標（P6-g2 #72）：`stage_status="skipped"`＝這個階段自己判斷不需要做（例如需求沒有
+# 通知、排程、串接或報表寄送，自動化流程階段不產生任何流程）；worker 把子任務 running → skipped
+STAGE_STATUS_KEY = "stage_status"
+STAGE_SKIPPED = "skipped"
 
 
 class InvalidTransitionError(ValueError):
@@ -162,6 +169,11 @@ def next_runnable[T: ChildState](children: Sequence[T]) -> T | None:
 def skips_remaining_stages(result: Mapping[str, Any] | None) -> bool:
     """階段結果要求略過之後的全部階段（#64，見 `REMAINING_STAGES_KEY`）。"""
     return (result or {}).get(REMAINING_STAGES_KEY) == REMAINING_STAGES_SKIPPED
+
+
+def stage_skipped(result: Mapping[str, Any] | None) -> bool:
+    """階段結果表示「這個階段自己判斷不需要做」（P6-g2 #72，見 `STAGE_STATUS_KEY`）。"""
+    return (result or {}).get(STAGE_STATUS_KEY) == STAGE_SKIPPED
 
 
 def stages_after[T: ChildState](children: Sequence[T], order_index: int) -> list[T]:

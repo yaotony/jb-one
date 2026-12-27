@@ -2,6 +2,7 @@ import type {
   AutomationCatalog,
   DeactivateMeta,
   DisableAllResult,
+  FlowConfirm,
   FlowCreate,
   FlowData,
   FlowStatus,
@@ -90,6 +91,14 @@ export const deleteFlow = (id: string, options?: ApiClientOptions): Promise<ApiR
 
 export const activateFlow = (id: string, options?: ApiClientOptions): Promise<ApiResult<FlowData>> =>
   authFetch<FlowData>(`${flowUrl(id)}/activate`, { method: "POST" }, options);
+
+/** AI 產生的流程逐條確認啟用；需要外部連線時帶 `connections`（連線 key → 外部連線 id）。 */
+export const confirmFlow = (
+  id: string,
+  connections?: FlowConfirm["connections"],
+  options?: ApiClientOptions,
+): Promise<ApiResult<FlowData>> =>
+  authFetch<FlowData>(`${flowUrl(id)}/confirm`, jsonBody("POST", connections ? { connections } : {}), options);
 
 /** 平台先停；`meta.n8n_synced=false` 時 n8n 那邊沒停成功（流程在平台已不會再收到事件）。 */
 export async function deactivateFlow(

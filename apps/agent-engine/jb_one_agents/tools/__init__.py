@@ -7,7 +7,7 @@ Agent 能用的工具；測試以註冊表斷言 A12 沒有任何 `database` 類
 |---|---|---|---|
 | `read_attachment_text` | attachments | A02 | 讀本對話附件的文字（圖片經 Gateway 辨識並遮罩） |
 | `write_document` | documents | A02、A03 | 把一份規格文件寫成 `specifications` 的新版本 |
-| `knowledge_search` | knowledge | A02 | 檢索企業知識庫（#64）：發起者的可見範圍，只經 runtime |
+| `knowledge_search` | knowledge | A02、A08 | 檢索企業知識庫（#64）：發起者可見範圍，只經 runtime |
 | `query_logs` | logs | A12 | 唯讀查 Loki 日誌（`tools/ops.py`） |
 | `query_metrics` | metrics | A12 | 唯讀查 Prometheus 指標 |
 | `query_task_records` | task_records | A12 | 唯讀查 Agent 任務與執行紀錄的中繼資料 |
@@ -37,6 +37,7 @@ DSL 的 JSON Schema，是純函式，不是應用的資料庫 schema）；Agent 
 | A03 架構設計（服務合約，#52） | `write_document` |
 | A03 應用架構（DSL，#86） | `read_dsl_schema` |
 | A05 資料模型（DSL，#86）、A04 UI、A08 流程 | `read_dsl_schema` |
+| A08 自動化流程（P6-g2 #72） | `knowledge_search`（節點呼叫）；模型只有 `submit_automation_flows` |
 | `app_release`（#86，平台邏輯、不呼叫模型） | 無 |
 | A12 維運（#57） | 四個 `query_*` 唯讀查詢、`execute_remediation` |
 | A05 資料庫設計（#53） | `repo.read_*`、`repo.write_files`、`contract.read`、`dsl.read` |
@@ -241,6 +242,9 @@ DATABASE_TOOLS: tuple[str, ...] = (
 )
 # Metadata 階段（#86）：四個 DSL Agent 只有提交工具（模型輸出）與唯讀的 DSL Schema 查詢
 GENERATION_TOOLS: tuple[str, ...] = (READ_DSL_SCHEMA,)
+# 自動化流程（A08，P6-g2 #72）：檢索知識庫由節點呼叫；模型只能用提交工具，流程草稿由 runtime 寫入
+# （沒有任何呼叫 n8n、外部連線或資料庫的工具）
+AUTOMATION_TOOLS: tuple[str, ...] = (KNOWLEDGE_SEARCH_TOOL_NAME,)
 # app_release 是平台邏輯，沒有任何工具
 RELEASE_TOOLS: tuple[str, ...] = ()
 BACKEND_TOOLS: tuple[str, ...] = CODE_TOOL_NAMES
@@ -259,13 +263,14 @@ AGENT_TOOLS: dict[str, tuple[str, ...]] = {
     "A05": (*DATABASE_TOOLS, READ_DSL_SCHEMA),
     "A06": BACKEND_TOOLS,
     "A07": FRONTEND_TOOLS,
-    "A08": GENERATION_TOOLS,
+    "A08": (*GENERATION_TOOLS, *AUTOMATION_TOOLS),
     "A12": MAINTENANCE_TOOLS,
 }
 
 __all__ = [
     "AGENT_TOOLS",
     "ARCHITECT_CONTRACT_TOOLS",
+    "AUTOMATION_TOOLS",
     "BACKEND_TOOLS",
     "BUILD_STAGE_TOOLS",
     "CODE_TOOL_NAMES",

@@ -63,6 +63,10 @@ DSL 片段（存在子任務 `result.dsl_fragment`），`app_release` 組裝、�
 worker 程序內**部署到測試環境（`DbAppReleaseRuntime`）。子任務 `result.artifact` 是產出卡，
 `stage.completed` 之後多推一個 `artifact.created`；片段與產出卡不合併進父任務 `result`。
 
+自動化流程（P6-g2 #72）：`app_release` 之後的 `automation` 階段（A08）用 `DbAutomationRuntime`
+讀部署後的 DSL、寫流程草稿（不啟用、不同步 n8n）。Agent 回 `stage_status="skipped"`（需求沒有
+自動化需要）時子任務 running → skipped（推 `task.status`），父任務照常往下跑。
+
 異常紀錄（#48）：階段失敗後檢查同一個 Agent 是否連續失敗達門檻、Gateway 是否熔斷
 （`ops_monitor.monitor.after_stage_failure`），達到就建立異常紀錄；檢查失敗不影響任務。
 """
@@ -86,6 +90,7 @@ from app.services.task_events import EventType, publish_events, record_event
 from app.services.task_failures import (
     AGENT_ERROR,
     ATTACHMENT_PARSE_FAILED,
+    AUTOMATION_INVALID,
     DEPLOY_FAILED,
     DEPLOY_REJECTED,
     DSL_INVALID,
@@ -110,6 +115,7 @@ from jb_one_agents.orchestrator import (
     documents_gate_pending,
     next_runnable,
     skips_remaining_stages,
+    stage_skipped,
     stages_after,
 )
 from jb_one_llm import GatewayError
@@ -122,6 +128,7 @@ from jb_one_worker.agent_runtime import (
     log_entry,
 )
 from jb_one_worker.app_release_runtime import DbAppReleaseRuntime
+from jb_one_worker.automation_runtime import DbAutomationRuntime
 from jb_one_worker.code_runtime import RUN_STARTED_KEY, DbCodeRuntime
 from jb_one_worker.concurrency import acquire_slot, release_and_dispatch
 from jb_one_worker.ops_monitor.monitor import after_stage_failure
@@ -142,9 +149,22 @@ _AGENT_REASONS = {
     "APP_DEPLOYMENT_IN_PROGRESS": DEPLOY_FAILED,
     "QA_FAILED": QA_FAILED,
     "QA_ENVIRONMENT_UNAVAILABLE": QA_ERROR,
+    "AI_AUTOMATION_INVALID": AUTOMATION_INVALID,
 }
-# 子任務結果合併進父任務時略過：錯誤另存、DSL 片段與產出卡留在子任務（#86）
-_PARENT_RESULT_EXCLUDE = frozenset({"error", "dsl_fragment", "artifact"})
+# 子任務結果合併進父任務時略過：錯誤另存、DSL 片段與產出卡留在子任務（#86）；
+# 自動化流程（P6-g2 #72）的流程清單與階段旗標也留在子任務
+_PARENT_RESULT_EXCLUDE = frozenset(
+    {
+        "error",
+        "dsl_fragment",
+        "artifact",
+        "flows",
+        "manual_inputs",
+        "knowledge",
+        "stage_status",
+        "skip_reason",
+    }
+)
 DOCUMENTS_READY_MESSAGE = (
     "需求文件 v{version} 已產出。請在右欄確認這一版文件，再按「開始生成應用」；"
     "要修改需求，直接在這裡說明，AI 會產生新版文件。"
@@ -488,6 +508,14 @@ class TaskRunner:
                 model_name=model_name,
                 used_tokens=used,
             )
+        elif definition is not None and definition.automation_stage:
+            runtime = DbAutomationRuntime(
+                self._res,
+                snapshot,
+                execution_id=execution_id,
+                model_name=model_name,
+                used_tokens=used,
+            )
         elif definition is not None and definition.release_stage:
             runtime = DbAppReleaseRuntime(
                 self._res,
@@ -576,6 +604,12 @@ class TaskRunner:
                 )
                 return
             moment = tasks.now()
+            if error is None and result is not None and stage_skipped(result.data):
+                # 階段自己判斷不需要做（P6-g2 #72）：running → skipped，這次執行本身算成功
+                await self._commit(
+                    session, [await self._skip_self(session, child, execution, result, moment)]
+                )
+                return
             if error is None and result is not None:
                 tasks.transition(
                     child, "succeeded", at=moment, result={"summary": result.summary, **result.data}
@@ -620,6 +654,25 @@ class TaskRunner:
             ):
                 events += await self._skip_code_stages(session, child)
             await self._commit(session, events)
+
+    async def _skip_self(
+        self,
+        session: AsyncSession,
+        child: AgentTask,
+        execution: AgentExecution,
+        result: AgentResult,
+        moment: Any,
+    ) -> TaskEvent:
+        tasks.transition(
+            child, "skipped", at=moment, result={"summary": result.summary, **result.data}
+        )
+        execution.status = "succeeded"
+        execution.completed_at = moment
+        execution.log = [
+            *execution.log,
+            log_entry("status", status="skipped", stage=child.stage),
+        ]
+        return await self._emit(session, child, "task.status", tasks.task_status_payload(child))
 
     async def _skip_remaining_stages(
         self, session: AsyncSession, child: AgentTask

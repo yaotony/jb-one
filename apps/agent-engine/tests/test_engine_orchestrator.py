@@ -38,7 +38,8 @@ class Child:
 
 
 def test_plan_lists_metadata_then_code_stages() -> None:
-    """#86：需求分析後面插入 5 個 Metadata 階段，服務合約與程式碼階段整段往後移。"""
+    """#86：需求分析後面插入 5 個 Metadata 階段，服務合約與程式碼階段整段往後移；
+    P6-g2 #72：自動化流程（A08）接在產生版本與測試部署之後。"""
     plan = plan_generation()
     assert [s.stage for s in plan.stages] == [
         "requirement",
@@ -47,6 +48,7 @@ def test_plan_lists_metadata_then_code_stages() -> None:
         "ui",
         "workflow",
         "app_release",
+        "automation",
         "architecture",
         "database",
         "backend",
@@ -62,6 +64,7 @@ def test_plan_lists_metadata_then_code_stages() -> None:
         "UI 生成",
         "流程",
         "產生版本與測試部署",
+        "自動化流程",
         "架構設計",
         "資料庫設計",
         "後端",
@@ -77,6 +80,7 @@ def test_plan_lists_metadata_then_code_stages() -> None:
         "A04",
         "A08",
         "A11",
+        "A08",
         "A03",
         "A05",
         "A06",
@@ -92,6 +96,7 @@ def test_plan_lists_metadata_then_code_stages() -> None:
         "requirement",
         *GENERATION_STAGE_KEYS,
         RELEASE_STAGE_KEY,
+        "automation",
         "architecture",
         "testing",
     ]
@@ -111,7 +116,7 @@ def test_plan_lists_metadata_then_code_stages() -> None:
     deployment = agent_for_stage("deployment")
     assert deployment is not None and deployment.code == "A11"
     assert deployment.code_stage and not deployment.uses_model
-    assert len(STAGES) == 13
+    assert len(STAGES) == 14
     # Metadata 階段的 Agent 與 registry 的階段代碼一致（同一個 Agent 代碼可以有多個階段）
     for stage in plan.stages:
         definition = agent_for_stage(stage.stage)
@@ -255,6 +260,7 @@ def test_transitions() -> None:
     check_transition("failed", "queued")  # 重新執行
     check_transition("queued", "skipped")  # 合約沒有服務（#52）
     check_transition("waiting_user", "succeeded")  # Owner 確認合約（#52）
+    check_transition("running", "skipped")  # 自動化流程判斷不需要（P6-g2 #72）
     for current, target in [
         ("cancelled", "queued"),
         ("handed_over", "queued"),
@@ -262,7 +268,7 @@ def test_transitions() -> None:
         ("not_implemented", "running"),
         ("queued", "succeeded"),
         ("skipped", "queued"),
-        ("running", "skipped"),
+        ("skipped", "running"),
     ]:
         with pytest.raises(InvalidTransitionError):
             check_transition(current, target)
