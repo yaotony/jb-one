@@ -24,6 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from jb_one_dsl import ApplicationDsl
 from jb_one_runtime.api.apps import authenticate, load_application
+from jb_one_runtime.app_events import AppSource
 from jb_one_runtime.cache import AppEntry
 from jb_one_runtime.db import AppTarget
 from jb_one_runtime.errors import ErrorCode, RuntimeAppError
@@ -55,6 +56,17 @@ class RequestContext:
     @property
     def has_roles(self) -> bool:
         return bool(self.role_codes)
+
+    @property
+    def event_source(self) -> AppSource:
+        """寫應用事件（`app_events.emit`）用的來源資訊。"""
+        return AppSource(
+            application_id=self.entry.application_id,
+            code=self.entry.code,
+            name=self.entry.name,
+            target=self.target,
+            dsl=self.dsl,
+        )
 
 
 def app_access_denied() -> RuntimeAppError:

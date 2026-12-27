@@ -2,11 +2,14 @@
 
 啟動方式：`uvicorn jb_one_runtime.main:create_app --factory --port 8001`。
 engine 與 Redis client 在 `create_app` 建立（不連線），測試可以不跑 lifespan 直接用
-`httpx.ASGITransport`；lifespan 才啟動訂閱 Redis 失效通知的背景任務。
+`httpx.ASGITransport`；lifespan 才啟動背景任務：訂閱 Redis 失效通知，以及簽核逾期提醒
+（`approvals/overdue.py`，`APPROVAL_OVERDUE_HOURS` 為 0 時不啟動）。
 """
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 from collections import OrderedDict
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -17,6 +20,7 @@ from redis.asyncio import Redis
 
 from jb_one_runtime.api import approvals, apps, directory, health, internal, records
 from jb_one_runtime.api.environment import APP_PREFIXES, environment_dependency
+from jb_one_runtime.approvals.overdue import run_overdue_loop
 from jb_one_runtime.cache import AppCache, DslCache, InvalidationSubscriber
 from jb_one_runtime.db import create_admin_engine, create_runtime_engine
 from jb_one_runtime.errors import register_exception_handlers
@@ -40,9 +44,27 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         )
     subscriber = InvalidationSubscriber(settings.redis_url, app.state.app_cache)
     subscriber.start()
+    stop = asyncio.Event()
+    overdue: asyncio.Task[None] | None = None
+    if settings.approval_overdue_hours > 0:
+        overdue = asyncio.create_task(
+            run_overdue_loop(
+                app.state.runtime_engine,
+                app.state.dsl_cache,
+                overdue_hours=settings.approval_overdue_hours,
+                interval_seconds=settings.approval_overdue_scan_interval_seconds,
+                stop=stop,
+            ),
+            name="approval-overdue",
+        )
     try:
         yield
     finally:
+        stop.set()
+        if overdue is not None:
+            overdue.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await overdue
         await subscriber.stop()
         await app.state.redis.aclose()
         await app.state.runtime_engine.dispose()

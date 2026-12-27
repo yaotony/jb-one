@@ -149,11 +149,24 @@ class ApprovalWorld:
         return [{**dict(row), "changes": json.loads(row["changes"])} for row in rows]
 
     async def outbox(self, record_id: str) -> list[dict[str, Any]]:
-        rows = await self.fetch("SELECT event_type, payload FROM <s>outbox ORDER BY id")
-        events = [
-            {"event_type": row["event_type"], "payload": json.loads(row["payload"])} for row in rows
+        """這筆記錄的應用事件（平台 `event_outbox` 的廣播事件，#68），依發生順序。"""
+        rows = await fetch_all(
+            self.db.database_url,
+            "SELECT event_type, payload, project_id, actor_user_id, status FROM event_outbox "
+            "WHERE target_flow_id IS NULL AND payload->>'record_id' = $1 "
+            "ORDER BY occurred_at, created_at",
+            record_id,
+        )
+        return [
+            {
+                "event_type": row["event_type"],
+                "payload": json.loads(row["payload"]),
+                "project_id": row["project_id"],
+                "actor_user_id": row["actor_user_id"],
+                "status": row["status"],
+            }
+            for row in rows
         ]
-        return [e for e in events if e["payload"]["record_id"] == record_id]
 
     async def deactivate(self, who: str) -> None:
         await self.sql("UPDATE users SET status = 'disabled' WHERE id = $1", self.users[who].id)

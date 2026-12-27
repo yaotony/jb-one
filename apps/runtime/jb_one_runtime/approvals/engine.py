@@ -10,7 +10,8 @@
    `not_allowed`）、欄位驗證、`fields[].required`（執行後必須有值）、`require_comment`。
 6. 422 `APPROVER_UNRESOLVED`：有簽核步驟時，送出當下解析核准人；任何一群解析不到人。
 7. 寫入：欄位與 `set_fields`、`state`、`approval_instances`／`approval_steps`、`record_history`、
-   `outbox`。所有步驟的條件都不成立時，簽核直接完成，記錄進入 `to`。
+   應用事件（同一個交易寫平台 `event_outbox`，`app_events`）。所有步驟的條件都不成立時，簽核直接
+   完成，記錄進入 `to`。
 
 **核准／退回**（`decide`）：記錄必須有進行中的簽核（否則 409），使用者在目前這一關有自己的列
 （否則 403），而且還是 `pending`（否則 409）。退回必填意見。同一位核准人若同時在這一關的多個群，
@@ -31,8 +32,11 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from jb_one_dsl.v1_0 import models as m
-from jb_one_runtime.approvals import outbox, resolver
+from jb_one_runtime import app_events
+from jb_one_runtime.app_events import AppEvent, ApprovalRef, RecordRef
+from jb_one_runtime.approvals import resolver
 from jb_one_runtime.approvals.access import is_approver
+from jb_one_runtime.approvals.current import pending_approvers
 from jb_one_runtime.approvals.tables import (
     APPROVED,
     CANCELLED,
@@ -381,41 +385,41 @@ async def run_transition(
             comment=parsed.comment,
             transition=transition.code,
         )
-        base = {
-            "app_code": ctx.app_code,
-            "environment": ctx.target.environment,
-            "entity": et.code,
-            "record_id": rid,
-            "title": _title(et, merged),
-            "transition": transition.code,
-            "from_state": state,
-            "to_state": new_state,
-            "actor_id": ctx.user_id,
-            "occurred_at": now,
-            "instance_id": instance_id,
-        }
-        events: list[tuple[str, dict[str, Any]]] = []
+        record = RecordRef(
+            entity=et.entity,
+            approval=et.approval,
+            record_id=rid,
+            title=_title(et, merged),
+            applicant_id=ctx.user_id if transition.steps else row["created_by"],
+        )
+        info = ApprovalRef(
+            transition=transition.code,
+            from_state=state,
+            to_state=new_state,
+            instance_id=instance_id,
+            step=first.step.code if first is not None else None,
+            current_approver_ids=(
+                {u for _, users in first.groups for u in users} if first is not None else ()
+            ),
+        )
+        source = ctx.event_source
+        kinds: list[str] = []
         if transition.steps:
-            approvers = (
-                {u for _, users in first.groups for u in users} if first is not None else set()
-            )
-            events.append(
-                (
-                    "record.submitted",
-                    outbox.event_payload(
-                        **base,
-                        step=first.step.code if first else None,
-                        next_approver_ids=approvers,
-                    ),
-                )
-            )
+            kinds.append(app_events.APPROVAL_SUBMITTED)
             if first is None:
-                events.append(("approval.completed", outbox.event_payload(**base)))
+                kinds.append(app_events.APPROVAL_COMPLETED)
         else:
-            events.append(("record.transitioned", outbox.event_payload(**base)))
+            kinds.append(app_events.RECORD_TRANSITIONED)
         if new_state != state and _is_final(et, new_state):
-            events.append(("record.closed", outbox.event_payload(**base)))
-        await outbox.emit(conn, ctx.target, events)
+            kinds.append(app_events.RECORD_CLOSED)
+        await app_events.emit(
+            conn,
+            source,
+            [
+                AppEvent(kind, app_events.payload(source, record, info), now, ctx.user_id)
+                for kind in kinds
+            ],
+        )
         result_row, data = await _result(conn, ctx, et, rid, now)
     return await _respond(ctx, et, result_row, data)
 
@@ -538,7 +542,6 @@ async def decide(
         step_state = current[0]["step_state"]
         state = current_state(et, row)
         new_state = state
-        next_approvers: set[uuid.UUID] = set()
         instance_status = IN_PROGRESS
         next_seq: int | None = None
         updates: dict[uuid.UUID, str] = dict(outcome.updates)
@@ -547,7 +550,6 @@ async def decide(
             if later:
                 next_seq = later[0]
                 upcoming = [s for s in step_rows if s["seq"] == next_seq]
-                next_approvers = {s["approver_user_id"] for s in upcoming}
                 new_state = upcoming[0]["step_state"]
             else:
                 instance_status = APPROVED
@@ -597,56 +599,42 @@ async def decide(
             transition=instance["transition"],
             step_code=current[0]["step_code"],
         )
-        base = {
-            "app_code": ctx.app_code,
-            "environment": ctx.target.environment,
-            "entity": et.code,
-            "record_id": rid,
-            "title": _title(et, row),
-            "transition": instance["transition"],
-            "from_state": state,
-            "to_state": new_state,
-            "actor_id": ctx.user_id,
-            "occurred_at": now,
-            "instance_id": instance["id"],
-            "step": current[0]["step_code"],
-        }
-        events: list[tuple[str, dict[str, Any]]] = []
+        source = ctx.event_source
+        record = RecordRef(
+            entity=et.entity,
+            approval=et.approval,
+            record_id=rid,
+            title=_title(et, row),
+            applicant_id=instance["requested_by"],
+        )
+        info = ApprovalRef(
+            transition=instance["transition"],
+            from_state=state,
+            to_state=new_state,
+            instance_id=instance["id"],
+            step=current[0]["step_code"],
+            current_approver_ids=await pending_approvers(conn, ctx.target, instance["id"]),
+        )
+
+        def event(kind: str, **extra: Any) -> AppEvent:
+            return AppEvent(
+                kind, app_events.payload(source, record, info, **extra), now, ctx.user_id
+            )
+
+        events: list[AppEvent] = []
         if decision == "approve":
-            events.append(
-                (
-                    "approval.approved",
-                    outbox.event_payload(
-                        **base, step_completed=outcome.step_done, next_approver_ids=next_approvers
-                    ),
-                )
-            )
+            events.append(event(app_events.APPROVAL_APPROVED, step_completed=outcome.step_done))
             if instance_status == APPROVED:
-                events.append(("approval.completed", outbox.event_payload(**base)))
+                events.append(event(app_events.APPROVAL_COMPLETED))
         else:
-            events.append(
-                (
-                    "approval.rejected",
-                    outbox.event_payload(
-                        **base,
-                        step_rejected=outcome.step_done,
-                        requested_by=instance["requested_by"],
-                    ),
-                )
-            )
+            events.append(event(app_events.APPROVAL_REJECTED, step_rejected=outcome.step_done))
+            if instance_status == REJECTED:
+                events.append(event(app_events.APPROVAL_RETURNED))
         if new_state != state and _is_final(et, new_state):
-            events.append(("record.closed", outbox.event_payload(**base)))
-        await outbox.emit(conn, ctx.target, _stringify(events))
+            events.append(event(app_events.RECORD_CLOSED))
+        await app_events.emit(conn, source, events)
         result_row, data = await _result(conn, ctx, et, rid, now)
     return await _respond(ctx, et, result_row, data)
-
-
-def _stringify(events: list[tuple[str, dict[str, Any]]]) -> list[tuple[str, dict[str, Any]]]:
-    """payload 裡單一的 uuid（例如 `requested_by`）轉成字串，JSONB 才存得進去。"""
-    return [
-        (kind, {k: str(v) if isinstance(v, uuid.UUID) else v for k, v in payload.items()})
-        for kind, payload in events
-    ]
 
 
 @dataclass(frozen=True)

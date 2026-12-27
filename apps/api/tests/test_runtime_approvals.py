@@ -119,9 +119,11 @@ async def test_full_scenario_submit_approve_assign_start_close(world: ApprovalWo
     assert set(history[6]["changes"]) == {"actual_hours", "closed_at", "progress"}
     assert history[6]["comment"] == "完成" and history[6]["actor_id"] == s1.id
 
+    # 應用事件（#68）：同一個交易寫進平台 event_outbox，依發生順序
     events = await world.outbox(record_id)
     assert [e["event_type"] for e in events] == [
-        "record.submitted",
+        "record.created",
+        "approval.submitted",
         "approval.approved",
         "approval.completed",
         "record.transitioned",
@@ -130,15 +132,28 @@ async def test_full_scenario_submit_approve_assign_start_close(world: ApprovalWo
         "record.transitioned",
         "record.closed",
     ]
-    submitted = events[0]["payload"]
-    assert submitted["next_approver_ids"] == [str(pm.id)]
-    assert submitted["title"] == "新增報表" and submitted["actor_id"] == str(a1.id)
-    assert submitted["from_state"] == "draft" and submitted["to_state"] == "pending_manager"
-    assert events[1]["payload"]["step_completed"] is True
-    # payload 不含姓名、email 等個資
+    assert {e["project_id"] for e in events} == {uuid.UUID(str(world.app.project["id"]))}
+    assert {e["status"] for e in events} == {"pending"}
+    assert [e["actor_user_id"] for e in events[:3]] == [a1.id, a1.id, pm.id]
+    submitted = events[1]["payload"]
+    assert submitted["application"]["code"] == world.app.code
+    assert submitted["environment"] == "test"
+    assert submitted["entity"]["code"] == "work_request"
+    assert submitted["record_id"] == record_id and submitted["detail_page"] == "request_detail"
+    assert submitted["applicant_id"] == str(a1.id)
+    assert submitted["current_approver_ids"] == [str(pm.id)]
+    assert submitted["title"] == "新增報表"
+    assert submitted["from_state"]["code"] == "draft"
+    assert submitted["to_state"] == {"code": "pending_manager", "name": "待主管核准"}
+    assert submitted["step"]["code"] == "manager_approval"
+    approved = events[2]["payload"]
+    assert approved["step_completed"] is True and approved["current_approver_ids"] == []
+    assert approved["applicant_id"] == str(a1.id)  # 申請人仍是送出的人，不是核准人
+    # payload 不含姓名、email 等個資，也沒有 title 以外的欄位值
     for event in events:
         text = str(event["payload"])
         assert a1.username not in text and a1.email not in text and pm.email not in text
+        assert "12.5" not in text  # estimated_hours
 
     # 明細的異動紀錄帶 transition 與 step 名稱
     entries = ok(await world.call("a1", "GET", f"{world.record(record_id)}/history"))
@@ -186,12 +201,19 @@ async def test_reject_and_resubmit_keeps_both_rounds(world: ApprovalWorld) -> No
     assert chain[1]["steps"][0]["groups"][0]["approvers"][0]["comment"] == "請補上預算"
     events = [e["event_type"] for e in await world.outbox(record_id)]
     assert events == [
-        "record.submitted",
+        "record.created",
+        "approval.submitted",
         "approval.rejected",
-        "record.submitted",
+        "approval.returned",
+        "record.updated",
+        "approval.submitted",
         "approval.approved",
         "approval.completed",
     ]
+    rows = await world.outbox(record_id)
+    assert rows[2]["payload"]["step_rejected"] is True
+    assert rows[3]["payload"]["to_state"]["code"] == "returned"
+    assert rows[4]["payload"]["changed_fields"] == ["title"]
 
 
 # ---- 條件門檻 ----
@@ -212,7 +234,7 @@ async def test_threshold_adds_it_review_step(world: ApprovalWorld) -> None:
     assert [i["record_id"] for i in ok(await world.inbox("s1"))] == [record_id]
     events = await world.outbox(record_id)
     assert events[-1]["event_type"] == "approval.approved"
-    assert events[-1]["payload"]["next_approver_ids"] == sorted([str(s1.id), str(s2.id)])
+    assert events[-1]["payload"]["current_approver_ids"] == sorted([str(s1.id), str(s2.id)])
 
     # 同一群（it_staff）任一人簽核就代表整群；另一人的列變成 skipped，也不在他的待簽
     ok(await world.decide("s2", record_id, "approve"))
@@ -395,7 +417,7 @@ async def test_no_manager_anywhere_is_422(world: ApprovalWorld) -> None:
     assert await world.state(record_id) == "draft"
     assert await world.instances(record_id) == []
     assert [h["action"] for h in await world.history(record_id)] == ["create"]
-    assert await world.outbox(record_id) == []
+    assert [e["event_type"] for e in await world.outbox(record_id)] == ["record.created"]
 
 
 async def test_record_user_field_empty_is_422(

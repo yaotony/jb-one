@@ -299,10 +299,11 @@ def test_parse_body() -> None:
 # ---- 固定表 ----
 
 
-def test_fixed_tables_v2_and_upgrade() -> None:
-    assert RUNTIME_SCHEMA_VERSION == 2
+def test_fixed_tables_v3_and_upgrade() -> None:
+    assert RUNTIME_SCHEMA_VERSION == 3
     create = {op.target: op.sql for op in fixed_table_operations("app_demo_test")}
     assert "approver_group integer NOT NULL DEFAULT 0" in create["approval_steps"]
+    assert "overdue_notified_at timestamptz NULL" in create["approval_steps"]
     assert "transition varchar(48) NULL" in create["record_history"]
     upgrades = upgrade_operations("app_demo_test", 1)
     assert {op.kind for op in upgrades} == {"upgrade_fixed_table"}
@@ -311,10 +312,17 @@ def test_fixed_tables_v2_and_upgrade() -> None:
         "approval_steps",
         "record_history",
     }
-    steps_sql = next(op.sql for op in upgrades if op.target == "approval_steps")
+    steps_sql = "\n".join(op.sql for op in upgrades if op.target == "approval_steps")
     assert 'ALTER TABLE "app_demo_test"."approval_steps" ADD COLUMN IF NOT EXISTS' in steps_sql
     assert 'CREATE INDEX IF NOT EXISTS "ix_approval_steps_instance"' in steps_sql
-    assert upgrade_operations("app_demo_test", 2) == []
+    assert "overdue_notified_at" in steps_sql  # v1 → v3 一次補齊
+    [v3] = upgrade_operations("app_demo_test", 2)
+    assert v3.target == "approval_steps"
+    assert v3.sql == (
+        'ALTER TABLE "app_demo_test"."approval_steps" '
+        "ADD COLUMN IF NOT EXISTS overdue_notified_at timestamptz NULL"
+    )
+    assert upgrade_operations("app_demo_test", 3) == []
 
 
 # ---- 待簽的明細頁代碼 ----

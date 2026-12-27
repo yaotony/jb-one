@@ -340,6 +340,7 @@ async def test_redeploy_upgrades_v1_fixed_tables(world: ApprovalWorld) -> None:
     for table, column in (
         ("approval_instances", "target_state"),
         ("approval_steps", "approver_group"),
+        ("approval_steps", "overdue_notified_at"),
         ("record_history", "transition"),
     ):
         await world.sql(f'ALTER TABLE "{schema}"."{table}" DROP COLUMN {column}')
@@ -359,11 +360,12 @@ async def test_redeploy_upgrades_v1_fixed_tables(world: ApprovalWorld) -> None:
     columns = {(r["table_name"], r["column_name"]) for r in rows}
     assert ("approval_instances", "target_state") in columns
     assert ("approval_steps", "approver_group") in columns
+    assert ("approval_steps", "overdue_notified_at") in columns
     assert ("record_history", "transition") in columns
     [meta] = await world.fetch(
         "SELECT runtime_schema_version FROM <s>schema_meta ORDER BY id DESC LIMIT 1"
     )
-    assert meta["runtime_schema_version"] == 2
+    assert meta["runtime_schema_version"] == 3
 
     # 再部署同一版：已是最新 → noop
     again = ok(await post_deploy(world.client, world.app.application_id, version["app_version_id"]))

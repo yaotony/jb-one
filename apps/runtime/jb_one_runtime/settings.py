@@ -83,6 +83,19 @@ class RuntimeSettings(BaseSettings):
         description="prepare 登記的身分夾具在 Redis 保留多久（秒）；過期後 execute 回 409",
     )
 
+    # ---- 簽核逾期提醒（P6-a2 #68）----
+    approval_overdue_hours: float = Field(
+        default=24.0,
+        ge=0,
+        le=24 * 365,
+        description=(
+            "簽核的某一關等待超過幾小時發 `approval.overdue`（同一關只提醒一次）；0＝不提醒"
+        ),
+    )
+    approval_overdue_scan_interval_seconds: float = Field(
+        default=300.0, ge=10, le=86400, description="多久掃描一次逾期的簽核（秒）"
+    )
+
     @field_validator("runtime_database_url", "runtime_admin_database_url")
     @classmethod
     def _require_asyncpg(cls, value: str) -> str:

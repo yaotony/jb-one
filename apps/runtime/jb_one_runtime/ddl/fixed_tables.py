@@ -8,6 +8,9 @@
 - v2（#84 簽核引擎）：`approval_instances` 加 `from_state`、`target_state`、`reject_to`；
   `approval_steps` 加 `step_name`、`step_state`、`approver_group`、`approver_type`、`activated_at`
   與 `(instance_id, seq)` 索引；`record_history` 加 `transition`、`step_code`。
+- v3（#68 逾期提醒）：`approval_steps` 加 `overdue_notified_at`（這一列已經發過 `approval.overdue`，
+  同一關只提醒一次）。`outbox` 表自 #68 起只有 QA 環境寫入（測試與正式環境的事件改寫平台的
+  `event_outbox`，ADR-0021），表保留不 DROP（ADR-0020）。
 """
 
 from __future__ import annotations
@@ -15,7 +18,7 @@ from __future__ import annotations
 from jb_one_runtime.contracts import DeployOperation
 from jb_one_runtime.ddl.sql import qualified, quote
 
-RUNTIME_SCHEMA_VERSION = 2
+RUNTIME_SCHEMA_VERSION = 3
 
 # 名稱 → (欄位定義, [(索引名稱, 索引定義的 `ON` 之後的部分)])
 _FIXED_TABLES: tuple[tuple[str, str, tuple[tuple[str, str], ...]], ...] = (
@@ -69,7 +72,8 @@ _FIXED_TABLES: tuple[tuple[str, str, tuple[tuple[str, str], ...]], ...] = (
   step_state varchar(48) NULL,
   approver_group integer NOT NULL DEFAULT 0,
   approver_type varchar(30) NULL,
-  activated_at timestamptz NULL""",
+  activated_at timestamptz NULL,
+  overdue_notified_at timestamptz NULL""",
         (
             ("ix_approval_steps_approver", "(approver_user_id, status)"),
             ("ix_approval_steps_instance", "(instance_id, seq)"),
@@ -147,6 +151,7 @@ _UPGRADES: dict[int, tuple[dict[str, tuple[str, ...]], dict[str, tuple[tuple[str
         },
         {"approval_steps": (("ix_approval_steps_instance", "(instance_id, seq)"),)},
     ),
+    3: ({"approval_steps": ("overdue_notified_at timestamptz NULL",)}, {}),
 }
 
 

@@ -307,7 +307,7 @@ async def test_routes_serve_each_environment(world: World) -> None:
     )
     assert listed.status_code == 200 and listed.json()["data"] == []
 
-    # 送簽：outbox 的 environment 是實際環境；主管的待簽依環境分開
+    # 送簽：事件（平台 event_outbox，#68）的 environment 是實際環境；主管的待簽依環境分開
     submitted = await world.call(
         world.applicant,
         "POST",
@@ -315,9 +315,15 @@ async def test_routes_serve_each_environment(world: World) -> None:
         body={},
     )
     assert submitted.status_code == 200, submitted.text
-    outbox = await world.query(f'SELECT payload FROM "{world.prod}".outbox ORDER BY id')  # noqa: S608
-    assert outbox
+    outbox = await world.query(
+        "SELECT event_type, payload FROM event_outbox "
+        "WHERE target_flow_id IS NULL AND payload->>'record_id' = $1 ORDER BY occurred_at",
+        record_id,
+    )
+    assert [row["event_type"] for row in outbox] == ["record.created", "approval.submitted"]
     assert {json.loads(row["payload"])["environment"] for row in outbox} == {"production"}
+    # 正式 schema 自己的 outbox 表不再寫入（保留為空表，ADR-0021）
+    assert await world.query(f'SELECT id FROM "{world.prod}".outbox') == []  # noqa: S608
 
     inbox_path = f"/runtime/internal/users/{world.manager.id}/inbox"
     prod_inbox = await world.client.get(
