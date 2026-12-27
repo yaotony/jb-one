@@ -62,7 +62,7 @@ const page = ["code", "type", "title"] as const;
 const SHAPES: Record<string, Shape> = {
   ApplicationDsl: shape<ApplicationDsl>()(
     ["dsl_version", "app", "roles", "entities", "pages", "menu", "permissions", "approvals", "dashboards", "services"],
-    [],
+    ["reports"],
   ),
   App: shape<Dsl.App>()(["code", "name"], ["description"]),
   Role: shape<Dsl.Role>()(["code", "name"], ["description", "default"]),
@@ -99,6 +99,7 @@ const SHAPES: Record<string, Shape> = {
   ),
   DashboardPage: shape<Dsl.DashboardPage>()([...page, "dashboard"], ["roles"]),
   EmbeddedServicePage: shape<Dsl.EmbeddedServicePage>()([...page, "service", "path"], ["roles"]),
+  ReportPage: shape<Dsl.ReportPage>()([...page, "report"], ["roles"]),
   ServicePageRef: shape<Dsl.ServicePageRef>()(["service", "page"], []),
   MenuPageItem: shape<Dsl.MenuPageItem>()(["name", "page"], ["roles"]),
   MenuServicePageItem: shape<Dsl.MenuServicePageItem>()(["name", "service_page"], ["roles"]),
@@ -123,7 +124,17 @@ const SHAPES: Record<string, Shape> = {
     ["code", "type", "title", "entity", "group_by", "aggregate"],
     ["condition", "field"],
   ),
+  ReportWidget: shape<Dsl.ReportWidget>()(["code", "type", "title", "report"], []),
   Dashboard: shape<Dsl.Dashboard>()(["code", "name", "widgets"], []),
+  ReportParameters: shape<Dsl.ReportParameters>()([], ["date_field", "default_range", "department_field"]),
+  ReportGroup: shape<Dsl.ReportGroup>()(["field"], ["period"]),
+  ReportMeasure: shape<Dsl.ReportMeasure>()(["code", "label", "aggregate"], ["field"]),
+  ReportSort: shape<Dsl.ReportSort>()(["by", "direction"], []),
+  ReportChart: shape<Dsl.ReportChart>()(["type"], ["measure"]),
+  Report: shape<Dsl.Report>()(
+    ["code", "name", "entity"],
+    ["description", "roles", "condition", "parameters", "group_by", "measures", "columns", "sort", "max_rows", "chart"],
+  ),
   ServiceEndpoint: shape<Dsl.ServiceEndpoint>()(["code", "method", "path"], []),
   ServicePage: shape<Dsl.ServicePage>()(["code", "title", "path"], []),
   ServiceAction: shape<Dsl.ServiceAction>()(["code", "name", "service", "method", "path"], ["roles", "confirm"]),
@@ -214,6 +225,11 @@ describe("Application DSL 型別與 JSON Schema 對齊", () => {
     expect(sorted(Dsl.HTTP_METHODS)).toEqual(sorted(enumOf("ServiceEndpoint", "method")));
     expect(sorted(Dsl.HTTP_METHODS)).toEqual(sorted(enumOf("ServiceAction", "method")));
     expect(sorted(Dsl.SERVICE_KINDS)).toEqual(sorted(enumOf("Service", "kind")));
+    expect(sorted(Dsl.REPORT_AGGREGATES)).toEqual(sorted(enumOf("ReportMeasure", "aggregate")));
+    expect(sorted(Dsl.REPORT_PERIODS)).toEqual(sorted(enumOf("ReportGroup", "period")));
+    expect(sorted(Dsl.REPORT_CHART_TYPES)).toEqual(sorted(enumOf("ReportChart", "type")));
+    expect(sorted(Dsl.REPORT_RANGES)).toEqual(sorted(enumOf("ReportParameters", "default_range")));
+    expect(sorted(Dsl.SORT_DIRECTIONS)).toEqual(sorted(enumOf("ReportSort", "direction")));
   });
 });
 
@@ -240,6 +256,7 @@ const PAGE_DEFS: Record<Dsl.PageType, string> = {
   detail: "DetailPage",
   dashboard: "DashboardPage",
   service: "EmbeddedServicePage",
+  report: "ReportPage",
 };
 const APPROVER_DEFS: Record<Dsl.ApproverType, string> = {
   role: "RoleApprover",
@@ -251,6 +268,7 @@ const WIDGET_DEFS: Record<Dsl.WidgetType, string> = {
   count: "CountWidget",
   sum: "SumWidget",
   group_by: "GroupByWidget",
+  report: "ReportWidget",
 };
 
 /** 檢查物件的鍵符合型別的鍵清單，回傳錯誤（路徑：訊息）。 */
@@ -318,6 +336,20 @@ function parseFixture(dsl: Json): string[] {
     errors.push(...checkKeys("Dashboard", d, p));
     (d.widgets as Json[]).forEach((w, j) => errors.push(...checkKeys(byType(WIDGET_DEFS, w), w, `${p}.widgets[${j}]`)));
   });
+  each("reports", (r, p) => {
+    errors.push(...checkKeys("Report", r, p));
+    if (r.parameters !== undefined) errors.push(...checkKeys("ReportParameters", r.parameters, `${p}.parameters`));
+    if (r.chart !== undefined) errors.push(...checkKeys("ReportChart", r.chart, `${p}.chart`));
+    ((r.group_by as Json[] | undefined) ?? []).forEach((g, j) =>
+      errors.push(...checkKeys("ReportGroup", g, `${p}.group_by[${j}]`)),
+    );
+    ((r.measures as Json[] | undefined) ?? []).forEach((m, j) =>
+      errors.push(...checkKeys("ReportMeasure", m, `${p}.measures[${j}]`)),
+    );
+    ((r.sort as Json[] | undefined) ?? []).forEach((s, j) =>
+      errors.push(...checkKeys("ReportSort", s, `${p}.sort[${j}]`)),
+    );
+  });
   each("services", (s, p) => {
     errors.push(...checkKeys("Service", s, p));
     ((s.endpoints as Json[] | undefined) ?? []).forEach((e, j) =>
@@ -349,7 +381,9 @@ describe("MVP 範例 DSL 在 TypeScript 這一側", () => {
     expect(dsl.permissions.every((p) => (Dsl.ROW_SCOPES as readonly string[]).includes(p.scope))).toBe(true);
     expect(conditionStep?.condition).toEqual({ field: "estimated_hours", op: "gt", value: 40 });
     expect(dashboardPage?.dashboard).toBe("overview");
-    expect(dsl.dashboards[0]?.widgets).toHaveLength(3);
+    expect(dsl.dashboards[0]?.widgets).toHaveLength(4);
+    const reportPage = dsl.pages.find((p): p is Dsl.ReportPage => p.type === "report");
+    expect(dsl.reports?.map((r) => r.code)).toContain(reportPage?.report);
   });
 
   it("嵌入頁、actions 與 service kind 也能依鍵清單解析", () => {

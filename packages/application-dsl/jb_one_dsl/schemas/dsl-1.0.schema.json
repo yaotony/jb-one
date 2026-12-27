@@ -56,6 +56,13 @@
         "$ref": "#/$defs/Dashboard"
       }
     },
+    "reports": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Report"
+      },
+      "description": "報表（P6-e）；選填，省略等於空陣列。"
+    },
     "services": {
       "type": "array",
       "items": {
@@ -1100,6 +1107,39 @@
       ],
       "additionalProperties": false
     },
+    "ReportPage": {
+      "type": "object",
+      "description": "報表頁：顯示 reports 段落的一份報表（篩選列、表格與圖表、匯出）。",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/Code"
+        },
+        "type": {
+          "const": "report"
+        },
+        "title": {
+          "$ref": "#/$defs/Name"
+        },
+        "roles": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Code"
+          },
+          "uniqueItems": true
+        },
+        "report": {
+          "$ref": "#/$defs/Code",
+          "description": "reports 的代碼。"
+        }
+      },
+      "required": [
+        "code",
+        "type",
+        "title",
+        "report"
+      ],
+      "additionalProperties": false
+    },
     "Page": {
       "oneOf": [
         {
@@ -1116,6 +1156,9 @@
         },
         {
           "$ref": "#/$defs/EmbeddedServicePage"
+        },
+        {
+          "$ref": "#/$defs/ReportPage"
         }
       ]
     },
@@ -1647,6 +1690,32 @@
       ],
       "additionalProperties": false
     },
+    "ReportWidget": {
+      "type": "object",
+      "description": "在 Dashboard 顯示一份報表（依報表的圖表型別呈現）。",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/Code"
+        },
+        "type": {
+          "const": "report"
+        },
+        "title": {
+          "$ref": "#/$defs/Name"
+        },
+        "report": {
+          "$ref": "#/$defs/Code",
+          "description": "reports 的代碼。"
+        }
+      },
+      "required": [
+        "code",
+        "type",
+        "title",
+        "report"
+      ],
+      "additionalProperties": false
+    },
     "Widget": {
       "oneOf": [
         {
@@ -1657,6 +1726,9 @@
         },
         {
           "$ref": "#/$defs/GroupByWidget"
+        },
+        {
+          "$ref": "#/$defs/ReportWidget"
         }
       ]
     },
@@ -1681,6 +1753,214 @@
         "code",
         "name",
         "widgets"
+      ],
+      "additionalProperties": false
+    },
+    "ReportParameters": {
+      "type": "object",
+      "description": "報表執行時可帶的參數：日期區間（from／to 或 range）與部門。",
+      "properties": {
+        "date_field": {
+          "$ref": "#/$defs/Code",
+          "description": "日期區間套用的欄位（date 或 datetime）。"
+        },
+        "default_range": {
+          "type": "string",
+          "enum": [
+            "today",
+            "this_week",
+            "this_month",
+            "this_year",
+            "last_7_days",
+            "last_30_days",
+            "last_week",
+            "last_month",
+            "last_year"
+          ],
+          "description": "沒有帶日期參數時的預設區間（Asia/Taipei 日曆）；需要 date_field。"
+        },
+        "department_field": {
+          "$ref": "#/$defs/Code",
+          "description": "部門參數套用的欄位（department 型別），含所選部門的下層部門。"
+        }
+      },
+      "additionalProperties": false
+    },
+    "ReportGroup": {
+      "type": "object",
+      "properties": {
+        "field": {
+          "$ref": "#/$defs/Code",
+          "description": "分組欄位：enum、boolean、user、department、reference、state，或搭配 period 的 date／datetime。"
+        },
+        "period": {
+          "type": "string",
+          "enum": [
+            "day",
+            "week",
+            "month",
+            "year"
+          ],
+          "description": "日期欄位分組的粒度（Asia/Taipei；週從週一開始）；只能用在 date／datetime 欄位，而且日期欄位必填。"
+        }
+      },
+      "required": [
+        "field"
+      ],
+      "additionalProperties": false
+    },
+    "ReportMeasure": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/Code"
+        },
+        "label": {
+          "$ref": "#/$defs/Name"
+        },
+        "aggregate": {
+          "type": "string",
+          "enum": [
+            "count",
+            "sum",
+            "avg",
+            "min",
+            "max"
+          ]
+        },
+        "field": {
+          "$ref": "#/$defs/Code",
+          "description": "sum／avg 必須是 integer／decimal 欄位；min／max 可以是數字或日期欄位；count 不寫。"
+        }
+      },
+      "required": [
+        "code",
+        "label",
+        "aggregate"
+      ],
+      "additionalProperties": false
+    },
+    "ReportSort": {
+      "type": "object",
+      "properties": {
+        "by": {
+          "$ref": "#/$defs/Code",
+          "description": "統計報表是 measure 代碼或分組欄位；明細報表是欄位代碼。"
+        },
+        "direction": {
+          "type": "string",
+          "enum": [
+            "asc",
+            "desc"
+          ]
+        }
+      },
+      "required": [
+        "by",
+        "direction"
+      ],
+      "additionalProperties": false
+    },
+    "ReportChart": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "table",
+            "bar",
+            "line",
+            "pie",
+            "number"
+          ]
+        },
+        "measure": {
+          "$ref": "#/$defs/Code",
+          "description": "圖表用哪一個 measure，預設第一個。"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "additionalProperties": false
+    },
+    "Report": {
+      "type": "object",
+      "description": "一份報表：資料來源實體、固定篩選、參數、分組與聚合（統計報表）或欄位（明細報表）、排序、圖表型別。",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/Code"
+        },
+        "name": {
+          "$ref": "#/$defs/Name"
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "entity": {
+          "$ref": "#/$defs/Code"
+        },
+        "roles": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Code"
+          },
+          "uniqueItems": true
+        },
+        "condition": {
+          "$ref": "#/$defs/Condition"
+        },
+        "parameters": {
+          "$ref": "#/$defs/ReportParameters"
+        },
+        "group_by": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ReportGroup"
+          },
+          "minItems": 1,
+          "maxItems": 2
+        },
+        "measures": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ReportMeasure"
+          },
+          "minItems": 1,
+          "maxItems": 10
+        },
+        "columns": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Code"
+          },
+          "minItems": 1,
+          "maxItems": 30,
+          "uniqueItems": true
+        },
+        "sort": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ReportSort"
+          },
+          "minItems": 1,
+          "maxItems": 3
+        },
+        "max_rows": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10000,
+          "description": "最多回傳幾列（預設 1000；runtime 另有上限 RUNTIME_REPORT_MAX_ROWS）。"
+        },
+        "chart": {
+          "$ref": "#/$defs/ReportChart"
+        }
+      },
+      "required": [
+        "code",
+        "name",
+        "entity"
       ],
       "additionalProperties": false
     },
