@@ -294,10 +294,12 @@ Metadata Runtime（#82）不用平台擁有者帳號連線，而是用兩個受�
 | `applications`、`app_versions`、`app_role_assignments` | 全部 | R | — |
 | `departments`、`user_roles`、`roles` | 全部 | R | — |
 | `users` | 全部 | R，僅限欄位 `id`、`employee_no`、`username`、`email`、`department_id`、`status`、`created_at`、`updated_at`（**不含** `password_hash`、`external_subject`、`auth_provider`、`password_login_enabled`、`last_login_at`） | — |
+| `event_outbox`（P6-a2 #68，migration 0028） | 全部（擁有者，不受 RLS 限制） | **只有 INSERT**，欄位限 `id`、`event_type`、`occurred_at`、`project_id`、`actor_user_id`、`payload`、`target_flow_id`；Row Level Security 只放行 `record.*`／`approval.*`、`project_id` 屬於某個應用、`target_flow_id` 是 NULL 或同 Project 同型別的 active 流程。沒有 SELECT／UPDATE／DELETE | — |
+| `automation_flows` | 全部 | R，僅限欄位 `id`、`project_id`、`trigger_event_type`、`status`、`created_at`（寫流程副本用） | — |
 | `app_repositories`（加密的 Agent token） | 全部 | — | — |
 | `audit_logs`、`llm_calls` | 全部 | — | — |
 | 其他平台表 | 全部 | — | — |
-| 寫入任何平台表 | 是 | 否 | 否 |
+| 寫入任何平台表 | 是 | 只有 `event_outbox` 的 INSERT（上列；應用事件，ADR-0021） | 否 |
 | `CREATE SCHEMA`（資料庫層級 `CREATE`） | 是 | 否 | **是**（部署時建 `app_<code>_test`、`app_<code>` schema，#82、P5-e1；QA 執行前建 `app_<code>_qa`，P5-b1） |
 | `CREATEROLE` | 是（superuser） | 否 | **是**（部署時建應用角色，#82） |
 | 屬性 | **superuser（已知風險）** | LOGIN、NOINHERIT，其餘皆無 | LOGIN、NOINHERIT、CREATEROLE，其餘皆無 |
@@ -342,7 +344,7 @@ Metadata Runtime（#82）不用平台擁有者帳號連線，而是用兩個受�
 
 **內部介面與密鑰**：
 
-- `/runtime/internal/*`（部署、重設測試資料、使用者跨應用待簽彙總 `GET /runtime/internal/users/{id}/inbox`（#84）、應用健康 `GET /runtime/internal/apps/{code}/health`（P5-e1）、QA 執行環境 `qa/{code}/prepare｜execute｜teardown`（P5-b1，見〈QA 執行環境與合成身分〉））只給 api、worker 在 compose 內部網路呼叫，用共享密鑰 `RUNTIME_INTERNAL_SECRET`（至少 32 字元，`hmac.compare_digest` 比對）。沒帶、不符、runtime 沒設定密鑰一律 401，**使用者的登入 token 也是 401**。staging／production 必填；開發環境沒設定時內部介面一律 401（啟動記 warning）。
+- `/runtime/internal/*`（部署、重設測試資料、使用者跨應用待簽彙總 `GET /runtime/internal/users/{id}/inbox`（#84）、應用健康 `GET /runtime/internal/apps/{code}/health`（P5-e1）、目前簽核人 `GET /runtime/internal/apps/{code}/records/{entity}/{record_id}/current-approvers`（P6-a2 #68，收件人解析用）、QA 執行環境 `qa/{code}/prepare｜execute｜teardown`（P5-b1，見〈QA 執行環境與合成身分〉））只給 api、worker 在 compose 內部網路呼叫，用共享密鑰 `RUNTIME_INTERNAL_SECRET`（至少 32 字元，`hmac.compare_digest` 比對）。沒帶、不符、runtime 沒設定密鑰一律 401，**使用者的登入 token 也是 401**。staging／production 必填；開發環境沒設定時內部介面一律 401（啟動記 warning）。
 - **正式環境 runtime 綁 `127.0.0.1:8001`，由 Nginx 對外；Nginx 擋下 `/runtime/internal/*`**（P5-e1 #139：只轉送 `/runtime/health/live`、`/runtime/prod/apps/*`、`/runtime/test/apps/*` 與舊別名 `/runtime/apps/*`；`/runtime/health/ready` 也擋）。密鑰是第二道防線，第一道是這條網路隔離；`scripts/check-compose.sh` 與 `scripts/security-recheck.sh --nginx-conf infrastructure/nginx` 會驗證設定。
 - 密鑰只在 api、worker、runtime 三個服務的環境變數；sandbox-worker 沒有。worker 與 api 呼叫 runtime 時日誌只記例外類別名稱，不記 URL 或密鑰；部署日誌與稽核不含密鑰。
 - runtime 的資料庫錯誤只回「部署時資料庫發生錯誤，變更已全部取消」（500），詳細內容只寫伺服器日誌。部署用 advisory lock、`statement_timeout`（`RUNTIME_DEPLOY_STATEMENT_TIMEOUT_SECONDS`，預設 60）、`lock_timeout`（10 秒）。
@@ -364,12 +366,14 @@ Metadata Runtime（#82）不用平台擁有者帳號連線，而是用兩個受�
 
 **簽核引擎、Dashboard 與核准人（#84）**：
 
-- **簽核在應用交易內完成**：transition、核准、退回各在**一個**應用角色交易內（`app_role_connection`）寫入欄位、`state`、`approval_instances`／`approval_steps`、`record_history` 與 `outbox`；任何一步失敗整個 rollback，簽核狀態不會與記錄脫節。執行 transition 要同時符合 transition 的 `roles` 與該角色的資料列範圍，錯誤順序同 #83（看不到 404 在前）。
+- **簽核在應用交易內完成**：transition、核准、退回各在**一個**應用角色交易內（`app_role_connection`）寫入欄位、`state`、`approval_instances`／`approval_steps`、`record_history` 與應用事件（平台 `event_outbox`，#68）；任何一步失敗整個 rollback，簽核狀態不會與記錄脫節。執行 transition 要同時符合 transition 的 `roles` 與該角色的資料列範圍，錯誤順序同 #83（看不到 404 在前）。
 - **核准人在送出當下解析**（`approvals/resolver.py`）：用 `runtime` 角色的平台連線（`SET ROLE` 之前）查啟用中的使用者、部門主管與記錄上的 user 欄位，只讀 `users` 的非敏感欄位；之後組織異動不影響進行中的單。解析不到人 422 `APPROVER_UNRESOLVED`；`all` 模式其他群的核准人全被停用 409 `APPROVER_INACTIVE`。
 - **核准人例外讀取**：被指派簽核某筆記錄的人，即使不在讀取範圍內、甚至沒有任何應用角色，也看得到**這一筆**記錄的明細、異動紀錄與簽核鏈，並能對自己那一關核准或退回（`approvals/access.py`、`records/service.py` 的 `visible_record_conditions`）。範圍只到被指派的記錄；列表、其他記錄與 Dashboard 仍照讀取範圍。沒有應用角色的人只有明細、異動紀錄、簽核鏈與核准／退回這幾個端點會放行（而且必須是該記錄的核准人，否則 403 `APP_ACCESS_DENIED`），其他端點一律 403。
 - **Dashboard 遵守讀取範圍**：每個 widget 套用使用者對該實體的讀取範圍（同列表的聯集規則），沒有 read 的實體是 0，軟刪除不算；只有 `roles` 與使用者角色有交集的 dashboard 頁可查（看不到 403）。
-- **outbox 只寫入、沒有發送程序**：事件與簽核同一個交易寫入 `outbox`（`approvals/outbox.py`），payload 只放識別資訊與狀態（使用者以 id 表示，不放姓名、email）；`published_at` 為 null 代表還沒送出。**目前沒有任何程式讀取 `outbox` 並轉給 n8n**（ADR-0011，Phase 6）；在那之前事件只累積在各應用 schema 裡，重設測試資料會一併清空。
-- 驗證：`apps/runtime/tests/test_runtime_approvals_unit.py`、`apps/api/tests/test_runtime_approvals.py`、`test_runtime_inbox_dashboards.py`、`test_runtime_records_scope.py`。
+- **應用事件寫平台 outbox（P6-a2 #68，ADR-0021）**：資料 CRUD、transition 與簽核的事件在**同一個應用交易**裡寫進平台 `event_outbox`（`app_events.py`）：交易內先以應用請求角色寫資料，再 `set_config('role', 'none', true)` 暫時回到登入角色 `runtime` 寫事件，最後切回應用角色。業務 rollback 事件一起消失。`runtime` 對 `event_outbox` 只有欄位層級的 INSERT（看不到、改不了任何事件與投遞狀態），RLS policy `runtime_app_events` 讓它只能寫 `record.*`／`approval.*`、屬於應用 Project 的事件，副本只能指向同 Project、同觸發型別的 active 流程——即使 runtime 被攻破也偽造不了 `release.*` 等平台事件。payload 只放識別資訊、DSL 名稱與 `title`（**不放其他欄位值**，DSL 1.0 沒有欄位分級，一律最嚴格），使用者以 id 表示，不放姓名、email。**QA 環境**只寫 QA schema 自己的 `outbox`，不進平台 outbox、不會送出（合成身分不能寄信）。測試與正式 schema 的 `outbox` 表自 #68 起不再寫入（保留不 DROP，ADR-0020）。
+- **逾期提醒**（`approvals/overdue.py`）：runtime 背景任務每 `APPROVAL_OVERDUE_SCAN_INTERVAL_SECONDS` 以各應用的請求角色掃一次，對等待超過 `APPROVAL_OVERDUE_HOURS` 的關卡發 `approval.overdue`（同一個交易標記 `overdue_notified_at`，`FOR UPDATE SKIP LOCKED`，多副本不重複）。
+- **目前簽核人**：收件人解析的 `current_approver` 經內部介面 `GET /runtime/internal/apps/{code}/records/{entity}/{record_id}/current-approvers` 查，只回使用者 id；api 先確認事件的應用屬於請求的 Project（否則 422）、實體代碼符合 DSL 代碼格式（不會把 `../` 組進內部介面的路徑）。應用事件的關係人（申請人、目前簽核人、觸發者）在收件人解析與渲染時視為看得到完整內容，其他看不到 Project 的人照舊只拿受限版本。
+- 驗證：`apps/runtime/tests/test_runtime_approvals_unit.py`、`apps/api/tests/test_runtime_approvals.py`、`test_runtime_inbox_dashboards.py`、`test_runtime_records_scope.py`；應用事件的交易一致性、權限邊界（runtime 偽造、讀取、修改事件一律被拒）、逾期提醒與目前簽核人在 `test_app_events.py`，假 n8n＋假 SMTP 的端到端在 `test_app_events_e2e.py`。
 
 ### QA 執行環境與合成身分（P5-b1 #75，ADR-0004）
 
@@ -378,7 +382,7 @@ QA 不跑在 Project Owner 試用的 `app_<code>_test`，而是跑在**每次重
 - **QA schema 的隔離與角色模型**：`prepare` 在一個 `runtime_admin` 交易內（advisory lock `jb-one:deploy:<application_id>:qa`）以擁有者身分 `DROP SCHEMA app_<code>_qa CASCADE`、`DROP ROLE` 兩個 QA 角色，再依正式環境的模型重建：擁有者 `app_<code>_qa_owner` 只 GRANT 給 `runtime_admin`，只有 DML 的請求角色 `app_<code>_qa` 只 GRANT 給 `runtime`，所以權限測試反映的是正式環境的行為（請求處理做不了 DDL）。`teardown` 刪除 schema、角色與登記；`QA_KEEP_SCHEMA=true` 時保留到下一次 prepare（除錯用，裡面只有合成資料）。測試（`apps/api/tests/test_runtime_qa.py`、`test_qa_runs.py`）斷言：角色成員資格、schema 擁有者、teardown 後角色與 schema 都不存在、**執行 QA 前後 `app_<code>_test` 每張表的列數不變**。
 - **合成身分只經內部介面**：`POST /runtime/internal/qa/{code}/prepare`、`execute`、`teardown` 只認 `RUNTIME_INTERNAL_SECRET`（使用者 token 一律 401，Nginx 本來就擋 `/runtime/internal/*`）。`execute` 以夾具裡的合成使用者呼叫應用 API：runtime 把請求交給**沒有掛在任何 HTTP 路徑上**的內部 QA 子應用（和對外 API 同一組 router），QA 狀態放在 ASGI scope 的 `state`，HTTP 用戶端無法設定，所以外部請求永遠進不了 QA 模式（`/runtime/qa/apps/*` 對外是 404）。
 - **QA 模式不讀平台身分資料**：使用者、部門樹、部門主管、應用角色與名錄一律來自 `prepare` 登記的身分夾具（`jb_one_runtime.identities.FixtureIdentity`），不讀 `users`、`departments`、`app_role_assignments`；一般請求與 QA 走同一套處理管線，只有身分來源不同（`identities.IdentitySource` 的平台實作與夾具實作）。測試把平台身分查詢全部換成會失敗的版本後跑 QA 請求，並比對同一份 DSL 下平台使用者與合成使用者的 manifest、驗證錯誤與權限結果一致。合成使用者的 id 是 `uuid5(qa_runs.id, key)`，不會和真實使用者撞號；夾具登記在 Redis（`QA_SESSION_TTL_SECONDS`）。
-- **QA 的 outbox 不投遞**：QA schema 的 `outbox` 事件 `environment=qa`，沒有發送程序讀它，schema 刪除時一起消失。
+- **QA 的事件不投遞**：QA 的應用事件只寫 QA schema 自己的 `outbox`（`environment=qa`），不進平台 `event_outbox`（#68），沒有發送程序讀它，schema 刪除時一起消失；測試斷言平台 outbox 沒有 QA 的事件。
 - **QA 不呼叫模型、不讀正式資料**：A09 在 P5-b1 是平台邏輯（`platform_logic`），案例由程式依 DSL 產生（`jb_one_agents/agents/qa/`），沒有任何工具；程式碼服務的單元測試只引用建置紀錄（`code_service_builds.checks`），不觸發 Sandbox。worker 只用 HTTP 呼叫 runtime（不需要 Docker、沒有應用資料庫帳號）。
 - **日誌與結果**：完整日誌（`QA_LOG_ROOT`，volume `qa-logs`，worker 寫、api 唯讀）逐行加時間並經 `scrub_secrets` 遮罩；`test_results.message`／`log_excerpt` 截斷並遮罩；內部密鑰不出現在日誌（測試斷言）。資料都是合成的，沒有真實個資。
 
@@ -526,7 +530,8 @@ QA 不跑在 Project Owner 試用的 `app_<code>_test`，而是跑在**每次重
 | 反向代理後的來源 IP | **已處理（P5-e1）**：`X-Forwarded-For` 覆寫成 `$remote_addr`，nginx 在 `edge` 網路固定位址 `NGINX_EDGE_IP`，api 與 runtime 的 `FORWARDED_ALLOW_IPS` 只信任它。剩下：改子網或位址要兩個變數一起改，否則稽核 IP 會變成 Nginx 的位址；公司 NAT 後面的大量使用者會共用同一個 IP（影響限流） | 上線後實測稽核 IP 是用戶端 IP |
 | 測試環境的應用角色同時是表的擁有者與請求角色 | **正式環境已拆分（P5-e1，ADR-0020），測試環境維持現狀（owner 決定）**：測試環境請求處理若有 SQL 注入，攻擊者能對該應用的測試 schema 做 DDL；影響範圍限於單一應用的測試 schema（資料可重設），見〈Metadata Runtime 的資料隔離與內部介面〉 | 不處理（owner 決定）；之後若測試資料也變得重要再評估 |
 | runtime 沒有自己的 rate limit | **正式環境已在 Nginx 限流（P5-e1）**：`/runtime/` 每個來源 IP 每秒 50 次（burst 100）。剩下：runtime 本身沒有限流（直接連 `127.0.0.1:8001` 或內部網路不受限），也沒有以使用者為單位的限流；持有效 token 的人仍可在 Nginx 額度內連續呼叫 | 有需要時在 runtime 加以使用者為單位的限流 |
-| 應用 schema 的 outbox 沒有發送程序 | #84 只在簽核交易內寫應用 schema 的 `outbox`，沒有程式讀取並轉給 n8n（ADR-0011）；事件只累積在應用 schema（不含個資，僅識別資訊與狀態），簽核本身不受影響。Phase 6 的 event-dispatcher（#69）只投遞平台的 `event_outbox`，**不讀應用 schema 的 `outbox`**，所以簽核相關的外部通知與整合目前仍沒有 | **待決定**由誰投遞（runtime 自己送、或改寫進平台 `event_outbox` 由 event-dispatcher 送）；P6-a2（#68）接 Runtime 簽核事件時一併處理，並補重送與失敗處理 |
+| runtime 可寫平台 `event_outbox` | **P6-a2（#68，ADR-0021）決定**：runtime 在應用交易裡直接寫平台 `event_outbox`，由 event-dispatcher 投遞（重送、退避、告警沿用 #69）。`runtime` 因此第一次有平台表的寫入權限：只限 `event_outbox` 的欄位層級 INSERT，RLS 只放行 `record.*`／`approval.*`、應用 Project、同 Project 的 active 流程副本。剩下：runtime 被攻破時仍能為任何「有應用的 Project」灌入大量 `record.*`／`approval.*` 假事件（會送到 n8n、可能寄出通知）；RLS 依賴平台擁有者是 superuser／表擁有者（不受 RLS 限制），之後拆出 api／worker 的受限帳號（非擁有者）時要為它們另加 policy，否則投遞程序讀不到事件 | 之後若要再收緊：為 runtime 寫入加速率限制或改走 SECURITY DEFINER 函式；拆帳號時一併處理 policy |
+| 測試環境的應用事件也會送出 | 測試環境的 `record.*`／`approval.*` 和正式環境一樣進 outbox 並送到 n8n（payload 帶 `environment`，主旨標「測試環境」）；流程沒有過濾環境時，測試資料的通知會寄到真人（核准人、申請人）。平台層的 `NOTIFICATIONS_REDIRECT_TO`／`NOTIFICATIONS_ALLOWLIST` 是整個平台一起改寄，不分應用環境 | 待 owner 決定是否預設只送正式環境、或讓流程依環境過濾（`PHASE_6_REPORT.md`） |
 | 內部介面密鑰可查任何使用者的待簽 | `RUNTIME_INTERNAL_SECRET` 同時開放部署、重設測試資料與 `users/{id}/inbox`，沒有分權；密鑰在 api、worker、runtime 三個服務的環境變數 | 之後視需要把內部介面依用途拆成不同密鑰或改用服務身分 |
 | Agent 無資料存取只靠程式碼邊界 | worker 以 superuser 連線，Agent 與 Gateway 在同一程序；工具清單與輸入欄位有測試固定（見〈Agent 工具清單：沒有任何資料存取〉），但資料庫權限不會擋住 worker 程式碼的修改 | 拆出 worker 受限帳號（不 GRANT 任何應用角色）後，才有資料庫層的第二道保證 |
 | 程式碼服務代理仍在 api | P4-b 的代理（`services/service_proxy.py`）原計畫在 runtime 出現後搬過去；Phase 3 完成時 runtime 沒有承接（`apps/runtime` 沒有任何代理程式碼），所以仍由 api 驗證專案成員，不套用 DSL 角色，見〈Phase 4 程式碼服務風險總表〉 | 之後的票把代理搬到 runtime，並依 DSL 角色放行 |

@@ -353,7 +353,9 @@ API 與回應格式見 [API_SPEC.md](API_SPEC.md)「簽核引擎、我的待簽�
 - **停用的核准人**：`any` 時其他群仍可完成這一關；`all` 時只要有一群的核准人全部停用，核准回 409 `APPROVER_INACTIVE`（不寫入），只能退回、由申請人重新送出（重新解析核准人）。
 - **退回**：一律必填意見；記錄回到 `reject_to`，這張單（instance）結束為 `rejected`，還沒簽的人都取消。重新送出是新的一張，舊的保留在簽核鏈與異動紀錄。
 - **核准人的檢視權**：被指派簽核的人看得到該筆記錄的明細、異動紀錄與簽核鏈，即使不在讀取範圍內或沒有應用角色。
-- **異動紀錄**的 `action`：`transition`（沒有步驟）、`submit`（送簽）、`approve`、`reject`，並記下 transition 與步驟代碼。**outbox** 事件見 API_SPEC。
+- **異動紀錄**的 `action`：`transition`（沒有步驟）、`submit`（送簽）、`approve`、`reject`，並記下 transition 與步驟代碼。
+- **應用事件**（P6-a2 #68，ADR-0021）：資料 CRUD、transition 與簽核在同一個應用交易裡寫進平台的 `event_outbox`，由 event-dispatcher 送到 n8n（`record.created`／`updated`／`deleted`／`transitioned`／`closed`、`approval.submitted`／`approved`／`rejected`／`returned`／`completed`／`overdue`）。payload 只帶 `title_field` 的值，**不帶其他欄位值**（DSL 1.0 沒有欄位分級）；QA 環境的事件不送出。型別與欄位見 API_SPEC「簽核引擎、我的待簽、應用 Dashboard」。
+- **逾期提醒**：目前這一關等待超過平台設定 `APPROVAL_OVERDUE_HOURS`（預設 24 小時，0＝不提醒）發一次 `approval.overdue`，換到下一關重新計時。DSL 1.0 沒有每一關自己的期限（要用需要新的 `dsl_version`）。
 
 ## dashboards
 
@@ -489,7 +491,7 @@ Metadata Runtime（`apps/runtime`，ADR-0001、0011、0016）目前對各段落�
 | `roles`、`permissions` | 解析使用者的應用角色（直接指派、部門指派、平台角色、`default`），依角色與資料列範圍決定可見性與可做的動作 |
 | `entities` | 部署時產生資料表與索引（只做加法，ADR-0015）；記錄的新增、修改、刪除、驗證與異動紀錄 |
 | `pages`、`menu` | 依 `roles` 過濾後放進 manifest；列表頁的 `columns`、`filters`、`search_fields`、`default_sort`、`page_size` 決定列表查詢的白名單與預設值。`service` 頁與頁面的 `actions` 原樣放在 manifest，runtime 不呼叫程式碼服務 |
-| `approvals` | 簽核引擎（transition、核准、退回、我的待簽、outbox 事件），規則見「簽核引擎的執行規則」 |
+| `approvals` | 簽核引擎（transition、核准、退回、我的待簽、應用事件與逾期提醒），規則見「簽核引擎的執行規則」 |
 | `dashboards` | `count`、`sum`、`group_by` 三種 widget，套用使用者的資料列範圍 |
 | `services` | runtime 不解讀這一段；程式碼服務由平台的部署與代理處理（見 CODE_SERVICES.md） |
 
@@ -500,7 +502,7 @@ DSL 與 runtime 目前**沒有**的能力（要用就需要新的 `dsl_version` 
 - 權限是「角色 × 實體 × 動作 × 資料列範圍」，沒有欄位層級權限。
 - 每個實體最多一個簽核流程；同一個 transition 的簽核步驟依序執行，沒有平行的步驟；核准人在送出當下解析一次。
 - reference 欄位在資料庫沒有外鍵，由 runtime 在寫入時檢查。
-- outbox 事件只寫入資料表，發送程序（轉給 n8n）尚未實作。
+- 欄位沒有資料分級（例如「機密」），所以應用事件一律只帶 `title_field` 的值；簽核關卡沒有各自的期限，逾期門檻是平台設定。
 - `validate()` 目前只支援 `dsl_version` `"1.0"`。
 
 ## 平台自動測試（P5-b1 #75）

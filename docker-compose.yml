@@ -361,6 +361,9 @@ services:
       # prepare 登記的身分夾具在 Redis 保留的秒數
       QA_KEEP_SCHEMA: ${QA_KEEP_SCHEMA:-false}
       QA_SESSION_TTL_SECONDS: ${QA_SESSION_TTL_SECONDS:-7200}
+      # 簽核逾期提醒（P6-a2 #68）：等待超過幾小時發 approval.overdue（0＝不提醒）、多久掃一次（秒）
+      APPROVAL_OVERDUE_HOURS: ${APPROVAL_OVERDUE_HOURS:-24}
+      APPROVAL_OVERDUE_SCAN_INTERVAL_SECONDS: ${APPROVAL_OVERDUE_SCAN_INTERVAL_SECONDS:-300}
     depends_on:
       postgres:
         condition: service_healthy

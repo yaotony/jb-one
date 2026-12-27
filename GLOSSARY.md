@@ -142,7 +142,7 @@ DSL `permissions` 的 `scope`，決定使用者對某個實體「哪幾筆記錄
 
 ## 應用 schema
 
-Metadata Runtime 為每個應用、每個環境建立的 PostgreSQL schema（測試環境叫 `app_<code>_test`，正式環境叫 `app_<code>`；另有只在 QA 執行期間存在的 [QA 環境](#qa-環境) `app_<code>_qa`），裡面放實體資料表、簽核紀錄、異動紀錄與 outbox。只有該應用專屬的 DB Role 能存取（測試環境一個角色，正式環境拆成擁有者角色與請求角色）。由 runtime 依 DSL 管理，不屬於 Alembic migration。見 ADR-0001、ADR-0016。
+Metadata Runtime 為每個應用、每個環境建立的 PostgreSQL schema（測試環境叫 `app_<code>_test`，正式環境叫 `app_<code>`；另有只在 QA 執行期間存在的 [QA 環境](#qa-環境) `app_<code>_qa`），裡面放實體資料表、簽核紀錄、異動紀錄與 outbox（自 #68 起只有 QA 環境寫入；測試與正式環境的事件寫平台的 `event_outbox`）。只有該應用專屬的 DB Role 能存取（測試環境一個角色，正式環境拆成擁有者角色與請求角色）。由 runtime 依 DSL 管理，不屬於 Alembic migration。見 ADR-0001、ADR-0016。
 
 ## 實體登錄表（physical）
 
@@ -214,7 +214,7 @@ _避免使用_：密碼、環境變數（指這個概念時）。
 
 ## 簽核引擎
 
-Metadata Runtime 裡執行 DSL `approvals` 的部分（`apps/runtime/jb_one_runtime/approvals/`，ADR-0011）：執行 transition、核准、退回。每個請求在**一個應用交易**內，同時寫入記錄欄位與 `state`、簽核單與核准人（`approval_instances`、`approval_steps`）、異動紀錄（`record_history`）與 outbox，任何一步失敗整筆 rollback。核准人在送出當下解析；解析不到人是 `APPROVER_UNRESOLVED`，目前狀態不能執行是 `INVALID_TRANSITION`。規則見 `docs/APPLICATION_DSL.md`〈簽核引擎的執行規則〉。
+Metadata Runtime 裡執行 DSL `approvals` 的部分（`apps/runtime/jb_one_runtime/approvals/`，ADR-0011）：執行 transition、核准、退回。每個請求在**一個應用交易**內，同時寫入記錄欄位與 `state`、簽核單與核准人（`approval_instances`、`approval_steps`）、異動紀錄（`record_history`）與[應用事件](#應用事件)，任何一步失敗整筆 rollback。核准人在送出當下解析；解析不到人是 `APPROVER_UNRESOLVED`，目前狀態不能執行是 `INVALID_TRANSITION`。規則見 `docs/APPLICATION_DSL.md`〈簽核引擎的執行規則〉。
 
 _避免使用_：簽核服務、workflow engine（指這個概念時）。
 
@@ -234,11 +234,11 @@ _避免使用_：報表（指這個概念時；進階報表是程式碼服務的
 
 ## outbox
 
-應用 schema 裡的 `outbox` 固定表：簽核引擎在寫入記錄的**同一個交易**裡寫下事件（`record.transitioned`、`record.submitted`、`approval.approved`、`approval.rejected`、`approval.completed`、`record.closed`），`published_at` 為 null 表示還沒送出。目的是 n8n 失效時不影響簽核本身，事件之後由發送程序轉給 n8n（ADR-0011）。發送程序尚未實作：Phase 6 的「投遞程序」只送平台的 `event_outbox`，應用 schema 的 `outbox` 怎麼接進去由 P6-a2（#68）決定。payload 只放識別資訊與狀態，不放姓名、email 等個資。事件格式見 `docs/API_SPEC.md`〈簽核引擎、我的待簽、應用 Dashboard〉。
+應用 schema 裡的 `outbox` 固定表。#84 時簽核引擎把事件寫在這裡；P6-a2（#68，ADR-0021）起測試與正式環境的事件改寫平台的 `event_outbox`（見[應用事件](#應用事件)），這張表**只剩 QA 環境寫入**（QA 的事件不送出），保留不 DROP。平台層的 outbox 見[事件](#事件)。
 
 ## runtime schema 版本
 
-應用 schema 裡固定表（`schema_meta`、`approval_instances`、`approval_steps`、`record_history`、`outbox`）的版本號（`RUNTIME_SCHEMA_VERSION`，目前 2，記在每筆 `schema_meta.runtime_schema_version`）。改固定表時提高版本號且只做加法；首次部署建最新版，已部署的 schema 在下一次部署時補欄位升級。和 `dsl_version`（DSL 格式版本）、`app_versions.version`（應用版本號）是三件不同的事。見 `docs/ERD.md`〈應用 schema〉。
+應用 schema 裡固定表（`schema_meta`、`approval_instances`、`approval_steps`、`record_history`、`outbox`）的版本號（`RUNTIME_SCHEMA_VERSION`，目前 3，記在每筆 `schema_meta.runtime_schema_version`）。改固定表時提高版本號且只做加法；首次部署建最新版，已部署的 schema 在下一次部署時補欄位升級。和 `dsl_version`（DSL 格式版本）、`app_versions.version`（應用版本號）是三件不同的事。見 `docs/ERD.md`〈應用 schema〉。
 
 ## DSL 片段
 
@@ -272,7 +272,7 @@ _避免使用_：Workflow（規格書同時用它指簽核和自動化，容易�
 平台在某件業務發生後寫進 outbox（`event_outbox`）的一筆紀錄，例如「文件已確認」「Agent 任務已完成」。
 事件與觸發它的業務寫入在同一個資料庫交易；投遞程序以 at-least-once 送到 n8n，觸發自動化流程。
 每個事件有唯一的事件 ID（冪等鍵），payload 只放摘要，不含正式資料。型別名稱用 `<資源>.<過去式動作>`，
-例如 `specification.confirmed`。目前有 `specification.confirmed`、`agent_task.completed`、`agent_task.failed`、發布事件（`release.requested`、`release.approved`、`release.rejected`、`release.deployed`、`release.failed`、`deployment.rolled_back`，P5-e2）與平台排程的 `schedule.tick`；Metadata Runtime 的簽核與資料異動事件由 P6-a2（#68）接進同一條管線。見 ADR-0011、ADR-0019、`integrations/n8n/README.md`。
+例如 `specification.confirmed`。目前有 `specification.confirmed`、`agent_task.completed`、`agent_task.failed`、發布事件（`release.requested`、`release.approved`、`release.rejected`、`release.deployed`、`release.failed`、`deployment.rolled_back`，P5-e2）與平台排程的 `schedule.tick`；Metadata Runtime 的簽核與資料異動事件見[應用事件](#應用事件)（P6-a2 #68）。見 ADR-0011、ADR-0019、ADR-0021、`integrations/n8n/README.md`。
 
 一個事件寫進 outbox 時是一筆**廣播事件**（送到 n8n 的 `jb-one-events`），另外為每條訂閱它的啟用中自動化流程
 各寫一筆**副本**（`target_flow_id`＝該流程，送到 `jb-one-flows/{flow_id}`）。`schedule.tick`（平台排程到期）
@@ -281,6 +281,18 @@ _避免使用_：Workflow（規格書同時用它指簽核和自動化，容易�
 和「任務事件」（`task_events`，給 SSE 推播進度用）不同。
 
 _避免使用_：訊息、通知（通知是自動化流程收到事件後做的事）。
+
+## 應用事件
+
+Metadata Runtime 在**同一個應用交易**裡寫進平台 `event_outbox` 的[事件](#事件)（P6-a2 #68，ADR-0021）：資料異動 `record.created`、`record.updated`、`record.deleted`、`record.transitioned`、`record.closed`，簽核 `approval.submitted`、`approval.approved`、`approval.rejected`、`approval.returned`（單被退回、等申請人補件）、`approval.completed` 與[逾期提醒](#逾期提醒) `approval.overdue`。payload 帶應用、環境、實體、單據 id、`title`、申請人與[目前簽核人](#目前簽核人)的 id，不帶其他欄位值與個資。測試與正式環境都會送出（帶 `environment`），QA 環境不送出。
+
+## 目前簽核人
+
+一張進行中的單，目前這一關還在等（`pending`）的核准人。應用事件的 `current_approver_ids` 是事件發生當下的快照；通知的收件人規則 `current_approver` 則經 runtime 內部介面查**當下**的目前簽核人（`GET /runtime/internal/apps/{code}/records/{entity}/{record_id}/current-approvers`）。
+
+## 逾期提醒
+
+簽核的某一關等待超過 `APPROVAL_OVERDUE_HOURS`（預設 24 小時，0＝不提醒）時，runtime 的背景任務發一次 `approval.overdue`（同一關只提醒一次，換關重新計時；QA 環境不提醒）。收到事件後寄不寄提醒、寄給誰由自動化流程決定（通常是[目前簽核人](#目前簽核人)）。
 
 ## 投遞程序
 

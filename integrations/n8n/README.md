@@ -40,7 +40,36 @@
 | `schedule.tick` | 平台排程到期（#62）；**只送給該流程**，沒有廣播 | NULL | `flow_id`、`flow_name`、`scheduled_for`（應觸發的時間，ISO 8601）、`project`（id、name）；重跑時多 `rerun_of_run_id` |
 | `qa.completed` | QA 執行結束（`passed`／`failed`／`error`；取消不發，#152） | 觸發者 | `application`（id、code、name）、`version`（id、version）、`qa_run`（id、status）、`by_type`（各案例類型的 total、passed、failed，不含案例內容）、`project`（id、name） |
 
-Phase 3 的簽核事件（`approval.*`）與 `record.*` 之後沿用同一條管線（P6-a2 起）。
+發布事件（`release.*`、`deployment.rolled_back`）見 `docs/API_SPEC.md`〈發布申請〉。
+
+### 應用事件（Metadata Runtime，P6-a2 #68）
+
+Metadata Runtime 的資料異動與簽核在**同一個應用交易**裡寫進同一個 `event_outbox`（ADR-0021），走同一條投遞管線
+（同樣的簽章、去重、廣播＋流程副本）。測試與正式環境都會送出（看 `data.environment` 決定要不要處理測試環境），
+QA 環境不送出。
+
+| `event_type` | 觸發點 | `actor_user_id` |
+|---|---|---|
+| `record.created`／`record.updated`／`record.deleted` | 新增、修改（有變更才發，`changed_fields` 只列欄位代碼）、刪除記錄 | 操作的人 |
+| `record.transitioned`／`record.closed` | 沒有簽核步驟的 transition／記錄進入 `final` 狀態 | 執行的人 |
+| `approval.submitted` | 送簽 | 送出的人 |
+| `approval.approved`／`approval.rejected` | 某位核准人核准／退回（`step_completed`／`step_rejected`） | 核准人 |
+| `approval.returned` | 單被退回，記錄回到 `reject_to` 等申請人補件 | 退回的人 |
+| `approval.completed` | 全部步驟完成 | 最後核准的人 |
+| `approval.overdue` | 目前這一關等待超過 `APPROVAL_OVERDUE_HOURS`（runtime 設定，預設 24；同一關只提醒一次） | NULL |
+
+`data` 共同欄位：`application`（id、code、name）、`environment`（`test`／`production`）、`entity`（code、name）、
+`record_id`、`title`（`title_field` 的值）、`detail_page`、`applicant_id`、`current_approver_ids`、
+`transition`／`from_state`／`to_state`／`step`（`{code, name}`）、`instance_id`；完整說明見 `docs/API_SPEC.md`
+〈簽核引擎、我的待簽、應用 Dashboard〉。**不含 `title` 以外的欄位值**、姓名與 email。
+
+典型的簽核通知流程（用平台節點，收件人一律由平台解析）：
+
+- `approval.submitted` → 收件人解析「目前簽核人」→ 送 Email（通知主管有單要簽）
+- `approval.overdue` → 收件人解析「目前簽核人」→ 送 Email（逾期提醒）
+- `approval.completed`／`approval.returned` → 收件人解析「申請人」→ 送 Email（通知申請人結果）
+
+這條路徑的端到端測試（假 n8n、假 SMTP）在 `apps/api/tests/test_app_events_e2e.py`。
 
 **payload 只放摘要**：不含文件內容、對話與需求原文、模型輸出、錯誤訊息全文、應用的正式資料。
 流程需要細節時要經平台 API 取得並受權限控管（ADR-0004）。
@@ -207,7 +236,7 @@ return $input.all();
 | 節點（型別） | 作用 | 主要參數 | 呼叫平台 |
 |---|---|---|---|
 | 平台事件觸發（`n8n-nodes-jb-one.jbOneEventTrigger`） | Webhook 觸發；驗 `X-JB-Signature`／`X-JB-Timestamp`（±300 秒、常數時間比對、header 與 body 的事件 ID 一致），不符回 401；事件 ID 去重（node 層級 static data，最多 1000 個，重複回 200 `duplicate: true` 不觸發）。輸出＝事件 envelope＋`flow_id` | `path`（啟用時平台改寫成 `jb-one-flows/{flow_id}`；`isFullPath`）、`secret`＝`__JB_ONE_WEBHOOK_SECRET__` | — |
-| 收件人解析（`.jbOneRecipients`） | 規則：申請人、部門主管、指定角色（`project:owner`／`project:member`／平台角色代碼）、指定使用者、目前簽核人（平台回 501）。輸出每位收件人一個 item：`{recipient: {user_id, display_name, email, channels, visibility}, payload, event_id, event_type, project_id, flow_id}`；沒有收件人時 0 個 item（後面的節點不會執行） | `rules`、`channels` | `POST /api/v1/automation/recipients/resolve` |
+| 收件人解析（`.jbOneRecipients`） | 規則：申請人（應用事件是 `data.applicant_id`，其他事件是觸發者）、部門主管、指定角色（`project:owner`／`project:member`／平台角色代碼）、指定使用者、目前簽核人（只能用在應用事件；平台經 runtime 查這張單**當下**還在等的核准人，runtime 連不上時 503、節點丟錯）。輸出每位收件人一個 item：`{recipient: {user_id, display_name, email, channels, visibility}, payload, event_id, event_type, project_id, flow_id}`；沒有收件人時 0 個 item（後面的節點不會執行） | `rules`、`channels` | `POST /api/v1/automation/recipients/resolve` |
 | 送 Email（`.jbOneSendEmail`） | 每個收件人 item：`channels` 不含 email → `skipped`；否則先 render 再 send。有失敗時節點丟錯（走錯誤分支） | `connectionId`（smtp 連線） | `POST /api/v1/notifications/render`、`/send` |
 | 送 Teams（`.jbOneSendTeams`） | 整批只送一次（Incoming Webhook 是頻道）：所有收件人都看得到 Project 才用完整內容，否則用受限內容；卡片列出通知對象 | `connectionId`（teams_webhook 連線） | 同上 |
 | 呼叫外部連線（`.jbOneExternalCall`） | 平台解出憑證、代為發出 HTTP 請求，回 `{status_code, ok, content_type, body, truncated}`。只支援 http 連線，資料庫類型回「不支援」 | `connectionId`、`method`、`path`、`query`（JSON）、`body`（JSON）、`projectId`（預設 `={{ $json.project_id }}`） | `POST /api/v1/integrations/connections/{id}/invoke` |

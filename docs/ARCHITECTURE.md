@@ -84,7 +84,7 @@ P4-e（#53）加入程式碼階段：服務合約確認後，`worker` 依序執�
 | shared-types | `packages/shared-types` | 前後端共用型別（含 SSE 事件型別），對齊 `apps/api/app/schemas/` |
 | codegen | `apps/generator/code`（`jb_one_codegen`） | 程式碼服務模板（api＝FastAPI、page＝Next.js）、`jb-one.manifest.json` 的建置與驗證、代理簽章協定 v1（`signing.py` 只用標準函式庫，渲染 api 模板時原封不動複製進服務）、應用專屬衍生金鑰。api 以 path dependency 安裝。見 [CODE_SERVICES.md](CODE_SERVICES.md) |
 | application-dsl | `packages/application-dsl` | Python 套件 `jb_one_dsl`：Application DSL 的 JSON Schema（`dsl_version` 1.0）、Pydantic 模型、`validate()`／`load_dsl()`、MVP 範例 DSL；api 與 agent-engine 以 path dependency 安裝。TypeScript 型別在 `packages/shared-types`。見 [APPLICATION_DSL.md](APPLICATION_DSL.md) |
-| database | `database/` | Alembic migration `0001`～`0007`、`0009`～`0027`（鏈：0009 → 0011～0016 → 0010 → 0017 → 0018 → 0019 → 0020 → 0021 → 0022 → 0023 → 0024 → 0025 → 0026 → 0027；`0019`～`0023` 是 Phase 6 的事件 outbox、外部連線、知識庫、自動化流程、通知，`0024` 是 P5-c #74 的資安掃描閘門，`0025` 是 P5-e1 #139 的應用正式環境：部署、憑證、版本欄位，資料表數不變，`0026` 是 P5-e2 #77 的發布申請：`release_requests`、`release_approvals`，`0027` 是 P5-b1 #75 的 QA 執行：`qa_runs`、`test_cases`、`test_results`）；共 56 張資料表，見 `ERD.md`。冪等 seed（含 12 個 Agent；`SEED_DEMO_FLOW_PROJECT_ID` 有設定時寫入示範流程草稿）、`vector` 擴充初始化 |
+| database | `database/` | Alembic migration `0001`～`0007`、`0009`～`0028`（鏈：0009 → 0011～0016 → 0010 → 0017 → 0018 → 0019 → 0020 → 0021 → 0022 → 0023 → 0024 → 0025 → 0026 → 0027 → 0028；`0019`～`0023` 是 Phase 6 的事件 outbox、外部連線、知識庫、自動化流程、通知，`0024` 是 P5-c #74 的資安掃描閘門，`0025` 是 P5-e1 #139 的應用正式環境：部署、憑證、版本欄位，資料表數不變，`0026` 是 P5-e2 #77 的發布申請：`release_requests`、`release_approvals`，`0027` 是 P5-b1 #75 的 QA 執行：`qa_runs`、`test_cases`、`test_results`，`0028` 是 P6-a2 #68 讓 runtime 寫 `event_outbox` 的權限與 RLS，資料表數不變）；共 56 張資料表，見 `ERD.md`。冪等 seed（含 12 個 Agent；`SEED_DEMO_FLOW_PROJECT_ID` 有設定時寫入示範流程草稿）、`vector` 擴充初始化 |
 | postgres、redis | `docker-compose.yml` | 只在 compose 內部網路；開發 override 才綁 `127.0.0.1` |
 | gitea | `docker-compose.yml`（`gitea/gitea:28.5.0-rootless`） | 內部 Gitea（ADR-0006），每個 Application 一個私有 repo（org `jb-one-apps`）。SQLite，資料在 volume `gitea-data`、設定在 `gitea-config`；不開註冊、未登入看不到內容、沒有 SSH、不用 Gitea Actions。開發綁 `127.0.0.1:3001` |
 | registry | `docker-compose.yml`（`registry:3.1.5`） | 內部 image registry（`registry:5000`），資料在 volume `registry-data`；正式環境不對主機開 port，開發綁 `127.0.0.1:5001` |
@@ -245,7 +245,7 @@ middleware/   Request ID 與存取日誌
 
 ### 尚未建立的目錄
 
-`apps/generator` 只有 `code/`（程式碼服務模板，P4-b）；Metadata 應用不產生程式碼（ADR-0001），生成流程是 agent-engine 的 DSL 子圖與 `app_release`（#86），不在 `apps/generator`。`apps/runtime` 有 `jb_one_runtime`（Metadata Runtime 的 manifest、部署與重設 #82、資料 CRUD #83、簽核引擎、我的待簽、Dashboard 與 outbox #84）與 `sandbox/`（P4-c）；應用 schema 的 `outbox` 的發送程序（轉給 n8n；Phase 6 的 event-dispatcher 只送平台的 `event_outbox`，見 P6-a2 #68）與程式碼服務代理搬遷由之後的票接手。`integrations/{entra-id,storage}`（Entra ID 的 SSO 實作在 `apps/api/app/services/sso.py`，不在這個目錄）、`packages/{ui-components,api-client,config}`、`infrastructure/*`（`docker/` 的 Sandbox base image 除外）目前只有 README。前端的 API client 在 `apps/web/lib/api-client.ts`，不在 `packages/api-client`。`integrations/n8n/` 已有內容（驗章範例流程、示範流程、`nodes/` 平台節點套件、匯入與安裝腳本）。
+`apps/generator` 只有 `code/`（程式碼服務模板，P4-b）；Metadata 應用不產生程式碼（ADR-0001），生成流程是 agent-engine 的 DSL 子圖與 `app_release`（#86），不在 `apps/generator`。`apps/runtime` 有 `jb_one_runtime`（Metadata Runtime 的 manifest、部署與重設 #82、資料 CRUD #83、簽核引擎、我的待簽、Dashboard #84；應用事件寫平台 `event_outbox`、逾期提醒、目前簽核人內部介面 P6-a2 #68）與 `sandbox/`（P4-c）；程式碼服務代理搬遷由之後的票接手。`integrations/{entra-id,storage}`（Entra ID 的 SSO 實作在 `apps/api/app/services/sso.py`，不在這個目錄）、`packages/{ui-components,api-client,config}`、`infrastructure/*`（`docker/` 的 Sandbox base image 除外）目前只有 README。前端的 API client 在 `apps/web/lib/api-client.ts`，不在 `packages/api-client`。`integrations/n8n/` 已有內容（驗章範例流程、示範流程、`nodes/` 平台節點套件、匯入與安裝腳本）。
 
 ## 監控層（#45，Phase 7 P7-a）
 
@@ -359,7 +359,7 @@ sequenceDiagram
 ```
 
 - **兩個資料庫角色，兩個連線池**：`runtime`（讀平台身分資料與版本，之後處理應用請求時 `SET ROLE` 成應用角色）與 `runtime_admin`（只用在部署：建立角色與 schema）。runtime 的 `/runtime/health/ready` 會確認 `runtime` 角色不是 superuser。
-- **部署是 `runtime_admin` 的一個交易**：advisory lock（每個應用一把）讓同一個應用一次只有一個部署；任何資料庫錯誤整個 rollback；`statement_timeout`、`lock_timeout` 都有上限。首次部署建立 NOLOGIN 的應用角色與 schema；測試環境的表擁有者就是應用角色 `app_<code>_test`，正式環境拆成擁有者 `app_<code>_owner` 與請求角色 `app_<code>`（見「應用正式環境」）；固定表 `schema_meta`、`approval_instances`、`approval_steps`、`record_history`、`outbox` 一併建立。
+- **部署是 `runtime_admin` 的一個交易**：advisory lock（每個應用一把）讓同一個應用一次只有一個部署；任何資料庫錯誤整個 rollback；`statement_timeout`、`lock_timeout` 都有上限。首次部署建立 NOLOGIN 的應用角色與 schema；測試環境的表擁有者就是應用角色 `app_<code>_test`，正式環境拆成擁有者 `app_<code>_owner` 與請求角色 `app_<code>`（見「應用正式環境」）；固定表 `schema_meta`、`approval_instances`、`approval_steps`、`record_history`、`outbox` 一併建立（`outbox` 自 #68 起只有 QA 環境寫入，測試與正式環境的事件寫平台 `event_outbox`）。
 - **planner**（`ddl/planner.py`）比對目前 DSL、`physical` 登錄表與目標 DSL：加法一律允許，破壞性變更只在資料表有資料時擋，切回舊版一律不因資料而擋（移除項、縮短長度、必填、唯一、使用中的選項與狀態都記成保留，只有型別不同仍檢查，ADR-0015）。**正式環境**（`environment=production`）的規則更嚴：改型別、關聯實體、縮短長度、既有欄位改必填或唯一、新唯一索引遇重複，一律擋下（空表也擋，建議不提「重設測試資料」）；拿掉的實體、欄位、enum 選項、簽核狀態一律保留（`retained`），不做 DDL（ADR-0020）。`dry_run` 只回計畫、不改任何東西，兩個環境都支援。
 - **manifest** 由 `manifest.build_manifest` 產生（純函式）：依使用者的應用角色過濾選單與頁面、彙總實體權限、列出可用的簽核 transition。應用角色來源：直接指派、部門指派（可含下層）、平台角色指派、DSL 的 `default` 角色（所有啟用中的使用者）。
 - **快取**：`AppCache`（應用代碼＋環境 → 該環境目前版本，TTL `RUNTIME_APP_CACHE_TTL_SECONDS`）與 `DslCache`（環境＋版本 id → 解析好的 DSL，LRU 64）；部署完成由 worker publish `jb-one:runtime:app-invalidated`，runtime 的背景訂閱立刻讓快取失效（兩個環境一起失效），訂閱（重新）連線成功後一律清空。
@@ -564,7 +564,7 @@ flowchart TB
     RT -.引用.-> CS["程式碼服務 container"]
 ```
 
-上圖中 API、Redis／Celery、agent-engine、AI Gateway、雲端模型已在 Phase 2 實作；Phase 4 補齊內部 Gitea（#47）、程式碼服務模板（#49）、Docker Sandbox 建置與品質檢查（#51）、Architect Agent 與服務合約（#52）、Database／Backend／Frontend Agent 與自動修正（#53）、合併、正式 image、`app_versions` 鎖 digest、測試環境部署與回復（#54）、應用程式中心的前端（#55），端到端流程見 [CODE_SERVICES.md](CODE_SERVICES.md)；**只有「Metadata Runtime 代理到程式碼服務 container」這一段仍暫放在 api**（Phase 3 的 runtime #82 沒有承接，搬遷留給 #83 之後的 runtime 票）。Metadata Runtime 的 manifest、部署與重設測試資料、各應用 schema 的建立在 #82 實作；資料 CRUD 在 #83；簽核引擎、我的待簽（含平台 `GET /api/v1/me/inbox`，經 runtime 內部介面取得）、應用 Dashboard 與應用 schema 的 outbox 寫入在 #84。n8n 與平台事件 outbox 已在 Phase 6 的平台層實作（目前事件來自平台自己的業務：文件確認、AI 任務結束）；**應用 schema 的 outbox（Metadata Runtime 的簽核與資料異動事件）接進同一條管線尚未做，P6-a2（#68）**。Metadata 應用的生成（A03／A05／A04／A08 產 DSL 片段、確認文件閘門、`continue`、組裝與自動部署）在 #86（見〈生成到部署〉）；MVP 的端到端驗收劇本見 [MVP_ACCEPTANCE.md](MVP_ACCEPTANCE.md)。
+上圖中 API、Redis／Celery、agent-engine、AI Gateway、雲端模型已在 Phase 2 實作；Phase 4 補齊內部 Gitea（#47）、程式碼服務模板（#49）、Docker Sandbox 建置與品質檢查（#51）、Architect Agent 與服務合約（#52）、Database／Backend／Frontend Agent 與自動修正（#53）、合併、正式 image、`app_versions` 鎖 digest、測試環境部署與回復（#54）、應用程式中心的前端（#55），端到端流程見 [CODE_SERVICES.md](CODE_SERVICES.md)；**只有「Metadata Runtime 代理到程式碼服務 container」這一段仍暫放在 api**（Phase 3 的 runtime #82 沒有承接，搬遷留給 #83 之後的 runtime 票）。Metadata Runtime 的 manifest、部署與重設測試資料、各應用 schema 的建立在 #82 實作；資料 CRUD 在 #83；簽核引擎、我的待簽（含平台 `GET /api/v1/me/inbox`，經 runtime 內部介面取得）、應用 Dashboard 與應用 schema 的 outbox 寫入在 #84。n8n 與平台事件 outbox 已在 Phase 6 的平台層實作；Metadata Runtime 的簽核與資料異動事件在 P6-a2（#68，ADR-0021）接進同一條管線（runtime 在應用交易裡直接寫平台 `event_outbox`）。Metadata 應用的生成（A03／A05／A04／A08 產 DSL 片段、確認文件閘門、`continue`、組裝與自動部署）在 #86（見〈生成到部署〉）；MVP 的端到端驗收劇本見 [MVP_ACCEPTANCE.md](MVP_ACCEPTANCE.md)。
 
 | 決策 | 內容 | 影響 |
 |---|---|---|
@@ -578,7 +578,7 @@ flowchart TB
 | [ADR-0008](adr/0008-production-publish-requires-human-approval.md) | 正式發布一律人工核准，回復可自動 | 需要發布申請與稽核；Phase 4 只做到測試環境（自動部署與自動退回）；**已實作**（P5-e2 #77：發布申請與兩段核准〔Project owner、IT Admin〕、發布閘門、手動回復；`POST /applications/{id}/publish` 改回 410 `PUBLISH_ENDPOINT_REMOVED`；AI 不能發布，見 [RELEASE_PROCESS.md](RELEASE_PROCESS.md)） |
 | [ADR-0009](adr/0009-single-organization.md) | 單一公司 | 權限邊界是部門；查詢不帶 organization 條件 |
 | [ADR-0010](adr/0010-project-visibility.md) | Project 只有成員與管理者可見 | `project_members` 與一致的可見性檢查；**已實作**（Phase 1） |
-| [ADR-0011](adr/0011-approvals-run-in-metadata-runtime.md) | 簽核在 Metadata Runtime，n8n 只做周邊自動化 | runtime 需要事件 outbox；**已實作**（#84：簽核引擎、我的待簽、`outbox` 表在同一個應用交易內寫入）；平台層的 `event_outbox` 與 n8n 已實作（P6-a，#69），應用 schema 的 outbox 發送給 n8n 尚未實作（P6-a2，#68） |
+| [ADR-0011](adr/0011-approvals-run-in-metadata-runtime.md) | 簽核在 Metadata Runtime，n8n 只做周邊自動化 | runtime 需要事件 outbox；**已實作**（#84：簽核引擎、我的待簽；P6-a，#69：平台 `event_outbox` 與 n8n；P6-a2，#68：runtime 在應用交易裡直接寫平台 `event_outbox`，見 ADR-0021） |
 | [ADR-0012](adr/0012-mvp-at-end-of-phase-3.md) | MVP 在 Phase 3 結束時驗證 | Phase 3 含簽核與 Dashboard，約 6 週；**程式與驗收劇本已完成**（[MVP_ACCEPTANCE.md](MVP_ACCEPTANCE.md)），真環境與真模型的驗收由 owner 照劇本跑（見 [../PHASE_3_REPORT.md](../PHASE_3_REPORT.md)） |
 | [ADR-0013](adr/0013-sso-binds-to-pre-provisioned-users.md) | SSO 只認預先建立的帳號 | 首次用 email 綁定，之後比對 `tid`＋`oid`；**已實作**（Phase 1） |
 | [ADR-0014](adr/0014-anthropic-primary-model-provider.md) | AI Gateway 以 Anthropic Claude 為主要供應商，預留 OpenAI | `agents.model_provider` 第一版只有 `anthropic`；價格表放設定；**已實作** |
@@ -588,14 +588,16 @@ flowchart TB
 | [ADR-0018](adr/0018-embedding-provider.md) | embedding 走 AI Gateway 的 `embed()`，第一版用 Voyage AI（voyage-3.5、1024 維） | 只送遮罩後文字；維度寫死在 migration；OpenAI 為第二個可用供應商（#115）、本地 embedding 不做；**已實作**（P6-f，#70） |
 | [ADR-0019](adr/0019-n8n-as-controlled-executor.md) | n8n 只當受控執行器 | 流程定義由平台保管並為唯一真實來源（啟用時覆寫）；事件只由平台 outbox 送出；每條流程獨立 webhook；n8n 不保存業務狀態、不碰憑證；停用以平台為準；Code 節點風險與未來限制；**已實作**（P6-a／b／c，#69、#62、#63） |
 | [ADR-0020](adr/0020-production-schema-changes-backup-and-rollback.md) | 正式環境的資料結構只做加法、每次部署前備份，回復只切版本指標 | 永不 DROP（拿掉的項目保留）、沒有空表例外；每次正式部署前 `pg_dump` 應用 schema；回復不還原資料；有自帶 migration 的服務不能上正式環境；正式環境擁有者與請求角色拆開；**已實作**（P5-e1，#139） |
+| [ADR-0021](adr/0021-runtime-writes-platform-event-outbox.md) | Metadata Runtime 在應用交易裡直接寫平台的事件 outbox | 同一個交易暫時回到 `runtime` 角色寫 `event_outbox`（欄位層級 INSERT＋RLS，只能寫 `record.*`／`approval.*`）；QA 不送出；應用 schema 的 `outbox` 不再寫入；payload 只有 `title` 一個欄位值；目前簽核人與逾期提醒也由 runtime 提供；**已實作**（P6-a2，#68） |
 
 ## 事件管線與 n8n 邊界（已實作，#69）
 
-ADR-0011 的「runtime 要有可靠的事件 outbox」先在平台層落地；Phase 3 的簽核事件（P6-a2）沿用同一條管線。
+ADR-0011 的「runtime 要有可靠的事件 outbox」先在平台層落地；Metadata Runtime 的簽核與資料異動事件（P6-a2 #68，ADR-0021）沿用同一條管線：runtime 在應用交易裡暫時回到登入角色 `runtime`，直接寫 `event_outbox`（欄位層級 INSERT＋RLS），QA 環境不寫。
 
 ```mermaid
 flowchart LR
-    BIZ["業務交易<br/>（文件確認、任務結束）"] -->|同一個交易| OB[("event_outbox<br/>pending")]
+    BIZ["業務交易<br/>（文件確認、任務結束、發布）"] -->|同一個交易| OB[("event_outbox<br/>pending")]
+    RT["Metadata Runtime<br/>（資料異動、簽核、逾期提醒）"] -->|同一個應用交易| OB
     OB --> DP["event-dispatcher<br/>python -m jb_one_worker.dispatcher"]
     DP -->|"POST＋HMAC 簽章<br/>X-JB-Event-Id"| N8N["n8n（內部網路）<br/>驗章 → 去重 → 自動化流程"]
     DP -->|連續失敗／恢復| AU[("audit_logs<br/>automation.delivery_*")]
@@ -605,6 +607,7 @@ flowchart LR
 | 元件 | 位置 | 內容 |
 |---|---|---|
 | 寫事件 | `apps/api/app/services/events.py` | `emit_event(session, …)` 在呼叫端的交易裡新增 outbox 列；業務 rollback 時事件一起消失。第一批：`specification.confirmed`、`agent_task.completed`、`agent_task.failed`；P5-e2 加上發布事件 `release.requested`／`approved`／`rejected`／`deployed`／`failed` 與 `deployment.rolled_back`。payload 只放摘要 |
+| 寫應用事件 | `apps/runtime/jb_one_runtime/app_events.py`（P6-a2 #68） | runtime 在應用交易裡寫 `record.created`／`updated`／`deleted`／`transitioned`／`closed`、`approval.submitted`／`approved`／`rejected`／`returned`／`completed`／`overdue`（廣播＋副本，同 `emit_event`）；payload 只有識別資訊、DSL 名稱、`title`、申請人與目前簽核人 id。逾期提醒是 runtime 的背景任務（`approvals/overdue.py`）。型別與名稱也登記在 `services/events.py` 的 `APP_EVENT_TYPES` |
 | 投遞 | `apps/api/app/services/event_delivery.py`、`apps/worker/jb_one_worker/dispatcher.py` | 獨立程序（compose `event-dispatcher`），`FOR UPDATE SKIP LOCKED`＋`locked_until` 租約認領，at-least-once；2xx delivered、5xx／404／429／逾時退避重試、其他 4xx failed；連續失敗寫稽核 |
 | 通道狀態 | `automation_delivery_state` | 連續失敗次數、是否已告警；放資料庫（不放 Redis），與 outbox 更新同一個交易、多副本以列鎖序列化 |
 | n8n | compose `n8n`（`n8nio/n8n:1.123.112`）、`integrations/n8n/` | 內部網路、不開 port；資料在 `n8n` schema、以受限 Role 連線（`n8n-db-init` 建立）；`n8n-import` 啟動前匯入驗章範例流程並套入 secret |

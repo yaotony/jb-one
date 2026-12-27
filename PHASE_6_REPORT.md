@@ -17,6 +17,15 @@ Phase 6 母票（#41）要讓 AI 生成的應用長成「完整的企業管理�
 5. 本票（#65）當時發現 `make lint` 在 #109 尾端是紅的（第 4 節）；**合併進 `main` 後已修好**，2026-12-27 在本分支重跑 `make lint` 全部通過。
 6. **migration 已重新編號三次**：原本 `0008`～`0012` 與 `main`、其他分支撞號；2026-12-26 先改為 `0017`～`0021`、再順延為 `0018`～`0022`，合併時 `main` 又多了 `0018_app_secrets_waiting_secrets`，**最終為 `0019`～`0023`**（head `0023`，下一個用 `0024`），見第 9 節。ADR 也改號：embedding 是 ADR-0018（原 0015）、n8n 受控執行器是 ADR-0019（原 0016），見第 0 節。
 
+## 0a. P6-a2（#68）：Runtime 事件接進 outbox、目前簽核人、逾期提醒（2026-12-27）
+
+- **投遞方式（第 6 節第 11 項）已決定**：runtime 在應用交易裡暫時回到登入角色 `runtime`，直接寫平台 `event_outbox`（廣播＋流程副本），由既有的 event-dispatcher 投遞；`runtime` 只有 `event_outbox` 的欄位層級 INSERT，RLS 限制只能寫 `record.*`／`approval.*`（migration `0028`、ADR-0021）。QA 環境的事件只留在 QA schema、不送出；測試與正式 schema 的 `outbox` 表不再寫入（保留）。
+- **事件**：`record.created／updated／deleted／transitioned／closed`、`approval.submitted／approved／rejected／returned／completed／overdue`；payload 有應用、環境、實體、單據 id、`title`、申請人與目前簽核人 id，**不含其他欄位值**（DSL 1.0 沒有欄位分級）。
+- **收件人解析**：`current_approver` 經 runtime 內部介面查當下的目前簽核人；`applicant` 對應用事件改看 `applicant_id`；應用事件的關係人看得到完整內容。
+- **逾期提醒**：runtime 背景任務（`APPROVAL_OVERDUE_HOURS`、`APPROVAL_OVERDUE_SCAN_INTERVAL_SECONDS`），固定表升 v3（`approval_steps.overdue_notified_at`）。
+- **端到端**：`apps/api/tests/test_app_events_e2e.py` 以假 n8n＋假 SMTP 跑「差旅申請送出 → 主管收到通知 → 逾期提醒 → 核准 → 申請人收到通知」（月報寄出屬 P6-e #66，仍未做）。真 n8n、真 SMTP 沒有跑。
+- 摘要第 1 點的端到端驗收因此只剩「月報寄出」與真環境驗證。
+
 ## 0. 合併前依 `main` 現況的更新（2026-12-27）
 
 本票原本寫在 #109 的分支上（舊 base `c195343`）；#98～#109 squash 進 `main`（`7c90ecb`）後，本票以 `main` 為底重新套用，並把報告與文件裡的數字依 `main` 重新核對：
@@ -269,7 +278,10 @@ docs/adr/                      新增 0018（embedding，原 0015）、0019（n8
 8. **embedding 費用是否計入任務 Token 預算**：目前只記在 `llm_calls`、受每月上限約束，不受單一任務預算約束（#104）。
 9. **n8n 2.x 升級**：目前固定 1.123.112；2.x 已到 2.50 並有破壞性變更，是否另開票評估（#98）。
 10. ~~migration 編號衝突的處理方式與合併順序~~：已處理，Phase 6 接在 `main` 之後最終編為 `0019`～`0023`（第 9 節）。
-11. **應用 schema 的 `outbox`（Phase 3 #84）由誰投遞**：runtime 自己送，或改寫進平台 `event_outbox` 由 event-dispatcher 送（第 0 節；#68 實作時要定）。
+11. ~~應用 schema 的 `outbox`（Phase 3 #84）由誰投遞~~：已由 #68 決定（owner 授權），runtime 在應用交易裡直接寫平台 `event_outbox`，見 ADR-0021 與第 0a 節。
+12. **測試環境的應用事件要不要送出**（#68）：目前測試與正式環境都送（payload 帶 `environment`、主旨標「測試環境」），流程沒有過濾時測試資料的通知會寄給真人；是否改成預設只送正式環境、或在自動化流程加「環境」條件。
+13. **DSL 欄位分級**（#68）：DSL 1.0 沒有欄位分級，應用事件一律只帶 `title`；要讓通知顯示金額、日期等欄位，需要新的 `dsl_version`（欄位分級或「可出現在通知的欄位」白名單）。
+14. **逾期門檻**（#68）：目前是平台設定 `APPROVAL_OVERDUE_HOURS`（預設 24 小時、同一關只提醒一次）；是否要 DSL 每一關各自的期限、或重複提醒。
 
 ## 7. 已知限制
 
@@ -278,7 +290,7 @@ docs/adr/                      新增 0018（embedding，原 0015）、0019（n8
 - 在 n8n 介面直接停用或改動 workflow **不會**同步回平台：停用後副本事件投遞失敗（404）並退避重試；改動會在下次啟用時被覆寫（#103、ADR-0019）。
 - 平台排程錯過不補發（停機一小時，恢復後每條只發一次）；執行紀錄只在 failed 時寫稽核；刪除流程是硬刪除（版本與執行紀錄一起刪，只剩稽核）（#103）。
 - 收件人解析結果為空時後面的節點不會執行，也就不會回報執行結果（#109）。
-- `current_approver`（目前簽核人）收件人規則回 501，P6-a2（#68）實作；`department_manager` 還沒改用 `departments.manager_user_id`（#136）；`contract_confirmation`、`rerun_task` 轉 failed 時沒發 `agent_task.failed`（#134）。事件型別只有 `specification.confirmed`、`agent_task.completed`、`agent_task.failed`、`schedule.tick`。
+- ~~`current_approver`（目前簽核人）收件人規則回 501~~：P6-a2（#68）已實作（經 runtime 內部介面）；`department_manager` 還沒改用 `departments.manager_user_id`（#136）；`contract_confirmation`、`rerun_task` 轉 failed 時沒發 `agent_task.failed`（#134）。事件型別只有 `specification.confirmed`、`agent_task.completed`、`agent_task.failed`、`schedule.tick`。
 - Teams 第一版只有 Incoming Webhook（部門頻道），沒有 Graph API 個人訊息；通知偏好在「設定」頁，不在應用內。
 - n8n 編輯器不支援 WebSocket（`N8N_PUSH_BACKEND=sse`）；內部端點（resolve、收件人解析、通知、代呼叫）要在 Nginx 層擋外部來源（Phase 5，已列風險表）。
 - 知識庫：沒有 OCR、多語系、圖片理解；沒有本地 embedding，被封鎖的分級就是不可被 AI 使用；`knowledge_chunks.content` 在資料庫是未遮罩原文；向量維度寫死在 migration（換模型要新 migration 並全部重新處理）；沒有病毒掃描。
