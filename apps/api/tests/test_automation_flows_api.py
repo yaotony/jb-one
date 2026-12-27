@@ -162,6 +162,36 @@ async def test_node_whitelist_lists_every_violation(world: FlowWorld) -> None:
     assert response.json()["error"]["code"] == "AUTOMATION_NODE_NOT_ALLOWED"
 
 
+async def test_code_node_rejects_python(world: FlowWorld) -> None:
+    """Code 節點只准 JavaScript：Python（Pyodide）有 CVE-2025-68668，平台固定在 n8n 1.x。"""
+    for language in ("python", "pythonNative"):
+        bad = definition(
+            {
+                "name": "算一下",
+                "type": "n8n-nodes-base.code",
+                "parameters": {"language": language, "pythonCode": "return []"},
+            }
+        )
+        body = await world.create_flow(definition=bad, expect=422)
+        assert body["error"]["code"] == "AUTOMATION_NODE_NOT_ALLOWED"
+        assert body["error"]["details"] == [
+            {
+                "name": "算一下",
+                "type": "n8n-nodes-base.code",
+                "language": language,
+                "problem": "Code 節點只允許 JavaScript",
+            }
+        ]
+    ok = definition(
+        {
+            "name": "算一下",
+            "type": "n8n-nodes-base.code",
+            "parameters": {"language": "javaScript", "jsCode": "return $input.all();"},
+        }
+    )
+    await world.create_flow(definition=ok)
+
+
 async def test_definition_structure_and_trigger_count(world: FlowWorld) -> None:
     no_trigger = {
         "nodes": [{"name": "結束", "type": "n8n-nodes-base.noOp"}],

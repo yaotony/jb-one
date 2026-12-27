@@ -33,6 +33,19 @@ vulnerabilities:
     paths: ["infrastructure/docker/sandbox-security/requirements.txt"]
     statement: 同 CVE-2026-115563（semgrep 鎖定 mcp==1.23.3，掃描容器不啟動 MCP server）。
     expired_at: 2027-03-31
+  - id: CVE-2025-68668
+    statement: >-
+      n8nio/n8n:1.123.112 的 Code 節點 Python（Pyodide）任意命令執行，n8n 2.0.0 才修；1.123.112 已是 1.x 維護線
+      最新版，平台固定在 1.x（ADR-0019），2.x 升級另開票評估。平台在流程定義的白名單檢查
+      （`validate_definition`）拒絕 `language` 不是 JavaScript 的 Code 節點，流程只能經平台推送到 n8n
+      （編輯器經平台代理、管理者才能建立與啟用），所以 Pyodide 路徑不會被執行。升到 2.x 後移除這筆。
+    expired_at: 2027-03-31
+  - id: CVE-2026-111497
+    statement: >-
+      n8nio/n8n:1.123.112 基底 alpine 的 brotli-libs 1.2.0-r1（解碼器越界寫入，1.2.1-r0 修正）；1.x 最新 image
+      尚未更新基底。n8n 只在 compose 內部網路、不對外發布 port、HTTP 進出都經平台代理，brotli 僅用於 HTTP
+      壓縮回應解碼。上游 image 更新或升 2.x 後移除這筆。
+    expired_at: 2027-03-31
 misconfigurations:
   - id: DS-0002
     paths:
