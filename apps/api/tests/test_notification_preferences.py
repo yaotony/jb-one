@@ -71,6 +71,7 @@ async def test_default_is_all_enabled(world: NotifyWorld) -> None:
         "release.deployed",
         "release.failed",
         "deployment.rolled_back",
+        "qa.completed",
     ]
     assert data["event_types"][0]["label"] == "規格文件確認"
 

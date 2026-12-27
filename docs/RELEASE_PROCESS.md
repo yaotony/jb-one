@@ -59,7 +59,7 @@
 | `not_in_production` | 版本不是目前的正式版本 | `RELEASE_GATE_FAILED` |
 | `test_version` | 版本是目前的 `test_version_id`，而且這個應用**最近一筆測試環境部署**就是這個版本、狀態 `succeeded`（測試環境有部署進行中或剛失敗時不能發布） | `RELEASE_GATE_FAILED` |
 | `scan` | `scan_status` 為 `passed` 或 `not_applicable`（P5-c #74） | `RELEASE_GATE_FAILED` |
-| `qa` | `RELEASE_REQUIRE_QA_PASSED=true`（**預設**，P5-b1 #75 起）時 `qa_status` 必須是 `passed`：版本要在測試環境跑過一次 QA 而且通過（任務樹的 `testing` 階段會自動跑；手動在應用的「測試」分頁「重新執行 QA」，見 [API_SPEC.md](API_SPEC.md)〈QA 執行〉）。QA 環境錯誤或取消時 `qa_status` 回到 `not_run`，要重跑。設成 `false` 只限緊急情況（QA 不擋，核准者要自行確認測試結果） | `RELEASE_GATE_FAILED` |
+| `qa` | `RELEASE_REQUIRE_QA_PASSED=true`（**預設**，P5-b1 #75 起）時 `qa_status` 必須是 `passed`：版本要在測試環境跑過一次 QA 而且通過（任務樹的 `testing` 階段會自動跑；手動在應用的「測試」分頁「重新執行 QA」，見 [API_SPEC.md](API_SPEC.md)〈QA 執行〉）。QA 環境錯誤或取消時 `qa_status` 回到 `not_run`，要重跑。QA 失敗或環境錯誤時，觸發者與 Project owner 會收到站內通知（#152）。設成 `false` 只限緊急情況（QA 不擋，核准者要自行確認測試結果） | `RELEASE_GATE_FAILED` |
 | `service_migrations` | 沒有自帶 migration 的程式碼服務（ADR-0020 第 7 點，與正式部署同一個判斷） | `SERVICE_MIGRATION_UNSUPPORTED` |
 | `secrets` | 正式環境的應用憑證齊全（只列名稱，不列值） | `SECRETS_NOT_CONFIGURED` |
 

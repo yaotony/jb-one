@@ -16,6 +16,7 @@
 6. 結果：有案例 failed／error → `failed`；全部通過（或 skipped）→ `passed`；runtime 不可用、prepare
    失敗、整次逾時 → `error`（平台問題，不算應用失敗）。版本的 `qa_status`：passed／failed，error 與
    cancelled 回到 `not_run`。SSE `qa.completed`。
+   稽核、站內通知與平台事件（`app.services.qa_events`）和狀態同一個交易。
 
 完整日誌寫到 `QA_LOG_ROOT/<application_id>/<qa_run_id>.log`，逐行加時間、遮罩秘密。
 """
@@ -50,6 +51,7 @@ from app.models import (
 )
 from app.schemas.common import ErrorCode
 from app.services.log_sanitizer import scrub_secrets
+from app.services.qa_events import record_qa_completion
 from app.services.qa_runs import build_summary
 from app.services.task_events import EventType, publish_events, record_event
 from jb_one_agents.agents.qa import (
@@ -496,6 +498,7 @@ class QaExecutor:
             run.summary = summary
             if version.qa_status == "running":
                 version.qa_status = status if status in ("passed", "failed") else "not_run"
+            await record_qa_completion(session, run, self.application, version)
             event = await record_event(
                 session,
                 task_id=run.task_id,
@@ -701,6 +704,9 @@ async def _abort(
         version = await session.get(AppVersion, run.app_version_id, with_for_update=True)
         if version is not None and version.qa_status == "running":
             version.qa_status = "not_run"
+        application = await session.get(Application, run.application_id)
+        assert application is not None and version is not None  # noqa: S101 - FK
+        await record_qa_completion(session, run, application, version)
         await session.commit()
     logger.warning("qa_run_aborted", qa_run_id=str(qa_run_id))
 

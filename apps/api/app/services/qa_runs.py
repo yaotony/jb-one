@@ -56,6 +56,7 @@ from app.services.applications import ApplicationAccess
 from app.services.code_service_builds import resolve_log_path
 from app.services.log_sanitizer import scrub_secrets
 from app.services.project_scope import ARCHIVED, membership_roles
+from app.services.qa_events import record_qa_completion
 
 QA_CASE_TYPES = ("api", "permission", "workflow", "unit", "e2e")
 RESULT_STATUSES = ("passed", "failed", "error", "skipped")
@@ -222,6 +223,10 @@ async def finish_without_running(
     run.error_code = error_code
     run.error_message = message
     run.completed_at = now()
+    application = await session.get(Application, run.application_id)
+    version = await session.get(AppVersion, run.app_version_id)
+    assert application is not None and version is not None  # noqa: S101 - FK
+    await record_qa_completion(session, run, application, version)
 
 
 async def cancel_run(

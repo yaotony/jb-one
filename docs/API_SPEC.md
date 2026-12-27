@@ -681,6 +681,14 @@ body `{app_version_id}`。順序：可見性 404 → 管理權限（Project owne
 
 **執行結果**：有案例 `failed`／`error`（例如單一案例逾時）→ `failed`；全部 `passed`（或 `skipped`）→ `passed`；runtime 不可用、prepare 失敗、整次逾時 → `error`（平台問題，不算應用失敗）。`app_versions.qa_status`：`passed`／`failed`，`error`、`cancelled` 回到 `not_run`。超過 `QA_MAX_CASES` 的案例標成 `skipped`。
 
+**稽核、通知與平台事件**（#152；`services/qa_events.py`，和執行狀態同一個交易）：執行結束是 `passed`／`failed`／`error` 時（取消不算）寫稽核 `qa.run_completed`（`resource_type=qa_run`）與平台事件 `qa.completed`；`failed`／`error` 另外寫站內通知（category `qa`）給觸發者與 Project owner（同一人只收一則），`passed` 不通知。
+
+| 平台事件（`event_outbox`） | 觸發點 | `actor_user_id` | `data` |
+|---|---|---|---|
+| `qa.completed` | QA 執行結束（`passed`／`failed`／`error`） | 觸發者 | `application`（id、code、name）、`version`（id、version）、`qa_run`（id、status）、`by_type`（每個案例類型的 `total`、`passed`、`failed`；沒有執行任何案例時是空物件）、`project`（id、name）。**不含**案例標題、訊息與日誌 |
+
+通知偏好頁與自動化中心的觸發型別自動列出；通知版型的重點欄位在 `services/notification_render.py`。和上方同名的 SSE 事件 `qa.completed` 是兩回事。
+
 **任務樹**：`testing`（A09，平台邏輯）在測試環境部署之後（程式碼階段全部 skipped 時接在架構設計之後）對當時的 `test_version_id` 執行一次（`triggered_by=agent`）。QA 沒有通過時子任務與父任務 `failed`（`error.code=qa_failed`、`detail_code=QA_FAILED`），訊息列出失敗的案例標題（最多 20 筆）與 QA 執行連結 `/applications/{id}?tab=tests&run={qa_run_id}`；QA 環境無法使用是 `qa_error`（`detail_code=QA_ENVIRONMENT_UNAVAILABLE`）。子任務 `result`（成功與失敗都有）帶 `qa_run_id`、`qa_status`、`qa_summary`、`qa_url`、`app_version_id`、`version`。不做自動修正迴圈（P5-b2 #140），使用者處理後在應用的「測試」分頁重新執行。
 
 ## Metadata Runtime API（獨立服務，port 8001，#82）
@@ -1285,7 +1293,7 @@ n8n 的平台節點（`integrations/n8n/nodes`）呼叫的內部端點，與使�
 
 偏好驗證（422 `VALIDATION_ERROR`）：`event_type` 只能是 `specification.confirmed`、`agent_task.completed`、`agent_task.failed`、
 `release.requested`、`release.approved`、`release.rejected`、`release.deployed`、`release.failed`、
-`deployment.rolled_back`（發布事件，P5-e2 #77）或 `null`（全部事件；`schedule.tick` 不通知人）；`channel` 只能是 `email`／`teams`；`project_id` 必須存在；同一個
+`deployment.rolled_back`（發布事件，P5-e2 #77）、`qa.completed`（QA 執行，#152）或 `null`（全部事件；`schedule.tick` 不通知人）；`channel` 只能是 `email`／`teams`；`project_id` 必須存在；同一個
 `(project_id, event_type, channel)` 不能重複。判斷順序：(Project, 事件) > (Project, 全部事件) > (全部專案, 事件) >
 (全部專案, 全部事件) > 預設開。
 

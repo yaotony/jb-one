@@ -27,6 +27,7 @@ from app.services.events import (
     AGENT_TASK_FAILED,
     DEPLOYMENT_ROLLED_BACK,
     EVENT_LABELS,
+    QA_COMPLETED,
     RELEASE_EVENT_TYPES,
     SPECIFICATION_CONFIRMED,
 )
@@ -46,6 +47,8 @@ _STATUS_LABELS = {
     "rejected": "已退回",
     "cancelled": "已取消",
     "rolled_back": "已回復",
+    "passed": "通過",
+    "error": "執行錯誤",
 }
 _CHANGE_CLASS_LABELS = {"dsl_only": "只改 DSL", "code": "程式碼服務", "destructive": "破壞性變更"}
 _STAGE_LABELS = {"owner": "Project owner", "it_admin": "IT Admin"}
@@ -118,6 +121,7 @@ def event_content(
             AGENT_TASK_COMPLETED,
             AGENT_TASK_FAILED,
             *RELEASE_EVENT_TYPES,
+            QA_COMPLETED,
         )
     highlights: list[Highlight] = []
     link: str | None = f"{link_base}/projects/{project_id}" if project_id else None
@@ -150,6 +154,8 @@ def event_content(
             link = f"{link_base}/projects/{project_id}/workspace"
     elif event_type in RELEASE_EVENT_TYPES:
         link = _release_highlights(event_type, data, highlights, link_base) or link
+    elif event_type == QA_COMPLETED:
+        link = _qa_highlights(data, highlights, link_base) or link
     if payload.get("occurred_at"):
         highlights.append(Highlight("時間", _short(payload["occurred_at"])))
     if limited:
@@ -204,6 +210,30 @@ def _release_highlights(
         highlights.append(Highlight("錯誤代碼", _short(release["error_code"])))
     release_id = release.get("id")
     return f"{link_base}/applications/releases/{release_id}" if release_id else None
+
+
+def _qa_highlights(data: dict[str, Any], highlights: list[Highlight], link_base: str) -> str | None:
+    """QA 事件（#152）的重點欄位；回傳 QA 執行明細的連結。"""
+    application = _dict(data.get("application"))
+    version = _dict(data.get("version"))
+    run = _dict(data.get("qa_run"))
+    if application.get("name"):
+        highlights.append(Highlight("應用", _short(application["name"])))
+    if version.get("version") is not None:
+        highlights.append(Highlight("版本", f"v{version['version']}"))
+    if run.get("status"):
+        status = str(run["status"])
+        highlights.append(Highlight("結果", _STATUS_LABELS.get(status, _short(status))))
+    counts = [_dict(item) for item in _dict(data.get("by_type")).values()]
+    if counts:
+        total = sum(int(item.get("total") or 0) for item in counts)
+        passed = sum(int(item.get("passed") or 0) for item in counts)
+        highlights.append(Highlight("通過案例", f"{passed}／{total}"))
+    app_id = application.get("id")
+    run_id = run.get("id")
+    if not app_id or not run_id:
+        return None
+    return f"{link_base}/applications/{app_id}?tab=tests&run={run_id}"
 
 
 def _context(content: NotificationContent) -> dict[str, Any]:

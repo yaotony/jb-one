@@ -25,6 +25,10 @@
 - `deployment.rolled_back`：正式環境回復完成（部署當下的自動回復、觀察期回復、手動回復；
   actor＝手動回復的人，自動為 NULL）。
 
+QA（#152；`app/services/qa_events.py` 組 payload）：
+
+- `qa.completed`：QA 執行結束且結果是 passed／failed／error（取消不發；actor＝觸發者）。
+
 **廣播與副本**（P6-b，#62）：`emit_event` 先寫一筆廣播事件（`target_flow_id` NULL，送
 `jb-one-events`），再在同一個交易查同 Project、同觸發型別、active 的自動化流程，每條各寫一筆副本
 （`target_flow_id`＝流程 ID，payload 多 `flow_id`、`source_event_id`，
@@ -59,6 +63,7 @@ RELEASE_REJECTED = "release.rejected"
 RELEASE_DEPLOYED = "release.deployed"
 RELEASE_FAILED = "release.failed"
 DEPLOYMENT_ROLLED_BACK = "deployment.rolled_back"
+QA_COMPLETED = "qa.completed"
 RELEASE_EVENT_TYPES: tuple[str, ...] = (
     RELEASE_REQUESTED,
     RELEASE_APPROVED,
@@ -73,6 +78,7 @@ EVENT_TYPES: tuple[str, ...] = (
     AGENT_TASK_FAILED,
     SCHEDULE_TICK,
     *RELEASE_EVENT_TYPES,
+    QA_COMPLETED,
 )
 # 畫面與通知用的中文名稱（自動化中心的觸發型別、通知偏好、通知版型共用）
 EVENT_LABELS: dict[str, str] = {
@@ -86,6 +92,7 @@ EVENT_LABELS: dict[str, str] = {
     RELEASE_DEPLOYED: "發布完成",
     RELEASE_FAILED: "發布失敗",
     DEPLOYMENT_ROLLED_BACK: "正式環境回復",
+    QA_COMPLETED: "QA 執行完成",
 }
 # 只能送給指定流程的型別（呼叫端一定要帶 target_flow_id）
 TARGETED_ONLY_EVENT_TYPES: tuple[str, ...] = (SCHEDULE_TICK,)

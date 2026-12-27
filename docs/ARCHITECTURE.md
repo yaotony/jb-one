@@ -464,6 +464,7 @@ sequenceDiagram
     end
     W->>R: POST …/teardown（取消時不呼叫）
     W->>D: passed／failed／error、qa_status、SSE qa.completed
+    W->>D: 同一交易：稽核、outbox qa.completed；failed／error 另寫站內通知
 ```
 
 - **QA schema 與角色**（runtime `jb_one_runtime/qa/environment.py`）：`AppTarget(code, "qa")` 是 `app_<code>_qa`，角色模型比照正式環境——擁有者 `app_<code>_qa_owner`（只給 `runtime_admin`）、只有 DML 的請求角色 `app_<code>_qa`（只給 `runtime`），權限測試反映正式環境的行為。`prepare` 在一個交易裡刪除舊的再重建並套用該版 DSL（全新 schema，沒有 ADR-0015 的加法限制，部署程式與正式、測試環境共用 `ddl/deployer.py` 的 `bootstrap_operations`、`apply_operations`）；`teardown` 刪除；`QA_KEEP_SCHEMA=true` 時保留到下一次 prepare。
