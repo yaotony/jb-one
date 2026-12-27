@@ -6,7 +6,7 @@ import ProductionRuntimePage, { metadata as productionMetadata } from "@/app/app
 import { clearSession, setAccessToken } from "@/lib/auth/session";
 
 import { apiOk, jsonResponse } from "./helpers";
-import { listResponse, manifest } from "./runtime-fixtures";
+import { emptyApprovals, listResponse, makeRecord, manifest } from "./runtime-fixtures";
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn(), replace: vi.fn() }) }));
 vi.mock("@/components/auth/auth-provider", () => ({ useAuth: () => ({ status: "authenticated" }) }));
@@ -15,6 +15,9 @@ function stubFetch() {
   const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
     if (url.includes("/manifest")) return jsonResponse(apiOk(manifest));
+    if (url.includes("/history")) return jsonResponse(apiOk([]));
+    if (url.includes("/approvals")) return jsonResponse(apiOk(emptyApprovals));
+    if (/\/records\/[^/?]+(\?|$)/.test(url)) return jsonResponse(apiOk(makeRecord({ id: "r-1" })));
     return listResponse([]);
   });
   vi.stubGlobal("fetch", fetchImpl);
