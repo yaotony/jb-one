@@ -47,8 +47,9 @@ from app.services.recipients import (
     RecipientResolver,
     display_name,
     limited_payload,
-    project_visibility,
+    recipient_visibility,
 )
+from app.services.runtime_approvers import runtime_approver_lookup
 
 router = APIRouter(tags=["notifications"])
 
@@ -122,14 +123,23 @@ async def replace_my_preferences(
 @router.post(
     "/automation/recipients/resolve",
     response_model=SuccessResponse[RecipientResolveResult],
-    responses=_errors(401, 404, 422, 501, 503),
+    responses=_errors(401, 404, 422, 503),
 )
 async def resolve_recipients(
     request: Request, session: SessionDep
 ) -> SuccessResponse[RecipientResolveResult]:
-    """把收件人規則解析成使用者清單，管道依通知偏好、payload 依收件人對 Project 的可見性過濾。"""
+    """把收件人規則解析成使用者清單，管道依通知偏好、payload 依收件人對 Project 的可見性過濾。
+
+    `current_approver`（應用事件，#68）經 runtime 內部介面查目前這一關還在等的核准人。
+    """
     payload = await _internal_body(request, RecipientResolveRequest)
-    return SuccessResponse(data=await RecipientResolver(session).resolve(payload))
+    request_id = getattr(request.state, "request_id", None)
+    lookup = runtime_approver_lookup(
+        _settings(request),
+        request.app.state.runtime_transport,
+        request_id=str(request_id) if request_id else None,
+    )
+    return SuccessResponse(data=await RecipientResolver(session, lookup).resolve(payload))
 
 
 async def _filtered_for(
@@ -141,7 +151,7 @@ async def _filtered_for(
     project = await session.get(Project, event.project_id)
     if project is None:
         return limited_payload(event, None), True
-    sees = (await project_visibility(session, project, [user])).get(user.id, False)
+    sees = (await recipient_visibility(session, project, event, [user])).get(user.id, False)
     return (event.as_payload(), False) if sees else (limited_payload(event, project.name), True)
 
 

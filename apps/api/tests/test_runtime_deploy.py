@@ -193,7 +193,7 @@ async def test_first_deploy_creates_schema_tables_and_metadata(world: World) -> 
     # schema_meta 一列，記錄版本、DSL、physical 與執行過的 SQL
     [meta] = await world.meta_rows()
     assert meta["app_version_id"] == version_id and meta["version"] == 1
-    assert meta["dsl_version"] == "1.0" and meta["runtime_schema_version"] == 2
+    assert meta["dsl_version"] == "1.0" and meta["runtime_schema_version"] == 3
     assert meta["deployment_id"] is None
     assert json.loads(meta["ddl"]) == [op["sql"] for op in result["operations"]]
     assert set(json.loads(meta["physical"])["tables"]) == {"work_request"}

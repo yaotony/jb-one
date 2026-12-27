@@ -267,6 +267,50 @@ def test_drill_result_reports_differences() -> None:
     assert "還原後缺少的資料表：public.gone" in report
 
 
+def test_policy_roles_come_from_the_dump() -> None:
+    """還原前要補建的角色從備份的 schema SQL 抓（#68 的 RLS policy 引用 `runtime`）。"""
+    sql = "\n".join(
+        [
+            "CREATE TABLE public.event_outbox (id uuid);",
+            "CREATE POLICY runtime_app_events ON public.event_outbox FOR INSERT TO runtime "
+            "WITH CHECK (((event_type)::text ~~ 'record.%'::text));",
+            'CREATE POLICY p2 ON public.t AS RESTRICTIVE TO "Mixed, Role", app_x USING (true);',
+            "CREATE POLICY p3 ON public.t TO PUBLIC USING (true);",
+            "CREATE POLICY p4 ON public.t FOR SELECT TO CURRENT_USER;",
+        ]
+    )
+    assert drill.policy_roles(sql) == {"runtime", "Mixed, Role", "app_x"}
+    assert drill.policy_roles("CREATE TABLE public.a (id int);") == set()
+
+
+def test_report_lists_created_roles() -> None:
+    result = drill.DrillResult(
+        backup=Path("/b/jb-one-platform-20261225T023000Z.dump"),
+        backup_size=10,
+        manifest={"tables": {}},
+        actual={},
+        restore_seconds=0.5,
+        target="restore-db:5432/restore_drill",
+        created_roles=("runtime",),
+    )
+    report = drill.render_report(result, now=datetime(2026, 12, 25, 3, tzinfo=UTC))
+    assert "還原前補建的角色（policy 引用、NOLOGIN）：runtime" in report
+    assert "還原前補建的角色（policy 引用、NOLOGIN）：無" in drill.render_report(
+        _result({}, {}), now=datetime(2026, 12, 25, 3, tzinfo=UTC)
+    )
+
+
+async def test_run_command_can_capture_stdout() -> None:
+    out = await run_command(
+        [sys.executable, "-c", "print('hello')"],
+        env={},
+        timeout_seconds=10,
+        label="python",
+        capture_stdout=True,
+    )
+    assert out.strip() == b"hello"
+
+
 def test_drill_cli_without_target_or_backup_exits_2(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

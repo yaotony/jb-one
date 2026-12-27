@@ -71,7 +71,8 @@ COMPOSE="docker compose -f docker-compose.yml -f docker-compose.prod.yml" ./infr
 ```
 
 - 結束碼：`0` 全部一致；`1` 有資料表缺少、多出或筆數不一致；`2` 無法執行（找不到備份、沒有 manifest、還原目標不是空的、pg_restore 失敗）。
-- 報告內容：備份檔與大小、備份時間與 PostgreSQL 版本、還原耗時、資料表數與總筆數（備份／還原後）、每張表的比對結果。
+- 報告內容：備份檔與大小、備份時間與 PostgreSQL 版本、還原耗時、還原前補建的角色、資料表數與總筆數（備份／還原後）、每張表的比對結果。
+- **角色**：資料庫角色是 cluster 層級，不在備份檔裡；`--no-owner --no-privileges` 略過擁有者與 GRANT，但 Row Level Security 的 policy 仍以 `TO <角色>` 引用角色（migration 0028 的 `runtime_app_events ... TO runtime`）。演練在還原前先用 `pg_restore --schema-only -f -` 從**備份本身**列出所有 policy 引用的角色，目標沒有的建成 NOLOGIN（不給權限），所以之後新增 policy 或角色不用改腳本。
 - 建議每月（以及每次升級 PostgreSQL 或改備份設定後）跑一次，報告留存作為演練紀錄。
 - CI 的 `restore-drill` job 在每個 PR 以 seed 的最小資料集跑一次完整流程（build image → migrate → seed → 備份 → 還原演練）。
 
@@ -89,7 +90,7 @@ COMPOSE="docker compose -f docker-compose.yml -f docker-compose.prod.yml" ./infr
      'psql -U "$POSTGRES_USER" -d postgres -c "DROP DATABASE \"$POSTGRES_DB\" WITH (FORCE);" -c "CREATE DATABASE \"$POSTGRES_DB\";"'
    ```
 
-5. **還原**：備份檔在 volume `backups` 裡，用 ops-worker 的 image（內含 pg_restore 18）執行：
+5. **還原**：同一個 PostgreSQL 叢集上 `runtime`、`runtime_admin` 角色都還在（只重建了資料庫）；若是還原到**全新的叢集**，要先依 migration 0010 建立 `runtime`、`runtime_admin` 角色（屬性與密碼見該 migration），否則 `event_outbox` 的 policy（`TO runtime`）會還原失敗。注意 `--no-privileges` 不會還原 GRANT：還原後 `runtime` 對平台表的權限（0010 的 SELECT、0028 的 `event_outbox` INSERT 與 `automation_flows` SELECT）要照這兩個 migration 的 `upgrade()` 重新授權（`alembic_version` 已是最新，`make migrate` 不會重跑它們）。備份檔在 volume `backups` 裡，用 ops-worker 的 image（內含 pg_restore 18）執行：
 
    ```bash
    docker compose run --rm --no-deps ops-worker sh -c \

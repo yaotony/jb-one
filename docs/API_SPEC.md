@@ -31,7 +31,7 @@
 | 發布申請與核准、正式環境手動回復 | `/applications/{id}/releases*`、`/releases*`、`/applications/{id}/environments/production/rollback*` | 發布申請與核准（P5-e2 #77） |
 | QA 執行與測試案例、QA 中心 | `/applications/{id}/qa/runs`（GET、POST）、`/qa/runs`、`/qa/runs/{id}`（`/cancel`、`/logs`）、`/applications/{id}/test-cases` | QA 執行（P5-b1 #75） |
 | 程式碼服務代理 | `/apps/{app_code}/prod/svc/{service}/{path}`（正式）、`/apps/{app_code}/test/svc/{service}/{path}`（測試）、舊別名 `/apps/{app_code}/svc/{service}/{path}`（= 測試）（暫放在 api，不在 OpenAPI） | 程式碼服務代理 |
-| Metadata Runtime | `/runtime/health*`、`/runtime/prod/apps/{code}/…`（正式）、`/runtime/test/apps/{code}/…`（測試）、舊別名 `/runtime/apps/{code}/…`（= 測試，deprecated；以下為路由範例）`/runtime/apps/{code}/manifest`、`/runtime/apps/{code}/entities/{entity}/records*`（含 `history`、`transitions/{transition}`、`approval/{approve｜reject}`、`approvals`）、`/runtime/apps/{code}/inbox`、`/runtime/apps/{code}/dashboards/{dashboard}`、`/runtime/apps/{code}/directory/{users｜departments}`、`/runtime/internal/*`（`deployments`、`apps/{code}/test-data/reset`、`users/{id}/inbox`、`apps/{code}/health`、`qa/{code}/prepare`、`qa/{code}/execute`、`qa/{code}/teardown`；獨立服務，port 8001，不在 `/api/v1` 底下） | Metadata Runtime API |
+| Metadata Runtime | `/runtime/health*`、`/runtime/prod/apps/{code}/…`（正式）、`/runtime/test/apps/{code}/…`（測試）、舊別名 `/runtime/apps/{code}/…`（= 測試，deprecated；以下為路由範例）`/runtime/apps/{code}/manifest`、`/runtime/apps/{code}/entities/{entity}/records*`（含 `history`、`transitions/{transition}`、`approval/{approve｜reject}`、`approvals`）、`/runtime/apps/{code}/inbox`、`/runtime/apps/{code}/dashboards/{dashboard}`、`/runtime/apps/{code}/directory/{users｜departments}`、`/runtime/internal/*`（`deployments`、`apps/{code}/test-data/reset`、`users/{id}/inbox`、`apps/{code}/health`、`apps/{code}/records/{entity}/{record_id}/current-approvers`、`qa/{code}/prepare`、`qa/{code}/execute`、`qa/{code}/teardown`；獨立服務，port 8001，不在 `/api/v1` 底下） | Metadata Runtime API |
 | 資料庫備份 | `/ops/backups` | 資料庫備份 |
 | 異常紀錄與告警 | `/ops/alerts/webhook`、`/ops/incidents`、`/ops/events/ticket`、`/ops/alert-rules`、`/ops/silences`、`/ops/overview` | 異常紀錄與告警 |
 | Maintenance Agent 與白名單修復 | `/ops/incidents/{id}/diagnose`、`/ops/incidents/{id}/actions`、`/ops/settings` | 異常紀錄與告警 › Maintenance Agent |
@@ -728,6 +728,7 @@ runtime（`apps/runtime/jb_one_runtime`）是另一個 FastAPI 程序，**不在
 | POST | `/runtime/internal/deployments` | **內部介面**：部署（worker 呼叫）。body `{application_id, app_version_id, environment?: "test"｜"production", dry_run?, deployment_id?}`，`environment` 預設 `test`；回應 `DeployResult` 多了 `environment`；dry-run 也支援 | 401、404、422 `DSL_INVALID`、500 |
 | GET | `/runtime/internal/apps/{code}/health?environment=` | **內部介面**：應用層健康（worker 的正式部署用）。回 `AppHealth`：`code`、`environment`、`status`（`ok`／`not_deployed`／`error`）、`version_id`（應用指標）、`schema_ready`、`schema_version_id`、`schema_version`、`dsl_version`、`query_ok`（以請求角色讀 `schema_meta` 成功）、`error`、`checked_at` | 401、404 `APP_NOT_FOUND`、422 |
 | POST | `/runtime/internal/apps/{code}/test-data/reset` | **內部介面**：重設測試資料（api 呼叫；只對測試環境） | 401、404 `APP_NOT_FOUND`、409 `APP_NOT_DEPLOYED` |
+| GET | `/runtime/internal/apps/{code}/records/{entity}/{record_id}/current-approvers?environment=` | **內部介面**（P6-a2 #68，api 的收件人解析 `current_approver` 呼叫）：這筆記錄進行中的單、目前這一關還在等（`pending`）的核准人。回 `{code, environment, entity, record_id, instance_id, approver_ids}`；沒有進行中的單時 `instance_id: null`、`approver_ids: []`（不分辨記錄是否存在）。只回 id，姓名與 email 由 api 查。`environment` 只能是 `test`／`production`（QA 不提供） | 401、404（應用代碼不存在或不合法 `APP_NOT_FOUND`、該環境沒部署 `APP_NOT_DEPLOYED`、實體代碼格式不合法 `NOT_FOUND`）、422 |
 | POST | `/runtime/internal/qa/{code}/prepare` | **內部介面**（P5-b1 #75，worker 呼叫）：body `{run_id, version_id, fixtures}`。`DROP` 舊的 `app_<code>_qa` 與角色（`CASCADE`），重建（角色模型比照正式環境）並套用這一版 DSL（全新 schema，沒有 ADR-0015 的限制），在 Redis 登記這次的身分夾具（`QA_SESSION_TTL_SECONDS`）。`fixtures`：`departments: [{key, parent_key?, manager_user_key?, name?}]`、`users: [{key, department_key, app_roles: [...], name?, employee_no?, active?}]`（key 不可重複、引用要存在、部門樹不可有環；`app_roles` 必須是 DSL 宣告的角色）。回 `QaPrepareResult`：`code`、`schema_name`、`run_id`、`version_id`、`version`、`operations`、`departments`、`users`、`prepared_at` | 401、404（應用代碼不合法 `APP_NOT_FOUND`、版本不存在或不屬於這個應用 `NOT_FOUND`）、422（`DSL_INVALID`、夾具不合法 `VALIDATION_ERROR`）、500、503（Redis） |
 | POST | `/runtime/internal/qa/{code}/execute` | **內部介面**：body `{user_key, method, path, body?}`（`method` 是 `GET`／`POST`／`PATCH`／`DELETE`；`path` 是應用 API 在 `/runtime/{test,prod}/apps/{code}` 之後的部分，可帶 query，例如 `/entities/work_request/records?page_size=100`）。以夾具中的合成使用者（id＝`uuid5(run_id, key)`）走和一般請求**完全相同**的處理管線（同一組 router：路由、驗證、應用角色解析、資料列範圍、簽核），只是資料庫用 `app_<code>_qa`、身分來源是夾具（不讀平台的 `users`、`departments`、`app_role_assignments`）。回 `{status_code, body}`（應用 API 自己的狀態碼與回應本文，HTTP 一律 200） | 401、404、409 `QA_NOT_PREPARED`（沒有 prepare、已過期或已 teardown）、422（`user_key` 不在夾具、`path` 格式不合法） |
 | POST | `/runtime/internal/qa/{code}/teardown` | **內部介面**：刪除 QA schema、兩個角色與登記，回 `{code, dropped, kept}`。`QA_KEEP_SCHEMA=true` 時全部保留到下一次 prepare（`kept: true`，除錯用） | 401、404、500 |
@@ -830,7 +831,7 @@ runtime（`apps/runtime/jb_one_runtime`）是另一個 FastAPI 程序，**不在
 
 ### 簽核引擎、我的待簽、應用 Dashboard（#84）
 
-依 ADR-0011，簽核在 runtime 內執行。語法見 [APPLICATION_DSL.md](APPLICATION_DSL.md)「approvals（簽核）」與「簽核引擎的執行規則」。所有寫入（記錄欄位、`state`、`approval_instances`／`approval_steps`、`record_history`、`outbox`）在**同一個應用交易**內完成，任何錯誤整筆 rollback。前綴、`?env=test`、Bearer token 同上。
+依 ADR-0011，簽核在 runtime 內執行。語法見 [APPLICATION_DSL.md](APPLICATION_DSL.md)「approvals（簽核）」與「簽核引擎的執行規則」。所有寫入（記錄欄位、`state`、`approval_instances`／`approval_steps`、`record_history`、應用事件）在**同一個應用交易**內完成，任何錯誤整筆 rollback（事件一起消失）。前綴、`?env=test`、Bearer token 同上。
 
 **執行 transition**：`POST .../records/{id}/transitions/{transition}`，body（可以沒有 body）：
 
@@ -924,18 +925,23 @@ runtime（`apps/runtime/jb_one_runtime`）是另一個 FastAPI 程序，**不在
 - `groups`：enum、`state`、boolean 列出全部選項（沒資料的是 0，依 DSL 順序；boolean 是 `true`「是」、`false`「否」）；user、department、reference 只列有資料的群，依數值大到小，`key` 是 id、`label` 是名稱（user 是 username、department 是部門名稱、reference 是 `title_field`，不在讀取範圍內為 `null`）。值是 null 的群排最後，`key: null`、`label: "（未填）"`。
 - 條件的 `within` 以 Asia/Taipei 的日曆計算（`this_week` 從週一開始）。
 
-**outbox 事件**（`outbox` 表，n8n 之後由發送程序取得；`published_at` 為 null 表示還沒送）：
+**應用事件**（P6-a2 #68，ADR-0021）：資料 CRUD、transition 與簽核在**同一個應用交易**裡寫進平台的 `event_outbox`（runtime 在交易內暫時回到登入角色 `runtime` 寫入，權限只有這張表的 INSERT，見 `SECURITY.md`），由 event-dispatcher 以 HMAC 簽章送到 n8n（ADR-0019），訂閱的 active 自動化流程各有一筆副本。測試與正式環境都會送出（payload 帶 `environment`，流程自己決定要不要處理測試環境）；**QA 環境只寫 QA schema 自己的 `outbox` 表，不送出**。測試與正式 schema 的 `outbox` 表自 #68 起不再寫入（保留不 DROP）。同一個交易的多筆事件 `occurred_at` 依序各加 1 微秒，n8n 收到的順序與發生順序一致。
 
-| `event_type` | 什麼時候 | payload 額外欄位 |
-|---|---|---|
-| `record.transitioned` | 沒有簽核步驟的 transition | — |
-| `record.submitted` | 送簽 | `next_approver_ids`（第一關的核准人） |
-| `approval.approved` | 某位核准人核准 | `step_completed`、`next_approver_ids`（下一關的核准人；這一關沒完成或沒有下一關時為 `[]`） |
-| `approval.rejected` | 某位核准人退回 | `step_rejected`（這一關是否因此退回）、`requested_by` |
-| `approval.completed` | 一張 instance 全部通過，記錄進入 `to` | — |
-| `record.closed` | 記錄進入 `final: true` 的狀態 | — |
+| `event_type` | 什麼時候 | 觸發者（envelope 的 `actor_user_id`） | payload 額外欄位 |
+|---|---|---|---|
+| `record.created` | 新增記錄 | 新增的人 | — |
+| `record.updated` | 修改記錄（欄位真的有變時才發） | 修改的人 | `changed_fields`（改了哪些欄位代碼，**不含值**） |
+| `record.deleted` | 刪除記錄（軟刪除或硬刪除） | 刪除的人 | — |
+| `record.transitioned` | 沒有簽核步驟的 transition | 執行的人 | — |
+| `record.closed` | 記錄進入 `final: true` 的狀態 | 執行的人 | — |
+| `approval.submitted` | 送簽（有步驟的 transition） | 送出的人 | `current_approver_ids` 是第一關的核准人 |
+| `approval.approved` | 某位核准人核准 | 核准人 | `step_completed`（這一關是否因此完成） |
+| `approval.rejected` | 某位核准人退回 | 退回的人 | `step_rejected`（這一關是否因此退回） |
+| `approval.returned` | 這張單被退回，記錄回到 `reject_to` 等申請人補件 | 退回的人 | — |
+| `approval.completed` | 一張 instance 全部通過，記錄進入 `to` | 最後核准的人（送出時全部步驟都跳過則是送出的人） | — |
+| `approval.overdue` | 目前這一關等待超過 `APPROVAL_OVERDUE_HOURS`（runtime 背景任務每 `APPROVAL_OVERDUE_SCAN_INTERVAL_SECONDS` 掃一次；同一關只提醒一次，換關重新計時；QA 不提醒） | 無（NULL） | `pending_since`（輪到這一關的時間）、`overdue_hours`；`current_approver_ids` 是還沒簽、已逾期的核准人 |
 
-共同欄位：`app`、`environment`（事件發生的實際環境：`test`／`production`；P5-e1 之前寫死 `test`）、`entity`、`record_id`、`title`（`title_field` 的值）、`transition`、`from_state`、`to_state`、`actor_id`、`occurred_at`、`instance_id`、`step`。**不放姓名、email 等個資**，使用者一律用 id。
+共同欄位（envelope 的 `data`）：`application`（`id`、`code`、`name`）、`environment`（`test`／`production`）、`entity`（`code`、`name`）、`record_id`、`title`（`title_field` 的值）、`detail_page`（前端明細頁代碼，沒有為 null）、`applicant_id`（申請人：簽核事件是送出這張單的人，資料事件是記錄的建立者）、`current_approver_ids`（事件發生後目前這一關還在等的核准人，排序、不重複；沒有進行中的單為 `[]`）、`transition`／`from_state`／`to_state`／`step`（`{code, name}` 或 null）、`instance_id`。**不放 `title` 以外的欄位值**（DSL 1.0 沒有欄位分級，一律最嚴格；ADR-0021），也不放姓名、email 等個資，使用者一律用 id。envelope 的 `project_id` 是應用所屬的 Project。
 
 **內部介面**一律要 `Authorization: Bearer <RUNTIME_INTERNAL_SECRET>`（常數時間比對）；沒帶、不符、runtime 沒有設定密鑰一律 401（使用者的登入 token 也是 401）。**不可經反向代理對外**，見 `SECURITY.md`。部署（`/runtime/internal/deployments`）回 `DeployResult`：`status`（`applied`／`noop`／`planned`／`rejected`）、`app_version_id`、`from_app_version_id`、`is_rollback`、`operations`、`destructive`、`retained`、`applied_at`；版本不存在或不屬於該應用 404 `NOT_FOUND`；DSL 驗證不過 422 `DSL_INVALID`；資料庫錯誤 500（整個交易 rollback）。`dry_run: true` 只回計畫（`planned`），不改任何東西。
 
@@ -1293,7 +1299,9 @@ n8n 的平台節點（`integrations/n8n/nodes`）呼叫的內部端點，與使�
 
 偏好驗證（422 `VALIDATION_ERROR`）：`event_type` 只能是 `specification.confirmed`、`agent_task.completed`、`agent_task.failed`、
 `release.requested`、`release.approved`、`release.rejected`、`release.deployed`、`release.failed`、
-`deployment.rolled_back`（發布事件，P5-e2 #77）、`qa.completed`（QA 執行，#152）或 `null`（全部事件；`schedule.tick` 不通知人）；`channel` 只能是 `email`／`teams`；`project_id` 必須存在；同一個
+`deployment.rolled_back`（發布事件，P5-e2 #77）、`qa.completed`（QA 執行，#152）、應用事件 `record.created`、`record.updated`、
+`record.deleted`、`record.transitioned`、`record.closed`、`approval.submitted`、`approval.approved`、`approval.rejected`、
+`approval.returned`、`approval.completed`、`approval.overdue`（P6-a2 #68）或 `null`（全部事件；`schedule.tick` 不通知人）；`channel` 只能是 `email`／`teams`；`project_id` 必須存在；同一個
 `(project_id, event_type, channel)` 不能重複。判斷順序：(Project, 事件) > (Project, 全部事件) > (全部專案, 事件) >
 (全部專案, 全部事件) > 預設開。
 
@@ -1318,11 +1326,11 @@ request：`{project_id, event: <事件 envelope>, rules: [{type, role_code?, use
 
 | `type` | 解析 |
 |---|---|
-| `applicant` | 事件的 `actor_user_id` |
+| `applicant` | 應用事件（`record.*`／`approval.*`）是 `data.applicant_id`（送出這張單的人或記錄的建立者；核准、逾期提醒的觸發者不是申請人）；其他事件是 `actor_user_id` |
 | `department_manager` | 申請人部門的 `departments.manager_user_id`（ADR-0017）；沒有主管、主管已停用或主管就是申請人時沿上層部門往上找（同簽核）。整條都找不到才退回 Department Admin（同樣由下往上、排除申請人），並列在 `fallbacks` |
 | `role` | `role_code`＝`project:owner`（Project 的 owner 成員，含 `projects.owner_id`）、`project:member`（一般成員），或平台角色代碼（Project 成員中具該角色者；一個都沒有時退回全平台具該角色的人）；角色不存在 422 |
 | `users` | `user_ids`（≤200） |
-| `current_approver` | 501 `NOT_IMPLEMENTED`「目前簽核人由簽核引擎提供，Phase 3 起才能使用」 |
+| `current_approver` | 只能用在應用事件（P6-a2 #68）：`data.application.code` 的應用必須屬於 `project_id`（否則 422），`data.entity.code`、`data.environment`（`test`／`production`）、`data.record_id` 格式不對 422。經 runtime 內部介面 `GET /runtime/internal/apps/{code}/records/{entity}/{record_id}/current-approvers` 查**呼叫當下**目前這一關還在等的核准人（事件 payload 的 `current_approver_ids` 是事件當下的快照）；沒有進行中的單是空的。api 沒設定 `RUNTIME_INTERNAL_SECRET` 503 `RUNTIME_NOT_CONFIGURED`，runtime 連不上或回錯誤 503 `RUNTIME_UNAVAILABLE` |
 
 只取 active 使用者、去重保留順序；`event.project_id` 與 `project_id` 不同 422、Project 不存在 404。
 response：`{recipients: [{user_id, display_name, email, channels, visibility: "full"|"limited", payload}], skipped: [{user_id, reason}], fallbacks: [{rule_index, reason}]}`。
@@ -1330,7 +1338,8 @@ response：`{recipients: [{user_id, display_name, email, channels, visibility: "
 沒有走退路是空陣列。
 `channels`＝請求的管道 ∩ 通知偏好，全部關閉的人列在 `skipped`（`channels_disabled`）；停用或不存在的人 `inactive_or_missing`。
 `payload`：看得到 Project（ADR-0010 的可見性）→ 原樣 envelope；看不到 → 只留 `event_type` 與 `data.project.name`
-（`actor_user_id` 也清掉）。
+（`actor_user_id` 也清掉）。應用事件另外把**這張單的關係人**（`applicant_id`、`current_approver_ids`、觸發者、
+`current_approver` 解析出來的人）視為看得到（核准人在 runtime 本來就看得到他要簽的單，不一定是 Project 成員）；渲染時同一套規則。
 
 ### 渲染
 
@@ -1628,7 +1637,7 @@ cron 格式錯誤、觸發型別不在白名單是 422 `VALIDATION_ERROR`；回�
 | HTTP | `code` | 情境 |
 |---|---|---|
 | 401 | `INTERNAL_SIGNATURE_INVALID` | 通用內部簽章無效、過期、重放，或只帶 Bearer |
-| 501 | `NOT_IMPLEMENTED` | 收件人規則 `current_approver`（Phase 3 起提供） |
+| 503 | `RUNTIME_NOT_CONFIGURED`／`RUNTIME_UNAVAILABLE` | 收件人規則 `current_approver` 要經 runtime 內部介面查目前簽核人（P6-a2 #68） |
 | 422 | `INTEGRATION_TYPE_NOT_SUPPORTED` | 寄送用錯連線類型；代呼叫非 `http` 連線 |
 | 502 | `INTEGRATION_INVOKE_FAILED` | 代呼叫時外部系統連不上、逾時或目標位址不允許 |
 

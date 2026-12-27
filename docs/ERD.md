@@ -1,6 +1,6 @@
 # 資料庫 ERD
 
-反映 Alembic migration `0001`～`0007`、`0009`～`0027`（`database/migrations/versions/`；套用順序 0001～0007 → 0009 → 0011～0016 → 0010 → 0017 → 0018 → 0019 → 0020 → 0021 → 0022 → 0023 → 0024 → 0025 → 0026 → 0027，`0008` 未使用（原本保留給 #69 的 event_outbox，最後接在 main 之後編為 `0019`）；Phase 7 的四個 migration 整合時從 `0008`～`0011` 重編為 `0013`～`0016`）與 ORM（`apps/api/app/models/`）。目前共 **56 張資料表**（不含 Alembic 自己的 `alembic_version`），以 PostgreSQL 實際 `alembic upgrade head` 後的結構核對過。改 schema 一律新增 migration，並同步本文件。
+反映 Alembic migration `0001`～`0007`、`0009`～`0028`（`database/migrations/versions/`；套用順序 0001～0007 → 0009 → 0011～0016 → 0010 → 0017 → 0018 → 0019 → 0020 → 0021 → 0022 → 0023 → 0024 → 0025 → 0026 → 0027 → 0028，`0008` 未使用（原本保留給 #69 的 event_outbox，最後接在 main 之後編為 `0019`）；Phase 7 的四個 migration 整合時從 `0008`～`0011` 重編為 `0013`～`0016`）與 ORM（`apps/api/app/models/`）。目前共 **56 張資料表**（不含 Alembic 自己的 `alembic_version`），以 PostgreSQL 實際 `alembic upgrade head` 後的結構核對過。改 schema 一律新增 migration，並同步本文件。
 
 | migration | 新增 |
 |---|---|
@@ -29,6 +29,7 @@
 | `0024` | `security_findings`、`security_exceptions`、`security_settings`（資安掃描閘門，預設門檻 high）；`app_versions.scan_status`（既有資料：沒有程式碼服務的版本 `not_applicable`、其餘 `not_run`）；`agents` 的 A10 改為已實作（P5-c #74） |
 | `0025` | 應用正式環境（P5-e1 #139，ADR-0020；資料表數不變）：`deployments.environment` 加 `production`，新增 `triggered_by`（含回填）、`rollback_reason`、`backup_path`、`release_request_id`，部分唯一索引 `uq_deployments_production_in_progress`；`applications.status` 加 `published`、新增 `published_at`；`app_secrets.environment`，unique 改 `(application_id, environment, name)`；`app_versions.qa_status`。不建 DB 角色 |
 | `0026` | 發布申請與兩段核准（P5-e2 #77，ADR-0008；新增 2 張表）：`release_requests`（部分唯一索引 `uq_release_requests_application_active`：同一個應用只能有一筆進行中的申請）、`release_approvals`；`app_versions.change_class`（可 NULL）；補上 `deployments.release_request_id` 的 FK（SET NULL）與索引（既有的值先清成 NULL）；`agents` 的 A11 改為已實作、啟用。新權限碼 `releases.approve.admin` 由 seed 寫入 |
+| `0028` | Metadata Runtime 寫平台事件 outbox（P6-a2 #68，ADR-0021；資料表數不變）：`runtime` 角色對 `event_outbox` 的欄位層級 INSERT（`id`、`event_type`、`occurred_at`、`project_id`、`actor_user_id`、`payload`、`target_flow_id`）、對 `automation_flows` 的欄位層級 SELECT（`id`、`project_id`、`trigger_event_type`、`status`、`created_at`）；`event_outbox` 啟用 Row Level Security，policy `runtime_app_events`（只對 `runtime` 的 INSERT：`record.%`／`approval.%`、`project_id` 屬於某個應用、`target_flow_id` 為 NULL 或同 Project 同型別的 active 流程） |
 | `0027` | QA 執行與測試案例（P5-b1 #75；新增 3 張表）：`qa_runs`（部分唯一索引 `uq_qa_runs_application_active`：同一個應用只能有一筆 `queued`／`running`）、`test_cases`（unique `(app_version_id, fingerprint)`）、`test_results`（unique `(qa_run_id, test_case_id)`）；`agents` 的 A09 改為已實作、啟用。`app_versions.qa_status`（0025）由這一版起寫入。不建 DB 角色（QA schema 的角色由 runtime 在執行時建立與刪除） |
 
 ```mermaid
@@ -787,13 +788,14 @@ CHECK：`user_id`、`department_id`、`platform_role_code` 恰好一個有值。
 
 ## event_outbox（0019，#69）
 
-平台業務事件的 outbox：與觸發它的業務寫入在同一個交易新增（`app/services/events.py`），
+平台業務事件的 outbox：與觸發它的業務寫入在同一個交易新增（`app/services/events.py`；Metadata Runtime 的應用事件由 runtime 在應用交易裡直接寫，`apps/runtime/jb_one_runtime/app_events.py`，P6-a2 #68），
 投遞程序（`event-dispatcher`）以 at-least-once 送到 n8n（`app/services/event_delivery.py`）。
+啟用 Row Level Security（0028）：平台擁有者（表擁有者、superuser）不受影響；`runtime` 只能 INSERT 應用事件（見上方 0028 與 `SECURITY.md` 資料庫角色矩陣）。
 
 | 欄位 | 型別 | 限制 |
 |---|---|---|
 | `id` | uuid，PK | 事件 ID＝冪等鍵（header `X-JB-Event-Id` 與 body `event_id`） |
-| `event_type` | varchar(100) | NOT NULL；`specification.confirmed`／`agent_task.completed`／`agent_task.failed`／`release.requested`／`release.approved`／`release.rejected`／`release.deployed`／`release.failed`／`deployment.rolled_back`（P5-e2 #77）／`schedule.tick`（程式碼白名單） |
+| `event_type` | varchar(100) | NOT NULL；`specification.confirmed`／`agent_task.completed`／`agent_task.failed`／`release.requested`／`release.approved`／`release.rejected`／`release.deployed`／`release.failed`／`deployment.rolled_back`（P5-e2 #77）／`schedule.tick`／`qa.completed`（#152）／應用事件 `record.created`／`record.updated`／`record.deleted`／`record.transitioned`／`record.closed`／`approval.submitted`／`approval.approved`／`approval.rejected`／`approval.returned`／`approval.completed`／`approval.overdue`（P6-a2 #68）（程式碼白名單） |
 | `occurred_at` | timestamptz | NOT NULL，業務發生時間 |
 | `project_id` | uuid | 可 NULL，FK → `projects.id`（SET NULL） |
 | `actor_user_id` | uuid | 可 NULL，FK → `users.id`（SET NULL）；觸發者 |
@@ -1031,15 +1033,15 @@ DSL 型別 → SQL：`string` → `varchar(max_length 或 255)`、`text` → `te
 
 **索引**：系統索引 `sx_<實體前 24 字>_<sha1 前 10 碼>` 建在 `(created_by)`、`(state)`；DSL `indexes` 的索引 `ix_...`；欄位 `unique: true` 的唯一索引 `ux_...`。唯一索引一律 `WHERE deleted_at IS NULL`（軟刪除的資料不佔用唯一值）。名稱的 sha1 輸入是 `實體|欄位(逗號)|unique`，同一個定義永遠是同一個名稱。
 
-**固定表**（每個應用 schema 都有，`runtime_schema_version = 2`；改這些表時提高版本號且只做加法。首次部署建最新版；已部署的 schema 在下一次部署（含同版本重跑）時以 `upgrade_fixed_table` 操作 `ADD COLUMN IF NOT EXISTS` 補上，見 `apps/runtime/jb_one_runtime/ddl/fixed_tables.py`）：
+**固定表**（每個應用 schema 都有，`runtime_schema_version = 3`；改這些表時提高版本號且只做加法。首次部署建最新版；已部署的 schema 在下一次部署（含同版本重跑）時以 `upgrade_fixed_table` 操作 `ADD COLUMN IF NOT EXISTS` 補上，見 `apps/runtime/jb_one_runtime/ddl/fixed_tables.py`）：
 
 | 表 | 用途與欄位 |
 |---|---|
 | `schema_meta` | 部署歷程，每次部署（含切版本）一列：`id`（bigserial）、`app_version_id`、`version`、`dsl_version`、`dsl`（jsonb，當時的 DSL）、`physical`（jsonb，見下）、`ddl`（jsonb，執行過的 SQL 清單）、`runtime_schema_version`、`deployment_id`、`applied_at`。**最新一列（`ORDER BY id DESC LIMIT 1`）就是目前狀態** |
 | `approval_instances` | 一次送簽（一張單）：`entity`、`record_id`、`transition`、`status`（`in_progress`／`approved`／`rejected`）、`current_step`（目前這一關的 `seq`）、`requested_by`、`requested_department_id`、`created_at`、`completed_at`；v2 加 `from_state`（送出時的狀態）、`target_state`（transition 的 `to`）、`reject_to`（送出當下的快照，DSL 之後改版不影響進行中的單）；索引 `(entity, record_id)` |
-| `approval_steps` | **每一關的每位核准人一列**（送出當下解析）：`instance_id`（FK → `approval_instances`，CASCADE）、`step_code`、`seq`（DSL `steps` 的索引）、`mode`（all／any）、`approver_user_id`、`status`（`waiting`／`pending`／`approved`／`rejected`／`skipped`／`cancelled`）、`comment`、`acted_at`、`created_at`；v2 加 `step_name`、`step_state`、`approver_group`（`approvers[]` 的索引）、`approver_type`、`activated_at`（輪到這一關的時間）；索引 `(approver_user_id, status)`、v2 加 `(instance_id, seq)` |
+| `approval_steps` | **每一關的每位核准人一列**（送出當下解析）：`instance_id`（FK → `approval_instances`，CASCADE）、`step_code`、`seq`（DSL `steps` 的索引）、`mode`（all／any）、`approver_user_id`、`status`（`waiting`／`pending`／`approved`／`rejected`／`skipped`／`cancelled`）、`comment`、`acted_at`、`created_at`；v2 加 `step_name`、`step_state`、`approver_group`（`approvers[]` 的索引）、`approver_type`、`activated_at`（輪到這一關的時間）；v3（#68）加 `overdue_notified_at`（已發過 `approval.overdue`，同一關只提醒一次）；索引 `(approver_user_id, status)`、v2 加 `(instance_id, seq)` |
 | `record_history` | 異動紀錄：`id`（bigserial）、`entity`、`record_id`、`action`（`create`／`update`／`delete`／`transition`／`submit`／`approve`／`reject`）、`actor_id`、`from_state`、`to_state`、`changes`（jsonb）、`comment`、`created_at`；v2 加 `transition`、`step_code`；索引 `(entity, record_id, created_at)` |
-| `outbox` | 事件 outbox（簽核引擎在同一個交易寫入，事件型別與 payload 見 API_SPEC「簽核引擎」）：`id`（bigserial）、`event_type`、`payload`（jsonb）、`created_at`、`published_at`、`attempts`；部分索引 `(id) WHERE published_at IS NULL`。發送程序（轉給 n8n）尚未實作 |
+| `outbox` | 應用 schema 的事件表：`id`（bigserial）、`event_type`、`payload`（jsonb）、`created_at`、`published_at`、`attempts`；部分索引 `(id) WHERE published_at IS NULL`。**自 #68 起只有 QA 環境寫入**（QA 的事件不送出）；測試與正式環境的事件改寫平台 `event_outbox`（ADR-0021），這張表保留不 DROP（ADR-0020），#68 之前寫入的舊事件不會補送 |
 
 **`physical` 登錄表**（`schema_meta.physical`）記錄 schema 裡實際存在的表、欄位與索引，planner 以它（而不是 DSL）判斷哪些已建立；**被移除的欄位保留在裡面**（不實際 DROP；正式環境另外保留被拿掉的實體、enum 選項與簽核狀態，記在部署計畫的 `retained`）：
 

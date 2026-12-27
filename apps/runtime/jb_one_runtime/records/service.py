@@ -2,7 +2,9 @@
 
 - 應用資料一律在 `app_role_connection` 之內存取；平台表（users、departments）另開
   `runtime_engine.connect()`（在進入應用角色之前或交易結束之後）查名稱與檢查。
-- 寫入流程在單一應用交易裡完成：檢查 → 寫入 → `record_history`；任何 `RuntimeAppError` 都 rollback。
+- 寫入流程在單一應用交易裡完成：檢查 → 寫入 → `record_history` → 應用事件（`record.created`／
+  `updated`／`deleted`，同一個交易寫平台 `event_outbox`，見 `app_events`）；任何 `RuntimeAppError`
+  都 rollback。
 - 錯誤順序：404 實體 → 403 動作（沒有 read／create）→ 404 記錄（不存在、已刪除、不在讀取範圍，
   三者回應完全相同）→ 403 範圍（update／delete）→ 409 不可編輯 → 422 驗證。
 - 沒有底線開頭的 helper（`entity_table`、`require_scopes`、`parse_record_id`、`record_not_found`、
@@ -15,6 +17,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 
 import sqlalchemy as sa
@@ -23,6 +26,8 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from sqlalchemy.sql import ColumnElement
 
 from jb_one_dsl.v1_0 import models as m
+from jb_one_runtime import app_events
+from jb_one_runtime.app_events import AppEvent, ApprovalRef, RecordRef
 from jb_one_runtime.approvals.access import is_approver
 from jb_one_runtime.db import app_role_connection
 from jb_one_runtime.ddl.sql import index_name
@@ -474,6 +479,33 @@ async def write_history(
     )
 
 
+async def emit_record_event(
+    conn: AsyncConnection,
+    ctx: RequestContext,
+    et: EntityTable,
+    kind: str,
+    row: Mapping[str, Any],
+    **extra: Any,
+) -> None:
+    """資料異動事件（申請人＝記錄的建立者；狀態放記錄目前的 `state`）。"""
+    source = ctx.event_source
+    title_field = et.entity.title_field
+    record = RecordRef(
+        entity=et.entity,
+        approval=et.approval,
+        record_id=row["id"],
+        title=row.get(title_field) if title_field else None,
+        applicant_id=row.get("created_by"),
+    )
+    state = row.get("state")
+    info = ApprovalRef(
+        from_state=None if kind == app_events.RECORD_CREATED else state,
+        to_state=None if kind == app_events.RECORD_DELETED else state,
+    )
+    payload = app_events.payload(source, record, info, **extra)
+    await app_events.emit(conn, source, [AppEvent(kind, payload, datetime.now(UTC), ctx.user_id)])
+
+
 # ---- 寫入 ----
 
 
@@ -521,6 +553,7 @@ async def create_record(ctx: RequestContext, entity_code: str, body: Any) -> dic
         )
         # 建立者即使沒有 read 權限，仍回傳剛建立的記錄（所以這裡不加讀取範圍條件）
         rows = await fetch_rows(conn, ctx, et, [et.col("id") == new_id])
+        await emit_record_event(conn, ctx, et, app_events.RECORD_CREATED, rows[0])
     return (await build_records(ctx, et, rows, scopes))[0]
 
 
@@ -596,6 +629,15 @@ async def update_record(
                 changes=changes_payload(et, changes),
             )
         rows = await fetch_rows(conn, ctx, et, [et.col("id") == rid])
+        if changes:
+            await emit_record_event(
+                conn,
+                ctx,
+                et,
+                app_events.RECORD_UPDATED,
+                rows[0],
+                changed_fields=[code for code in et.fields if code in changes],
+            )
     return (await build_records(ctx, et, rows, scopes))[0]
 
 
@@ -625,6 +667,7 @@ async def delete_record(ctx: RequestContext, entity_code: str, record_id: str) -
             to_state=None,
             changes={},
         )
+        await emit_record_event(conn, ctx, et, app_events.RECORD_DELETED, row)
     return {"id": str(rid), "deleted_at": to_json(et.system["deleted_at"], deleted_at)}
 
 

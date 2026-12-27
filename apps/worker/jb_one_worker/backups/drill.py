@@ -9,6 +9,13 @@
 比對基準是備份當下寫的 manifest（與 pg_dump 同一個 snapshot 的每表筆數），不是現在的正式庫，
 所以正式庫在備份後有異動也不影響判斷。
 
+**角色**：資料庫角色屬於整個 cluster，`pg_dump` 不會備份。還原時用 `--no-owner --no-privileges`
+略過擁有者與 GRANT，但 Row Level Security 的 policy 的 `TO <角色>` 仍會引用角色（例如 migration 0028
+的 `runtime_app_events ... TO runtime`），目標 cluster 沒有該角色就還原失敗。所以還原前先用
+`pg_restore --schema-only --no-owner --no-privileges -f -` 產生 SQL，從**備份本身**列出所有
+`CREATE POLICY ... TO` 引用的角色，目標沒有的一律建成 NOLOGIN（不給任何權限），報告列出補建了哪些。
+之後新增的 policy 或角色不需要改這裡。
+
 結束碼：0＝全部一致；1＝有資料表或筆數不一致；2＝無法執行（找不到備份、目標不是空的、還原失敗）。
 """
 
@@ -18,6 +25,7 @@ import argparse
 import asyncio
 import json
 import os
+import re
 import sys
 import time
 from dataclasses import dataclass
@@ -38,6 +46,14 @@ EXIT_OK = 0
 EXIT_MISMATCH = 1
 EXIT_ERROR = 2
 DEFAULT_TIMEOUT_SECONDS = 3600
+# pg_dump 輸出的 policy：
+# `CREATE POLICY 名稱 ON 表 [AS 種類] [FOR 指令] TO 角色[, 角色] [USING|WITH CHECK]`
+_POLICY_TO = re.compile(
+    r"^CREATE POLICY .+? ON \S+(?: AS \w+)?(?: FOR \w+)? TO (.+?)(?: USING | WITH CHECK |;)",
+    re.MULTILINE,
+)
+# 不是真的角色（關鍵字）
+_ROLE_KEYWORDS = frozenset({"public", "current_user", "session_user", "current_role"})
 
 
 @dataclass(frozen=True)
@@ -48,6 +64,7 @@ class DrillResult:
     actual: dict[str, int]
     restore_seconds: float
     target: str
+    created_roles: tuple[str, ...] = ()
 
     @property
     def expected(self) -> dict[str, int]:
@@ -73,6 +90,67 @@ class DrillResult:
     @property
     def passed(self) -> bool:
         return not (self.missing or self.extra or self.mismatched)
+
+
+def _split_roles(text: str) -> list[str]:
+    """`runtime, "Mixed Role"` → `["runtime", "Mixed Role"]`。
+
+    雙引號內的逗號不切，`""` 還原成 `"`。
+    """
+    roles: list[str] = []
+    current: list[str] = []
+    quoted = False
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if char == '"':
+            if quoted and index + 1 < len(text) and text[index + 1] == '"':
+                current.append('"')
+                index += 2
+                continue
+            quoted = not quoted
+        elif char == "," and not quoted:
+            roles.append("".join(current).strip())
+            current = []
+        else:
+            current.append(char)
+        index += 1
+    roles.append("".join(current).strip())
+    return [role for role in roles if role]
+
+
+def policy_roles(schema_sql: str) -> set[str]:
+    """備份的 schema SQL 裡，`CREATE POLICY ... TO` 引用的角色（不含 PUBLIC 等關鍵字）。"""
+    found: set[str] = set()
+    for match in _POLICY_TO.finditer(schema_sql):
+        for role in _split_roles(match.group(1)):
+            if role.lower() not in _ROLE_KEYWORDS:
+                found.add(role)
+    return found
+
+
+async def ensure_roles(info: PgConnection, roles: set[str]) -> tuple[str, ...]:
+    """目標 cluster 沒有的角色建成 NOLOGIN（不給權限）；回傳這次補建的角色。"""
+    if not roles:
+        return ()
+    conn = await info.connect()
+    try:
+        existing = {
+            row["rolname"]
+            for row in await conn.fetch(
+                "SELECT rolname FROM pg_roles WHERE rolname = ANY($1::text[])", sorted(roles)
+            )
+        }
+        created = tuple(sorted(roles - existing))
+        for role in created:
+            # 角色名稱以參數交給 PostgreSQL 的 format('%I') 加引號，Python 端不組 SQL 字串
+            statement = await conn.fetchval(
+                "SELECT format('CREATE ROLE %I NOLOGIN', $1::text)", role
+            )
+            await conn.execute(statement)
+    finally:
+        await conn.close()
+    return created
 
 
 def latest_backup(directory: Path) -> Path:
@@ -122,6 +200,20 @@ async def restore(backup: Path, target_url: str, *, timeout_seconds: float) -> D
             f"還原目標 {info.label} 不是空的資料庫（已有 {len(existing)} 張表），拒絕還原"
         )
     started = time.monotonic()
+    schema_sql = await run_command(
+        ["pg_restore", "--schema-only", "--no-owner", "--no-privileges", "--file=-", str(backup)],
+        env=info.libpq_env(),
+        timeout_seconds=timeout_seconds,
+        label="pg_restore（列出 schema）",
+        capture_stdout=True,
+    )
+    try:
+        created_roles = await ensure_roles(
+            info, policy_roles(schema_sql.decode("utf-8", errors="replace"))
+        )
+    except Exception as exc:
+        reason = info.scrub(str(exc)) or type(exc).__name__
+        raise BackupError(f"無法在還原目標補建備份引用的角色：{reason}") from None
     await run_command(
         [
             "pg_restore",
@@ -144,6 +236,7 @@ async def restore(backup: Path, target_url: str, *, timeout_seconds: float) -> D
         actual=actual,
         restore_seconds=elapsed,
         target=info.label,
+        created_roles=created_roles,
     )
 
 
@@ -169,6 +262,8 @@ def render_report(result: DrillResult, *, now: datetime) -> str:
         f"（PostgreSQL {result.manifest.get('server_version', '不明')}）",
         f"- 還原目標：{result.target}",
         f"- 還原耗時：{result.restore_seconds:.1f} 秒",
+        "- 還原前補建的角色（policy 引用、NOLOGIN）："
+        + ("、".join(result.created_roles) if result.created_roles else "無"),
         f"- 資料表數：備份 {len(expected)}／還原後 {len(actual)}",
         f"- 總筆數：備份 {sum(expected.values())}／還原後 {sum(actual.values())}",
         f"- 結果：**{verdict}**",

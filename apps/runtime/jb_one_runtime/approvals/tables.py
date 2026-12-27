@@ -1,6 +1,6 @@
 """簽核相關固定表（`approval_instances`、`approval_steps`、`outbox`）的 SQLAlchemy Core 定義。
 
-欄位與 `ddl/fixed_tables.py`（RUNTIME_SCHEMA_VERSION 2）一致。
+欄位與 `ddl/fixed_tables.py`（RUNTIME_SCHEMA_VERSION 3）一致。
 
 狀態值：
 - `approval_instances.status`：`in_progress`（簽核中）、`approved`（全部步驟完成）、
@@ -67,6 +67,7 @@ def steps_table(target: AppTarget) -> sa.TableClause:
         sa.column("approver_group", sa.Integer),
         sa.column("approver_type", sa.String),
         sa.column("activated_at", sa.DateTime(timezone=True)),
+        sa.column("overdue_notified_at", sa.DateTime(timezone=True)),
         schema=target.schema,
     )
 

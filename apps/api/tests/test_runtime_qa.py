@@ -183,7 +183,7 @@ async def test_prepare_execute_teardown_with_synthetic_identities_only(
     assert record["display"]["created_by"] == "申請人（業務部）"
     status, listed = await _execute(world, applicant, "GET", "/entities/work_request/records")
     assert status == 200 and [r["id"] for r in listed["data"]] == [record["id"]]
-    # 送出 → 部門主管（夾具的 mgr_sales）核准；outbox 的環境是 qa
+    # 送出 → 部門主管（夾具的 mgr_sales）核准；QA schema 的 outbox 的環境是 qa
     status, submitted = await _execute(
         world,
         applicant,
@@ -205,6 +205,14 @@ async def test_prepare_execute_teardown_with_synthetic_identities_only(
         f'SELECT payload FROM "{qa_schema}".outbox',  # noqa: S608 - 測試用
     )
     assert outbox and all('"environment": "qa"' in str(row["payload"]) for row in outbox)
+    # QA 的事件只留在 QA schema，不寫平台 event_outbox、不會送到 n8n（#68，合成身分不能寄信）
+    [leaked] = await fetch_all(
+        world.db.database_url,
+        "SELECT count(*) AS n FROM event_outbox WHERE payload->>'record_id' = $1 "
+        "OR payload->>'environment' = 'qa'",
+        record["id"],
+    )
+    assert leaked["n"] == 0
     monkeypatch.undo()
 
     # 測試環境的資料完全沒變（ADR-0004）

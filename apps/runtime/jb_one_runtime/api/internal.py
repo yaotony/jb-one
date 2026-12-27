@@ -1,5 +1,5 @@
 """內部介面 `/runtime/internal/*`：只給平台後端呼叫（部署、應用健康與 QA 執行環境由 worker、
-重設測試資料與使用者待簽彙總由 api）。
+重設測試資料、使用者待簽彙總與目前簽核人（通知的收件人解析，#68）由 api）。
 
 所有端點都檢查 `Authorization: Bearer <RUNTIME_INTERNAL_SECRET>`（`hmac.compare_digest` 比對）：
 沒帶、不符、或 runtime 沒有設定密鑰一律 401（使用者的登入 token 也是 401）。
@@ -16,6 +16,7 @@ from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from jb_one_runtime.approvals import inbox
+from jb_one_runtime.approvals.current import lookup_current_approvers
 from jb_one_runtime.contracts import (
     AppHealth,
     DeployRequest,
@@ -138,6 +139,28 @@ async def user_inbox(
         environment,
     )
     return SuccessResponse(data=summary.as_dict(user_id))
+
+
+@router.get(
+    "/apps/{code}/records/{entity}/{record_id}/current-approvers",
+    response_model=SuccessResponse[dict[str, Any]],
+    responses={**_ERRORS, 404: {"model": ErrorResponse}, 422: {"model": ErrorResponse}},
+)
+async def current_approvers_endpoint(
+    code: str,
+    entity: str,
+    record_id: uuid.UUID,
+    request: Request,
+    environment: Annotated[Environment, Query()] = "test",
+) -> SuccessResponse[dict[str, Any]]:
+    """這筆記錄進行中的單、目前這一關還在等的核准人（api 的收件人解析 `current_approver` 用，#68）。
+
+    沒有進行中的單時 `approver_ids` 是空的；只回使用者 id，姓名與 email 由 api 查。
+    """
+    result = await lookup_current_approvers(
+        request.app.state.runtime_engine, code, environment, entity, record_id
+    )
+    return SuccessResponse(data=result)
 
 
 @router.get(
