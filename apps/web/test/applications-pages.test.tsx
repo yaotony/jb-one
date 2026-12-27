@@ -352,6 +352,7 @@ describe("應用明細 /applications/[id]", () => {
       "測試",
       "發布",
       "應用角色指派",
+      "API",
     ]);
     expect(screen.getByRole("tab", { name: "概覽" })).toHaveAttribute("aria-selected", "true");
     expect(screen.getByRole("link", { name: "開啟專案" })).toHaveAttribute("href", "/projects/p-1");
