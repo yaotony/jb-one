@@ -409,6 +409,7 @@ async def serialize_versions(
             git_commit_hash=version.git_commit_hash,
             scan_status=version.scan_status,
             qa_status=version.qa_status,
+            change_class=version.change_class,
             created_at=version.created_at,
         )
         for version in versions

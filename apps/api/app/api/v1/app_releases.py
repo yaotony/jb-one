@@ -1,14 +1,14 @@
-"""`/api/v1`：測試環境回復、版本比較、正式發布（501）、應用憑證（P4-f #54）。
+"""`/api/v1`：測試環境回復、版本比較、舊的正式發布端點（410）、應用憑證（P4-f #54）。
 
 - 回復：`POST /applications/{id}/environments/test/rollback`（Project owner 或
   `applications.manage`）建立一筆 `rollback_from` 的部署（#82 的部署流程，含程式碼服務 container）。
 - 版本比較：`GET /applications/{id}/versions/compare?from=&to=`（看得到應用就能比）。
-- 正式發布：`POST /applications/{id}/publish` 固定 501（ADR-0008：Phase 5 才有正式環境與核准流程）。
+- 舊的正式發布端點：`POST /applications/{id}/publish` 固定 410 `PUBLISH_ENDPOINT_REMOVED`
+  （P5-e2 #77 起改用發布申請 `POST /applications/{id}/releases`，見 `releases.py`）。
 - 應用憑證：`GET|PUT /applications/{id}/secrets?environment=test|production`（預設 `test`，
   P5-e1 #139）；回應只有名稱與是否已設定，沒有值。
 
-正式環境的部署與回復**沒有**公開端點（ADR-0008、ADR-0020），只由 `jb_one_worker.production` 的
-內部函式建立；發布申請與核准在 P5-e2。
+正式環境的部署只由發布申請核准後的 worker 觸發（ADR-0008）；正式環境的手動回復在 `releases.py`。
 """
 
 from __future__ import annotations
@@ -58,8 +58,8 @@ SessionDep = Annotated[AsyncSession, Depends(get_session)]
 AuditDep = Annotated[AuditRecorder, Depends(get_audit_recorder)]
 
 PUBLISH_MESSAGE = (
-    "正式發布在 Phase 5 才提供（ADR-0008：正式環境、QA 與資安閘門、人工核准）；"
-    "目前只能部署到測試環境"
+    "這個端點已移除：正式發布改用發布申請（POST /api/v1/applications/{id}/releases），"
+    "經 Project owner（與 IT Admin）核准後才會部署（ADR-0008）"
 )
 
 
@@ -153,16 +153,17 @@ async def compare_application_versions(
 
 @router.post(
     "/applications/{application_id}/publish",
-    status_code=501,
+    status_code=410,
     response_model=ErrorResponse,
-    responses=_errors(401, 403, 404, 501),
+    responses=_errors(401, 403, 404, 410),
+    deprecated=True,
 )
 async def publish_application(
     application_id: uuid.UUID, current: CurrentUserDep, session: SessionDep
 ) -> ErrorResponse:
-    """正式發布：Phase 5 才提供（ADR-0008），固定回 501 `PUBLISH_NOT_AVAILABLE`。"""
+    """已移除（P5-e2 #77）：固定回 410 `PUBLISH_ENDPOINT_REMOVED`，改用發布申請。"""
     await visible_application(session, current, application_id=application_id)
-    raise AppError(501, ErrorCode.PUBLISH_NOT_AVAILABLE, PUBLISH_MESSAGE)
+    raise AppError(410, ErrorCode.PUBLISH_ENDPOINT_REMOVED, PUBLISH_MESSAGE)
 
 
 @router.get(

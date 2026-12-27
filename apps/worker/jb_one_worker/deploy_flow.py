@@ -95,6 +95,33 @@ async def execute_deployment(
     auto_rollback: bool = True,
     emit_completed: bool = True,
 ) -> DeployOutcome:
+    """執行一筆部署（含自動退回／回復）；正式部署前後另外呼叫 `production_release` 的掛勾
+    （回復的 SSE、通知與平台事件，發布申請的收尾；P5-e2 #77）。"""
+    from jb_one_worker.production_release import (
+        after_production_deployment,
+        before_production_deployment,
+    )
+
+    await before_production_deployment(resources, deployment_id)
+    outcome = await _execute_deployment(
+        resources,
+        deployment_id,
+        task_id=task_id,
+        auto_rollback=auto_rollback,
+        emit_completed=emit_completed,
+    )
+    await after_production_deployment(resources, deployment_id, outcome.status)
+    return outcome
+
+
+async def _execute_deployment(
+    resources: DeployResources,
+    deployment_id: uuid.UUID,
+    *,
+    task_id: uuid.UUID | None,
+    auto_rollback: bool,
+    emit_completed: bool,
+) -> DeployOutcome:
     waiting = await _hold_for_secrets(resources, deployment_id)
     if waiting is not None:
         return waiting

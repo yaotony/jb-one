@@ -60,7 +60,18 @@ async def test_default_is_all_enabled(world: NotifyWorld) -> None:
     assert data["preferences"] == []
     assert [item["code"] for item in data["channels"]] == ["email", "teams"]
     codes = [item["code"] for item in data["event_types"]]
-    assert codes == ["specification.confirmed", "agent_task.completed", "agent_task.failed"]
+    # 通知偏好頁自動出現發布事件（P5-e2 #77）；schedule.tick 只給指定流程，不列
+    assert codes == [
+        "specification.confirmed",
+        "agent_task.completed",
+        "agent_task.failed",
+        "release.requested",
+        "release.approved",
+        "release.rejected",
+        "release.deployed",
+        "release.failed",
+        "deployment.rolled_back",
+    ]
     assert data["event_types"][0]["label"] == "規格文件確認"
 
 

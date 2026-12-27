@@ -21,7 +21,8 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from app.core.permissions import GENERAL_USER, IT_ADMIN, PROJECT_OWNER
 from app.models import Application, AppVersion, Deployment, Project
 from jb_one_codegen import derive_app_signing_key
-from jb_one_codegen.signing import verify_headers
+from jb_one_codegen.signing import SignatureError, verify_headers
+from tests.application_helpers import dsl_for
 from tests.conftest import ClientFactory, create_user
 from tests.project_helpers import Actor, add_member, make_project, sign_in
 
@@ -524,3 +525,114 @@ async def test_logs_never_contain_signature_or_authorization(
     assert PLATFORM_SECRET not in out
     assert "v1=" not in out
     assert s.owner.headers["Authorization"].split()[-1] not in out
+
+
+# ---- 環境（P5-e2 #77）：/prod/svc 轉正式容器、/test/svc 與舊路徑轉測試容器 ----
+
+PROD_BASE_URL = "http://jb-one-svc-prod-1a2b3c.test:8000"
+
+
+async def _publish(db: str, s: Setup, *, default_role: bool = True) -> uuid.UUID:
+    """把一個（有效 DSL 的）版本設成正式版本，並補一筆成功的正式部署（plan 指向正式容器）。"""
+    dsl = dsl_for(s.app_code)
+    if not default_role:
+        for role in dsl["roles"]:
+            role["default"] = False
+    app_id = uuid.UUID(s.application["id"])
+    version_id = (
+        await run_sql(
+            db,
+            insert(AppVersion)
+            .values(
+                application_id=app_id, version=2, dsl=dsl, dsl_version="1.0", created_by=s.owner.id
+            )
+            .returning(AppVersion.id),
+        )
+    ).scalar_one()
+    await run_sql(
+        db,
+        insert(Deployment).values(
+            application_id=app_id,
+            app_version_id=version_id,
+            environment="production",
+            status="succeeded",
+            triggered_by="release",
+            plan={"services": {"report_api": {"kind": "api", "base_url": PROD_BASE_URL}}},
+            completed_at=datetime.now(UTC),
+        ),
+    )
+    await run_sql(
+        db,
+        update(Application)
+        .where(Application.id == app_id)
+        .values(current_version_id=version_id, status="published"),
+    )
+    return uuid.UUID(str(version_id))
+
+
+async def test_environment_routes_reach_their_own_containers_and_keys(
+    migrated_database: str, make_auth_client: ClientFactory
+) -> None:
+    fake = FakeService()
+    async with make_auth_client(
+        configure=fake.configure, service_signing_secret=PLATFORM_SECRET
+    ) as client:
+        s = await setup(client, migrated_database)
+        # 還沒發布：正式環境 503
+        not_yet = await call(s.owner, "GET", f"/api/v1/apps/{s.app_code}/prod/svc/report_api/x")
+        await _publish(migrated_database, s)
+        # 不是 Project 成員、只有 DSL 預設角色的使用者：正式環境可以、測試環境不行
+        user = await sign_in(client, await create_user(migrated_database, roles=(GENERAL_USER,)))
+        prod = await call(user, "GET", f"/api/v1/apps/{s.app_code}/prod/svc/report_api/items")
+        test_denied = await call(user, "GET", f"/api/v1/apps/{s.app_code}/test/svc/report_api/x")
+        test = await call(s.owner, "GET", f"/api/v1/apps/{s.app_code}/test/svc/report_api/items")
+        legacy = await call(s.owner, "GET", s.url("items"))
+
+    assert not_yet.status_code == 503
+    assert not_yet.json()["error"]["code"] == "SERVICE_NOT_DEPLOYED"
+    assert "正式環境" in not_yet.json()["error"]["message"]
+    assert prod.status_code == 200, prod.text
+    assert test_denied.status_code == 404  # 看不到 Project（測試環境只給成員）
+    assert test.status_code == 200 and legacy.status_code == 200
+    prod_request, test_request, legacy_request = fake.seen
+    assert prod_request.url.host == "jb-one-svc-prod-1a2b3c.test"
+    assert test_request.url.host == legacy_request.url.host == "report-api.test"
+    # 正式環境的簽章用正式環境的衍生金鑰
+    prod_key = derive_app_signing_key(PLATFORM_SECRET, s.app_code, "production")
+    identity = verify_headers(
+        prod_request.headers, prod_key, app_code=s.app_code, service="report_api"
+    )
+    assert identity.user_id == str(user.id)
+    with pytest.raises(SignatureError):  # 測試環境的金鑰驗不過
+        verify_headers(
+            prod_request.headers, derived_key(s.app_code), app_code=s.app_code, service="report_api"
+        )
+    verify_headers(
+        test_request.headers, derived_key(s.app_code), app_code=s.app_code, service="report_api"
+    )
+
+
+async def test_production_needs_an_app_role_and_hides_archived_projects(
+    migrated_database: str, make_auth_client: ClientFactory
+) -> None:
+    fake = FakeService()
+    async with make_auth_client(
+        configure=fake.configure, service_signing_secret=PLATFORM_SECRET
+    ) as client:
+        s = await setup(client, migrated_database)
+        await _publish(migrated_database, s, default_role=False)
+        user = await sign_in(client, await create_user(migrated_database, roles=(GENERAL_USER,)))
+        denied = await call(user, "GET", f"/api/v1/apps/{s.app_code}/prod/svc/report_api/x")
+        unknown = await call(user, "GET", "/api/v1/apps/no_such_app/prod/svc/report_api/x")
+        await run_sql(
+            migrated_database,
+            update(Project)
+            .where(Project.id == uuid.UUID(s.project["id"]))
+            .values(status="archived"),
+        )
+        archived = await call(s.owner, "GET", f"/api/v1/apps/{s.app_code}/prod/svc/report_api/x")
+
+    assert denied.status_code == 403
+    assert denied.json()["error"]["code"] == "APP_ACCESS_DENIED"
+    assert unknown.status_code == 404 and archived.status_code == 404
+    assert fake.seen == []

@@ -19,6 +19,7 @@ ApplicationStatus = Literal["draft", "testing", "published"]
 AppVersionStatus = Literal["validated", "deployed", "superseded", "rejected"]
 AppVersionScanStatus = Literal["not_run", "passed", "failed", "not_applicable"]
 AppVersionQaStatus = Literal["not_run", "running", "passed", "failed"]
+ChangeClass = Literal["dsl_only", "code", "destructive"]
 DeploymentEnvironment = Literal["test", "production"]
 DeploymentStatus = Literal["queued", "running", "succeeded", "failed", "waiting_secrets"]
 DeploymentTrigger = Literal["user", "agent", "release", "auto_rollback", "maintenance"]
@@ -93,6 +94,11 @@ class AppVersionData(BaseModel):
     )
     qa_status: AppVersionQaStatus = Field(
         description="QA 結果（P5-b1 寫入、P5-e2 讀取；P5-e1 #139 只建欄位，預設 not_run）"
+    )
+    change_class: ChangeClass | None = Field(
+        default=None,
+        description="最近一次發布申請算出的變更類型（P5-e2 #77）：dsl_only／code／destructive；"
+        "還沒申請過是 null",
     )
     created_at: datetime
 

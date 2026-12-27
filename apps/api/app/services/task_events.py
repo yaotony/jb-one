@@ -17,6 +17,11 @@
   services |
 | `deploy.rolled_back` | 新版本健康檢查失敗、自動退回上一版（P4-f #54）：failed_deployment_id、
   deployment_id（回復那一筆）、from_version、to_version、reason |
+| `release.*`（requested／approved／rejected／deploying／deployed／failed） | 發布申請
+  （P5-e2 #77）：release_request_id、application_id、app_version_id、version、change_class、
+  status |
+| `rollback.started`／`.completed` | 正式環境回復（P5-e2 #77）：deployment_id、application_id、
+  triggered_by、from_version、to_version；completed 多 result |
 | `heartbeat` | 只在 SSE 串流裡送，不寫資料庫 |
 
 Redis channel：`project:{project_id}`；訊息內容是 `serialize_event()` 的 JSON。
@@ -55,6 +60,14 @@ EventType = Literal[
     "pr.merged",
     "deploy.completed",
     "deploy.rolled_back",
+    "release.requested",
+    "release.approved",
+    "release.rejected",
+    "release.deploying",
+    "release.deployed",
+    "release.failed",
+    "rollback.started",
+    "rollback.completed",
     "artifact.created",
     "heartbeat",
 ]
@@ -74,6 +87,14 @@ EVENT_TYPES: tuple[str, ...] = (
     "pr.merged",
     "deploy.completed",
     "deploy.rolled_back",
+    "release.requested",
+    "release.approved",
+    "release.rejected",
+    "release.deploying",
+    "release.deployed",
+    "release.failed",
+    "rollback.started",
+    "rollback.completed",
     "artifact.created",
     "heartbeat",
 )

@@ -59,6 +59,13 @@ async def test_catalog_lists_event_types_and_nodes(world: FlowWorld) -> None:
         "agent_task.completed": "AI 任務完成",
         "agent_task.failed": "AI 任務失敗",
         "schedule.tick": "排程",
+        # 發布（P5-e2 #77）
+        "release.requested": "發布申請",
+        "release.approved": "發布核准",
+        "release.rejected": "發布退回",
+        "release.deployed": "發布完成",
+        "release.failed": "發布失敗",
+        "deployment.rolled_back": "正式環境回復",
     }
     assert set(data["trigger_node_types"]) == {WEBHOOK, EVENT_TRIGGER}
     assert "n8n-nodes-base.code" in data["allowed_node_types"]
