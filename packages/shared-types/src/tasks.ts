@@ -339,6 +339,15 @@ export type TaskEventType =
   /** 測試環境部署成功／健康檢查失敗後自動退回上一版（P4-f #54） */
   | "deploy.completed"
   | "deploy.rolled_back"
+  /** 發布申請與手動回復（P5-e2 #77）；畫面不處理，給訂閱者（n8n）用 */
+  | "release.requested"
+  | "release.approved"
+  | "release.rejected"
+  | "release.deploying"
+  | "release.deployed"
+  | "release.failed"
+  | "rollback.started"
+  | "rollback.completed"
   | "heartbeat";
 
 export interface TaskStatusPayload {

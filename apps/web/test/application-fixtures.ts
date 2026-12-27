@@ -54,6 +54,7 @@ export function makeVersion(over: Partial<AppVersionSummary> = {}): AppVersionSu
     git_commit_hash: null,
     scan_status: "not_run",
     qa_status: "not_run",
+    change_class: null,
     created_at: "2026-12-21T03:00:00Z",
     ...over,
   };

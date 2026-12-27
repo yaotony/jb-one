@@ -144,6 +144,7 @@ export * from "./ai";
 export * from "./conversations";
 export * from "./tasks";
 export * from "./applications";
+export * from "./releases";
 export * from "./code-services";
 export * from "./security";
 export * from "./integrations";

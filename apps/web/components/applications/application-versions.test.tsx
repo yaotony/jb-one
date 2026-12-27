@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { fail, mockApi, ok } from "@/test/admin-helpers";
 import { makeApplication, makeDeployment, makeVersion } from "@/test/application-fixtures";
+import { makePreview } from "@/test/release-fixtures";
 
 import { ApplicationVersions } from "./application-versions";
 
@@ -130,14 +131,36 @@ describe("版本頁：清單", () => {
     expect(within(row(1)).getByText("不適用")).toBeInTheDocument();
   });
 
-  it("發布到正式環境：按鈕 disabled，標示 Phase 5 提供", async () => {
-    const api = mockApi(routes());
+  it("發布到正式環境：有測試版本時可按，開啟申請發布對話框（GET preview）", async () => {
+    const api = mockApi({
+      ...routes(),
+      "GET /api/v1/applications/a-1/releases/preview": () => ok(makePreview()),
+    });
     await renderVersions();
     const button = screen.getByRole("button", { name: "發布到正式環境" });
-    expect(button).toBeDisabled();
-    expect(screen.getByText("Phase 5 提供")).toBeInTheDocument();
+    expect(button).toBeEnabled();
     await userEvent.setup().click(button);
+    expect(await screen.findByRole("dialog", { name: "申請發布" })).toBeInTheDocument();
+    const preview = api.calls.find((c) => c.key === "GET /api/v1/applications/a-1/releases/preview");
+    expect(preview?.url.searchParams.get("version_id")).toBe("v-2");
     expect(api.calls.some((c) => c.method === "POST")).toBe(false);
+  });
+
+  it("沒有測試版本：發布到正式環境 disabled 並說明", async () => {
+    mockApi(routes());
+    await renderVersions({ test_version_id: null, test_version: null });
+    expect(screen.getByRole("button", { name: "發布到正式環境" })).toBeDisabled();
+    expect(screen.getByText("先部署一個版本到測試環境才能申請發布")).toBeInTheDocument();
+  });
+
+  it("版本列表顯示變更類型", async () => {
+    mockApi({
+      "GET /api/v1/applications/a-1/versions": () =>
+        ok([makeVersion({ id: "v-3", version: 3, change_class: "destructive" }), makeVersion()], page(2)),
+    });
+    await renderVersions();
+    expect(screen.getByRole("columnheader", { name: "變更類型" })).toBeInTheDocument();
+    expect(screen.getByText("破壞性變更")).toBeInTheDocument();
   });
 });
 

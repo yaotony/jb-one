@@ -1,11 +1,11 @@
 "use client";
 
-import { Bell, Search } from "lucide-react";
+import { Search } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
-import { Button } from "@/components/ui/button";
 import { NAV_ITEMS } from "./nav-items";
+import { NotificationBell } from "./notification-bell";
 
 /** 子頁的麵包屑文字：路徑前綴 → 第二層文字。 */
 const SUBPAGE_LABELS: { prefix: string; parent: string; label: (rest: string) => string }[] = [
@@ -29,6 +29,11 @@ export function breadcrumbFor(pathname: string): { href: string; label: string }
       { href: `/projects/${workspace[1]}`, label: "專案明細" },
       { href: pathname, label: "AI 開發工作區" },
     );
+    return crumbs;
+  }
+  const releases = NAV_ITEMS.find((item) => item.href === "/applications/releases");
+  if (/^\/applications\/releases\/[^/]+$/.test(pathname) && releases) {
+    crumbs.push({ href: releases.href, label: releases.label }, { href: pathname, label: "申請明細" });
     return crumbs;
   }
   for (const sub of SUBPAGE_LABELS) {
@@ -81,9 +86,7 @@ export function Topbar() {
         />
       </div>
 
-      <Button variant="text" aria-label="通知" disabled>
-        <Bell aria-hidden="true" />
-      </Button>
+      <NotificationBell />
     </header>
   );
 }

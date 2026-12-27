@@ -37,3 +37,18 @@ export interface NotificationPreferencesData {
 export interface NotificationPreferencesUpdate {
   preferences: NotificationPreference[];
 }
+
+// ---- 站內通知（Phase 7 #48；`GET /api/v1/notifications`，`meta.unread` 是未讀總數） ----
+
+export interface NotificationItem {
+  id: string;
+  category: string;
+  severity: string;
+  title: string;
+  body: string | null;
+  resource_type: string | null;
+  resource_id: string | null;
+  link: string | null;
+  read_at: string | null;
+  created_at: string;
+}

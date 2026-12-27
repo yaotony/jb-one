@@ -71,6 +71,15 @@ export function listDeployments(id: string, page?: number, options?: ApiClientOp
   return request<DeploymentSummary[]>(`/api/v1/applications/${enc(id)}/deployments${pageQuery(page)}`, {}, options);
 }
 
+/** 正式環境的部署紀錄（後端 `environment=production` 篩選，P5-e2 #77）；一次取最多 100 筆。 */
+export function listProductionDeployments(id: string, options?: ApiClientOptions) {
+  return request<DeploymentSummary[]>(
+    `/api/v1/applications/${enc(id)}/deployments?environment=production&page_size=100`,
+    {},
+    options,
+  );
+}
+
 export function getRoleAssignments(id: string, options?: ApiClientOptions) {
   return request<AppRoleAssignmentsData>(`/api/v1/applications/${enc(id)}/role-assignments`, {}, options);
 }
