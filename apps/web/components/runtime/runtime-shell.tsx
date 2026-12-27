@@ -20,6 +20,7 @@ import { RuntimeDashboardPage } from "./runtime-dashboard";
 import { RuntimeDetailPage } from "./runtime-detail";
 import { RuntimeFormPage } from "./runtime-form";
 import { RuntimeListPage } from "./runtime-list";
+import { RuntimeReportPage } from "./runtime-report";
 
 /** 選單裡所有可點的頁面（攤平群組），依選單順序。 */
 function flattenLinks(manifest: RuntimeManifest): RuntimeMenuLink[] {
@@ -263,7 +264,7 @@ function NavLink({ code, link, active }: { code: string; link: RuntimeMenuLink; 
   );
 }
 
-/** 依 manifest 的 page type 分派：list／form／detail／dashboard 各自的元件，其餘維持提示。 */
+/** 依 manifest 的 page type 分派：list／form／detail／dashboard／report 各自的元件，其餘維持提示。 */
 function PageContent({
   code,
   manifest,
@@ -296,6 +297,9 @@ function PageContent({
   }
   if (page?.type === "dashboard") {
     return <RuntimeDashboardPage key={page.code} code={code} manifest={manifest} page={page} title={title} clientOptions={clientOptions} />;
+  }
+  if (page?.type === "report") {
+    return <RuntimeReportPage key={page.code} code={code} manifest={manifest} page={page} title={title} clientOptions={clientOptions} />;
   }
   if (page?.type === "detail") {
     if (!recordId) {

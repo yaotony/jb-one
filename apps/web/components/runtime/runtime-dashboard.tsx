@@ -6,6 +6,7 @@ import type {
   RuntimeDashboardGroup,
   RuntimeGroupByWidgetResult,
   RuntimeManifest,
+  RuntimeReportWidgetResult,
   RuntimeWidgetResult,
 } from "@jb-one/shared-types";
 import * as React from "react";
@@ -17,17 +18,11 @@ import { describeFailure } from "@/lib/projects-api";
 import { getDashboardData } from "@/lib/runtime-api";
 
 import { formatDateTime } from "./field-format";
+import { formatMetric } from "./format-metric";
 import { PageHeading } from "./page-heading";
+import { ReportWidget } from "./runtime-report";
 
-/** 計數與加總：整數或後端回的 decimal 字串。字串不轉浮點數，只加千分位。 */
-export function formatMetric(value: number | string | null | undefined): string {
-  if (value === null || value === undefined || value === "") return "0";
-  const text = String(value);
-  const match = /^(-?)(\d+)(\.\d+)?$/.exec(text);
-  if (!match) return text;
-  const [, sign = "", integer = "0", fraction = ""] = match;
-  return `${sign}${integer.replace(/\B(?=(\d{3})+(?!\d))/g, ",")}${fraction}`;
-}
+export { formatMetric };
 
 function toNumber(value: number | string): number {
   const number = Number(value);
@@ -72,11 +67,25 @@ function GroupBars({ widget }: { widget: RuntimeGroupByWidgetResult }) {
   );
 }
 
-function Widgets({ widgets }: { widgets: RuntimeWidgetResult[] }) {
+function Widgets({
+  code,
+  manifest,
+  widgets,
+  clientOptions,
+}: {
+  code: string;
+  manifest: RuntimeManifest;
+  widgets: RuntimeWidgetResult[];
+  clientOptions?: ApiClientOptions;
+}) {
   const numbers = widgets.filter(
-    (widget): widget is Exclude<RuntimeWidgetResult, RuntimeGroupByWidgetResult> => widget.type !== "group_by",
+    (widget): widget is Exclude<RuntimeWidgetResult, RuntimeGroupByWidgetResult | RuntimeReportWidgetResult> =>
+      widget.type === "count" || widget.type === "sum",
   );
-  const groups = widgets.filter((widget): widget is RuntimeGroupByWidgetResult => widget.type === "group_by");
+  const cards = widgets.filter(
+    (widget): widget is RuntimeGroupByWidgetResult | RuntimeReportWidgetResult =>
+      widget.type === "group_by" || widget.type === "report",
+  );
   return (
     <>
       {numbers.length > 0 ? (
@@ -90,17 +99,21 @@ function Widgets({ widgets }: { widgets: RuntimeWidgetResult[] }) {
         </dl>
       ) : null}
       <div className="grid gap-6 [grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr))]">
-        {groups.map((widget) => (
-          <section
-            key={widget.code}
-            aria-label={widget.title}
-            data-testid={`widget-${widget.code}`}
-            className="min-w-0 border border-dashed border-rule p-4"
-          >
-            <h2 className="mb-3 text-[14px] font-bold">{widget.title}</h2>
-            <GroupBars widget={widget} />
-          </section>
-        ))}
+        {cards.map((widget) =>
+          widget.type === "report" ? (
+            <ReportWidget key={widget.code} code={code} manifest={manifest} widget={widget} clientOptions={clientOptions} />
+          ) : (
+            <section
+              key={widget.code}
+              aria-label={widget.title}
+              data-testid={`widget-${widget.code}`}
+              className="min-w-0 border border-dashed border-rule p-4"
+            >
+              <h2 className="mb-3 text-[14px] font-bold">{widget.title}</h2>
+              <GroupBars widget={widget} />
+            </section>
+          ),
+        )}
       </div>
     </>
   );
@@ -109,6 +122,7 @@ function Widgets({ widgets }: { widgets: RuntimeWidgetResult[] }) {
 /** dashboard 頁：依 DSL 的 `dashboard` 代碼呼叫 runtime，count／sum 是數字卡，group_by 是分組長條。 */
 export function RuntimeDashboardPage({
   code,
+  manifest,
   page,
   title,
   clientOptions,
@@ -140,7 +154,7 @@ export function RuntimeDashboardPage({
         state.data.widgets.length === 0 ? (
           <EmptyState title="這個 Dashboard 還沒有統計項目" />
         ) : (
-          <Widgets widgets={state.data.widgets} />
+          <Widgets code={code} manifest={manifest} widgets={state.data.widgets} clientOptions={clientOptions} />
         )
       ) : null}
     </>

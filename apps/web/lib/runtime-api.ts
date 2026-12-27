@@ -12,10 +12,15 @@ import type {
   RuntimeManifest,
   RuntimeRecord,
   RuntimeRecordValue,
+  RuntimeReportData,
+  RuntimeReportExportFormat,
+  RuntimeReportMeta,
+  RuntimeReportQuery,
   RuntimeTransitionResult,
 } from "@jb-one/shared-types";
 
-import { authFetch, type ApiClientOptions, type ApiResult } from "./api-client";
+import { authFetch, refreshAccessToken, type ApiClientOptions, type ApiResult } from "./api-client";
+import { getAccessToken } from "./auth/session";
 import { API_URL, RUNTIME_URL } from "./config";
 
 /**
@@ -263,4 +268,137 @@ export function getDashboardData(
     {},
     runtimeOptions(options),
   );
+}
+
+// ---- 報表（P6-e #66） ----
+
+/**
+ * 組報表的 query string。`range` 與 `from`／`to` 互斥（後端會 422）：有 `range` 就只送 `range`。
+ * 空字串視為沒填。
+ */
+export function buildReportParams(query: RuntimeReportQuery): URLSearchParams {
+  const params = new URLSearchParams();
+  if (query.range) {
+    params.set("range", query.range);
+  } else {
+    if (query.from) params.set("from", query.from);
+    if (query.to) params.set("to", query.to);
+  }
+  if (query.department_id) params.set("department_id", query.department_id);
+  if (query.page) params.set("page", String(query.page));
+  if (query.page_size) params.set("page_size", String(query.page_size));
+  return params;
+}
+
+export type ReportDataPage = { data: RuntimeReportData; meta: RuntimeReportMeta };
+
+/** 報表資料；沒帶日期參數時後端套 DSL 的 `default_range`，實際區間在 `data.parameters`。 */
+export async function getReportData(
+  code: string,
+  env: RuntimeEnv,
+  report: string,
+  query: RuntimeReportQuery = {},
+  options?: ApiClientOptions,
+): Promise<ApiResult<ReportDataPage>> {
+  const result = await authFetch<RuntimeReportData>(
+    listUrl(`${appPath(code, env)}/reports/${encodeURIComponent(report)}`, buildReportParams(query)),
+    {},
+    runtimeOptions(options),
+  );
+  if (!result.ok) return result;
+  const meta = result.meta;
+  return {
+    ...result,
+    data: {
+      data: result.data,
+      meta: {
+        total: Number(meta.total ?? result.data.rows.length),
+        truncated: meta.truncated === true,
+        max_rows: Number(meta.max_rows ?? 0),
+        page: Number(meta.page ?? 1),
+        page_size: Number(meta.page_size ?? 100),
+      },
+    },
+  };
+}
+
+export type ReportDownload =
+  | { ok: true; blob: Blob; filename: string; truncated: boolean }
+  | { ok: false; status: number | null; code: string | null; message: string };
+
+/** 解析 Content-Disposition：`filename*`（RFC 5987）優先，其次 `filename`，都沒有回 null。 */
+export function parseContentDispositionFilename(header: string | null): string | null {
+  if (!header) return null;
+  const extended = /filename\*\s*=\s*([^;]+)/i.exec(header)?.[1]?.trim();
+  if (extended) {
+    const value = extended.replace(/^[^']*'[^']*'/, "");
+    try {
+      return decodeURIComponent(value.replace(/^"|"$/g, ""));
+    } catch {
+      // 編碼壞掉就退回 filename
+    }
+  }
+  const plain = /(?:^|;)\s*filename\s*=\s*("([^"]*)"|[^;]+)/i.exec(header);
+  const name = plain?.[2] ?? plain?.[1]?.trim();
+  return name || null;
+}
+
+/** 匯出報表（xlsx／pdf）：需要 Bearer 所以不能用 `<a href>`；401 時 refresh 一次再重試。不分頁。 */
+export async function downloadReport(
+  code: string,
+  env: RuntimeEnv,
+  report: string,
+  format: RuntimeReportExportFormat,
+  query: RuntimeReportQuery = {},
+  options?: ApiClientOptions,
+): Promise<ReportDownload> {
+  const merged = runtimeOptions(options);
+  const base = (merged.baseUrl ?? RUNTIME_URL).replace(/\/+$/, "");
+  const doFetch = merged.fetchImpl ?? fetch;
+  const params = buildReportParams({ ...query, page: undefined, page_size: undefined });
+  params.set("format", format);
+  const url = `${base}${appPath(code, env)}/reports/${encodeURIComponent(report)}/export?${params}`;
+  const send = () => {
+    const token = getAccessToken();
+    return doFetch(url, { headers: token ? { Authorization: `Bearer ${token}` } : {}, cache: "no-store" });
+  };
+  try {
+    let response = await send();
+    if (response.status === 401 && (await refreshAccessToken({ ...merged, baseUrl: merged.refreshBaseUrl ?? merged.baseUrl }))) {
+      response = await send();
+    }
+    if (!response.ok) {
+      let errorCode: string | null = null;
+      let message = `匯出失敗（${response.status}）`;
+      try {
+        const body = (await response.json()) as { error?: { code?: string; message?: string } };
+        errorCode = body.error?.code ?? null;
+        if (body.error?.message) message = body.error.message;
+      } catch {
+        // 不是 JSON 錯誤格式就用預設訊息
+      }
+      return { ok: false, status: response.status, code: errorCode, message };
+    }
+    const filename =
+      parseContentDispositionFilename(response.headers.get("Content-Disposition")) ??
+      `${report}.${format}`;
+    return {
+      ok: true,
+      blob: await response.blob(),
+      filename,
+      truncated: response.headers.get("X-Report-Truncated") === "true",
+    };
+  } catch (error) {
+    return { ok: false, status: null, code: null, message: error instanceof Error ? error.message : "無法連線到後端" };
+  }
+}
+
+/** 觸發瀏覽器下載一個 Blob。 */
+export function saveBlob(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  link.click();
+  URL.revokeObjectURL(url);
 }
