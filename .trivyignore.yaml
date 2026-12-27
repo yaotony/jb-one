@@ -46,6 +46,16 @@ vulnerabilities:
       尚未更新基底。n8n 只在 compose 內部網路、不對外發布 port、HTTP 進出都經平台代理，brotli 僅用於 HTTP
       壓縮回應解碼。上游 image 更新或升 2.x 後移除這筆。
     expired_at: 2027-03-31
+  - id: CVE-2026-25115
+    statement: >-
+      n8nio/n8n:1.123.112 的 Code 節點 Python sandbox escape，n8n 2.4.8 才修。同 CVE-2025-68668：平台白名單檢查
+      拒絕 language 不是 JavaScript 的 Code 節點，Python 路徑不會被執行；n8n 2.x 升級見 #144。
+    expired_at: 2027-03-31
+  - id: CVE-2026-123158
+    statement: >-
+      n8nio/n8n:1.123.112 基底 alpine 的 openssh 10.3_p1-r1（密碼認證繞過，r2 修正）。n8n 容器不啟動 sshd、
+      也不以 ssh 連出（平台節點只走 HTTP），openssh 只是 image 內附帶的套件。上游更新 image 或升 2.x（#144）後移除。
+    expired_at: 2027-03-31
 misconfigurations:
   - id: DS-0002
     paths:

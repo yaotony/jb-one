@@ -493,7 +493,7 @@ Metadata Runtime（#82）不用平台擁有者帳號連線，而是用兩個受�
 | 投遞告警要設定連線才會寄（#63） | 沒有設定 `AUTOMATION_ALERT_CONNECTION_ID` 時只有稽核與日誌；告警連線本身壞掉（SMTP 密碼過期）時只會在 `notification_deliveries`／稽核看到失敗 | 部署時設定並測試告警連線 |
 | 內部端點要在反向代理層擋外部來源（#63） | 收件人解析、通知渲染／寄送、外部連線代呼叫只認內部簽章，但不該對外暴露 | 同 resolve：Phase 5 建立 Nginx 時只放行內部網段 |
 | 平台節點套件 build 時要連 npm registry（#63） | `n8n-nodes-build` 每次 up 都 `npm ci`（devDependencies：typescript、n8n-workflow 型別、jest），相依套件鎖在 `package-lock.json`、`.npmrc` 關閉 install script；執行期零相依。`npm audit` 回報 4 項（form-data、zod 等，2 high、2 critical），全部來自 devDependency `n8n-workflow`（只用型別，不進 `dist`、不在 n8n 執行） | 離線環境改成預先 build；之後可做成獨立 image；n8n-workflow 跟著 n8n 版本升級 |
-| n8n 1.123.112 image 的 CRITICAL（CVE-2025-68668 Code 節點 Python／Pyodide 命令執行、CVE-2026-111497 brotli） | 都要 n8n 2.x 才修，平台固定在 1.x（ADR-0019） | 白名單檢查拒絕 `language` 不是 JavaScript 的 Code 節點；n8n 不對外、經平台代理；列在 `.trivyignore.yaml`（到期 2027-03-31），n8n 2.x 升級另開票 |
+| n8n 1.123.112 image 的 CRITICAL（CVE-2025-68668 與 CVE-2026-25115 Code 節點 Python 命令執行／沙箱逃逸、CVE-2026-111497 brotli、CVE-2026-123158 openssh） | 都要 n8n 2.x 才修，平台固定在 1.x（ADR-0019） | 白名單檢查拒絕 `language` 不是 JavaScript 的 Code 節點；n8n 不對外、經平台代理；列在 `.trivyignore.yaml`（到期 2027-03-31），n8n 2.x 升級另開票 |
 | Code 節點可以發任意 HTTP 請求（#62，ADR-0019） | Code 節點在白名單內（驗章、回報需要），能管理流程的人（Project owner 也算）可以寫程式從 n8n 內部網路連平台 API 或其他內部服務；n8n 已關閉環境變數存取，但看得到推送時注入的 webhook secret | #63 已提供平台節點（驗章、收件人、寄送、代呼叫、回報）可取代 Code 節點；白名單仍保留 Code（相容既有流程），之後評估移除或只允許 IT Admin 啟用含 Code 節點的流程 |
 | n8n 介面停用不會同步回平台（#62） | 在 n8n 直接停用 workflow，平台仍顯示啟用中，副本事件會投遞失敗（404）並退避重試 | 一律從平台停用；之後可加定期比對 |
 | Redis 密碼出現在行程參數與 container 環境變數 | 能進 container 或 `docker inspect` 的人看得到 | 可改用設定檔或 Secret Manager |
