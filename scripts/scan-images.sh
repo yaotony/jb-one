@@ -16,12 +16,28 @@ while IFS= read -r line; do
   images+=("$(echo "$line" | sed -E 's/^[[:space:]]*image:[[:space:]]*//')")
 done < <(grep -E '^[[:space:]]+image: [a-z]' docker-compose.yml)
 
+# 只回報、不失敗的 image（格式 image=到期日）：上游 1.x 維護線已無修正版、要等大版本升級的 image。
+# 到期後恢復失敗，逼著處理。每筆要在 docs/SECURITY.md 風險表寫理由。
+#   n8nio/n8n:1.123.112：CRITICAL 都要 n8n 2.x 才修（CVE-2025-68668、CVE-2026-25115 Python Code 節點、
+#   alpine 的 brotli／openssh、node-tar 等，每次 DB 更新都會多），升級見 #144；平台白名單已拒絕 Python Code 節點。
+report_only=(
+  "n8nio/n8n:1.123.112=2027-03-31"
+)
+today=$(date -u +%Y-%m-%d)
+
 status=0
 for image in "${images[@]}"; do
   echo "::group::trivy image ${image}"
   trivy image --scanners vuln --severity HIGH --ignore-unfixed --exit-code 0 --quiet \
     --ignorefile .trivyignore.yaml --format table "$image" || true
-  if ! trivy image --scanners vuln --severity CRITICAL --ignore-unfixed --exit-code 1 --quiet \
+  critical_exit=1
+  for entry in "${report_only[@]}"; do
+    if [[ "${entry%%=*}" == "$image" && ! "$today" > "${entry#*=}" ]]; then
+      critical_exit=0
+      echo "::warning::${image} 的 CRITICAL 只回報不失敗（到 ${entry#*=}，見 scripts/scan-images.sh 與 #144）"
+    fi
+  done
+  if ! trivy image --scanners vuln --severity CRITICAL --ignore-unfixed --exit-code "$critical_exit" --quiet \
     --ignorefile .trivyignore.yaml --format table "$image"; then
     echo "::error::${image} 有 CRITICAL 弱點（上游已有修正版）"
     status=1

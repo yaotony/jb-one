@@ -33,29 +33,6 @@ vulnerabilities:
     paths: ["infrastructure/docker/sandbox-security/requirements.txt"]
     statement: 同 CVE-2026-115563（semgrep 鎖定 mcp==1.23.3，掃描容器不啟動 MCP server）。
     expired_at: 2027-03-31
-  - id: CVE-2025-68668
-    statement: >-
-      n8nio/n8n:1.123.112 的 Code 節點 Python（Pyodide）任意命令執行，n8n 2.0.0 才修；1.123.112 已是 1.x 維護線
-      最新版，平台固定在 1.x（ADR-0019），2.x 升級另開票評估。平台在流程定義的白名單檢查
-      （`validate_definition`）拒絕 `language` 不是 JavaScript 的 Code 節點，流程只能經平台推送到 n8n
-      （編輯器經平台代理、管理者才能建立與啟用），所以 Pyodide 路徑不會被執行。升到 2.x 後移除這筆。
-    expired_at: 2027-03-31
-  - id: CVE-2026-111497
-    statement: >-
-      n8nio/n8n:1.123.112 基底 alpine 的 brotli-libs 1.2.0-r1（解碼器越界寫入，1.2.1-r0 修正）；1.x 最新 image
-      尚未更新基底。n8n 只在 compose 內部網路、不對外發布 port、HTTP 進出都經平台代理，brotli 僅用於 HTTP
-      壓縮回應解碼。上游 image 更新或升 2.x 後移除這筆。
-    expired_at: 2027-03-31
-  - id: CVE-2026-25115
-    statement: >-
-      n8nio/n8n:1.123.112 的 Code 節點 Python sandbox escape，n8n 2.4.8 才修。同 CVE-2025-68668：平台白名單檢查
-      拒絕 language 不是 JavaScript 的 Code 節點，Python 路徑不會被執行；n8n 2.x 升級見 #144。
-    expired_at: 2027-03-31
-  - id: CVE-2026-123158
-    statement: >-
-      n8nio/n8n:1.123.112 基底 alpine 的 openssh 10.3_p1-r1（密碼認證繞過，r2 修正）。n8n 容器不啟動 sshd、
-      也不以 ssh 連出（平台節點只走 HTTP），openssh 只是 image 內附帶的套件。上游更新 image 或升 2.x（#144）後移除。
-    expired_at: 2027-03-31
 misconfigurations:
   - id: DS-0002
     paths:
