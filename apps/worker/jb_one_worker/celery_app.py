@@ -6,7 +6,7 @@
 - 佇列：`agents`（Agent 任務與應用部署 #82，一般 worker；部署任務沒指定佇列，走預設的 `agents`）、
   `sandbox`（程式碼服務建置，只有 sandbox-worker 聽；P4-c #51；P4-f #54 的「啟動服務 container」
   也在這裡）、
-  `ops`（備份、異常偵測、維運報告，ops-worker 聽）。
+  `ops`（備份、異常偵測、維運報告、弱點資料庫更新 P5-c #74，ops-worker 聽）。
 - 匯入時連上 `observability` 的 signal：JSON 日誌、request_id 傳遞、Celery 指標、
   指標 server（#45）。
 """
@@ -42,6 +42,7 @@ def create_celery_app() -> Celery:
     from jb_one_worker.backups.schedule import backup_celery_settings
     from jb_one_worker.ops_monitor.schedule import ops_monitor_celery_settings
     from jb_one_worker.ops_reports.schedule import ops_reports_celery_settings
+    from jb_one_worker.security_db import load_security_db_settings, security_db_celery_settings
 
     redis_url = os.environ.get("REDIS_URL", "redis://127.0.0.1:6379/0")
     app = Celery(
@@ -57,6 +58,7 @@ def create_celery_app() -> Celery:
             "jb_one_worker.ops_monitor.tasks",
             "jb_one_worker.maintenance.tasks",
             "jb_one_worker.ops_reports.tasks",
+            "jb_one_worker.security_db_tasks",
         ],
     )
     app.conf.update(
@@ -78,6 +80,7 @@ def create_celery_app() -> Celery:
     ops_config = load_ops_config()
     monitor = ops_monitor_celery_settings(ops_config)
     reports = ops_reports_celery_settings(ops_config)
+    security_db = security_db_celery_settings(load_security_db_settings())
     app.conf.update(backups)
     app.conf.update(
         # 保留 TASK_ROUTES（建置任務固定送 sandbox 佇列，P4-c #51），再合併維運各邊的路由
@@ -86,11 +89,13 @@ def create_celery_app() -> Celery:
             **backups["task_routes"],
             **monitor["task_routes"],
             **reports["task_routes"],
+            **security_db["task_routes"],
         },
         beat_schedule={
             **backups["beat_schedule"],
             **monitor["beat_schedule"],
             **reports["beat_schedule"],
+            **security_db["beat_schedule"],
         },
     )
     return app

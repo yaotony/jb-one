@@ -7,7 +7,9 @@
 - **正式 image**：`code_service_builds`（`trigger=merge`、branch main、本階段子任務的 task_id）→
   sandbox 佇列 → 輪詢到 passed／failed（受建置總時限限制，與程式碼階段共用）。
 - **版本**：`app.services.app_versions.create_app_version`
-  （`services`、`git_commit_hash` 明確帶入），DSL 沿用目前測試版本
+  （`services`、`git_commit_hash` 明確帶入；`scan_status` 依合併建置的 trivy_image 結果，
+  P5-c #74），
+  DSL 沿用目前測試版本
   （沒有測試版本時用最大版本號的那一版；與只改 DSL 的版本沿用 `services` 的基準相同）。
 - **部署**：建立 test 部署（`deployed_by`＝任務建立者），在這個程序內直接執行
   `deploy_flow.execute_deployment`（不排進 `agents` 佇列：一般 worker 一次只跑一個任務，
@@ -36,6 +38,7 @@ from app.services.app_versions import create_app_version
 from app.services.audit import sanitize_details
 from app.services.code_services import create_build, upsert_service
 from app.services.deployments import prepare_test_deployment
+from app.services.security_gate import release_scan_status
 from app.services.task_events import publish_events
 from jb_one_agents.agents import AgentError
 from jb_one_agents.agents.architect.contract.schema import ContractService
@@ -48,6 +51,8 @@ logger = get_logger(__name__)
 
 RELEASE_KEY = "release"
 PUSH_CHECK = "push"
+# 合併建置因資安掃描沒過（或弱點資料庫過期）失敗時，部署階段沿用同一個錯誤代碼（P5-c #74）
+SECURITY_BUILD_ERRORS = frozenset({ErrorCode.SECURITY_GATE_BLOCKED, ErrorCode.SECURITY_DB_STALE})
 
 
 def _result(outcome: DeployOutcome) -> DeploymentResult:
@@ -297,6 +302,11 @@ class DbReleaseRuntime(DbCodeRuntime):
     @staticmethod
     def _release_image(service: str, build: CodeServiceBuild) -> ReleaseImage:
         if build.status != "passed":
+            if build.error_code in SECURITY_BUILD_ERRORS:
+                raise AgentError(
+                    str(build.error_code),
+                    f"{service} 的正式 image 沒有通過資安掃描，沒有推送：{build.error_message}",
+                )
             raise AgentError(
                 "DEPLOY_RELEASE_BUILD_FAILED",
                 f"{service} 的正式 image 建置失敗：{build.error_message or build.error_code}",
@@ -335,6 +345,16 @@ class DbReleaseRuntime(DbCodeRuntime):
                     "這個應用還沒有任何 Application DSL 版本，無法產生可部署的版本；"
                     "請先產生並確認 DSL 後重新執行",
                 )
+            scan_status = await release_scan_status(
+                session,
+                [
+                    str(entry.get("build_id"))
+                    for entry in services.values()
+                    if entry.get("build_id")
+                ],
+            )
+            if services and scan_status == "not_applicable":
+                scan_status = "not_run"  # 有服務但沒有建置紀錄（不應發生）
             version = await create_app_version(
                 session,
                 application.id,
@@ -344,6 +364,7 @@ class DbReleaseRuntime(DbCodeRuntime):
                 source_task_id=self._task.parent_task_id,
                 services=services,
                 git_commit_hash=commit,
+                scan_status=scan_status,
             )
             await session.commit()
             return ReleaseVersion(id=str(version.id), version=version.version)

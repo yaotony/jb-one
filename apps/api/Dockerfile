@@ -76,14 +76,39 @@ RUN apt-get update \
     && apt-get purge -y --auto-remove curl \
     && rm -rf /var/lib/apt/lists/*
 
+# Trivy（P5-c #74）：只有 ops-worker 用它下載弱點資料庫（`trivy image --download-db-only`）到
+# volume `trivy-db`；掃描本身在 sandbox-security image 的無網路容器裡跑。版本鎖死並驗 checksum
+# （做法同 .github/workflows/ci.yml 的工具下載）。
+ARG TARGETARCH
+ARG TRIVY_VERSION=0.77.0
+ARG TRIVY_SHA256_AMD64=c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
+ARG TRIVY_SHA256_ARM64=fd74c0251b136a68532f1cdbe38c3a52c2da1b4f11b0b81f643babfbc36ca595
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends curl \
+    && case "${TARGETARCH:-amd64}" in \
+        amd64) trivy_arch=64bit; trivy_sum="${TRIVY_SHA256_AMD64}" ;; \
+        arm64) trivy_arch=ARM64; trivy_sum="${TRIVY_SHA256_ARM64}" ;; \
+        *) echo "不支援的架構：${TARGETARCH}" >&2; exit 1 ;; \
+       esac \
+    && curl -fsSL -o /tmp/trivy.tar.gz \
+        "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-${trivy_arch}.tar.gz" \
+    && echo "${trivy_sum}  /tmp/trivy.tar.gz" | sha256sum --check --strict \
+    && tar -xzf /tmp/trivy.tar.gz -C /usr/local/bin trivy \
+    && chmod 0755 /usr/local/bin/trivy \
+    && rm -f /tmp/trivy.tar.gz \
+    && apt-get purge -y --auto-remove curl \
+    && rm -rf /var/lib/apt/lists/*
+
 RUN groupadd --system --gid 10001 app \
     && useradd --system --uid 10001 --gid app --home-dir /srv --shell /usr/sbin/nologin app \
     # 附件目錄（volume `attachments`）與建置日誌目錄（volume `build-logs`）；先建好並交給 app，
     # 新 volume 會沿用這個擁有者
     # 備份目錄（compose volume `backups`，只有 ops-worker 掛載，#46）同理
     # 告警規則檔目錄（compose volume `prometheus-rules`，ops-worker 寫、Prometheus 讀，#48）同理
-    && mkdir -p /data/attachments /data/build-logs /data/backups /data/prometheus-rules \
-    && chown app:app /data/attachments /data/build-logs /data/backups /data/prometheus-rules
+    # 弱點資料庫目錄（compose volume `trivy-db`，ops-worker 寫、sandbox-worker 唯讀，P5-c #74）同理
+    && mkdir -p /data/attachments /data/build-logs /data/backups /data/prometheus-rules /data/trivy-db \
+    && chown app:app /data/attachments /data/build-logs /data/backups /data/prometheus-rules \
+        /data/trivy-db
 
 WORKDIR /srv/apps/api
 COPY --from=builder --chown=app:app /opt/venv /opt/venv

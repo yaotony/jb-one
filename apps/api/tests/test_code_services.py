@@ -47,7 +47,18 @@ SECRET_KEY = "test-secrets-encryption-key-0123456789abcdef"
 BRANCH = "feature/report"
 SERVICE = "report_api"
 CONTRACT = {"endpoints": [{"method": "GET", "path": "/items", "summary": "列出項目"}]}
-EXPECTED_CHECKS = ["build", "secret_scan", "dockerfile_user", "ruff", "mypy", "pytest"]
+# 既有檢查之後是三項資安掃描（P5-c #74）
+EXPECTED_CHECKS = [
+    "build",
+    "secret_scan",
+    "dockerfile_user",
+    "ruff",
+    "mypy",
+    "pytest",
+    "semgrep",
+    "trivy_image",
+    "gitleaks",
+]
 # 執行時才拼出來的假秘密（repo 原始碼不出現完整樣式，CI 的 gitleaks 會掃）
 FAKE_AWS_KEY = "AKIA" + "Q7XK2M9PLR4TB6WZ"
 
@@ -227,10 +238,15 @@ async def test_manual_build_passes_with_checks_digest_sse_and_gitea_success(worl
 
     # SSE（Project 事件流）：started → 每項檢查一個 check → completed；手動建置沒有 task_id
     events = await world.build_events("build.completed")
-    assert [e.event for e in events] == ["build.started", *["build.check"] * 6, "build.completed"]
+    checks = len(EXPECTED_CHECKS)
+    assert [e.event for e in events] == [
+        "build.started",
+        *["build.check"] * checks,
+        "build.completed",
+    ]
     assert [e.data["payload"]["build"]["status"] for e in events] == [
         "building",
-        *["checking"] * 6,
+        *["checking"] * checks,
         "passed",
     ]
     assert [e.data["payload"]["check"]["name"] for e in events[1:-1]] == EXPECTED_CHECKS
@@ -248,6 +264,7 @@ async def test_manual_build_passes_with_checks_digest_sse_and_gitea_success(worl
     assert world.sandbox.calls == [
         "build:report_api",
         "run_checks:report_api",
+        "scan:report_api",  # 資安掃描在既有檢查之後（P5-c #74）
         "release:report_api",
     ]
 

@@ -49,7 +49,7 @@ from jb_one_git.testing import FakeGitClient
 from jb_one_llm import AIGateway, RedisStateStore
 from jb_one_llm.agents_catalog import AGENTS_BY_CODE
 from jb_one_llm.testing import FakeProvider, FakeStep, gateway_test_settings
-from jb_one_sandbox import SandboxSettings
+from jb_one_sandbox import SandboxSettings, ScanFinding
 from jb_one_sandbox.testing import FakeSandbox, Script
 from jb_one_worker.build_runtime import BuildWorkerSettings, override_build_runtime
 from jb_one_worker.celery_app import celery_app
@@ -458,6 +458,52 @@ async def test_first_check_fails_then_fix_passes(world: World) -> None:
     fix_prompt = fake.requests[-1].messages[0].content
     assert isinstance(fix_prompt, str) and "pytest" in fix_prompt and PHONE not in fix_prompt
     assert "v2" in world.files(data["task_id"])[f"{SERVICE}/service/routes/contract.py"]
+
+
+# ---- 資安掃描沒過（P5-c #74）→ 交回 A06 自動修正，第 2 輪通過 ----
+
+
+async def test_security_scan_failure_goes_back_to_a06_and_round_two_passes(world: World) -> None:
+    finding = ScanFinding(
+        "semgrep",
+        "py-eval-exec",
+        "high",
+        f"不可使用 eval（聯絡人 {PHONE}）",
+        "service/routes/contract.py",
+        8,
+    )
+    world.sandbox = FakeSandbox(
+        scripts={(SERVICE, 1): Script(scan_findings={"semgrep": (finding,)})}
+    )
+    fake = _script(
+        code_turn(sample_migration()),
+        code_turn(sample_api_code()),
+        code_turn(sample_api_code(note="v2"), "移除 eval", call_id="fix"),
+    )
+    data = await world.generate_and_confirm(fake)
+    task = await world.task(data["task_id"])
+    assert task["result"]["code_status"] == "awaiting_merge", task.get("error")
+
+    builds = await world.builds()
+    assert [(b.attempt, b.status) for b in builds] == [(1, "failed"), (2, "passed")]
+    first = {c["name"]: c["status"] for c in builds[0].checks}
+    assert first["semgrep"] == "failed" and builds[0].error_code == "CHECKS_FAILED"
+    assert {c["name"]: c["status"] for c in builds[1].checks}["semgrep"] == "passed"
+
+    # 修正指令只含工具、規則、檔案:行、嚴重度、說明，並經 Gateway 遮罩（沿用 #53）
+    backend = next(c for c in task["children"] if c["stage"] == "backend")
+    logs = (
+        await _scalars(
+            world.database_url,
+            select(AgentExecution.log).where(AgentExecution.task_id == uuid.UUID(backend["id"])),
+        )
+    )[0]
+    [fix] = [e for e in logs if e["type"] == "fix"]
+    assert fix["failed_checks"] == ["semgrep"]
+    assert "[HIGH] semgrep py-eval-exec service/routes/contract.py:8" in fix["instruction"]
+    assert "[手機]" in fix["instruction"] and PHONE not in str(logs)
+    fix_prompt = fake.requests[-1].messages[0].content
+    assert isinstance(fix_prompt, str) and "py-eval-exec" in fix_prompt and PHONE not in fix_prompt
 
 
 # ---- 連續失敗超過輪數 → failed、PR 保留、build.failed、需要人處理 ----

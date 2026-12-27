@@ -99,6 +99,8 @@ def test_celery_app_routes_backups_to_ops_queue(monkeypatch: pytest.MonkeyPatch)
         "jb_one.run_service_cleanup": {"queue": "sandbox"},
         "jb_one.backup.*": {"queue": OPS_QUEUE},
         "jb_one.ops.*": {"queue": OPS_QUEUE},
+        # 弱點資料庫更新（P5-c #74）
+        "jb_one.security.*": {"queue": OPS_QUEUE},
     }
 
 
