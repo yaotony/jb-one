@@ -2,15 +2,15 @@
 
 企業內用自然語言提出需求、由 AI Agent 團隊完成開發與部署的平台。產品定位見 `PRODUCT.md`，術語見 `GLOSSARY.md`，架構決策見 `docs/adr/`（與規格書衝突時以 ADR 為準）。
 
-目前進度：Phase 0～4 與 Phase 7 已完成，**Phase 6 企業自動化整合**不依賴 Phase 3 的部分也已完成（見下方「Phase 6」）；**Phase 5（正式環境發布、QA 與資安閘門，#73～#79）尚未開始**。
+目前進度：Phase 0～5 與 Phase 7 已完成（**Phase 5 完成，P5-b2〔QA Agent 呼叫模型、Playwright E2E、QA 失敗自動修正迴圈，#140〕hold**，見下方「Phase 5」與 [PHASE_5_REPORT.md](PHASE_5_REPORT.md)），**Phase 6 企業自動化整合**不依賴 Phase 3 的部分也已完成（見下方「Phase 6」）。
 
 最新一段是 **Phase 3 Metadata 生成引擎與 MVP**（程式與文件已完成，MVP 的真環境驗收劇本待 owner 實跑；完成項目、測試結果與尚未驗證的部分見 [PHASE_3_REPORT.md](PHASE_3_REPORT.md)）。員工在 Project 的 AI 工作區用一句話描述需求，Requirement Agent 產出需求文件，**Project Owner 確認文件後**，Architect、Database、UI、Workflow 四個 Agent 各產一段 Application DSL，平台組裝、驗證並**自動部署到測試環境**；Metadata Runtime 直接讀 DSL 執行，提供動態表單、列表、CRUD、依部門的資料列範圍、簽核流程（含「我的待簽」）與應用 Dashboard，不產生程式碼（ADR-0001、0011、0012）。MVP「IT 工作需求管理系統」的完整驗收步驟在 [docs/MVP_ACCEPTANCE.md](docs/MVP_ACCEPTANCE.md)。
 
 **Phase 6 已完成的部分**：事件 outbox 與內建 n8n 執行器、自動化流程（版本、啟用同步 n8n、事件分送、平台排程、執行紀錄與重跑）與自動化中心、外部連線管理（憑證加密）、Email／Teams 通知與通知偏好、n8n 平台節點套件、知識庫與文件檢索（pgvector、Voyage embedding）、Requirement Agent 引用知識庫；n8n 只當受控執行器（ADR-0019）。依賴 Metadata Runtime 與 Application DSL 的子票（Runtime 簽核事件接 outbox、報表、應用對外 API 金鑰、Workflow Agent 產生自動化流程：#68、#66、#67、#72）原本等 Phase 3，Phase 3 已完成、可以開工。完成狀況、測試數、尚未驗證與待 owner 決定的項目見 [PHASE_6_REPORT.md](PHASE_6_REPORT.md)。
 
-建立在 Phase 0 工程底座、Phase 1 身分／權限／專案、Phase 2 AI 工作區與需求分析之上；**Phase 4 程式碼服務**與 Phase 7 的監控與維運底座也已併入（見下）：DSL 做不到的需求由 Architect 拆成**服務合約**（Project Owner 確認後才進入程式碼階段），Agent 在內部 Gitea 的應用 repo 開 feature branch 與 PR 寫程式、在 Docker Sandbox 建置與品質檢查（失敗自動修正）、合併後建正式 image 並部署到測試環境（鎖定 image digest 的新版本、健康檢查失敗自動退回、可手動回復），進度經 SSE 即時顯示；IT Admin 有 AI Agent 中心、應用程式中心的程式碼服務、版本與憑證設定。**正式環境發布、QA 與資安閘門在 Phase 5**，發布端點固定回 501。Phase 4 的完成狀況與尚未驗證項目見 [PHASE_4_REPORT.md](PHASE_4_REPORT.md)（前期見 [PHASE_2_REPORT.md](PHASE_2_REPORT.md)、[PHASE_0_REPORT.md](PHASE_0_REPORT.md)）。
+建立在 Phase 0 工程底座、Phase 1 身分／權限／專案、Phase 2 AI 工作區與需求分析之上；**Phase 4 程式碼服務**與 Phase 7 的監控與維運底座也已併入（見下）：DSL 做不到的需求由 Architect 拆成**服務合約**（Project Owner 確認後才進入程式碼階段），Agent 在內部 Gitea 的應用 repo 開 feature branch 與 PR 寫程式、在 Docker Sandbox 建置與品質檢查（失敗自動修正）、合併後建正式 image 並部署到測試環境（鎖定 image digest 的新版本、健康檢查失敗自動退回、可手動回復），進度經 SSE 即時顯示；IT Admin 有 AI Agent 中心、應用程式中心的程式碼服務、版本與憑證設定。正式環境發布、QA 與資安閘門在 Phase 5 完成（見下方「Phase 5」）。Phase 4 的完成狀況與尚未驗證項目見 [PHASE_4_REPORT.md](PHASE_4_REPORT.md)（前期見 [PHASE_2_REPORT.md](PHASE_2_REPORT.md)、[PHASE_0_REPORT.md](PHASE_0_REPORT.md)）。
 
-文件：[架構](docs/ARCHITECTURE.md)｜[Application DSL](docs/APPLICATION_DSL.md)｜[ERD](docs/ERD.md)｜[API](docs/API_SPEC.md)｜[程式碼服務](docs/CODE_SERVICES.md)｜[資安](docs/SECURITY.md)｜[開發指南](docs/DEVELOPMENT.md)｜[維運手冊](docs/OPERATIONS.md)｜[Agent 規則](docs/AGENT_RULES.md)｜[Agent 目錄](docs/AGENTS_CATALOG.md)｜[MVP 驗收劇本](docs/MVP_ACCEPTANCE.md)｜[PRD](docs/PRD.md)｜[SRS](docs/SRS.md)
+文件：[架構](docs/ARCHITECTURE.md)｜[Application DSL](docs/APPLICATION_DSL.md)｜[ERD](docs/ERD.md)｜[API](docs/API_SPEC.md)｜[程式碼服務](docs/CODE_SERVICES.md)｜[發布流程](docs/RELEASE_PROCESS.md)｜[資安](docs/SECURITY.md)｜[開發指南](docs/DEVELOPMENT.md)｜[維運手冊](docs/OPERATIONS.md)｜[Agent 規則](docs/AGENT_RULES.md)｜[Agent 目錄](docs/AGENTS_CATALOG.md)｜[MVP 驗收劇本](docs/MVP_ACCEPTANCE.md)｜[PRD](docs/PRD.md)｜[SRS](docs/SRS.md)
 
 ## 目錄
 
@@ -28,9 +28,9 @@ database/         Alembic migration、seed、PostgreSQL 初始化 SQL
 integrations/     llm（AI Gateway）、git（Gitea client 與記憶體假實作）、n8n（驗章範例流程、示範流程、匯入與安裝腳本）；Entra ID、Storage（之後的 Phase）
   n8n/nodes/      平台節點套件 n8n-nodes-jb-one（TypeScript，獨立 npm 套件，不在 pnpm workspace）
 infrastructure/   docker（Sandbox base image）、monitoring、nginx、ci-cd、deployment 說明
-scripts/          CI 與維運腳本、ai-smoke.py（手動驗證 AI 流程：需求文件、生成並部署）、check-docs-alignment.py（文件與程式碼對照抽查）、code-service-smoke.py（手動驗證程式碼服務完整流程：Gitea、Docker、registry、container）、phase6-smoke.py（手動驗證 Phase 6 的 n8n 通知、知識庫引用），三個 smoke 腳本 CI 都不跑；integrations-rekey.py（外部連線換金鑰）
+scripts/          CI 與維運腳本、ai-smoke.py（手動驗證 AI 流程：需求文件、生成並部署）、check-docs-alignment.py（文件與程式碼對照抽查）、code-service-smoke.py（手動驗證程式碼服務完整流程：Gitea、Docker、registry、container）、phase5-smoke.py（手動驗證 Phase 5 的資安掃描閘門、QA、發布與回復）、phase6-smoke.py（手動驗證 Phase 6 的 n8n 通知、知識庫引用），四個 smoke 腳本 CI 都不跑；integrations-rekey.py（外部連線換金鑰）
 tests/            跨服務測試（e2e）
-docs/             ADR（0001～0019）、agent 設定與開發文件
+docs/             ADR（0001～0020）、agent 設定與開發文件
 apps/api/app/templates/   通知版型（Jinja2：Email HTML／純文字、Teams Adaptive Card）
 ```
 
@@ -68,6 +68,8 @@ curl -s http://127.0.0.1:8000/health/ready
 | web | `127.0.0.1:3000` | Next.js（production build，改程式碼要重新 `make up`） |
 | gitea | `127.0.0.1:3001` | 內部 Gitea（應用 repo）；首次設定見 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md#gitea-首次設定應用-repop4-a-47) |
 | registry | `127.0.0.1:5001` | 內部 image registry（Sandbox base image、正式服務 image） |
+| ops-worker | 無 | 備份與維運：平台資料庫每日備份、**正式部署前的應用 schema 備份**（`pg_dump`）、Trivy 弱點資料庫更新（寫進 volume `jb-one-trivy-db`）、告警與報告；沒有對外 port |
+| nginx | 主機 `80`／`443`（**只在 prod 組合**） | 反向代理與 TLS 終結（P5-e1 #139）：prod 組合中只有它對主機發布 port，`/` → web、`/api/` → api、`/runtime/` → runtime，擋下 `/runtime/internal/*`、`/metrics`、告警 webhook 等內部端點；開發 override 沒有 nginx，設定與部署見 [infrastructure/nginx/README.md](infrastructure/nginx/README.md)、[docs/OPERATIONS.md](docs/OPERATIONS.md#nginx-反向代理正式環境) |
 | event-dispatcher | 無 | 事件投遞程序（與 api 同一個 image）：把 outbox 事件簽章後送到 n8n，也負責平台排程；沒有對外 port |
 | n8n | `127.0.0.1:5678` | 自動化流程執行器（`n8nio/n8n:1.123.112`），只在開發 override 綁本機；編輯器請經 api 的 `/api/v1/automation/n8n/` 開（IT Admin） |
 | n8n-db-init、n8n-nodes-build、n8n-import | 無 | 一次性服務（跑完即結束）：建 n8n 的受限 DB Role、build 並安裝平台節點（需連 npm registry）、匯入驗章範例流程；順序 `n8n-db-init` → `n8n-nodes-build` → `n8n-import` → `n8n` |
@@ -76,7 +78,7 @@ curl -s http://127.0.0.1:8000/health/ready
 
 `.env` 要先設 `N8N_ENCRYPTION_KEY`、`N8N_WEBHOOK_SECRET`、`N8N_DB_PASSWORD`（`.env.example` 有說明，缺值 compose 拒絕啟動）。
 
-正式環境用 `docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d`：PostgreSQL、Redis 不開 port，api（worker 用同一個 image）、web 必須指定固定版本的 image tag（`API_IMAGE_TAG`、`WEB_IMAGE_TAG`；api image 建置時帶 `ENGINE_VERSION`，web image 建置時要帶 `NEXT_PUBLIC_API_URL`）。
+正式環境用 `docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d`：PostgreSQL、Redis 不開 port，只有 nginx 對主機發布 80／443（要先備好 TLS 憑證與 `NGINX_*` 設定），api（worker 用同一個 image）、web 必須指定固定版本的 image tag（`API_IMAGE_TAG`、`WEB_IMAGE_TAG`；api image 建置時帶 `ENGINE_VERSION`，web image 建置時要帶 `NEXT_PUBLIC_API_URL`）。
 
 ## Phase 2 啟動與驗證（AI 工作區）
 
@@ -142,6 +144,36 @@ JB_ONE_CODE_SERVICE_SMOKE=1 uv run --frozen python ../../scripts/code-service-sm
 
 選項、旗標與限制見 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md#code-service-smoke程式碼服務完整流程的真實環境驗證p4-c-51p4-h-58)；隔離與憑證範圍見 [docs/SECURITY.md](docs/SECURITY.md)；Phase 4 沒驗證到的部分見 [PHASE_4_REPORT.md](PHASE_4_REPORT.md)。
 
+## Phase 5：QA、資安掃描與正式環境發布
+
+Phase 5 把 Application 從「測試環境可試用」補到「正式環境運作」，正式發布仍由人核准（ADR-0008）：
+
+- **資安掃描閘門**（P5-c #74）：程式碼服務的建置檢查加入 Semgrep、Trivy（掃 image，離線弱點資料庫由 ops-worker 每日更新）、gitleaks；達到門檻（預設 `high`）且沒有例外就擋下，例外有理由與到期日（最長 90 天）。設定在「設定 › 資安掃描」（`security.manage`）。**第一次啟用前要重建 Sandbox base image**，見 [docs/OPERATIONS.md](docs/OPERATIONS.md#弱點資料庫trivy-db)。
+- **正式環境**（P5-e1 #139，[ADR-0020](docs/adr/0020-production-schema-changes-backup-and-rollback.md)）：每個應用有正式 schema `app_<代碼>`（擁有者與請求角色分開）、只做加法、每次正式部署前備份、部署當下健康檢查失敗自動回復上一版；`/apps/<代碼>` 是正式環境、`/apps/<代碼>/test` 是測試環境。
+- **發布與回復**（P5-e2 #77）：發布申請 → 依變更類型由 Project owner、或 Project owner＋IT Admin 核准 → 正式部署；Project owner 與 IT Admin 可手動回復到曾發布過的版本；頁首有站內通知鈴鐺。流程與規則見 [docs/RELEASE_PROCESS.md](docs/RELEASE_PROCESS.md)，維運步驟見 [docs/OPERATIONS.md](docs/OPERATIONS.md#應用的發布與回復)。
+- **QA**（P5-b1 #75）：測試環境部署後，平台依 Application DSL 自動產生 API、權限、流程測試（不呼叫模型），在每次重建的 QA schema `app_<代碼>_qa` 以合成身分執行；結果擋發布申請（`RELEASE_REQUIRE_QA_PASSED`，預設 true）。QA 中心在 `/qa`。
+- **應用程式中心**（P5-f #78）：測試與正式兩張環境卡、每個版本的掃描／QA／發布標記、跨應用的部署管理中心（`/applications/deployments`）、Dashboard 的測試通過率、部署與回復次數。
+
+資安掃描、QA、發布與回復的完整流程沒有在真環境一起跑過；`scripts/phase5-smoke.py` 提供三個手動情境（**CI 不跑**，只讀環境變數、不讀 `.env` 檔）。沒設旗標什麼都不做；每個真實環境各用一個旗標啟用，沒啟用的環境用模擬：
+
+```bash
+cd apps/api
+# 離線：驗證腳本本身與判定邏輯（假 Sandbox、記憶體內的假平台，不需要任何服務）
+uv run --frozen python ../../scripts/phase5-smoke.py --dry-run
+# (a) scan-gate：真 Docker＋離線 Trivy DB。需要 make sandbox-images 建好的掃描 image，
+#     以及 ops-worker 已下載弱點資料庫（make up && make security-db-refresh）
+JB_ONE_PHASE5_SMOKE=1 JB_ONE_PHASE5_DOCKER=1 \
+  uv run --frozen python ../../scripts/phase5-smoke.py --scenario scan-gate
+# (b) qa、release：真平台（make up 之後）。Project 要先匯入範例 DSL：qa 至少 1 個版本、
+#     release 至少 3 個版本（make import-example-dsl PROJECT_ID=<uuid> 跑三次）；
+#     登入帳號要是這個 Project 的 owner。WORKER_EXEC 讓「人為健康檢查失敗」那一步在 worker 容器內執行
+set -a; source ../../.env; set +a
+JB_ONE_PHASE5_SMOKE=1 JB_ONE_PHASE5_PLATFORM=1 JB_ONE_PHASE5_WORKER_EXEC=1 \
+  uv run --frozen python ../../scripts/phase5-smoke.py --scenario qa,release --project-id <Project ID>
+```
+
+三個情境：`scan-gate`（含已知 High 弱點的 image 被擋 → 新增例外放行 → 例外到期再擋 → 弱點資料庫過期擋下）、`qa`（MVP 範例 DSL 跑一次 QA，回報各類型案例數與結果）、`release`（發布 A、B → 版本 C 健康檢查失敗自動回復 → 手動回復到 A；每一步核對部署、發布申請、稽核與通知）。結束碼 0 通過、1 有段落失敗、2 環境不完整。旗標、選項與限制見 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md#phase5-smokephase-5-的三段手動情境)；Phase 5 沒驗證到的部分、待 owner 決定的事項與 P5-b2 的接手點見 [PHASE_5_REPORT.md](PHASE_5_REPORT.md)。
+
 ## Phase 6 手動驗證（n8n 通知、知識庫）
 
 Phase 6 的自動化與知識庫都沒有在真環境跑過；`scripts/phase6-smoke.py` 提供兩段手動情境（**CI 不跑**，只讀環境變數、不讀 `.env` 檔）：
@@ -190,7 +222,7 @@ pnpm --filter @jb-one/web dev                  # 開發伺服器 http://localhos
 pnpm lint && pnpm typecheck && pnpm test && pnpm build
 ```
 
-前端用 `NEXT_PUBLIC_API_URL`（預設 `http://127.0.0.1:8000`）呼叫後端；它在 build 時寫進前端，改了要重新 build。主要頁面：`/login`、`/dashboard`、`/projects`（含 `/projects/[id]/workspace` AI 工作區）、`/agents`（AI Agent 中心：Agent 管理、任務管理、模型管理）、`/automation`（自動化中心：工作流程、排程管理、API 整合）、`/settings`（使用者、部門、角色、稽核、知識庫、通知偏好）。細節見 `apps/web/README.md`。
+前端用 `NEXT_PUBLIC_API_URL`（預設 `http://127.0.0.1:8000`）呼叫後端；它在 build 時寫進前端，改了要重新 build。主要頁面：`/login`、`/dashboard`、`/projects`（含 `/projects/[id]/workspace` AI 工作區）、`/applications`（應用程式中心，含 `/applications/releases` 發布核准、`/applications/deployments` 部署管理中心、`/applications/inbox` 我的待簽）、`/qa`（QA 中心）、`/apps/[code]`（應用正式環境）與 `/apps/[code]/test`（測試環境）、`/agents`（AI Agent 中心：Agent 管理、任務管理、模型管理）、`/automation`（自動化中心：工作流程、排程管理、API 整合）、`/settings`（使用者、部門、角色、稽核、資安掃描、知識庫、通知偏好）。細節見 `apps/web/README.md`。
 
 CI（`.github/workflows/ci.yml`）在每個 PR 與 push 到 main 時執行 frontend、backend、templates、infrastructure、e2e 與 restore-drill 六個 job，整合測試一定會真的連 PostgreSQL 與 Redis（`REQUIRE_SERVICES=1`）。截至 2026-12-26 CI 已在 GitHub 上實際執行（main 最近一次 push 的六個 job 全數通過，歷史見 DEVELOPMENT.md「CI」）；沒有 docker 時可用臨時 PostgreSQL 與 fakeredis 在本機跑整合測試，做法見 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)（**資料庫要裝 pgvector**：migration `0021` 起會建立 `vector` 擴充；compose 的 postgres 已是 pgvector 映像）。平台節點套件 `integrations/n8n/nodes` 沒有 CI job，要在本機跑 `npm ci && npm run lint && npm run build && npm test`。
 

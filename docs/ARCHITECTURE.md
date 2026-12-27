@@ -1,8 +1,8 @@
 # 系統架構
 
-本文件分兩部分：**現在已經做出來的**（Phase 0～4，加上 Phase 7 的監控與維運底座，以及 Phase 6 不依賴 Phase 3 的部分：事件 outbox、n8n 執行器、自動化流程、外部連線、通知、知識庫與 Agent 檢索；Phase 3 的 MVP 範圍——生成、Runtime、簽核、Dashboard、測試環境部署——已全部實作，見 [../PHASE_3_REPORT.md](../PHASE_3_REPORT.md)），以及**已決定但還沒做的**（依 `docs/adr/`）。Phase 4 程式碼服務的端到端流程（合約→程式碼→建置→合併→部署→回復）見 [CODE_SERVICES.md](CODE_SERVICES.md) 開頭的流程圖。術語見 `GLOSSARY.md`。與規格書衝突時以 ADR 為準。
+本文件分兩部分：**現在已經做出來的**（Phase 0～4，加上 Phase 5 的資安掃描閘門、應用正式環境、發布與回復、QA 與部署管理中心（P5-c、P5-e1、P5-e2、P5-b1、P5-f；P5-b2 #140 hold），加上 Phase 7 的監控與維運底座，以及 Phase 6 不依賴 Phase 3 的部分：事件 outbox、n8n 執行器、自動化流程、外部連線、通知、知識庫與 Agent 檢索；Phase 3 的 MVP 範圍——生成、Runtime、簽核、Dashboard、測試環境部署——已全部實作，見 [../PHASE_3_REPORT.md](../PHASE_3_REPORT.md)），以及**已決定但還沒做的**（依 `docs/adr/`）。Phase 4 程式碼服務的端到端流程（合約→程式碼→建置→合併→部署→回復）見 [CODE_SERVICES.md](CODE_SERVICES.md) 開頭的流程圖。術語見 `GLOSSARY.md`。與規格書衝突時以 ADR 為準。
 
-## 一、目前的架構（Phase 0～4、Phase 6 的可獨立部分、Phase 7）
+## 一、目前的架構（Phase 0～5、Phase 6 的可獨立部分、Phase 7）
 
 ```mermaid
 flowchart LR
@@ -84,7 +84,7 @@ P4-e（#53）加入程式碼階段：服務合約確認後，`worker` 依序執�
 | shared-types | `packages/shared-types` | 前後端共用型別（含 SSE 事件型別），對齊 `apps/api/app/schemas/` |
 | codegen | `apps/generator/code`（`jb_one_codegen`） | 程式碼服務模板（api＝FastAPI、page＝Next.js）、`jb-one.manifest.json` 的建置與驗證、代理簽章協定 v1（`signing.py` 只用標準函式庫，渲染 api 模板時原封不動複製進服務）、應用專屬衍生金鑰。api 以 path dependency 安裝。見 [CODE_SERVICES.md](CODE_SERVICES.md) |
 | application-dsl | `packages/application-dsl` | Python 套件 `jb_one_dsl`：Application DSL 的 JSON Schema（`dsl_version` 1.0）、Pydantic 模型、`validate()`／`load_dsl()`、MVP 範例 DSL；api 與 agent-engine 以 path dependency 安裝。TypeScript 型別在 `packages/shared-types`。見 [APPLICATION_DSL.md](APPLICATION_DSL.md) |
-| database | `database/` | Alembic migration `0001`～`0007`、`0009`～`0026`（鏈：0009 → 0011～0016 → 0010 → 0017 → 0018 → 0019 → 0020 → 0021 → 0022 → 0023 → 0024 → 0025 → 0026；`0019`～`0023` 是 Phase 6 的事件 outbox、外部連線、知識庫、自動化流程、通知，`0024` 是 P5-c #74 的資安掃描閘門，`0025` 是 P5-e1 #139 的應用正式環境：部署、憑證、版本欄位，資料表數不變，`0026` 是 P5-e2 #77 的發布申請：`release_requests`、`release_approvals`）；共 53 張資料表，見 `ERD.md`。冪等 seed（含 12 個 Agent；`SEED_DEMO_FLOW_PROJECT_ID` 有設定時寫入示範流程草稿）、`vector` 擴充初始化 |
+| database | `database/` | Alembic migration `0001`～`0007`、`0009`～`0027`（鏈：0009 → 0011～0016 → 0010 → 0017 → 0018 → 0019 → 0020 → 0021 → 0022 → 0023 → 0024 → 0025 → 0026 → 0027；`0019`～`0023` 是 Phase 6 的事件 outbox、外部連線、知識庫、自動化流程、通知，`0024` 是 P5-c #74 的資安掃描閘門，`0025` 是 P5-e1 #139 的應用正式環境：部署、憑證、版本欄位，資料表數不變，`0026` 是 P5-e2 #77 的發布申請：`release_requests`、`release_approvals`，`0027` 是 P5-b1 #75 的 QA 執行：`qa_runs`、`test_cases`、`test_results`）；共 56 張資料表，見 `ERD.md`。冪等 seed（含 12 個 Agent；`SEED_DEMO_FLOW_PROJECT_ID` 有設定時寫入示範流程草稿）、`vector` 擴充初始化 |
 | postgres、redis | `docker-compose.yml` | 只在 compose 內部網路；開發 override 才綁 `127.0.0.1` |
 | gitea | `docker-compose.yml`（`gitea/gitea:28.5.0-rootless`） | 內部 Gitea（ADR-0006），每個 Application 一個私有 repo（org `jb-one-apps`）。SQLite，資料在 volume `gitea-data`、設定在 `gitea-config`；不開註冊、未登入看不到內容、沒有 SSH、不用 Gitea Actions。開發綁 `127.0.0.1:3001` |
 | registry | `docker-compose.yml`（`registry:3.1.5`） | 內部 image registry（`registry:5000`），資料在 volume `registry-data`；正式環境不對主機開 port，開發綁 `127.0.0.1:5001` |
@@ -157,7 +157,7 @@ sequenceDiagram
     participant K as worker
     participant G as AI Gateway
     U->>A: POST /ai/generate
-    A->>DB: 使用者訊息、父任務與全部階段子任務（12 個階段）
+    A->>DB: 使用者訊息、父任務與全部階段子任務（13 個階段）
     A->>R: Celery delay（run_agent_task）
     A-->>U: 202 task_id
     U->>A: POST /ai/events/ticket
@@ -219,7 +219,7 @@ stateDiagram-v2
 ```
 
 - 規則在 `apps/agent-engine/jb_one_agents/orchestrator/planner.py` 的 `TRANSITIONS`；API 與 worker 轉換前都檢查。
-- 任務樹有 12 個階段（#86）：`requirement`（A02）→ **確認文件閘門** → `app_skeleton`（A03）→ `data_model`（A05）→ `ui`（A04）→ `workflow`（A08）→ `app_release`（A11，平台邏輯）→ `architecture`（A03 服務合約）→ `database`（A05）→ `backend`（A06）→ `frontend`（A07）→ `build`（建置與檢查）→ `deployment`（測試環境部署）。前面六個（含四個 DSL 階段與 `app_release`）建立時就會依序執行；`database`／`backend`／`frontend`／`build`／`deployment` 是程式碼階段，建立時 `queued`，由服務合約決定（#53 起 worker 執行前四個，P4-f #54 起 `deployment` 也由 worker 執行；`app_release`、`build` 與 `deployment` 掛 A11 的代碼，但都是平台邏輯、不呼叫模型）。`testing`、`security` 不在新任務樹上，只保留 key 給舊任務樹的 `not_implemented` 子任務顯示（測試／安全在 Phase 5）。`not_implemented` 與 `skipped` 都不參與彙總。
+- 任務樹有 13 個階段（#86；P5-b1 #75 加 `testing`）：`requirement`（A02）→ **確認文件閘門** → `app_skeleton`（A03）→ `data_model`（A05）→ `ui`（A04）→ `workflow`（A08）→ `app_release`（A11，平台邏輯）→ `architecture`（A03 服務合約）→ `database`（A05）→ `backend`（A06）→ `frontend`（A07）→ `build`（建置與檢查）→ `deployment`（測試環境部署）→ `testing`（A09，QA 執行，平台邏輯）。前面六個（含四個 DSL 階段與 `app_release`）建立時就會依序執行；`database`／`backend`／`frontend`／`build`／`deployment` 是程式碼階段，建立時 `queued`，由服務合約決定（#53 起 worker 執行前四個，P4-f #54 起 `deployment` 也由 worker 執行；`app_release`、`build` 與 `deployment` 掛 A11 的代碼，但都是平台邏輯、不呼叫模型）。`testing` 是最後一個階段（QA 沒有通過時父任務 `failed`，見〈QA 執行環境〉）；資安掃描（A10）併入 `build`／`deployment` 的建置檢查，不另建階段，`security` 只保留 key 給舊任務樹的 `not_implemented` 子任務顯示。`not_implemented` 與 `skipped` 都不參與彙總。
 - **兩道閘門（#86）**：先後獨立、不合併。① **確認文件閘門**：需求分析成功後，worker 把父任務 `running → waiting_user`（`result.waiting_reason=confirm_documents`、`documents_version`、六份 `documents`），需求子任務維持 succeeded、Metadata 階段維持 queued；專案 Owner 或發起人確認六份文件後 `POST /ai/tasks/{id}/continue`，父任務 `waiting_user → queued` 並在 `input.generation_continue` 記下操作者與文件版本，worker 才執行 Metadata 階段（continue 前不會排生成；之後重新執行也不再停）。閘門期間在對話回覆＝修改需求：需求子任務 `succeeded → queued`，同一個任務重跑需求分析、產新版文件、再停回閘門。② **服務合約閘門**（下一項）。沒有 Metadata 階段的舊任務樹不受閘門影響。
 - **生成到部署（#86）**：四個 DSL 階段各交一段 DSL 片段（存在子任務 `result.dsl_fragment`，每段驗證不合格就回饋模型重交，次數用盡任務 failed、原因 `dsl_invalid`），每段完成推一張產出卡（`artifact.created`）。`app_release`（A11，不呼叫模型）組裝 DSL、驗證、建 `app_versions`、呼叫 runtime dry-run（破壞性變更 → 版本 `rejected`、原因 `deploy_rejected`）、建 `deployments`（queued，與 api 的部署共用 `deployments.prepare_test_deployment`：檢查進行中、取代「等待憑證」的舊部署）後**在同一個 worker 程序內直接執行 `run_deployment`**（走 #54 的完整部署流程；不排 Celery 輪詢：一般 worker 只有一個並行名額時會自己等自己；階段逾時＝A11 的逾時＋建置總時限，逾時或取消時部署標 failed），成功後 `applications.test_version_id` 指向新版本並在對話發出測試環境連結。之後才是服務合約；程式碼階段的 `dsl.read` 讀的就是這個測試版本的 DSL。
 - **服務合約**（#52）：架構設計產出的合約沒有任何服務 → worker 把程式碼階段從 `queued` 改成 `skipped`，父任務照常 succeeded。有服務 → 架構設計子任務與父任務 `waiting_user`；Project Owner 用 `POST /specifications/{id}/confirm` 確認後，架構設計 `waiting_user → succeeded`，父任務 `waiting_user → queued` 並**交給 worker** 執行程式碼階段（#53）。Owner 在對話給修改意見則架構設計子任務重新排隊、產新版。

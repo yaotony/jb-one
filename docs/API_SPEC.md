@@ -1,6 +1,6 @@
 # API 規格
 
-反映 `apps/api` 與 Metadata Runtime（`apps/runtime`，獨立服務）目前（Phase 0～4，其中 Phase 3 為應用／版本／部署／應用角色指派與部門主管 #81、Metadata Runtime 與部署 #82、記錄與名錄 #83、簽核引擎與我的待簽 #84、生成流程與 continue #86；Phase 6 不依賴 Phase 3 的 P6-a #69、P6-b #62、P6-c #63、P6-d #61、P6-f #70、P6-g1 #64（n8n 反向代理不在 OpenAPI）；以及 Phase 7 的監控底座 #45、資料庫備份 #46、異常紀錄 #48、Maintenance Agent #57、維運報告 #59）的實作；端點清單與 FastAPI 實際註冊的路由逐一核對過（Phase 4 的端點、SSE 事件與錯誤碼由 P4-h #58 再核對一次，`apps/api/tests/test_phase4_permission_matrix.py` 對 Phase 4 的 17 個寫入與程式碼服務端點驗證權限（代理見 `test_service_proxy.py`））。開發環境可看互動文件 <http://127.0.0.1:8000/docs>（`/openapi.json`）；`APP_ENV=production` 時兩者都關閉。
+反映 `apps/api` 與 Metadata Runtime（`apps/runtime`，獨立服務）目前（Phase 0～5，其中 Phase 5 為資安掃描閘門 P5-c #74、應用正式環境 P5-e1 #139、發布申請與回復 P5-e2 #77、QA P5-b1 #75、部署管理中心與環境卡 P5-f #78（P5-b2 #140 hold）；Phase 3 為應用／版本／部署／應用角色指派與部門主管 #81、Metadata Runtime 與部署 #82、記錄與名錄 #83、簽核引擎與我的待簽 #84、生成流程與 continue #86；Phase 6 不依賴 Phase 3 的 P6-a #69、P6-b #62、P6-c #63、P6-d #61、P6-f #70、P6-g1 #64（n8n 反向代理不在 OpenAPI）；以及 Phase 7 的監控底座 #45、資料庫備份 #46、異常紀錄 #48、Maintenance Agent #57、維運報告 #59）的實作；端點清單與 FastAPI 實際註冊的路由逐一核對過（Phase 4 的端點、SSE 事件與錯誤碼由 P4-h #58 再核對一次，`apps/api/tests/test_phase4_permission_matrix.py` 對 Phase 4 的 17 個寫入與程式碼服務端點驗證權限（代理見 `test_service_proxy.py`））。開發環境可看互動文件 <http://127.0.0.1:8000/docs>（`/openapi.json`）；`APP_ENV=production` 時兩者都關閉。
 
 ## 總覽
 
@@ -245,7 +245,7 @@ OIDC Authorization Code Flow + PKCE。兩個端點都是瀏覽器整頁導向，
 
 **敏感值**：寫入時 `app/services/audit.py` 會遞迴移除名稱含 `password`、`token`、`secret`、`authorization`、`cookie` 的欄位；查詢回應再遮蔽一次（值為 `[已移除]`），即使舊資料或直接寫入的資料帶了這類鍵也不會外洩。
 
-目前會寫入的 action 前綴：`auth.`（登入成敗、rate limit、登出、refresh 重用、改密碼、`auth.sso.*`）、`user.`、`department.`、`role.`、`agent.`、`project.`（含 `project.member.add`／`remove`）。
+目前會寫入的 action 前綴：`auth.`（登入成敗、rate limit、登出、refresh 重用、改密碼、`auth.sso.*`）、`user.`、`department.`、`role.`、`agent.`、`project.`（含 `project.member.add`／`remove`）；Phase 4～6 起還有 `application.`（應用、部署、回復、憑證；正式環境是 `application.production_*`）、`code_service.`、`contract.`、`release.`（發布申請與核准，P5-e2）、`security.`（掃描門檻與例外，P5-c）、`ops.`、`automation.`、`integration.`、`knowledge_document.`、`notification.`，各章會列出自己的 action。
 
 ## Project 與成員（`/api/v1/projects`）
 
@@ -302,7 +302,7 @@ AI Agent 中心 › 模型管理頁使用。所有回應都不含 API key。
 ## AI 任務與 SSE（`/api/v1`）
 
 ```
-POST /ai/generate ──► 父任務（A01 generate）＋ 12 個階段子任務（需求分析、四個 Metadata DSL 階段、`app_release`、架構設計由 worker 執行；五個程式碼階段待服務合約確認）
+POST /ai/generate ──► 父任務（A01 generate）＋ 13 個階段子任務（需求分析、四個 Metadata DSL 階段、`app_release`、架構設計由 worker 執行；五個程式碼階段待服務合約確認，最後是 `testing` 的 QA）
                       └─ worker 逐階段執行；進度經 SSE 推給前端
 ```
 
@@ -434,10 +434,10 @@ ADR-0005：Agent 的 prompt、工具與流程在程式碼裡，**沒有 `POST /a
 | POST | `/agents/{id}/enable` | 啟用 | 403、404、409 |
 | POST | `/agents/{id}/disable` | 停用（已停用則維持，200） | 403、404 |
 
-- 每項回傳：`id`、`code`、`name`、`agent_type`、`model_provider`、`model_name`、`token_budget`、`timeout_seconds`、`max_retries`、`status`（`enabled`／`disabled`）、`implemented`、`platform_logic`（平台邏輯、不呼叫模型，P5-c #74 起；目前 A10）、`description`（負責的工作）、`calls_7d`、`cost_7d_twd`、`updated_at`。
+- 每項回傳：`id`、`code`、`name`、`agent_type`、`model_provider`、`model_name`、`token_budget`、`timeout_seconds`、`max_retries`、`status`（`enabled`／`disabled`）、`implemented`、`platform_logic`（平台邏輯、不呼叫模型，P5-c #74 起；目前 A09、A10、A11）、`description`（負責的工作）、`calls_7d`、`cost_7d_twd`、`updated_at`。
 - **平台邏輯**（`platform_logic=true`，ADR-0005 的程式碼定義）：模型、Token 預算、逾時、重試不適用，`PATCH` 帶任何一個回 409（`AGENT_PLATFORM_LOGIC`）；啟用、停用照常可以，但平台邏輯階段不看啟停，不影響流程。
 - **7 日成本**：`llm_calls` 依 `agent_code` 彙總最近 7 日（缺價格的呼叫計入次數、不計入成本；沒有 `agent_code` 的呼叫不算在任何 Agent）。
-- **未實作**（`implemented=false`，目前 A09、A11）：啟用與 `PATCH` 回 409（`CONFLICT`）。
+- **未實作**（`implemented=false`）：啟用與 `PATCH` 回 409（`CONFLICT`）。目前 12 個 Agent 都是 `implemented=true`（A09、A10、A11 在 Phase 5 完成，P5-b1 #75、P5-c #74、P5-e2 #77），所以現在不會觸發；機制保留給之後新增的 Agent。
 - **模型**不在允許清單回 422（`VALIDATION_ERROR`）。
 - **稽核**：`agent.updated`、`agent.enabled`、`agent.disabled`；`resource_type` 為 `agent`、`resource_id` 為 Agent id，`details` 為 `{code, changes: [{field, from, to}]}`。沒有實際變更（值相同、已是目標狀態）不寫稽核。`changes` 用清單，因為稽核會遮蔽名稱含 `token` 的 key（`token_budget`）。
 
@@ -1152,7 +1152,7 @@ waiting_human → diagnosing（重新診斷）／auto_fixing（執行建議的�
 | POST | `/notifications/{id}/read` | 標記已讀（已讀過不變），回該筆 | 401、404 |
 | POST | `/notifications/read-all` | 全部標記已讀，回 `{updated}` | 401 |
 
-欄位：`id`、`category`（目前只有 `incident`）、`severity`、`title`、`body`、`resource_type`、`resource_id`、`link`（前端路由，例如 `/ops/incidents/{id}`）、`read_at`、`created_at`。
+欄位：`id`、`category`（`incident`：異常告警；`release`：發布申請、核准、部署與回復，P5-e2 #77）、`severity`、`title`、`body`、`resource_type`、`resource_id`、`link`（前端路由，例如 `/ops/incidents/{id}`）、`read_at`、`created_at`。
 
 ## 知識庫（`/api/v1/knowledge`，P6-f，#70）
 

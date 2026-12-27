@@ -271,8 +271,8 @@ AI 產出與範例 DSL 的差異（缺漏的功能）：
 | Backend | 能產生 CRUD API | 8、11（Metadata 應用的「Backend」是 runtime 的實體 API，不產生程式碼，ADR-0001） |
 | 權限 | 能限制部門資料 | 7、9、12 |
 | Workflow | 能產生需求處理流程 | 4、10、11 |
-| QA | 核心測試通過 | **不在這份劇本**：Phase 5 |
-| Deployment | 能部署測試環境 | 5（測試環境；正式環境發布在 Phase 5） |
+| QA | 核心測試通過 | **不在這份劇本**：Phase 5 已提供（P5-b1 #75：部署到測試環境後平台依 DSL 自動產生並執行 API、權限、流程測試，MVP 範例 DSL 共 20 個案例；到應用明細的「測試」分頁或 QA 中心 `/qa` 看結果，驗證步驟見 `PHASE_5_REPORT.md`） |
+| Deployment | 能部署測試環境 | 5（測試環境；正式環境發布已在 Phase 5 完成，走發布申請與核准，見 `docs/RELEASE_PROCESS.md`） |
 | Maintenance | 能辨識及修正一般錯誤 | **不在這份劇本**：Phase 7 的 Maintenance Agent 另行驗收 |
 
 ## 常見失敗與處理
