@@ -1,7 +1,7 @@
 """A08 自動化流程（P6-g2 #72）與 worker 之間的介面。
 
 worker 的實作是 `jb_one_worker.automation_runtime.DbAutomationRuntime`；寫入 `automation_flows`
-的規則（草稿、新版本、不啟用、不同步 n8n）在 `app.services.automation_flows.save_agent_drafts`。
+的規則（草稿、新版本、不啟用、不同步 n8n）在 `app.services.automation_drafts.save_agent_drafts`。
 Agent 拿不到任何應用資料列：輸入只有需求文件、應用 DSL（定義）與 Agent 先前產生的流程規格。
 """
 

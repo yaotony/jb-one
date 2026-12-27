@@ -75,6 +75,7 @@ from tests.runtime_helpers import TEST_INTERNAL_SECRET, RuntimeDb, runtime_clien
 from tests.task_helpers import (
     GENERATE,
     TASKS,
+    automation_none_step,
     confirm_and_continue,
     contract_step,
     generation_steps,
@@ -248,6 +249,8 @@ class World:
                 submit_step(),
                 summary_step(),
                 *generation_steps(self.code),
+                # 需求句有「每週」：自動化流程（A08，P6-g2 #72）呼叫一次模型、判斷不需要
+                automation_none_step(),
                 contract_step(sample_api_service()),
                 code_turn(sample_migration(), "建立 weekly_hours"),
                 code_turn(sample_api_code()),
@@ -265,7 +268,7 @@ class World:
             contract_id = task["result"]["contract_id"]
             confirmed = await self.owner.post(f"{SPECS}/{contract_id}/confirm", {})
             assert confirmed.status_code == 200, confirmed.text
-        assert fake.calls == 9
+        assert fake.calls == 10
         return str(data["task_id"])
 
     async def task(self, task_id: str) -> dict[str, Any]:
