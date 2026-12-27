@@ -49,6 +49,26 @@ class LastRun(BaseModel):
     created_at: datetime
 
 
+class AgentManualInput(BaseModel):
+    item: str
+    reason: str | None = None
+
+
+class AgentFlowConnection(BaseModel):
+    key: str
+    type: Literal["smtp", "teams_webhook", "http"]
+    purpose: str
+
+
+class AgentFlowInfo(BaseModel):
+    """Workflow Agent 產生的流程（P6-g2 #72）：摘要、需要的外部連線、需人工提供的項目。"""
+
+    key: str
+    summary: str
+    manual_inputs: list[AgentManualInput]
+    connections: list[AgentFlowConnection]
+
+
 class FlowData(BaseModel):
     id: uuid.UUID
     project: ProjectRef
@@ -68,6 +88,16 @@ class FlowData(BaseModel):
     activated_at: datetime | None
     created_at: datetime
     updated_at: datetime
+    source_task_id: uuid.UUID | None = Field(
+        default=None, description="AI 產生的流程：產生它（最新一版）的生成任務"
+    )
+    agent: AgentFlowInfo | None = Field(default=None, description="只有 source=agent 才有")
+
+
+class FlowConfirm(BaseModel):
+    """確認啟用 AI 產生的流程（P6-g2 #72）：連線 key → 外部連線 ID（只有一個可用連線時可省略）。"""
+
+    connections: dict[str, uuid.UUID] = Field(default_factory=dict)
 
 
 class FlowCreate(BaseModel):

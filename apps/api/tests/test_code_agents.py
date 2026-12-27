@@ -70,6 +70,7 @@ from tests.task_helpers import (
     GENERATE,
     TASKS,
     TICKET,
+    automation_none_step,
     confirm_and_continue,
     contract_step,
     generation_steps,
@@ -322,6 +323,7 @@ def _script(*code_steps: FakeStep, service: dict[str, Any] | None = None) -> Fak
             submit_step(),
             summary_step(),
             *generation_steps(),
+            automation_none_step(),
             contract_step(service or sample_api_service()),
             *code_steps,
         ]
@@ -399,7 +401,7 @@ async def test_api_service_flows_to_awaiting_merge(world: World) -> None:
     assert any(t == "build.completed" for t, _ in events)
     messages = await world.messages(conversation_id)
     assert "待合併" in messages[-1]["content"] and messages[-1]["role"] == "system"
-    assert fake.calls == 9
+    assert fake.calls == 10  # 含自動化流程（A08，P6-g2 #72）判斷不需要的一次
 
     # 待合併不算進行中：同一段對話可以再送需求（舊任務取消，PR 保留）
     with world.worker(
@@ -537,7 +539,7 @@ async def test_checks_keep_failing_beyond_rounds_fails_task(world: World) -> Non
     stages = _stages(task)
     assert stages["backend"] == "failed" and stages["frontend"] == "queued"
     assert [(b.attempt, b.status) for b in await world.builds()] == [(1, "failed"), (2, "failed")]
-    assert fake.calls == 10  # 第 1 次＋修正 1 輪；沒有第 2 輪
+    assert fake.calls == 11  # 第 1 次＋修正 1 輪；沒有第 2 輪（含自動化流程的一次）
 
     [pull] = world.fake_git.repo(world.repo).pulls.values()
     assert pull.state == "open" and not pull.merged  # PR 保留、不合併
@@ -611,7 +613,7 @@ async def test_code_token_budget_exhausted_fails_task(world: World) -> None:
     task = await world.task(data["task_id"])
     assert task["status"] == "failed"
     assert task["error"]["code"] == "budget_exceeded" and task["error"]["stage"] == "database"
-    assert fake.calls == 8  # 用完總預算後不再呼叫
+    assert fake.calls == 9  # 用完總預算後不再呼叫（含自動化流程的一次）
     assert world.sandbox.calls == []
 
 
@@ -668,14 +670,14 @@ async def test_cancel_during_code_stage_stops_runner_and_provider(world: World) 
         await background.join()
         contract_id = (await world.task(data["task_id"]))["result"]["contract_id"]
         assert (await world.owner.post(f"{SPECS}/{contract_id}/confirm", {})).status_code == 200
-        await _until(lambda: fake.calls == 8)
+        await _until(lambda: fake.calls == 9)
         cancelled = await world.member.post(f"{TASKS}/{data['task_id']}/cancel", {})
         assert cancelled.status_code == 202, cancelled.text
         await background.join()
     task = await world.task(data["task_id"])
     assert task["status"] == "cancelled"
     assert {s for k, s in _stages(task).items() if k in CODE_STAGES} == {"cancelled"}
-    assert fake.calls == 8
+    assert fake.calls == 9
     assert world.sandbox.calls == []
     assert world.fake_git.repo(world.repo).pulls == {}
 
@@ -736,4 +738,4 @@ async def test_code_agents_are_implemented_and_disabled_agent_blocks_only_its_wo
         )
     task = await world.task(second["task_id"])
     assert task["status"] == "failed" and task["error"]["detail_code"] == "AI_AGENT_DISABLED"
-    assert task["error"]["stage"] == "database" and fake.calls == 7
+    assert task["error"]["stage"] == "database" and fake.calls == 8

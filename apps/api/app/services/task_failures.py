@@ -48,6 +48,8 @@ DEPLOY_FAILED = "deploy_failed"
 # QA（P5-b1 #75）：測試沒有通過（應用失敗）、QA 環境無法使用（平台問題）
 QA_FAILED = "qa_failed"
 QA_ERROR = "qa_error"
+# 自動化流程（P6-g2 #72）：AI 多次修正仍交不出合格的自動化流程
+AUTOMATION_INVALID = "automation_invalid"
 
 FAILURE_REASONS: dict[str, FailureReason] = {
     BUDGET_EXCEEDED: FailureReason(
@@ -105,6 +107,11 @@ FAILURE_REASONS: dict[str, FailureReason] = {
         "QA 環境無法使用",
         "這是平台問題，不是應用的錯誤。請稍後在應用的「測試」分頁重新執行 QA；"
         "持續發生請聯絡資訊中心。",
+    ),
+    AUTOMATION_INVALID: FailureReason(
+        "自動化流程沒有通過驗證",
+        "應用已部署到測試環境可以使用，只有自動化流程沒有產生。請把通知、排程或串接的需求描述得"
+        "更具體後按「重新執行」，或到自動化中心手動建立流程。",
     ),
 }
 

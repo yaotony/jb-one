@@ -53,6 +53,7 @@ from tests.task_helpers import (
     TASKS,
     SseEvent,
     agent_worker,
+    automation_none_step,
     capture_app,
     confirm_and_continue,
     contract_step,
@@ -218,7 +219,14 @@ def _two_services() -> FakeStep:
 
 def _waiting_script(*more: FakeStep) -> FakeProvider:
     return FakeProvider(
-        [submit_step(), summary_step(), *generation_steps(), _two_services(), *more]
+        [
+            submit_step(),
+            summary_step(),
+            *generation_steps(),
+            automation_none_step(),
+            _two_services(),
+            *more,
+        ]
     )
 
 
@@ -288,7 +296,8 @@ async def test_contract_with_services_waits_then_owner_confirms(world: World) ->
     architecture = next(c for c in after["children"] if c["stage"] == "architecture")
     assert architecture["result"]["confirmed_by"] == str(world.owner.id)
     assert "checkpoint" not in architecture["result"]
-    assert fake.calls == 7  # 確認不呼叫模型，也不執行程式碼階段
+    # 確認不呼叫模型，也不執行程式碼階段（8＝需求 2＋DSL 4＋自動化流程 1＋架構設計 1）
+    assert fake.calls == 8
 
     messages = await world.messages(conversation_id)
     assert messages[-1]["role"] == "system" and "服務合約 v1 已確認" in messages[-1]["content"]
@@ -364,7 +373,7 @@ async def test_confirmed_task_is_dispatched_and_keeps_conversation_busy(world: W
             },
         )
     assert busy.status_code == 409, busy.text
-    assert fake.calls == 7
+    assert fake.calls == 8
 
 
 async def test_confirm_marks_task_failed_when_queue_unavailable(world: World) -> None:
@@ -437,10 +446,10 @@ async def test_owner_feedback_creates_v2_and_keeps_v1(world: World) -> None:
     assert len(v1_detail["structured"]["services"]) == 2  # v1 原樣保留
 
     # 第二次執行的輸入含上一版合約與修改意見；需求文件不重產
-    prompt = fake.requests[7].messages[0].content
+    prompt = fake.requests[8].messages[0].content
     assert isinstance(prompt, str)
     assert "本對話上一版服務合約" in prompt and "不要自訂頁面，報表改成 PDF" in prompt
-    assert fake.calls == 8
+    assert fake.calls == 9
     messages = await world.messages(conversation_id)
     assert "服務合約 v2（上一版 v1" in messages[-1]["content"]
 
@@ -457,7 +466,15 @@ async def test_owner_feedback_creates_v2_and_keeps_v1(world: World) -> None:
 
 
 async def test_contract_without_services_skips_code_stages(world: World) -> None:
-    fake = FakeProvider([submit_step(), summary_step(), *generation_steps(), contract_step()])
+    fake = FakeProvider(
+        [
+            submit_step(),
+            summary_step(),
+            *generation_steps(),
+            automation_none_step(),
+            contract_step(),
+        ]
+    )
     with world.worker(fake):
         data = await world.generate()
     task = data["task"]
@@ -473,7 +490,8 @@ async def test_contract_without_services_skips_code_stages(world: World) -> None
         for e in events
         if e.event == "task.status" and e.data["payload"]["status"] == "skipped"
     }
-    assert skipped == set(CODE_STAGES)
+    # 自動化流程（P6-g2 #72）判斷不需要時也是 skipped
+    assert skipped == {*CODE_STAGES, "automation"}
 
 
 # ---- Token 預算與取消 ----
@@ -491,6 +509,7 @@ async def test_token_budget_exhausted_in_architecture_fails(world: World) -> Non
                 summary_step(),
                 # 四個 DSL 階段（A03 也在其中）用量要小於 A03 的預算 1000，才會是架構設計用完
                 *generation_steps(input_tokens=100, output_tokens=50),
+                automation_none_step(),
                 _two_services(),
             ]
         )
@@ -506,7 +525,7 @@ async def test_token_budget_exhausted_in_architecture_fails(world: World) -> Non
     assert task["error"]["code"] == "budget_exceeded" and task["error"]["stage"] == "architecture"
     assert _stages(task)["architecture"] == "failed"
     assert await world.contracts(data["conversation_id"]) == []
-    assert fake.calls == 7  # 用完預算後不再呼叫
+    assert fake.calls == 8  # 用完預算後不再呼叫（含自動化流程 A08 的一次，P6-g2 #72）
 
 
 @dataclass
@@ -540,6 +559,7 @@ async def test_cancel_during_architecture_stops_provider_calls(world: World) -> 
             submit_step(),
             summary_step(),
             *generation_steps(),
+            automation_none_step(),
             FakeStep.reply("我先想想架構", delay_seconds=1.5),
             _two_services(),
         ]
@@ -551,7 +571,7 @@ async def test_cancel_during_architecture_stops_provider_calls(world: World) -> 
         await _until(lambda: fake.calls == 2)  # 需求分析完成、停在確認文件閘門
         await background.join()
         await confirm_and_continue(world.owner, data["task_id"])
-        await _until(lambda: fake.calls == 7)
+        await _until(lambda: fake.calls == 8)  # 含自動化流程（A08）的一次
         response = await world.member.post(f"{TASKS}/{data['task_id']}/cancel", {})
         assert response.status_code == 202, response.text
         await background.join()
@@ -561,7 +581,7 @@ async def test_cancel_during_architecture_stops_provider_calls(world: World) -> 
     assert stages["requirement"] == "succeeded"
     assert stages["architecture"] == "cancelled"
     assert [stages[key] for key in CODE_STAGES] == ["cancelled"] * 5
-    assert fake.calls == 7
+    assert fake.calls == 8
     assert await world.contracts(data["conversation_id"]) == []
 
 
@@ -577,7 +597,7 @@ async def test_cancel_while_waiting_for_contract(world: World) -> None:
             f"/api/v1/conversations/{conversation_id}/messages", {"content": "再改一下"}
         )
         assert said.status_code == 201 and said.json()["data"]["task_id"] is None
-    assert fake.calls == 7
+    assert fake.calls == 8
     task = await world.task(task_id)
     assert task["status"] == "cancelled"
     assert {status for key, status in _stages(task).items() if key in CODE_STAGES} == {"cancelled"}

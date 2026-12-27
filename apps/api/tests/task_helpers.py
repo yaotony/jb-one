@@ -107,6 +107,20 @@ def ask_step(
     )
 
 
+def automation_none_step(call_id: str = "toolu_automation_none") -> FakeStep:
+    """自動化流程（A08，P6-g2 #72）判斷不需要：交空的 flows，階段 skipped。
+
+    需求句含「每週」「報表」等自動化訊號時，`automation` 階段會呼叫一次模型；
+    不在意自動化流程的測試用這一步讓它略過。
+    """
+    from jb_one_agents.testing import sample_automation_step
+
+    return sample_automation_step(
+        {"summary": "工時計算在程式碼服務處理，不需要 n8n 自動化流程", "flows": []},
+        call_id=call_id,
+    )
+
+
 def generation_steps(
     app_code: str = "demo_app",
     *,

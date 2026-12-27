@@ -118,7 +118,15 @@ AGENTS: tuple[AgentDefinition, ...] = (
         timeout_seconds=1_800,
         max_retries=3,
     ),
-    AgentDefinition("A08", "Workflow Agent", "workflow", "流程自動化", implemented=True),
+    # A08：兩個任務樹階段——`workflow`（Metadata 階段產簽核流程 DSL，#86）與 `automation`
+    # （依部署後的 DSL 產生 n8n 自動化流程草稿，P6-g2 #72；ADR-0022）
+    AgentDefinition(
+        "A08",
+        "Workflow Agent",
+        "workflow",
+        "流程自動化（簽核流程 DSL、自動化流程草稿）",
+        implemented=True,
+    ),
     # A09（P5-b1 #75 起標成已實作）：任務樹的測試（testing）階段是平台邏輯，**不呼叫模型**——
     # 依 Application DSL 產生 API、權限、流程測試，在每次重建的 QA schema 以合成身分執行，
     # 單元測試引用建置結果。模型產生案例、E2E 與失敗自動修正屬於 P5-b2（#140）
