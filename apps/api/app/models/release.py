@@ -66,7 +66,9 @@ class ReleaseRequest(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             "uq_release_requests_application_active",
             "application_id",
             unique=True,
-            postgresql_where=text(f"{_in('status', RELEASE_ACTIVE_STATUSES)}"),
+            postgresql_where=text(
+                "status IN ('pending', 'owner_approved', 'approved', 'deploying')"
+            ),
         ),
         Index("ix_release_requests_application_id_created_at", "application_id", "created_at"),
         Index("ix_release_requests_status_created_at", "status", "created_at"),
