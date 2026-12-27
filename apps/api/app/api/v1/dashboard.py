@@ -20,6 +20,7 @@ from app.schemas.ops import LastBackup
 from app.schemas.project import AiTasks7d, DashboardSummary
 from app.services import agent_tasks as tasks
 from app.services.backups import latest_finished_run
+from app.services.dashboard_apps import app_figures
 from app.services.ops_overview import incident_counts
 from app.services.project_scope import ARCHIVED, build_scope, visible_projects
 from app.services.runtime_inbox import (
@@ -57,6 +58,8 @@ async def summary(
     - `ai_cost_month_twd`、`ai_budget_pct`、`ai_tasks_7d`：只有 `ai.usage.read`（管理者）。
     - `last_backup`：有 `ops.backups.read` 且至少有一筆結束的備份（#46）。
     - `open_incidents`：有 `ops.incidents.read` 的人，未關閉異常數（依嚴重度，0 筆也回，#56）。
+    - `qa_pass_rate_month`、`deployments_month`、`rollbacks_month`：我看得到的應用的本月數字
+      （台灣時間，見 `services.dashboard_apps`）；一個應用都看不到時三個欄位都不出現（P5-f #78）。
     - `approvals_waiting_me`、`my_apps_count`：所有人，經 runtime 內部介面取得（#84）；runtime
       沒設定或暫時不可用時兩個欄位都不出現。待簽只算正式環境（沒有任何已發布的應用時算測試環境）；
       我的應用的規則見 `services.runtime_inbox`（P5-e1 #139）。
@@ -106,6 +109,12 @@ async def summary(
 
     if current.has("ops.incidents.read"):
         data.open_incidents = await incident_counts(session)
+
+    figures = await app_figures(session, current)
+    if figures is not None:
+        data.qa_pass_rate_month = figures.qa_pass_rate_month
+        data.deployments_month = figures.deployments_month
+        data.rollbacks_month = figures.rollbacks_month
 
     try:
         inbox = await fetch_inbox(

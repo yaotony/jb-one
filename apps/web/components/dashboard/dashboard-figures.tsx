@@ -55,6 +55,8 @@ const BACKUP_STATUS: Record<string, string> = { succeeded: "成功", failed: "�
  * 「本月模型成本／上限」「成功／失敗任務（7 日）」只有 ai.usage.read（管理者，#31）。
  * 「最近一次備份」只有 ops.backups.read，且至少有一筆結束的備份才出現（#46）。
  * 「等我簽核」「我的應用」只有 runtime 取得到時才出現（#84），連到我的待簽頁與應用程式中心。
+ * 「本月 QA 通過率」「本月部署」「本月回復」是我看得到的應用的本月數字（P5-f #78），一個應用都看不到時後端不回、整格不顯示；
+ * 通過率本月沒有計入的執行時後端回 null，顯示「—」。
  * 「未關閉異常」只有 ops.incidents.read；0 筆是有資料的狀態，顯示「無異常」而不是隱藏（#56）。
  */
 export function DashboardFigures({ clientOptions }: { clientOptions?: AuthedClientOptions }) {
@@ -110,6 +112,51 @@ export function DashboardFigures({ clientOptions }: { clientOptions?: AuthedClie
             </Link>
           }
           testId="figure-my-apps"
+        />
+      ) : null}
+      {summary.qa_pass_rate_month !== undefined ? (
+        <Figure
+          label="本月 QA 通過率"
+          value={isNumber(summary.qa_pass_rate_month) ? `${summary.qa_pass_rate_month.toFixed(1)}%` : "—"}
+          testId="figure-qa-pass-rate"
+          note={isNumber(summary.qa_pass_rate_month) ? undefined : "本月沒有結束的 QA 執行"}
+        />
+      ) : null}
+      {summary.deployments_month ? (
+        <Figure
+          label="本月部署"
+          value={
+            <>
+              <span data-testid="deployments-month-test">{summary.deployments_month.test}</span>
+              <span className="text-ink-3"> / </span>
+              <span data-testid="deployments-month-production">{summary.deployments_month.production}</span>
+            </>
+          }
+          testId="figure-deployments-month"
+          note={
+            <Link href="/applications/deployments" className="underline-offset-2 hover:underline">
+              測試 / 正式（成功，不含回復）
+            </Link>
+          }
+        />
+      ) : null}
+      {summary.rollbacks_month ? (
+        <Figure
+          label="本月回復"
+          value={
+            <>
+              <span data-testid="rollbacks-month-auto">{summary.rollbacks_month.auto}</span>
+              <span className="text-ink-3"> / </span>
+              <span
+                data-testid="rollbacks-month-manual"
+                className={summary.rollbacks_month.manual > 0 ? "text-bad" : undefined}
+              >
+                {summary.rollbacks_month.manual}
+              </span>
+            </>
+          }
+          testId="figure-rollbacks-month"
+          note="自動 / 手動"
         />
       ) : null}
       {isNumber(summary.users_count) ? (

@@ -233,4 +233,49 @@ describe("DashboardFigures", () => {
     expect(screen.queryByTestId("figure-open-incidents")).not.toBeInTheDocument();
     expect(screen.queryByText("無異常")).not.toBeInTheDocument();
   });
+
+  it("本月 QA 通過率、部署、回復（P5-f #78）：有欄位才顯示，0 也顯示", async () => {
+    const fetchImpl = asFetch(
+      vi.fn(async () =>
+        jsonResponse(
+          ok({
+            projects_count: 3,
+            qa_pass_rate_month: 83.3,
+            deployments_month: { test: 7, production: 2 },
+            rollbacks_month: { auto: 0, manual: 1 },
+          }),
+        ),
+      ),
+    );
+    render(<DashboardFigures clientOptions={clientOptions(fetchImpl)} />);
+    expect(await screen.findByTestId("figure-qa-pass-rate")).toHaveTextContent("83.3%");
+    const deployments = screen.getByTestId("figure-deployments-month");
+    expect(deployments).toHaveTextContent("本月部署");
+    expect(screen.getByTestId("deployments-month-test")).toHaveTextContent("7");
+    expect(screen.getByTestId("deployments-month-production")).toHaveTextContent("2");
+    expect(within(deployments).getByRole("link")).toHaveAttribute("href", "/applications/deployments");
+    const rollbacks = screen.getByTestId("figure-rollbacks-month");
+    expect(rollbacks).toHaveTextContent("本月回復");
+    expect(screen.getByTestId("rollbacks-month-auto")).toHaveTextContent("0");
+    expect(screen.getByTestId("rollbacks-month-manual")).toHaveTextContent("1");
+  });
+
+  it("本月沒有計入的 QA 執行（null）：通過率顯示「—」並說明", async () => {
+    const fetchImpl = asFetch(
+      vi.fn(async () => jsonResponse(ok({ projects_count: 1, qa_pass_rate_month: null }))),
+    );
+    render(<DashboardFigures clientOptions={clientOptions(fetchImpl)} />);
+    const figure = await screen.findByTestId("figure-qa-pass-rate");
+    expect(figure).toHaveTextContent("—");
+    expect(figure).toHaveTextContent("本月沒有結束的 QA 執行");
+  });
+
+  it("看不到任何應用（後端沒回三個欄位）：整格不顯示", async () => {
+    const fetchImpl = asFetch(vi.fn(async () => jsonResponse(ok(summaryUser))));
+    render(<DashboardFigures clientOptions={clientOptions(fetchImpl)} />);
+    await screen.findByTestId("figure-projects");
+    expect(screen.queryByTestId("figure-qa-pass-rate")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("figure-deployments-month")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("figure-rollbacks-month")).not.toBeInTheDocument();
+  });
 });

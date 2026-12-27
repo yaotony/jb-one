@@ -7,8 +7,10 @@ import type {
   CreateDeploymentRequest,
   DeploymentDetail,
   DeploymentEnvironment,
+  DeploymentListItem,
   DeploymentSummary,
   ListApplicationsParams,
+  ListDeploymentsParams,
   ReplaceAppRoleAssignmentsRequest,
   RollbackRequest,
   TestDataResetRequest,
@@ -35,6 +37,7 @@ export function listApplications(params: ListApplicationsParams = {}, options?: 
   if (params.q?.trim()) query.set("q", params.q.trim());
   if (params.departmentId) query.set("department_id", params.departmentId);
   if (params.status) query.set("status", params.status);
+  if (params.published !== undefined) query.set("published", String(params.published));
   if (params.mine === true) query.set("mine", "true");
   return request<Application[]>(`/api/v1/applications?${query.toString()}`, {}, options);
 }
@@ -78,6 +81,20 @@ export function listProductionDeployments(id: string, options?: ApiClientOptions
     {},
     options,
   );
+}
+
+/** 部署管理中心：跨應用的部署列表（P5-f #78）；不含 plan／log，要看全文用 `getDeployment`。 */
+export function listAllDeployments(params: ListDeploymentsParams = {}, options?: ApiClientOptions) {
+  const query = new URLSearchParams();
+  query.set("page", String(params.page ?? 1));
+  query.set("page_size", String(params.pageSize ?? 20));
+  if (params.applicationId) query.set("application_id", params.applicationId);
+  if (params.environment) query.set("environment", params.environment);
+  if (params.status) query.set("status", params.status);
+  if (params.triggeredBy) query.set("triggered_by", params.triggeredBy);
+  if (params.from) query.set("from", params.from);
+  if (params.to) query.set("to", params.to);
+  return request<DeploymentListItem[]>(`/api/v1/deployments?${query.toString()}`, {}, options);
 }
 
 export function getRoleAssignments(id: string, options?: ApiClientOptions) {

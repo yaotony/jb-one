@@ -101,6 +101,16 @@ class AiTasks7d(BaseModel):
     failed: int
 
 
+class DeploymentsMonth(BaseModel):
+    test: int
+    production: int
+
+
+class RollbacksMonth(BaseModel):
+    auto: int
+    manual: int
+
+
 class DashboardSummary(BaseModel):
     projects_count: int = Field(description="目前使用者看得到、未封存的專案數")
     users_count: int | None = Field(
@@ -128,6 +138,19 @@ class DashboardSummary(BaseModel):
     my_apps_count: int | None = Field(
         default=None,
         description="我有任何角色、已部署到測試環境的應用數（同上，#84）",
+    )
+    qa_pass_rate_month: float | None = Field(
+        default=None,
+        description="我看得到應用的本月（台灣時間）QA 通過率（0～100，小數一位）；"
+        "本月沒有計入的執行時為 null；看不到任何應用時欄位不存在（P5-f #78）",
+    )
+    deployments_month: DeploymentsMonth | None = Field(
+        default=None,
+        description="我看得到應用的本月成功部署數（不含回復），依環境；看不到應用時欄位不存在",
+    )
+    rollbacks_month: RollbacksMonth | None = Field(
+        default=None,
+        description="我看得到應用的本月回復部署數（所有環境）：自動與手動；看不到應用時欄位不存在",
     )
     last_backup: LastBackup | None = Field(
         default=None,

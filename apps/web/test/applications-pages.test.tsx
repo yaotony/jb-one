@@ -371,11 +371,22 @@ describe("應用明細 /applications/[id]", () => {
   it("概覽：沒有資料的欄位顯示「—」", async () => {
     mockApi({
       "GET /api/v1/applications/a-1": () =>
-        ok(makeApplication({ status: "draft", test_version: null, latest_version: null, test_environment_status: null })),
+        ok(
+          makeApplication({
+            status: "draft",
+            test_version: null,
+            latest_version: null,
+            test_environment_status: null,
+            environments: { test: null, production: null },
+          }),
+        ),
     });
     await renderDetail();
     const overview = screen.getByRole("region", { name: "基本資料" });
-    expect(within(overview).getAllByText("—").length).toBe(3);
+    expect(within(overview).getAllByText("—").length).toBe(1); // 最新版本；測試版本與狀態在「測試環境」卡
+    const testCard = screen.getByRole("region", { name: "測試環境" });
+    expect(testCard).toHaveTextContent("尚未部署");
+    expect(within(testCard).getAllByText("—").length).toBe(2); // 狀態、最後部署時間
   });
 
   it("概覽改名與換負責人：只送有改的欄位（PATCH）", async () => {
@@ -438,7 +449,7 @@ describe("應用明細 /applications/[id]", () => {
     );
     expect(within(rows[0]!).getByText("已部署")).toHaveAttribute("data-tone", "ok");
     expect(within(rows[1]!).getByText("已取代")).toHaveAttribute("data-tone", "gray");
-    expect(within(rows[1]!).getAllByText("—").length).toBe(5);
+    expect(within(rows[1]!).getAllByText("—").length).toBe(7); // 含發布申請與環境兩欄
 
     await u.click(within(rows[0]!).getByRole("button", { name: "檢視 DSL" }));
     const pre = await screen.findByLabelText("DSL 原文");

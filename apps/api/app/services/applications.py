@@ -29,6 +29,7 @@ from datetime import UTC, datetime
 from sqlalchemy import ColumnElement, Select, and_, func, or_, select
 from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import load_only
 
 from app.api.deps import CurrentUser
 from app.core.crypto import SecretCipher
@@ -42,13 +43,21 @@ from app.models import (
     Department,
     Deployment,
     Project,
+    ReleaseRequest,
     User,
 )
 from app.schemas.application import (
     ApplicationData,
+    ApplicationEnvironments,
     AppVersionData,
     DeploymentData,
+    DeploymentListItem,
+    LatestReleaseData,
+    ProductionEnvironmentData,
+    ProductionLastDeployment,
     RepoProvisionData,
+    TestEnvironmentData,
+    TestLastDeployment,
 )
 from app.schemas.common import ErrorCode
 from app.schemas.project import DepartmentRef, UserRef
@@ -266,6 +275,72 @@ def _repo_data(repo: AppRepository | None) -> RepoProvisionData:
     )
 
 
+async def _latest_deployments(
+    session: AsyncSession, application_ids: Sequence[uuid.UUID], environment: str
+) -> dict[uuid.UUID, Deployment]:
+    """每個應用在指定環境最新一筆部署（只載入顯示要用的欄位，不載入 plan／log）。"""
+    rows = await session.scalars(
+        select(Deployment)
+        .options(
+            load_only(
+                Deployment.id,
+                Deployment.application_id,
+                Deployment.status,
+                Deployment.triggered_by,
+                Deployment.completed_at,
+            )
+        )
+        .where(
+            Deployment.application_id.in_(application_ids), Deployment.environment == environment
+        )
+        .order_by(Deployment.application_id, Deployment.created_at.desc(), Deployment.id)
+        .ext(distinct_on(Deployment.application_id))
+    )
+    return {row.application_id: row for row in rows}
+
+
+def _status_of(deployment: Deployment | None) -> str | None:
+    return deployment.status if deployment is not None else None
+
+
+def _environments(
+    application: Application,
+    versions: dict[uuid.UUID, int],
+    test: Deployment | None,
+    production: Deployment | None,
+) -> ApplicationEnvironments:
+    """`environments`：各環境目前版本與最新部署；沒有版本（還沒部署、還沒發布）的環境為 None。"""
+    test_data: TestEnvironmentData | None = None
+    if application.test_version_id is not None:
+        test_data = TestEnvironmentData(
+            version_id=application.test_version_id,
+            version=versions[application.test_version_id],
+            last_deployment=(
+                TestLastDeployment(id=test.id, status=test.status, completed_at=test.completed_at)
+                if test is not None
+                else None
+            ),
+        )
+    production_data: ProductionEnvironmentData | None = None
+    if application.current_version_id is not None:
+        production_data = ProductionEnvironmentData(
+            version_id=application.current_version_id,
+            version=versions[application.current_version_id],
+            published_at=application.published_at,
+            last_deployment=(
+                ProductionLastDeployment(
+                    id=production.id,
+                    status=production.status,
+                    triggered_by=production.triggered_by,
+                    completed_at=production.completed_at,
+                )
+                if production is not None
+                else None
+            ),
+        )
+    return ApplicationEnvironments(test=test_data, production=production_data)
+
+
 async def serialize_applications(
     session: AsyncSession, accesses: Sequence[ApplicationAccess]
 ) -> list[ApplicationData]:
@@ -310,26 +385,9 @@ async def serialize_applications(
                 select(AppVersion.id, AppVersion.version).where(AppVersion.id.in_(pointer_ids))
             )
         }
-    # 每個應用 environment=test 最新一筆部署（created_at 新到舊，同時間用 id 決定）
-    test_status = {
-        application_id: status
-        for application_id, status in await session.execute(
-            select(Deployment.application_id, Deployment.status)
-            .where(Deployment.application_id.in_(ids), Deployment.environment == "test")
-            .order_by(Deployment.application_id, Deployment.created_at.desc(), Deployment.id)
-            .ext(distinct_on(Deployment.application_id))
-        )
-    }
-    # 正式環境（P5-e1 #139）：最新一筆正式部署的狀態，與最後一次成功的完成時間
-    production_status = {
-        application_id: status
-        for application_id, status in await session.execute(
-            select(Deployment.application_id, Deployment.status)
-            .where(Deployment.application_id.in_(ids), Deployment.environment == "production")
-            .order_by(Deployment.application_id, Deployment.created_at.desc(), Deployment.id)
-            .ext(distinct_on(Deployment.application_id))
-        )
-    }
+    # 每個應用兩個環境最新一筆部署（created_at 新到舊，同時間用 id 決定）
+    latest_test = await _latest_deployments(session, ids, "test")
+    latest_production = await _latest_deployments(session, ids, "production")
     production_deployed_at = {
         application_id: completed_at
         for application_id, completed_at in await session.execute(
@@ -365,7 +423,7 @@ async def serialize_applications(
                     else None
                 ),
                 latest_version=latest_versions.get(application.id),
-                test_environment_status=test_status.get(application.id),
+                test_environment_status=_status_of(latest_test.get(application.id)),
                 current_version_id=application.current_version_id,
                 current_version=(
                     pointer_versions.get(application.current_version_id)
@@ -373,8 +431,14 @@ async def serialize_applications(
                     else None
                 ),
                 published_at=application.published_at,
-                production_environment_status=production_status.get(application.id),
+                production_environment_status=_status_of(latest_production.get(application.id)),
                 production_deployed_at=production_deployed_at.get(application.id),
+                environments=_environments(
+                    application,
+                    pointer_versions,
+                    latest_test.get(application.id),
+                    latest_production.get(application.id),
+                ),
                 gitea_repo=application.gitea_repo,
                 repo=_repo_data(repos.get(application.id)),
                 can_manage=access.can_manage,
@@ -395,6 +459,10 @@ async def serialize_versions(
     session: AsyncSession, versions: Sequence[AppVersion]
 ) -> list[AppVersionData]:
     users = await _users(session, {version.created_by for version in versions})
+    releases = await _latest_releases(session, [version.id for version in versions])
+    pointers = await _environment_pointers(
+        session, {version.application_id for version in versions}
+    )
     return [
         AppVersionData(
             id=version.id,
@@ -410,10 +478,65 @@ async def serialize_versions(
             scan_status=version.scan_status,
             qa_status=version.qa_status,
             change_class=version.change_class,
+            latest_release=releases.get(version.id),
+            environments=[
+                environment
+                for environment, version_id in zip(
+                    ("test", "production"),
+                    pointers.get(version.application_id, (None, None)),
+                    strict=True,
+                )
+                if version_id == version.id
+            ],
             created_at=version.created_at,
         )
         for version in versions
     ]
+
+
+async def _latest_releases(
+    session: AsyncSession, version_ids: Sequence[uuid.UUID]
+) -> dict[uuid.UUID, LatestReleaseData]:
+    """每個版本最近一筆發布申請（P5-f #78）。"""
+    if not version_ids:
+        return {}
+    rows = await session.scalars(
+        select(ReleaseRequest)
+        .options(
+            load_only(
+                ReleaseRequest.id,
+                ReleaseRequest.app_version_id,
+                ReleaseRequest.status,
+                ReleaseRequest.change_class,
+                ReleaseRequest.decided_at,
+            )
+        )
+        .where(ReleaseRequest.app_version_id.in_(version_ids))
+        .order_by(
+            ReleaseRequest.app_version_id, ReleaseRequest.created_at.desc(), ReleaseRequest.id
+        )
+        .ext(distinct_on(ReleaseRequest.app_version_id))
+    )
+    return {
+        row.app_version_id: LatestReleaseData(
+            id=row.id, status=row.status, change_class=row.change_class, decided_at=row.decided_at
+        )
+        for row in rows
+    }
+
+
+async def _environment_pointers(
+    session: AsyncSession, application_ids: set[uuid.UUID]
+) -> dict[uuid.UUID, tuple[uuid.UUID | None, uuid.UUID | None]]:
+    """應用 id → (測試版本 id, 正式版本 id)。"""
+    if not application_ids:
+        return {}
+    rows = await session.execute(
+        select(Application.id, Application.test_version_id, Application.current_version_id).where(
+            Application.id.in_(application_ids)
+        )
+    )
+    return {application_id: (test_id, current_id) for application_id, test_id, current_id in rows}
 
 
 async def serialize_deployments(
@@ -439,6 +562,39 @@ async def serialize_deployments(
             created_at=deployment.created_at,
         )
         for deployment, version in rows
+    ]
+
+
+async def serialize_deployment_items(
+    session: AsyncSession,
+    rows: Sequence[tuple[Deployment, int, int | None, str, str]],
+) -> list[DeploymentListItem]:
+    """部署管理中心的列：(部署, 版本號, 回復來源的版本號, 應用代碼, 應用名稱)。"""
+    users = await _users(session, {deployment.deployed_by for deployment, *_ in rows})
+    return [
+        DeploymentListItem(
+            id=deployment.id,
+            application_id=deployment.application_id,
+            application_code=code,
+            application_name=name,
+            app_version_id=deployment.app_version_id,
+            version=version,
+            environment=deployment.environment,
+            status=deployment.status,
+            deployed_by=_user_ref(
+                users.get(deployment.deployed_by) if deployment.deployed_by else None
+            ),
+            triggered_by=deployment.triggered_by,
+            rollback_from=deployment.rollback_from,
+            rollback_from_version=rollback_version,
+            rollback_reason=deployment.rollback_reason,
+            release_request_id=deployment.release_request_id,
+            backup_path=deployment.backup_path,
+            started_at=deployment.started_at,
+            completed_at=deployment.completed_at,
+            created_at=deployment.created_at,
+        )
+        for deployment, version, rollback_version, code, name in rows
     ]
 
 

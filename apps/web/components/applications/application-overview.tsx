@@ -12,7 +12,8 @@ import { ErrorState } from "@/components/ui/state";
 import { updateApplication } from "@/lib/applications-api";
 import { describeFailure } from "@/lib/projects-api";
 
-import { ApplicationStatusPill, DeploymentPill, RepoPill, versionLabel } from "./application-status";
+import { ApplicationStatusPill, RepoPill, versionLabel } from "./application-status";
+import { EnvironmentCards } from "./environment-cards";
 
 /** 概覽：基本資料；`can_manage` 時可改名稱與負責人（員工編號，留空＝不改）。 */
 export function ApplicationOverview({
@@ -81,14 +82,8 @@ export function ApplicationOverview({
           <dd>
             <ApplicationStatusPill status={application.status} />
           </dd>
-          <dt className="text-ink-3">目前測試版本</dt>
-          <dd className="data">{versionLabel(application.test_version)}</dd>
           <dt className="text-ink-3">最新版本</dt>
           <dd className="data">{versionLabel(application.latest_version)}</dd>
-          <dt className="text-ink-3">測試環境狀態</dt>
-          <dd>
-            <DeploymentPill status={application.test_environment_status} />
-          </dd>
           <dt className="text-ink-3">應用 repo</dt>
           <dd>
             <RepoPill status={application.repo.status} />
@@ -101,29 +96,7 @@ export function ApplicationOverview({
         </dl>
       </Copy>
 
-      <Copy paper="white" aria-labelledby="app-production-title">
-        <h2 id="app-production-title" className="mb-3">
-          正式環境
-        </h2>
-        <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-2">
-          <dt className="text-ink-3">正式版本</dt>
-          <dd className="data">
-            {application.current_version === null ? (
-              <span className="font-sans text-ink-3">尚未發布</span>
-            ) : (
-              versionLabel(application.current_version)
-            )}
-          </dd>
-          <dt className="text-ink-3">正式環境狀態</dt>
-          <dd>
-            <DeploymentPill status={application.production_environment_status} />
-          </dd>
-          <dt className="text-ink-3">最後部署時間</dt>
-          <dd className="data">{formatDateTime(application.production_deployed_at)}</dd>
-          <dt className="text-ink-3">首次發布時間</dt>
-          <dd className="data">{formatDateTime(application.published_at)}</dd>
-        </dl>
-      </Copy>
+      <EnvironmentCards application={application} />
 
       {application.can_manage ? (
         <Copy paper="white" aria-labelledby="app-edit-title">
