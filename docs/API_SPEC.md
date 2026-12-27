@@ -1116,7 +1116,7 @@ DSL 的 `reports`（語法見 [APPLICATION_DSL.md](APPLICATION_DSL.md)「reports
 
 | Method | Path | 說明 | 失敗 |
 |---|---|---|---|
-| GET | `/ops/backups` | 備份紀錄，依建立時間新到舊。查詢參數：`page`（預設 1）、`page_size`（1～200，預設 20）、`status`（queued／running／succeeded／failed）、`kind`（postgres／gitea）。`meta`：`page`、`page_size`、`total` | 401、403、422 |
+| GET | `/ops/backups` | 備份紀錄，依建立時間新到舊。查詢參數：`page`（預設 1）、`page_size`（1～200，預設 20）、`status`（queued／running／succeeded／failed）、`kind`（postgres／gitea／registry）。`meta`：`page`、`page_size`、`total` | 401、403、422 |
 | POST | `/ops/backups/run` | 手動觸發一次平台資料庫備份：建一筆 `queued` 紀錄、交給 ops-worker（Celery 佇列 `ops`），回 **202** 與該筆紀錄；結果之後看 `GET /ops/backups` | 401、403、409（已有 queued／running 的備份）、503（佇列不可用，該筆改為 failed） |
 
 - 每筆欄位：`id`、`kind`、`status`、`trigger`（scheduled／manual）、`requested_by`（手動觸發的人，排程為 null）、`size_bytes`、`location`（備份檔在 ops-worker 裡的路徑；成功才有）、`started_at`、`finished_at`、`error`（失敗原因）、`details`（成功時 `tables`、`rows`、`pruned`）、`created_at`。

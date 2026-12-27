@@ -40,6 +40,9 @@ celery -A jb_one_worker.celery_app worker --loglevel=INFO --queues=agents
 - `backups/gitea.py`（P7-h #60）：Gitea 的每日打包與還原演練。任務 `jb_one.backup.gitea` 走 `gitea-backup`
   佇列，只由 compose 服務 `gitea-backup-worker`（uid 1000、唯讀掛載 gitea-data／gitea-config）消費；
   `python -m jb_one_worker.backups gitea-prepare|gitea|gitea-drill`。
+- `backups/registry.py`（#159）：內部 registry（程式碼服務 image）的每日打包與還原演練。任務
+  `jb_one.backup.registry` 走 `registry-backup` 佇列，只由 compose 服務 `registry-backup-worker`（唯讀掛載
+  registry-data）消費；`python -m jb_one_worker.backups registry-prepare|registry|registry-drill|registry-restore`。
 - `runner.TaskRunner`：父任務 queued → running → 逐階段跑 Agent → 依子任務彙總成 succeeded／failed；
   每次轉換寫 `task_events` 並 `PUBLISH project:{id}`（SSE）。
 - `agent_runtime.DbAgentRuntime`：`AgentRuntime` 的資料庫實作；模型呼叫補上 metadata 與任務預算，

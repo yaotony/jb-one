@@ -110,7 +110,9 @@ async def run_backup(
     config = load_backup_config()
     now = datetime.now(UTC)
     await lock_backup_runs(session)
-    active = await find_active_run(session, now=now, timeout_seconds=config.backup_timeout_seconds)
+    active = await find_active_run(
+        session, kind="postgres", now=now, timeout_seconds=config.backup_timeout_seconds
+    )
     if active is not None:
         raise AppError(
             409,

@@ -166,6 +166,14 @@ services:
       APP_ENV: production
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
 
+  # registry 每日備份（#159）：與 api 同一個固定版本 image
+  registry-backup-worker:
+    image: ${API_IMAGE:?請設定 API_IMAGE}:${API_IMAGE_TAG:?請設定 API_IMAGE_TAG（固定版本，不可用 latest）}
+    pull_policy: missing
+    environment:
+      APP_ENV: production
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+
   restore-db:
     image: pgvector/pgvector:0.8.7-pg18-trixie
 
@@ -180,6 +188,14 @@ services:
 
   restore-gitea:
     image: gitea/gitea:28.5.0-rootless
+
+  # registry 還原演練（#159，profile restore-drill）
+  restore-registry-drill:
+    image: ${API_IMAGE:?請設定 API_IMAGE}:${API_IMAGE_TAG:?請設定 API_IMAGE_TAG（固定版本，不可用 latest）}
+    pull_policy: missing
+
+  restore-registry:
+    image: registry:3.1.5
 
   event-dispatcher:
     # 事件投遞程序（#69），與 api 同一個固定版本 image

@@ -246,6 +246,7 @@ A05～A07 寫程式碼的能力完全由程式碼定義的工具決定（ADR-000
 - 還原演練的臨時 PostgreSQL（`restore-db`）只在 compose 內部網路、不對主機開 port、用 trust 認證，演練結束連同 volume 刪除；它不連正式資料庫。
 - 查看紀錄需 `ops.backups.read`、手動觸發需 `ops.backups.manage`；手動觸發與備份失敗都寫稽核。
 - **Gitea 備份**（P7-h #60）：ops-worker **唯讀**掛載 volume `gitea-data`、`gitea-config`（compose 的 `:ro`，ops-worker 本身也是 `read_only` 容器），每天打包到 `backups`。壓縮檔含**所有應用的程式碼**與 Gitea 的 `app.ini`（Gitea 自己的內部金鑰、JWT 簽章金鑰）與 SQLite 資料庫（使用者、存取 token 的雜湊），同樣沒有另外加密，保護等級與平台資料庫備份相同。SQLite 以唯讀方式開啟、用線上備份 API 取快照，不會寫入 Gitea 的資料。
+- **registry 備份**（#159）：`registry-backup-worker` **唯讀**掛載 `registry-data`，打包到 `backups` 的 `registry/`，壓縮檔含所有程式碼服務的 image，沒有另外加密。它以 uid 0（registry 資料的擁有者）執行，以 `cap_drop: ALL`、`no-new-privileges`、唯讀根檔案系統、不開 port 限制範圍，只拿到資料庫與 Redis 連線（`scripts/check-compose.sh` 檢查）。還原演練的臨時 registry 不對主機開 port，演練結束連同臨時 volume 刪除；解壓縮只接受 `docker/registry/v2/` 下的一般檔案。
 - **Gitea 還原演練**：`restore-gitea-drill`（api image，uid 1000）只掛 `backups` 唯讀與兩個臨時 volume；解壓縮時拒絕絕對路徑、`..`、連結與裝置檔，目標目錄不是空的就拒絕（不會蓋掉真的 Gitea）。臨時 Gitea（`restore-gitea`）不對主機開 port，演練結束連同 volume 刪除。
 
 ### 告警 webhook 與異常紀錄（Phase 7，#48）
@@ -627,7 +628,7 @@ QA 不跑在 Project Owner 試用的 `app_<code>_test`，而是跑在**每次重
 | QA 只涵蓋平台依 DSL 推導得出的規則（P5-b1 #75） | 平台自動產生的測試（API、權限、資料列範圍、流程）驗證的是 DSL 宣告的規則有沒有被正確執行；程式碼服務只引用建置時的 pytest／vitest 結果，**沒有**對服務 API 做端到端測試，也沒有 E2E 畫面測試。無法自動產生的案例（例如 pattern 產生不出值、流程條件無法預測）標成 skipped，不會讓 QA 失敗 | P5-b2（#140）的 QA Agent 與 Playwright E2E；核准者仍要看 QA 執行的 skipped 案例 |
 | 同一個人可以同時是 Project owner 與 IT Admin（P5-e2 #77） | 一人兼兩個角色時，owner 階段與 IT Admin 階段在同一筆申請裡只能由他核准其中一段（IT Admin 階段不能是 owner 階段的核准者，申請者本人也不能核准），所以 `code`／`destructive` 一定要另一位 IT Admin；沒有第二位 IT Admin 時這類申請停在 `owner_approved`，要取消或另請 IT Admin | 維持；至少保留兩位有 `releases.approve.admin` 的人 |
 | 應用 schema 備份檔沒有加密（P5-e1） | `<BACKUP_DIR>/apps/<code>/*.dump` 含正式環境的完整業務資料，只靠 volume `backups` 的主機權限；備份在同一個 volume，主機磁碟損壞時備份一起遺失（與平台資料庫備份相同的限制） | 異地備份與加密；備份 volume 的存取權限與資料庫同等級 |
-| Gitea 備份含程式碼與 Gitea 金鑰（P7-h #60） | `jb-one-gitea-*.tar.gz` 含所有應用的程式碼、`app.ini`（Gitea 自己的內部金鑰）與使用者資料庫，沒有加密，和平台備份放在同一個 volume | 異地備份與加密；`registry-data`（程式碼服務的 image）沒有備份，災難後要從 repo 重建 image（見 OPERATIONS〈災難復原手冊〉） |
+| Gitea 備份含程式碼與 Gitea 金鑰（P7-h #60） | `jb-one-gitea-*.tar.gz` 含所有應用的程式碼、`app.ini`（Gitea 自己的內部金鑰）與使用者資料庫，沒有加密，和平台備份放在同一個 volume | 異地備份與加密（`jb-one-registry-*.tar` 同樣沒有加密） |
 | 異常通知送到外部頻道（P7-h #60） | Teams／Email 會收到異常標題與摘要（不含正式資料），頻道成員都看得到 | 只指定維運人員的頻道與信箱；測試環境用 `NOTIFICATIONS_REDIRECT_TO` 改寄 |
 | 觀察期的回復依賴健康檢查的正確性（P7-h #60） | 程式碼服務的 health_path 若沒有真的檢查依賴（只回 200），觀察期抓不到；反過來健康檢查太嚴格會把正常的發布回復掉 | 服務模板的 `/healthz` 規範；觀察期門檻與時間依試行結果調整 |
 | 正式環境沒有自動還原資料（P5-e1，ADR-0020） | 回復只切版本指標，不還原資料；資料損毀要由人工用備份檔還原（見 `OPERATIONS.md`），還原期間需停止寫入 | 評估自動化還原演練 |

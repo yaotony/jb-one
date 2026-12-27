@@ -751,7 +751,7 @@ CHECK：`user_id`、`department_id`、`platform_role_code` 恰好一個有值。
 
 | 欄位 | 型別 | 說明 |
 |---|---|---|
-| `kind` | varchar(20)，預設 `postgres` | 種類，CHECK `postgres`／`gitea`：`postgres` 是平台庫 pg_dump；`gitea`（P7-h #60）是每日排程在平台庫之後打包的 Gitea 資料與設定（`jb-one-gitea-<時間>.tar.gz`） |
+| `kind` | varchar(20)，預設 `postgres` | 種類，CHECK `postgres`／`gitea`／`registry`：`postgres` 是平台庫 pg_dump；`gitea`（P7-h #60）是每日排程在平台庫之後打包的 Gitea 資料與設定（`jb-one-gitea-<時間>.tar.gz`）；`registry`（#159，migration 0032）是內部 registry 的儲存區（`jb-one-registry-<時間>.tar`） |
 | `status` | varchar(20) | CHECK `queued`／`running`／`succeeded`／`failed` |
 | `trigger` | varchar(20) | CHECK `scheduled`（beat）／`manual`（API 或 `make backup-now`） |
 | `requested_by` | uuid，FK → users（SET NULL） | 手動觸發的人；排程與 `make backup-now` 為 NULL |

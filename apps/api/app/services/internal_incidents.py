@@ -51,7 +51,7 @@ from app.services.incidents import (
 
 logger = get_logger(__name__)
 
-BACKUP_KIND_LABELS = {"postgres": "平台資料庫", "gitea": "Gitea"}
+BACKUP_KIND_LABELS = {"postgres": "平台資料庫", "gitea": "Gitea", "registry": "image registry "}
 
 
 async def report_safely(session: AsyncSession, signal: IncidentSignal) -> ReportOutcome | None:

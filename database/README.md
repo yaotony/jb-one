@@ -96,7 +96,7 @@ organizations、departments（`parent_id` 自參照）、users、roles、permiss
 
 ## 資料庫備份紀錄（0013）
 
-- `backup_runs`：每次備份（排程或手動）一筆，`kind`（postgres；gitea 預留）、`status`（queued／running／succeeded／failed）、`trigger`（scheduled／manual）、`requested_by`（FK users，SET NULL）、`size_bytes`、`location`、`started_at`、`finished_at`、`error`、`details`。欄位見 `docs/ERD.md`，運作方式見 `docs/OPERATIONS.md`〈備份與還原〉。
+- `backup_runs`：每次備份（排程或手動）一筆，`kind`（postgres／gitea／registry；`registry` 由 migration 0032 加入）、`status`（queued／running／succeeded／failed）、`trigger`（scheduled／manual）、`requested_by`（FK users，SET NULL）、`size_bytes`、`location`、`started_at`、`finished_at`、`error`、`details`。欄位見 `docs/ERD.md`，運作方式見 `docs/OPERATIONS.md`〈備份與還原〉。
 - 權限碼 `ops.backups.read`、`ops.backups.manage` 由 seed 寫入（不在 migration）；既有資料庫升級後要重跑 `make seed`，IT Admin、Auditor 才會拿到新權限。
 - 降級直接刪表（備份紀錄會遺失；備份 volume 裡的檔案不受影響）。
 
