@@ -24,6 +24,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from app.core.permissions import AUDITOR, GENERAL_USER, IT_ADMIN
 from app.models import AgentExecution, AuditLog, Conversation, ProjectContext, Specification
 from jb_one_agents.agents.requirement import ASK_TOOL_NAME
+from jb_one_llm import GatewayRequest
 from jb_one_llm.testing import FakeProvider, FakeStep
 from jb_one_worker.runner import run_task
 from tests.attachment_samples import png_bytes
@@ -139,6 +140,29 @@ async def _rows(database_url: str, stmt: Any) -> list[Any]:
             return list((await conn.execute(stmt)).all())
     finally:
         await engine.dispose()
+
+
+class _GatedProvider(FakeProvider):
+    """第一次模型呼叫停在回覆前，直到 `release` 被設定。
+
+    讓測試確定性地在「任務輸入已組好、模型還沒回覆」時插入動作，不靠 sleep 猜時間。
+    """
+
+    def __init__(self, script: list[FakeStep]) -> None:
+        super().__init__(script)
+        self.entered = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def _run(
+        self,
+        request: GatewayRequest,
+        timeout: float,  # noqa: ASYNC109  # 與 FakeProvider 介面一致
+    ) -> FakeStep:
+        step = await super()._run(request, timeout)
+        if not self.entered.is_set():
+            self.entered.set()
+            await self.release.wait()
+        return step
 
 
 def _prompt(fake: FakeProvider, index: int) -> str:
@@ -302,9 +326,9 @@ async def test_supplement_sent_while_running_is_in_next_input(world: World) -> N
     world.app.state.enqueue_agent_task = lambda task_id: None  # 先不執行，自己控制時機
     first = (await world.generate()).json()["data"]
     conversation_id = first["conversation_id"]
-    fake = FakeProvider(
+    fake = _GatedProvider(
         [
-            FakeStep.reply("", tool_calls=submit_step().tool_calls, delay_seconds=0.5),
+            submit_step(),
             summary_step(),
             *generation_steps(),
             contract_step(),
@@ -312,12 +336,14 @@ async def test_supplement_sent_while_running_is_in_next_input(world: World) -> N
             summary_step(),
         ]
     )
-    with world.worker(fake):
+    # 模型停住期間要送補充訊息：放寬 Gateway 的請求逾時（測試預設 5 秒），慢的 CI 才不會先逾時
+    with world.worker(fake, ai_request_timeout_seconds=60.0):
         running = asyncio.create_task(run_task(uuid.UUID(first["task_id"])))
-        await asyncio.sleep(0.2)  # 第一次執行已經在等模型回覆
+        await asyncio.wait_for(fake.entered.wait(), 30)  # 第一次執行已經在等模型回覆
         supplement = await world.say(conversation_id, "補充：借用要能指定取件地點")
         assert supplement.status_code == 201
         assert supplement.json()["data"]["task_id"] is None
+        fake.release.set()
         assert await running == "waiting_user"  # 需求分析完成，停在確認文件閘門（#86）
         # 這次執行的輸入在補充之前就組好了
         assert "取件地點" not in _prompt(fake, 0)
