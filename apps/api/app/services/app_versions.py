@@ -11,6 +11,9 @@
   `git_commit_hash` 沿用**目前的測試版本**（還沒有測試版本時用最大版本號的那一版）：測試版本是
   正在跑、確定健康的組合，不會沿用到部署失敗被退回的 image。合併 PR 後產生的版本由呼叫端明確
   帶入新的 image digest 與 main commit（DSL 同樣取自測試版本）。
+- 資安掃描（P5-c #74）：`scan_status` 由呼叫端依合併建置的 trivy_image 結果帶入；
+  版本沒有程式碼服務（`services` 為空）一律 `not_applicable`；只改 DSL 而沿用測試版本的
+  `services` 時，image 沒變，掃描狀態也沿用那一版。
 """
 
 from __future__ import annotations
@@ -48,6 +51,7 @@ async def create_app_version(
     source_specification_id: uuid.UUID | None = None,
     services: dict[str, Any] | None = None,
     git_commit_hash: str | None = None,
+    scan_status: str | None = None,
 ) -> AppVersion:
     """驗證 DSL 並建立該應用的下一個版本（不 commit）。"""
     application = await session.scalar(
@@ -91,6 +95,10 @@ async def create_app_version(
         services = copy.deepcopy(base.services) if base is not None else {}
         if git_commit_hash is None and base is not None:
             git_commit_hash = base.git_commit_hash
+        if scan_status is None and base is not None:
+            scan_status = base.scan_status
+    if not services:
+        scan_status = "not_applicable"
     stored: dict[str, Any] = copy.deepcopy(dsl)
     assert result.dsl_version is not None  # noqa: S101 - 驗證通過一定有版本
     version = AppVersion(
@@ -104,6 +112,7 @@ async def create_app_version(
         created_by=created_by,
         services=services,
         git_commit_hash=git_commit_hash,
+        scan_status=scan_status or "not_run",
     )
     session.add(version)
     application.updated_at = func.now()

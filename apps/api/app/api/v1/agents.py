@@ -2,7 +2,8 @@
 
 權限碼：讀取 `agents.read`（Auditor 唯讀）；`PATCH`、`enable`、`disable` 需 `agents.manage`。
 ADR-0005：沒有 `POST /agents`，prompt 與工具在程式碼裡，這裡只能改執行設定與啟停。
-未實作的 Agent 啟用或調整回 409；模型不在 Anthropic 允許清單回 422；變更寫稽核（含前後值）。
+未實作的 Agent 啟用或調整回 409；平台邏輯的 Agent（`platform_logic`）調整執行設定回 409
+`AGENT_PLATFORM_LOGIC`；模型不在 Anthropic 允許清單回 422；變更寫稽核（含前後值）。
 """
 
 from __future__ import annotations

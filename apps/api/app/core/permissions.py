@@ -45,6 +45,10 @@ PERMISSIONS: dict[str, str] = {
     "gitea.admin": "檢視 Gitea 設定與備份狀態",
     # P4-f #54：程式碼服務的應用憑證（例如外部 API key）由 IT Admin 填寫，加密存放、不回明文
     "app_secrets.manage": "設定應用憑證（程式碼服務需要的外部 API key 等）",
+    # ---- 資安掃描閘門（Phase 5 P5-c #74）----
+    # 讀取（findings、門檻、最近掃描）不需要權限碼，沿用應用可見性；
+    # IT Admin 依「全部扣掉」規則自動擁有
+    "security.manage": "調整資安掃描門檻、新增與撤銷掃描例外",
     # ---- 維運中心（Phase 7）----
     "ops.backups.read": "檢視資料庫備份紀錄",
     "ops.backups.manage": "手動觸發資料庫備份",
@@ -102,6 +106,8 @@ AUDITOR = "auditor"
 #   （依上面的「全部扣掉」規則）；
 #   Auditor 有 applications.read。Project Owner 對自己 Project 的 Application 自動有管理權，
 #   不靠權限碼（ADR-0010 的 owner 成員）。
+# - security.manage（P5-c #74）：System Admin、IT Admin（依上面的「全部扣掉」規則）；其他角色沒有。
+#   findings 與最近掃描依應用可見性，門檻設定登入即可讀，都不需要權限碼。
 # - contracts.confirm：Project Owner 角色（另外 System Admin、IT Admin 依上面規則也有）。
 # - conversations.read／write：除 Auditor（只有 read）外每個角色都有；實際能看、能寫哪些
 #   Project 的對話由 Project 可見性過濾器決定（ADR-0010，services/conversation_access.py）。

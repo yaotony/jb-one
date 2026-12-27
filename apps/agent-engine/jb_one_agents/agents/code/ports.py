@@ -26,10 +26,19 @@ BuildStatus = Literal["passed", "failed"]
 
 # 平台這一端的問題（不是服務程式碼的錯）：不交給 Agent 修正，任務直接失敗。
 # 來源：SANDBOX_UNAVAILABLE（jb_one_sandbox）、REPO_NOT_READY／INTERNAL_ERROR（worker builds.py）、
-# QUEUE_UNAVAILABLE（佇列不可用）、STALE_BUILD（api 的重試把卡住的建置標失敗）。
+# QUEUE_UNAVAILABLE（佇列不可用）、STALE_BUILD（api 的重試把卡住的建置標失敗）、
+# SECURITY_DB_STALE（P5-c #74：弱點資料庫過期或不存在，要等 ops-worker 更新）。
+# 資安掃描沒過（semgrep／trivy_image／gitleaks 有達門檻的 finding）是 CHECKS_FAILED，交給 Agent 修。
 # SANDBOX_BUILD_FAILED、SANDBOX_SOURCE_INVALID、CHECKS_FAILED 是程式碼本身的問題，交給 Agent 修。
 PLATFORM_BUILD_ERRORS: frozenset[str] = frozenset(
-    {"SANDBOX_UNAVAILABLE", "QUEUE_UNAVAILABLE", "REPO_NOT_READY", "INTERNAL_ERROR", "STALE_BUILD"}
+    {
+        "SANDBOX_UNAVAILABLE",
+        "QUEUE_UNAVAILABLE",
+        "REPO_NOT_READY",
+        "INTERNAL_ERROR",
+        "STALE_BUILD",
+        "SECURITY_DB_STALE",
+    }
 )
 
 

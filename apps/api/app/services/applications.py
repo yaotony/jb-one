@@ -357,6 +357,7 @@ async def serialize_versions(
             created_by=_user_ref(users.get(version.created_by) if version.created_by else None),
             services=version.services,
             git_commit_hash=version.git_commit_hash,
+            scan_status=version.scan_status,
             created_at=version.created_at,
         )
         for version in versions

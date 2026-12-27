@@ -52,7 +52,10 @@ def transition(build: CodeServiceBuild, to: str) -> None:
 
 
 def failed_check_names(checks: Iterable[Mapping[str, Any]]) -> list[str]:
-    return [str(check.get("name")) for check in checks if check.get("status") == "failed"]
+    """未通過的檢查：`failed`，以及工具無法執行的 `error`（P5-c #74，例如弱點資料庫過期）。"""
+    return [
+        str(check.get("name")) for check in checks if check.get("status") in ("failed", "error")
+    ]
 
 
 def build_payload(build: CodeServiceBuild, service: CodeService) -> dict[str, Any]:

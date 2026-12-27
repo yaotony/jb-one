@@ -5,7 +5,7 @@
 - 已存在：只更新 name、agent_type、implemented（程式碼決定的欄位）；model_provider、model_name、
   token_budget、timeout_seconds、max_retries、status 是 IT Admin 可調的執行設定，不覆寫。
   例外：implemented=False 的 Agent 一律維持 disabled（未實作的 Agent 不可啟用）；
-  從未實作變成已實作（例如 #52 的 A03、#53 的 A05～A07）時改成該 Agent 的預設狀態
+  從未實作變成已實作（例如 #52 的 A03、#53 的 A05～A07、#74 的 A10）時改成該 Agent 的預設狀態
   （`default_status`：A03～A08 已實作者是 enabled，會自動動手的 A12 仍是 disabled），
   並把執行設定換成這裡的預設值：原本的 disabled 是被強制的、未實作的 Agent 也不能調整設定，
   所以舊值都不是 IT Admin 的選擇（之後 IT Admin 停用或調整的設定不會再被覆寫）。
@@ -37,6 +37,10 @@ class AgentDefinition:
     max_retries: int = 2
     # 已實作但預設不啟用（新安裝時由 IT Admin 決定何時打開，例如會自動動手的 A12）
     enabled_by_default: bool = True
+    # 平台邏輯（P5-c #74 建立，A09、A11 之後沿用）：這個 Agent 的工作由平台程式碼完成、不呼叫模型，
+    # 所以模型、Token 預算、逾時、重試這些執行設定沒有意義（`PATCH /agents/{id}` 回 409
+    # AGENT_PLATFORM_LOGIC）；啟停也不影響流程（平台邏輯階段不看啟停）。
+    platform_logic: bool = False
 
     @property
     def default_status(self) -> str:
@@ -114,7 +118,17 @@ AGENTS: tuple[AgentDefinition, ...] = (
     ),
     AgentDefinition("A08", "Workflow Agent", "workflow", "流程自動化", implemented=True),
     AgentDefinition("A09", "QA Agent", "qa", "自動測試", implemented=False),
-    AgentDefinition("A10", "Security Agent", "security", "資安檢查", implemented=False),
+    # A10（P5-c #74）：資安掃描閘門。掃描併入建置與檢查
+    # （Sandbox 的 semgrep、trivy_image、gitleaks），門檻與例外由平台判斷，**不呼叫模型**；
+    # 沒過交給 A06／A07 的自動修正迴圈
+    AgentDefinition(
+        "A10",
+        "Security Agent",
+        "security",
+        "資安檢查（平台邏輯：Semgrep、Trivy、gitleaks 掃描閘門）",
+        implemented=True,
+        platform_logic=True,
+    ),
     AgentDefinition("A11", "DevOps Agent", "devops", "建置及部署", implemented=False),
     # A12（#57）：異常紀錄的診斷與白名單修復。會自動動手，新安裝預設停用，由 IT Admin 啟用；
     # 已存在的環境 seed 不改 status（原本未實作時是 disabled，所以一樣要手動啟用）。

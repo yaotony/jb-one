@@ -2,6 +2,8 @@
 
 - 只有已實作（`implemented`）的 Agent 可調整與啟用；其他回 409。
 - 模型只能是 Anthropic 允許清單（`ANTHROPIC_PRICES_JSON` 的模型名稱）裡的值，否則 422。
+- 平台邏輯的 Agent（`platform_logic`，P5-c #74 的 A10 起）不呼叫模型：調整模型、預算、逾時、重試
+  回 409 `AGENT_PLATFORM_LOGIC`；啟用／停用照常可以改（平台邏輯階段不看啟停）。
 - 每次變更寫一筆稽核，`details.changes` 是 `[{field, from, to}]`。
   用清單而不是以欄位名為 key 的物件：
   稽核會把名稱含 token 的 key（`token_budget`）當敏感值遮蔽，前後值就看不到了。
@@ -76,6 +78,7 @@ class AgentAdminService:
             max_retries=agent.max_retries,
             status=agent.status,
             implemented=agent.implemented,
+            platform_logic=bool(definition and definition.platform_logic),
             description=definition.description if definition else "",
             calls_7d=calls,
             cost_7d_twd=_money(cost),
@@ -102,6 +105,13 @@ class AgentAdminService:
         agent = await self._load(agent_id)
         self._require_implemented(agent)
         values = payload.model_dump(exclude_unset=True, exclude_none=True)
+        definition = AGENTS_BY_CODE.get(agent.code)
+        if definition is not None and definition.platform_logic and values:
+            raise AppError(
+                409,
+                ErrorCode.AGENT_PLATFORM_LOGIC,
+                f"{agent.code} 是平台邏輯、不呼叫模型，不能調整模型、Token 預算、逾時或重試",
+            )
         if not values:
             raise AppError(422, ErrorCode.VALIDATION_ERROR, "沒有要修改的欄位")
         model = values.get("model_name")

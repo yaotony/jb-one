@@ -34,6 +34,7 @@ DISK_USAGE = "disk_usage"
 BACKUP_FAILED = "backup_failed"
 GATEWAY_CIRCUIT_OPEN = "gateway_circuit_open"
 COST_ANOMALY = "cost_anomaly"
+SECURITY_DB_REFRESH_FAILED = "security_db_refresh_failed"  # P5-c #74
 
 
 @dataclass(frozen=True)
@@ -273,6 +274,17 @@ RULES: tuple[RuleDefinition, ...] = (
         target_label="ai-gateway",
         service_label="ai-gateway",
         summary="最近一小時 AI 成本超過日均每小時的 ${multiplier} 倍",
+    ),
+    RuleDefinition(
+        code=SECURITY_DB_REFRESH_FAILED,
+        name="弱點資料庫更新失敗",
+        description=(
+            "ops-worker 下載 Trivy 弱點資料庫失敗（P5-c #74）；超過 SECURITY_DB_MAX_AGE_HOURS "
+            "沒有更新時，程式碼服務的建置會被資安掃描閘門擋下"
+        ),
+        severity="medium",
+        source="internal",
+        service="ops-worker",
     ),
 )
 

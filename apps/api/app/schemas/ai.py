@@ -72,6 +72,10 @@ class AgentItem(BaseModel):
     max_retries: int
     status: AgentStatus
     implemented: bool
+    platform_logic: bool = Field(
+        default=False,
+        description="平台邏輯、不呼叫模型（ADR-0005；P5-c #74 起）：模型、預算、逾時、重試不適用",
+    )
     description: str = Field(description="這個 Agent 負責的工作（程式碼目錄的說明）")
     calls_7d: int = Field(description="最近 7 日的模型呼叫次數（llm_calls，依 agent_code 彙總）")
     cost_7d_twd: float = Field(description="最近 7 日成本 NT$（缺價格的呼叫不計入）")
