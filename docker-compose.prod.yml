@@ -203,7 +203,7 @@ services:
 
   # ---- 反向代理（P5-e1 #139）：唯一對外發布 80／443 的服務，設定見 infrastructure/nginx/ ----
   nginx:
-    image: nginxinc/nginx-unprivileged:1.30.6-alpine3.24
+    image: nginxinc/nginx-unprivileged:1.31.7-alpine3.24-slim
     depends_on:
       api:
         condition: service_healthy
