@@ -276,7 +276,16 @@ export function ApplicationVersions({
                   <span className="text-ink-3">{DASH}</span>
                 )}
               </Td>
-              <Td>{version.change_summary ?? <span className="text-ink-3">{DASH}</span>}</Td>
+              <Td>
+                {version.change_summary ? (
+                  // 長摘要最多兩行，完整內容放 title（#162）
+                  <p className="line-clamp-2 w-[280px] break-words" title={version.change_summary}>
+                    {version.change_summary}
+                  </p>
+                ) : (
+                  <span className="text-ink-3">{DASH}</span>
+                )}
+              </Td>
               <Td className="data whitespace-nowrap">{formatDateTime(version.created_at)}</Td>
               <Td className="text-right">
                 <div className="flex items-center justify-end gap-1">
