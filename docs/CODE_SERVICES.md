@@ -79,12 +79,13 @@ flowchart TB
 | PR 意見（P4-e） | `apps/api/app/services/pull_request_comments.py`、`api/v1/code_services.py` |
 | 測試環境部署階段（P4-f） | `apps/agent-engine/jb_one_agents/agents/code/deploy_stage.py`（流程）、`apps/worker/jb_one_worker/release_runtime.py`（`DbReleaseRuntime`） |
 | 部署流程、服務 container（P4-f） | `apps/worker/jb_one_worker/deploy_flow.py`（等待憑證、自動退回）、`service_deploy_step.py`（`ServicesDeployStep`）、`service_deploys.py`＋`service_deploy_tasks.py`（sandbox-worker 端）、`apps/runtime/sandbox/jb_one_sandbox/containers.py`（`ContainerSpec`、docker SDK 實作） |
-| 回復、版本比較、正式發布、應用憑證（P4-f） | `apps/api/app/api/v1/app_releases.py`、`services/app_secrets.py`、`services/version_compare.py`、`services/deployments.py` |
+| 發布申請與核准、正式環境手動回復（P5-e2 #77） | `apps/api/app/api/v1/releases.py`、`services/releases.py`、`release_gates.py`；worker `production_release.py`（見 [RELEASE_PROCESS.md](RELEASE_PROCESS.md)） |
+| 回復、版本比較、已移除的發布端點（410）、應用憑證（P4-f） | `apps/api/app/api/v1/app_releases.py`、`services/app_secrets.py`、`services/version_compare.py`、`services/deployments.py` |
 | 前端：版本頁、憑證設定頁、工作區程式碼階段（P4-g #55） | `apps/web/components/applications/`（程式碼服務、版本、憑證設定三個分頁）、`apps/web/components/workspace/`（階段清單、PR 留意見、部署事件通知） |
 | 真實環境 smoke test（P4-h） | `scripts/code-service-smoke.py` |
 | 權限矩陣測試（P4-h） | `apps/api/tests/test_phase4_permission_matrix.py` |
 
-> **代理暫放在平台 api。** Phase 3 的 runtime（#82）已經出現，但資料 CRUD、簽核引擎等還沒做、也沒有承接代理；這段要搬到 runtime 的 `/apps/{app_code}/svc/...`（#83 之後的 runtime 票），搬完後平台 api 的這條路由移除。簽章協定與 `plan.services` 格式不變。
+> **代理暫放在平台 api。** Phase 3 的 runtime（#82）已經出現，但資料 CRUD、簽核引擎等還沒做、也沒有承接代理；這段要搬到 runtime 的 `/apps/{app_code}/{prod｜test}/svc/...`（#83 之後的 runtime 票），搬完後平台 api 的這條路由移除。簽章協定與 `plan.services` 格式不變。
 
 ## 服務的形狀
 
@@ -250,10 +251,11 @@ jb-one-svc-v1\n{timestamp}\n{app_code}\n{service}\n{user_id}\n{department_id}
 
 ## 代理
 
-`GET／POST／PUT／PATCH／DELETE /api/v1/apps/{app_code}/svc/{service}/{path}`（不在 OpenAPI；文件在 [API_SPEC.md](API_SPEC.md)）。
+`GET／POST／PUT／PATCH／DELETE /api/v1/apps/{app_code}/{prod｜test}/svc/{service}/{path}`（不在 OpenAPI；文件在 [API_SPEC.md](API_SPEC.md)）。三種路徑（P5-e2 #77）：`/apps/{app_code}/prod/svc/...` 轉到**正式環境**的容器；`/apps/{app_code}/test/svc/...` 轉到測試環境；舊的 `/apps/{app_code}/svc/...` 是測試環境的別名（與 runtime 的 `/runtime/apps/...` 同一種做法，既有呼叫不用改）。
 
-- **權限**：登入（Bearer）→ 應用要看得到（`visible_application`，沿用 403／404 慣例）→ 必須是專案成員（有 `applications.read` 但不是成員的 IT Admin 回 403）→ 專案已封存回 404。
-- **位址**：只讀 `applications.test_version_id` 對應的最新一筆 `succeeded` 的 `test` 部署的 `plan.services[<service>].base_url`；使用者無法指定轉送位址。**代理目前只轉到測試環境**（P5-e1 #139）：正式環境的服務 container 已啟動並通過健康檢查，但正式環境的服務代理還沒做，使用者從 `/apps/<代碼>`（正式）呼叫不到服務；等代理搬到 runtime 時一併處理（依環境讀 `current_version_id` 對應的 `production` 部署）。
+- **權限（測試環境）**：登入（Bearer）→ 應用要看得到（`visible_application`，沿用 403／404 慣例）→ 必須是專案成員（有 `applications.read` 但不是成員的 IT Admin 回 403）→ 專案已封存回 404。
+- **權限（正式環境，`/prod/svc`）**：登入 → 應用存在、Project 未封存（否則 404）→ 應用已發布（有 `current_version_id`，否則 503 `SERVICE_NOT_DEPLOYED`）→ 使用者在**正式版本的 DSL** 有應用角色（明確指派或 `default: true` 的角色，與 runtime 的 `resolve_app_roles` 同一套規則），沒有角色 403 `APP_ACCESS_DENIED`。**不要求是專案成員**：正式環境的使用者是應用使用者（和 `/runtime/prod/apps/...` 一致）。
+- **位址**：依環境只讀該環境目前版本對應的最新一筆 `succeeded` 部署的 `plan.services[<service>].base_url`：測試環境讀 `applications.test_version_id` 的 `test` 部署，正式環境讀 `current_version_id` 的 `production` 部署（容器 `jb-one-svc-prod-…`）；使用者無法指定轉送位址。**簽章金鑰分環境**：正式環境用正式環境的衍生金鑰（P5-e1），測試環境的金鑰簽不過正式環境的服務。
 - **轉送**：路徑去掉前綴後轉給服務（路徑會 percent-encode；含 `.`、`..` 段落回 404）；query string 原樣；body 讀進記憶體（上限 `SERVICE_PROXY_MAX_BODY_BYTES`，預設 10 MB，超過 413）；平台用 httpx 每個請求建一個 client（逾時 `SERVICE_PROXY_TIMEOUT_SECONDS`，預設 30 秒），不跟隨 redirect，回應以串流轉回。
 - **移除的請求 header**：hop-by-hop（`Connection` 與它列出的、`Keep-Alive`、`Proxy-Authenticate`、`Proxy-Authorization`、`TE`、`Trailer`、`Transfer-Encoding`、`Upgrade`）、`Host`、`Content-Length`、`Authorization`、`Cookie`、`X-Request-ID`（換成平台的），以及**所有 `X-JB-One-*`**（防偽造）與 Next.js 內部用的 `x-middleware-*`、`x-nextjs-*`，再加上平台簽的六個 header。
 - **移除的回應 header**：hop-by-hop、`Set-Cookie`、`Access-Control-*`（CORS 由平台負責）。服務的狀態碼、body 與其他 header 原樣轉回。
@@ -262,12 +264,13 @@ jb-one-svc-v1\n{timestamp}\n{app_code}\n{service}\n{user_id}\n{department_id}
 | HTTP | `code` | 情境 |
 |---|---|---|
 | 401 | `UNAUTHORIZED` | 沒帶或無效的 token |
-| 403 | `FORBIDDEN` | 沒有應用相關權限碼，或看得到但不是專案成員 |
+| 403 | `FORBIDDEN` | 測試環境：沒有應用相關權限碼，或看得到但不是專案成員 |
+| 403 | `APP_ACCESS_DENIED` | 正式環境（`/prod/svc`）：在這個應用沒有任何應用角色 |
 | 404 | `NOT_FOUND` | 應用代碼不存在、看不到、專案已封存、服務名稱格式不合格、路徑含 `.`／`..` |
 | 413 | `PAYLOAD_TOO_LARGE` | 請求內容超過上限 |
 | 502 | `SERVICE_UNREACHABLE` | 連不到服務 |
 | 502 | `SERVICE_SIGNATURE_REJECTED` | 服務回 401（拒絕了平台的簽章）。不原樣轉回：前端收到 401 會當成 token 過期去 refresh，造成循環 |
-| 503 | `SERVICE_NOT_DEPLOYED` | 沒有測試版本、沒有成功的測試部署、`plan` 裡沒有這個服務或內容不合格 |
+| 503 | `SERVICE_NOT_DEPLOYED` | 沒有該環境的版本（測試版本；正式環境還沒發布）、沒有該環境成功的部署、`plan` 裡沒有這個服務或內容不合格 |
 | 504 | `SERVICE_TIMEOUT` | 服務逾時 |
 
 ### `deployments.plan.services` 的格式（部署票要遵守的介面）
@@ -538,7 +541,7 @@ Owner（或 `applications.manage`）在平台呼叫 `POST /services/{id}/pull-re
 | 失敗 | 自動退回上一版（`rollback_from`） | schema 套用後任何一步失敗都自動回復（`triggered_by=auto_rollback`、`rollback_reason`）；第一次發布沒有上一版時只標失敗並移除這次啟動的正式容器 |
 
 - **`migrations` 標記與正式環境的限制**：合併 PR 產生新版本時，依 repo 樹在每個服務的 `app_versions.services[*]` 記 `migrations`（布林：有沒有 `<服務>/migrations/versions/*.py`）。**版本只要有任何服務的 `migrations` 為 true，或服務沒有這個欄位（P5-e1 之前建立的版本，無法確認）就不能部署到正式環境**：部署直接 `failed`（`SERVICE_MIGRATION_UNSUPPORTED`），不備份、不碰 schema、不啟動 container。原因是服務的 migration 目前測試環境也沒有執行（見〈尚未處理〉），正式環境不能沿用這個缺口；服務專用的資料庫角色與平台執行的 migration 步驟完成後，這條限制才會移除（要改寫 ADR-0020 第 7 點）。沒有資料表的服務（沒有 `migrations/versions/*.py`）不受影響。
-- **服務代理只到測試環境**：平台的程式碼服務代理（`/api/v1/apps/{code}/svc/...`）只讀測試部署的 `plan.services`；正式環境的服務 container 雖然啟動並健康，但正式環境的畫面還呼叫不到它們，見〈代理〉。
+- **正式環境的服務代理已完成（P5-e2 #77）**：`/api/v1/apps/{code}/prod/svc/...` 轉到正式環境的容器（要有應用角色、用正式環境的簽章金鑰）；舊的 `/api/v1/apps/{code}/svc/...` 是測試環境別名，見〈代理〉。代理本身仍暫放在 api，尚未搬到 runtime。
 
 ### `app_versions.services`
 
@@ -591,7 +594,7 @@ manifest 的 `required_secrets`（例如 `ERP_API_KEY`）由 IT Admin（`app_sec
 
 - `POST /applications/{id}/environments/test/rollback`（`app_version_id`）：Project owner 或 `applications.manage`；建立 `rollback_from`＝目前測試版本的部署，同一個部署流程重新啟動該版本的服務。
 - `GET /applications/{id}/versions/compare?from=&to=`：每個服務的 image digest 與兩版 `git_commit_hash` 之間該服務目錄的檔案差異（`jb_one_git.diff_commits`：`get_tree` 比 blob sha、`read_file`＋difflib；`GitClient.get_diff` 只能取 PR 的 diff），以及 DSL 的 JSON 差異。
-- `POST /applications/{id}/publish`：固定 501（Phase 5，ADR-0008）。
+- `POST /applications/{id}/publish`：固定 410 `PUBLISH_ENDPOINT_REMOVED`（P5-e2 #77）；正式發布改走發布申請與核准（`POST /applications/{id}/releases`，見 [RELEASE_PROCESS.md](RELEASE_PROCESS.md)，ADR-0008）。
 
 ### 設定
 

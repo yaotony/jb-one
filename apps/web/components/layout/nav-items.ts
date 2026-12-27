@@ -3,6 +3,7 @@ import {
   AppWindow,
   BookOpen,
   Bot,
+  ClipboardCheck,
   FileText,
   FolderKanban,
   Home,
@@ -38,6 +39,9 @@ export const NAV_ITEMS: readonly NavItem[] = [
   { href: "/projects", label: "專案", icon: FolderKanban, permission: "projects.read" },
   // 應用程式中心（#81）：不設權限，所有登入者都看得到（列表只會出現他看得到的應用）。
   { href: "/applications", label: "應用程式中心", icon: AppWindow },
+  // 發布核准（P5-e2 #77）：不設權限，所有登入者都看得到（待我核准分頁只會列出輪到他的申請）。
+  // `activeHref` 取最長前綴，所以在 `/applications/releases` 底下只亮這一項，不同時亮應用程式中心。
+  { href: "/applications/releases", label: "發布核准", icon: ClipboardCheck },
   // AI Agent 中心（規格書 7.1）：預設進 Agent 管理，分頁有任務管理、模型管理（agent-center-tabs）。
   { href: "/agents", label: "AI Agent 中心", icon: Bot, permission: "agents.read" },
   // 維運中心（規格書 7.1，P7-d）：三個項目各依自己的權限碼顯示；一般成員三項都看不到，群組標題隨之消失。

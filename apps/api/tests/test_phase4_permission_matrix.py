@@ -307,7 +307,7 @@ ENDPOINTS: list[tuple[str, Call, Expect]] = [
     (
         "POST /applications/{id}/publish",
         _post(lambda w: f"{API}/applications/{w.application_id}/publish", lambda _: {}),
-        {NONE: 404, READ: 501, OWNER: 501, FULL: 501},
+        {NONE: 404, READ: 410, OWNER: 410, FULL: 410},
     ),
     (
         "GET /applications/{id}/secrets",
@@ -406,8 +406,8 @@ async def test_phase4_endpoint_matrix(world: World, relation: str, role: str) ->
                 assert body["error"]["message"] != NO_PR_MESSAGE, (relation, role, name)
             else:
                 assert body["error"]["message"] == NO_PR_MESSAGE, (relation, role, name)
-        elif want == 501:
-            assert body["error"]["code"] == "PUBLISH_NOT_AVAILABLE"
+        elif want == 410:
+            assert body["error"]["code"] == "PUBLISH_ENDPOINT_REMOVED"
     assert not failures, "\n".join(failures)
 
 

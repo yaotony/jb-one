@@ -413,7 +413,7 @@ API 與回應格式見 [API_SPEC.md](API_SPEC.md)「簽核引擎、我的待簽�
 | 嵌入頁 | `{ "code": "report_embed", "type": "service", "title": "進階報表", "service": "report_page", "path": "/", "roles": [...] }` | 服務已宣告；必須是 page 服務（`ref.invalid_service_kind`）；`path` 必須是該服務宣告過的頁面路徑（`ref.unknown_service_path`）；`roles` 都存在（`ref.unknown_role`） |
 | list／detail 頁的 `actions` | `{ "code": "approve", "name": "核可", "service": "report_api", "method": "POST", "path": "/requests/{id}/approve", "roles": [...], "confirm": true }` | 同一頁內 `code` 不重複（`ref.duplicate_code`）；服務已宣告；必須是 api 服務；`method` 加 `path` 必須是該服務宣告過的端點（`ref.unknown_service_path`）；list 頁的 `path` 不可帶參數、detail 頁只能用 `{id}`（`ref.invalid_service_path`）；`roles` 都存在 |
 
-`actions` 的呼叫會經平台代理（`/api/v1/apps/{app_code}/svc/{service}/{path}`，目前仍在平台 api，runtime 沒有承接這條路由，見 [API_SPEC.md](API_SPEC.md)「程式碼服務代理」）；`{id}` 由前端換成目前這筆資料的 id。
+`actions` 的呼叫會經平台代理（`/api/v1/apps/{app_code}/{prod｜test}/svc/{service}/{path}`，舊的 `/api/v1/apps/{app_code}/svc/...` 是測試環境別名，目前仍在平台 api，runtime 沒有承接這條路由，見 [API_SPEC.md](API_SPEC.md)「程式碼服務代理」）；`{id}` 由前端換成目前這筆資料的 id。
 
 ### 和 manifest 對照：`check_service_references(dsl, manifest)`
 

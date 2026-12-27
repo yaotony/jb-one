@@ -4,7 +4,8 @@
 內容：應用（Project）名稱、事件名稱、重點欄位、「開啟」連結
 （`WEB_BASE_URL`，沒設定用 `FRONTEND_URL`）。
 
-**只用 payload 裡已知的摘要欄位**（events.py 定義的 specification／task／error 代碼）：
+**只用 payload 裡已知的摘要欄位**（events.py 定義的 specification／task／error 代碼；發布事件的
+release／application／version／deployment 摘要，P5-e2 #77）：
 看不到 Project 的收件人拿到的 payload 只有 `project.name`，版型就只顯示事件名稱、不給專案連結。
 渲染前會再依收件人可見性過濾一次（`render_for_recipient`），即使 n8n 送來完整 payload 也一樣。
 """
@@ -24,7 +25,9 @@ from app.schemas.notifications import RenderResult
 from app.services.events import (
     AGENT_TASK_COMPLETED,
     AGENT_TASK_FAILED,
+    DEPLOYMENT_ROLLED_BACK,
     EVENT_LABELS,
+    RELEASE_EVENT_TYPES,
     SPECIFICATION_CONFIRMED,
 )
 
@@ -35,6 +38,21 @@ _STATUS_LABELS = {
     "succeeded": "成功",
     "failed": "失敗",
     "draft": "草稿",
+    "pending": "待 Project owner 核准",
+    "owner_approved": "待 IT Admin 核准",
+    "approved": "已核准",
+    "deploying": "部署中",
+    "deployed": "已部署",
+    "rejected": "已退回",
+    "cancelled": "已取消",
+    "rolled_back": "已回復",
+}
+_CHANGE_CLASS_LABELS = {"dsl_only": "只改 DSL", "code": "程式碼服務", "destructive": "破壞性變更"}
+_STAGE_LABELS = {"owner": "Project owner", "it_admin": "IT Admin"}
+_ROLLBACK_TRIGGER_LABELS = {
+    "auto_rollback": "部署當下自動回復",
+    "maintenance": "觀察期自動回復",
+    "user": "手動回復",
 }
 
 
@@ -99,6 +117,7 @@ def event_content(
             SPECIFICATION_CONFIRMED,
             AGENT_TASK_COMPLETED,
             AGENT_TASK_FAILED,
+            *RELEASE_EVENT_TYPES,
         )
     highlights: list[Highlight] = []
     link: str | None = f"{link_base}/projects/{project_id}" if project_id else None
@@ -129,6 +148,8 @@ def event_content(
             highlights.append(Highlight("錯誤代碼", _short(error["code"])))
         if project_id:
             link = f"{link_base}/projects/{project_id}/workspace"
+    elif event_type in RELEASE_EVENT_TYPES:
+        link = _release_highlights(event_type, data, highlights, link_base) or link
     if payload.get("occurred_at"):
         highlights.append(Highlight("時間", _short(payload["occurred_at"])))
     if limited:
@@ -142,6 +163,47 @@ def event_content(
         greeting=greeting,
         limited=limited,
     )
+
+
+def _release_highlights(
+    event_type: str, data: dict[str, Any], highlights: list[Highlight], link_base: str
+) -> str | None:
+    """發布事件（P5-e2 #77）的重點欄位；回傳「開啟」連結（申請明細或應用的發布分頁）。"""
+    application = _dict(data.get("application"))
+    if application.get("name"):
+        highlights.append(Highlight("應用", _short(application["name"])))
+    if event_type == DEPLOYMENT_ROLLED_BACK:
+        deployment = _dict(data.get("deployment"))
+        if data.get("to_version") is not None:
+            origin = f"v{data['from_version']} → " if data.get("from_version") is not None else ""
+            highlights.append(Highlight("版本", f"{origin}v{data['to_version']}"))
+        trigger = str(deployment.get("triggered_by") or "")
+        if trigger:
+            highlights.append(Highlight("方式", _ROLLBACK_TRIGGER_LABELS.get(trigger, trigger)))
+        if deployment.get("result"):
+            result = str(deployment["result"])
+            highlights.append(Highlight("結果", _STATUS_LABELS.get(result, _short(result))))
+        app_id = application.get("id")
+        return f"{link_base}/applications/{app_id}?tab=releases" if app_id else None
+    release = _dict(data.get("release"))
+    version = _dict(data.get("version"))
+    if version.get("version") is not None:
+        highlights.append(Highlight("版本", f"v{version['version']}"))
+    change_class = str(release.get("change_class") or "")
+    if change_class:
+        highlights.append(
+            Highlight("變更類型", _CHANGE_CLASS_LABELS.get(change_class, change_class))
+        )
+    stage = str(data.get("stage") or "")
+    if stage:
+        highlights.append(Highlight("核准階段", _STAGE_LABELS.get(stage, stage)))
+    if release.get("status"):
+        status = str(release["status"])
+        highlights.append(Highlight("狀態", _STATUS_LABELS.get(status, _short(status))))
+    if release.get("error_code"):
+        highlights.append(Highlight("錯誤代碼", _short(release["error_code"])))
+    release_id = release.get("id")
+    return f"{link_base}/applications/releases/{release_id}" if release_id else None
 
 
 def _context(content: NotificationContent) -> dict[str, Any]:

@@ -2,9 +2,9 @@
 
 平台的 12 個 Agent（規格書 2.3，代碼 A01～A12）。Agent 的 prompt、工具與流程定義在程式碼（ADR-0005），資料庫 `agents` 表只存執行設定；清單的**唯一來源**是 [`integrations/llm/jb_one_llm/agents_catalog.py`](../integrations/llm/jb_one_llm/agents_catalog.py)，`database/seeds/seed.py` 依它同步 `agents` 表。規則與工具見 [AGENT_RULES.md](AGENT_RULES.md)，API 見 [API_SPEC.md](API_SPEC.md) 的 Agent 管理。
 
-**implemented**：程式碼是否已實作。`false` 的 Agent 會出現在清單與任務樹上，但資料庫 CHECK 與 API 都不允許啟用（啟用、調整回 409）。目前 A01～A08（#52、#53、#86）、A10（P5-c #74，平台邏輯）與 A12 為 `true`（A12 預設停用）；A09、A11 尚未實作（A11 掛在 `app_release`、`build`、`deployment` 三個任務樹階段，都是平台邏輯、不呼叫模型，仍不可啟用；A09 在 Phase 5 以後）。
+**implemented**：程式碼是否已實作。`false` 的 Agent 會出現在清單與任務樹上，但資料庫 CHECK 與 API 都不允許啟用（啟用、調整回 409）。目前 A01～A08（#52、#53、#86）、A10（P5-c #74，平台邏輯）、A11（P5-e2 #77，平台邏輯）與 A12 為 `true`（A12 預設停用）；A09 尚未實作（Phase 5 的 P5-b1）。A11 掛在 `app_release`、`build`、`deployment` 三個任務樹階段，都是平台邏輯、不呼叫模型，**沒有任何發布工具**；正式環境的發布由人工核准觸發（ADR-0008，見 [RELEASE_PROCESS.md](RELEASE_PROCESS.md)）。
 
-**platform_logic**（P5-c #74 建立，A09〔P5-b1〕、A11〔P5-e2〕之後沿用）：Agent 的程式碼定義（`agents_catalog.py` 的 `AgentDefinition.platform_logic`，ADR-0005）標示「這個 Agent 的工作由平台程式碼完成、不呼叫模型」。`GET /agents` 回傳這個欄位；Agent 中心對這類 Agent 顯示「平台邏輯，不呼叫模型」，不顯示模型、Token 預算、逾時、重試設定；`PATCH /agents/{id}` 帶任何執行設定欄位回 409 `AGENT_PLATFORM_LOGIC`。啟停照常可以改，但**不影響流程**（平台邏輯階段不看啟停，沿用現行 `app_release`、`build`、`deployment` 的行為），畫面上有註明。目前只有 A10 是 `true`。
+**platform_logic**（P5-c #74 建立，A11〔P5-e2 #77〕已沿用，A09〔P5-b1〕之後沿用）：Agent 的程式碼定義（`agents_catalog.py` 的 `AgentDefinition.platform_logic`，ADR-0005）標示「這個 Agent 的工作由平台程式碼完成、不呼叫模型」。`GET /agents` 回傳這個欄位；Agent 中心對這類 Agent 顯示「平台邏輯，不呼叫模型」，不顯示模型、Token 預算、逾時、重試設定；`PATCH /agents/{id}` 帶任何執行設定欄位回 409 `AGENT_PLATFORM_LOGIC`。啟停照常可以改，但**不影響流程**（平台邏輯階段不看啟停，沿用現行 `app_release`、`build`、`deployment` 的行為），畫面上有註明。目前 A10、A11 是 `true`。
 
 ## 清單
 
@@ -22,7 +22,7 @@
 | A08 | Workflow Agent | 流程自動化 | **是**（簽核流程 DSL；產生自動化流程尚未實作，P6-g2 #72） | `claude-sonnet-5-5` | 200,000 | 600 | 2 | 3（簽核流程 DSL，#86）、6（自動化流程，#72；見下） |
 | A09 | QA Agent | 自動測試 | 否 | `claude-sonnet-5-5` | 200,000 | 600 | 2 | 5 |
 | A10 | Security Agent | 資安檢查（平台邏輯：Semgrep、Trivy、gitleaks 掃描閘門） | **是**（平台邏輯，不呼叫模型；右邊的模型、預算、逾時、重試只是 seed 的初值，不使用，見下） | `claude-sonnet-5-5` | 200,000 | 600 | 2 | 5（P5-c #74） |
-| A11 | DevOps Agent | 建置及部署 | 否（`app_release`、`build`、`deployment` 階段是平台邏輯，見下） | `claude-sonnet-5-5` | 200,000 | 600 | 2 | 5 |
+| A11 | DevOps Agent | 建置及部署（平台邏輯：建置與檢查、合併、測試環境部署；正式發布需人工核准） | **是**（平台邏輯，不呼叫模型；右邊的模型、預算、逾時、重試只是 seed 的初值，不使用，見下；P5-e2 #77） | `claude-sonnet-5-5` | 200,000 | 600 | 2 | 5 |
 | A12 | Maintenance Agent | 維運及修復 | **是**（預設停用） | `claude-sonnet-5-5` | 60,000 | 300 | 0 | 7 |
 
 - 預算＝一次執行可用的 Token（輸入＋輸出）；逾時＝階段逾時；重試＝「重新執行」的上限，**不是**階段自動重試（見 AGENT_RULES.md）。例外：A03 的重試是服務合約重交上限（＋1）；A03、A05、A04、A08 在 Metadata 階段（#86）的重試同時是 **DSL 片段重交上限（＋1）**；**A05～A07 在程式碼階段的重試是檢查失敗後的自動修正輪數上限**（預設 3，#53）。
@@ -108,16 +108,16 @@
 | 模型呼叫 | 每個服務：實作 1 次以上的工具迴圈（每輪 1 次呼叫，直到 `submit_work`）；每次修正再一個工具迴圈 |
 | 限制 | 自動修正輪數＝`agents.max_retries`（預設 3）；工具迴圈 `CODE_AGENT_MAX_TURNS`（25）；程式碼階段合計 `CODE_GENERATION_TOKEN_BUDGET`（2,000,000，每次派送重新計算）；建置合計 `CODE_BUILD_TOTAL_TIMEOUT_SECONDS`（3,600）。超過輪數 → 對話「需要人處理」、任務 failed、PR 保留不合併 |
 
-### A11 DevOps：`app_release`、`build`、`deployment` 階段（平台邏輯，Agent 本身未實作）
+### A11 DevOps：`app_release`、`build`、`deployment` 階段（平台邏輯，P5-e2 #77 起標為已實作）
 
-任務樹的 `app_release`（產生版本與測試部署，Metadata 應用，#86，說明見上一節）、`build`（建置與檢查）與 `deployment`（測試環境部署，程式碼服務）三個階段掛 A11 的代碼，但**不呼叫模型、沒有 prompt**，也沒有交給模型的工具（`tools/__init__.py` 的 `RELEASE_TOOLS` 是空的，`BUILD_STAGE_TOOLS`、`DEPLOY_STAGE_TOOLS` 只記讀取建置結果），是 worker 內的平台邏輯，所以 `agents` 表的 A11 仍是「未實作」、不能啟用（設定的模型、Token 預算對這些階段沒有作用；`build`、`deployment` 的階段逾時取 A11 的逾時＋建置總時限）。下表是程式碼服務的兩個階段。
+任務樹的 `app_release`（產生版本與測試部署，Metadata 應用，#86，說明見上一節）、`build`（建置與檢查）與 `deployment`（測試環境部署，程式碼服務）三個階段掛 A11 的代碼，但**不呼叫模型、沒有 prompt**，也沒有交給模型的工具（`tools/__init__.py` 的 `RELEASE_TOOLS` 是空的，`BUILD_STAGE_TOOLS`、`DEPLOY_STAGE_TOOLS` 只記讀取建置結果），是 worker 內的平台邏輯。P5-e2（#77）起 `agents_catalog.py` 把 A11 標成 `implemented=true`、`platform_logic=true`（沿用 P5-c #74 的機制，migration 0026 同步既有環境的 `agents` 列為已實作、啟用）：Agent 中心顯示「平台邏輯，不呼叫模型」，`PATCH /agents/{id}` 調整模型、Token 預算、逾時、重試回 409 `AGENT_PLATFORM_LOGIC`；啟停不影響流程。`app_release`、`build`、`deployment` 三個階段的行為**沒有改變**（設定的模型、Token 預算對這些階段沒有作用；`build`、`deployment` 的階段逾時取 A11 的逾時＋建置總時限）。**A11 沒有任何發布、核准或回復的工具**：正式環境的發布申請、核准與回復只有使用者透過 API 能做（見 [RELEASE_PROCESS.md](RELEASE_PROCESS.md)、[SECURITY.md](SECURITY.md)「發布申請與兩段核准」），測試守住（`apps/agent-engine/tests/test_engine_release_guard.py`）。下表是程式碼服務的兩個階段。
 
 | 階段 | 位置 | 做什麼 |
 |---|---|---|
 | `build`（建置與檢查，#53） | `apps/agent-engine/jb_one_agents/agents/code/build_stage.py`（`run_build_stage`、`verify_services`） | 確認每個服務的 PR 都有通過的建置、建置的 commit 就是分支目前的 head；結果 `code_status=awaiting_merge`、`pull_requests` |
 | `deployment`（測試環境部署，P4-f #54） | `agents/code/deploy_stage.py`＋`apps/worker/jb_one_worker/release_runtime.py`（`DbReleaseRuntime`）、`deploy_flow.py` | 合併閘門再查一次 → 管理 token 合併 PR（鎖 head commit）→ main commit 建正式 image 推 registry → 新 `app_versions` → 部署（等待憑證、啟動 container、健康檢查、失敗自動退回） |
 
-`CODE_AUTO_MERGE_ENABLED=false` 時 `deployment` 不執行，父任務停在「建置通過、待合併」。流程與失敗代碼見 [CODE_SERVICES.md](CODE_SERVICES.md)「合併與部署」；工具邊界見 [AGENT_RULES.md](AGENT_RULES.md)「工具一覽」。**是否把 A11 標成已實作**（例如之後讓模型分析部署失敗原因）是 owner 待決事項，見 `PHASE_4_REPORT.md`。
+`CODE_AUTO_MERGE_ENABLED=false` 時 `deployment` 不執行，父任務停在「建置通過、待合併」。流程與失敗代碼見 [CODE_SERVICES.md](CODE_SERVICES.md)「合併與部署」；工具邊界見 [AGENT_RULES.md](AGENT_RULES.md)「工具一覽」。A11 若之後要讓模型分析部署失敗原因，仍要走 AGENT_RULES.md 的工具審查，且不能有任何發布相關的工具。
 
 ### A12 Maintenance Agent（#57）
 
@@ -160,14 +160,13 @@ API 只能啟用／停用與調每小時上限（`PUT /ops/settings`），不能
 | 模型與工具 | **不呼叫模型、沒有 prompt、沒有任何工具**（`platform_logic=True`）；不在任務樹上另建階段（掃描併入 `build` 與 `deployment` 階段的建置） |
 | 細節 | [CODE_SERVICES.md](CODE_SERVICES.md)「資安掃描」、[SECURITY.md](SECURITY.md)「程式碼服務的資安掃描閘門」 |
 
-## 尚未實作（A09、A11）
+## 尚未實作（A09）
 
 下列「輸入／輸出」是**規劃方向**（依規格書與 ADR 推導），不是已定案的介面；實作時以該 Phase 的 issue 為準。尚未實作的 Agent 在清單與任務樹上只是佔位：不可啟用、不會被排程、沒有 prompt 與工具。
 
 | 代碼 | 規劃的輸入 | 規劃的輸出 | 備註 |
 |---|---|---|---|
 | A09 QA | DSL 或程式碼、驗收條件 | 測試案例、測試報告、錯誤分析 | 只用合成資料（ADR-0004） |
-| A11 DevOps | 通過測試的版本 | 建置、測試環境部署紀錄 | 正式發布一律人工核准（ADR-0008）。任務樹上的 `app_release`、`build`、`deployment` 三個階段掛 A11 的代碼，但都是平台邏輯（#86、#53、P4-f #54），不呼叫模型；A11 本身（例如由模型分析部署失敗）仍未實作 |
 
 **A08 的自動化流程產生（P6-g2，#72，尚未實作）**：A08 目前只在 Metadata 階段產簽核流程 DSL（#86）。P6-g2 規劃的輸入是已確認需求的 `processes`、`roles`、應用 DSL（資料模型、簽核定義、頁面）與知識庫檢索結果；輸出是自動化流程定義清單（觸發、節點圖、收件人規則、需要的外部連線，以 draft 寫入 `automation_flows`）與「需人工提供」清單。簽核定義屬於 DSL，不由它產生自動化流程；簽核在 Metadata Runtime（ADR-0011），n8n 只做周邊。產出前以白名單驗證節點（ADR-0019），**不得使用 Code 節點**；平台側的流程表、API、節點與收件人解析已在 P6-b、P6-c 完成。這張票原本等 Phase 3，Phase 3 已完成，可以開工。
 

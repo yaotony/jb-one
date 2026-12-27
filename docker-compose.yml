@@ -210,6 +210,8 @@ services:
       RUNTIME_INTERNAL_URL: ${RUNTIME_INTERNAL_URL:-http://runtime:8001}
       RUNTIME_REQUEST_TIMEOUT_SECONDS: ${RUNTIME_REQUEST_TIMEOUT_SECONDS:-30}
       RUNTIME_DEPLOY_TIMEOUT_SECONDS: ${RUNTIME_DEPLOY_TIMEOUT_SECONDS:-120}
+      # ---- 發布申請（P5-e2 #77）：發布閘門是否要求版本 QA 通過 ----
+      RELEASE_REQUIRE_QA_PASSED: ${RELEASE_REQUIRE_QA_PASSED:-false}
       # ---- Prometheus 指標端點（#45）：來源網段＋bearer token 都要符合；token 未設定時一律 403 ----
       # （開發 override 給固定的開發 token，prod 必填；Prometheus 以 config `metrics_token` 讀同一個值）
       METRICS_TOKEN: ${METRICS_TOKEN:-}

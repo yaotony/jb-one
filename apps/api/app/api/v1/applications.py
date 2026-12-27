@@ -29,6 +29,7 @@ from app.schemas.application import (
     DeploymentCreate,
     DeploymentData,
     DeploymentDetailData,
+    DeploymentEnvironment,
     TestDataResetData,
     TestDataResetRequest,
 )
@@ -325,15 +326,21 @@ async def list_deployments(
     session: SessionDep,
     page: Annotated[int, Query(ge=1)] = 1,
     page_size: Annotated[int, Query(ge=1, le=PAGE_SIZE_MAX)] = 20,
+    environment: Annotated[
+        DeploymentEnvironment | None, Query(description="只列這個環境的部署（P5-e2 #77）")
+    ] = None,
 ) -> SuccessResponse[list[DeploymentData]]:
     """部署紀錄（新到舊）；環境狀態由這裡推導（不另建 app_environments）。"""
     access = await visible_application(session, current, application_id=application_id)
-    base = select(Deployment).where(Deployment.application_id == access.application.id)
+    conditions = [Deployment.application_id == access.application.id]
+    if environment is not None:
+        conditions.append(Deployment.environment == environment)
+    base = select(Deployment).where(*conditions)
     total = await session.scalar(select(func.count()).select_from(base.subquery())) or 0
     rows = await session.execute(
         select(Deployment, AppVersion.version)
         .join(AppVersion, AppVersion.id == Deployment.app_version_id)
-        .where(Deployment.application_id == access.application.id)
+        .where(*conditions)
         .order_by(Deployment.created_at.desc(), Deployment.id)
         .limit(page_size)
         .offset((page - 1) * page_size)

@@ -6,6 +6,7 @@
  * Agent token 不在任何回應裡；`repo` 只有建立狀態。
  */
 
+import type { ChangeClass } from "./releases";
 import type { DepartmentRef, UserRef } from "./projects";
 
 /** 應用狀態：draft（還沒有測試版本）、testing（測試環境有版本）、published（已發布到正式環境）。 */
@@ -102,6 +103,8 @@ export interface AppVersionSummary {
   git_commit_hash: string | null;
   scan_status: AppVersionScanStatus;
   qa_status: AppVersionQaStatus;
+  /** 相對於目前正式版本的變更類型（P5-e2）；還沒判定為 null。 */
+  change_class: ChangeClass | null;
   created_at: string;
 }
 

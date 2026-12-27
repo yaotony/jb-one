@@ -1,5 +1,6 @@
 import type {
   NotificationChannel,
+  NotificationItem,
   NotificationPreference,
   NotificationPreferencesData,
   NotificationPreferencesUpdate,
@@ -50,3 +51,23 @@ export function effectiveEnabled(
   }
   return true;
 }
+
+// ---- 站內通知（頁首鈴鐺；Phase 7 #48）。登入者只能讀寫自己的通知。 ----
+
+/** 最近的通知；`meta.unread` 是未讀總數。 */
+export function listNotifications(
+  params: { unreadOnly?: boolean; page?: number; pageSize?: number } = {},
+  options?: ApiClientOptions,
+): Promise<ApiResult<NotificationItem[]>> {
+  const query = new URLSearchParams();
+  if (params.unreadOnly) query.set("unread_only", "true");
+  query.set("page", String(params.page ?? 1));
+  query.set("page_size", String(params.pageSize ?? 10));
+  return authFetch<NotificationItem[]>(`/api/v1/notifications?${query.toString()}`, {}, options);
+}
+
+export const markNotificationRead = (id: string, options?: ApiClientOptions) =>
+  authFetch<NotificationItem>(`/api/v1/notifications/${encodeURIComponent(id)}/read`, { method: "POST" }, options);
+
+export const markAllNotificationsRead = (options?: ApiClientOptions) =>
+  authFetch<{ updated: number }>("/api/v1/notifications/read-all", { method: "POST" }, options);

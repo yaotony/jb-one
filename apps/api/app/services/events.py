@@ -14,6 +14,17 @@
 
 `agent_task.failed` 也包含 Maintenance Agent 的 `rerun_task` 停掉卡住的任務（#134）。
 
+發布（P5-e2 #77；`app/services/release_events.py` 組 payload）：
+
+- `release.requested`：建立發布申請（actor＝申請者）。
+- `release.approved`：每一段核准，含申請者是 Project owner 時的自動通過（`auto=true`；
+  actor＝核准者）。
+- `release.rejected`：退回申請（actor＝退回者）。
+- `release.deployed`／`release.failed`：發布的正式部署成功／失敗（部署失敗、正式版本已改變、
+  佇列無法使用；actor＝申請者）。
+- `deployment.rolled_back`：正式環境回復完成（部署當下的自動回復、觀察期回復、手動回復；
+  actor＝手動回復的人，自動為 NULL）。
+
 **廣播與副本**（P6-b，#62）：`emit_event` 先寫一筆廣播事件（`target_flow_id` NULL，送
 `jb-one-events`），再在同一個交易查同 Project、同觸發型別、active 的自動化流程，每條各寫一筆副本
 （`target_flow_id`＝流程 ID，payload 多 `flow_id`、`source_event_id`，
@@ -42,11 +53,26 @@ SPECIFICATION_CONFIRMED = "specification.confirmed"
 AGENT_TASK_COMPLETED = "agent_task.completed"
 AGENT_TASK_FAILED = "agent_task.failed"
 SCHEDULE_TICK = "schedule.tick"
+RELEASE_REQUESTED = "release.requested"
+RELEASE_APPROVED = "release.approved"
+RELEASE_REJECTED = "release.rejected"
+RELEASE_DEPLOYED = "release.deployed"
+RELEASE_FAILED = "release.failed"
+DEPLOYMENT_ROLLED_BACK = "deployment.rolled_back"
+RELEASE_EVENT_TYPES: tuple[str, ...] = (
+    RELEASE_REQUESTED,
+    RELEASE_APPROVED,
+    RELEASE_REJECTED,
+    RELEASE_DEPLOYED,
+    RELEASE_FAILED,
+    DEPLOYMENT_ROLLED_BACK,
+)
 EVENT_TYPES: tuple[str, ...] = (
     SPECIFICATION_CONFIRMED,
     AGENT_TASK_COMPLETED,
     AGENT_TASK_FAILED,
     SCHEDULE_TICK,
+    *RELEASE_EVENT_TYPES,
 )
 # 畫面與通知用的中文名稱（自動化中心的觸發型別、通知偏好、通知版型共用）
 EVENT_LABELS: dict[str, str] = {
@@ -54,6 +80,12 @@ EVENT_LABELS: dict[str, str] = {
     AGENT_TASK_COMPLETED: "AI 任務完成",
     AGENT_TASK_FAILED: "AI 任務失敗",
     SCHEDULE_TICK: "排程",
+    RELEASE_REQUESTED: "發布申請",
+    RELEASE_APPROVED: "發布核准",
+    RELEASE_REJECTED: "發布退回",
+    RELEASE_DEPLOYED: "發布完成",
+    RELEASE_FAILED: "發布失敗",
+    DEPLOYMENT_ROLLED_BACK: "正式環境回復",
 }
 # 只能送給指定流程的型別（呼叫端一定要帶 target_flow_id）
 TARGETED_ONLY_EVENT_TYPES: tuple[str, ...] = (SCHEDULE_TICK,)

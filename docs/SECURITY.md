@@ -127,7 +127,7 @@
 - **應用專屬衍生金鑰**：`HMAC-SHA256(SERVICE_SIGNING_SECRET, "jb-one/service-signing/v1/" + app_code)`（測試環境；P5-e1 起正式環境的 context 是 `"jb-one/service-signing/v1/production/" + app_code`，兩個環境的金鑰不同，見〈應用正式環境〉）。部署時注入服務的是這個值，一個應用的服務（可能是 AI 寫的程式碼）被攻破，偽造不了別的應用的身分，也拿不到主金鑰。同一個應用的服務共用同一把金鑰，簽章裡的 `service` 欄位區分目標。
 - **簽章協定 v1**（細節與測試向量見 [CODE_SERVICES.md](CODE_SERVICES.md)）：簽 `版本、時間戳、應用代碼、服務名、使用者 id、部門 id`；驗章先檢查 header 齊全、值不含換行、時間戳是純數字、應用與服務相符，再用常數時間比對簽章，最後才檢查時效，所以「過期」只會出現在真的簽過的請求上。沒有簽章或簽章不符一律 401。
 - **header 過濾**：代理轉送時移除 `Authorization`、`Cookie`、`Proxy-Authorization`、hop-by-hop header、所有 `X-JB-One-*`（使用者無法偽造身分 header）與 Next.js 內部用的 `x-middleware-*`、`x-nextjs-*`，回應移除 `Set-Cookie` 與 `Access-Control-*`。平台的登入 token 與 refresh cookie 不會送到服務。
-- **代理權限**：必須登入、看得到應用、而且是專案成員（IT Admin 等有 `applications.read` 但不是成員的人回 403）；專案封存後回 404。轉送位址只來自測試部署的 `plan.services`（正式環境的服務代理尚未實作），使用者不能指定目標（沒有 SSRF 面）；路徑 percent-encode，含 `.`／`..` 段落拒絕。沒有任何應用相關權限碼的人，連應用代碼存不存在都探不出來。
+- **代理權限**：測試環境路徑（`/apps/{code}/test/svc/...`，舊的 `/apps/{code}/svc/...` 是別名）必須登入、看得到應用、而且是專案成員（IT Admin 等有 `applications.read` 但不是成員的人回 403）；專案封存後回 404。**正式環境路徑（`/apps/{code}/prod/svc/...`，P5-e2 #77）要求應用已發布，而且使用者在正式版本的 DSL 有應用角色（明確指派或 `default: true` 的角色，與 runtime 同一套規則；沒有角色 403 `APP_ACCESS_DENIED`），不要求是專案成員**，專案封存後同樣回 404，簽章用正式環境的金鑰。轉送位址只來自該環境目前版本最新一筆成功部署的 `plan.services`，使用者不能指定目標（沒有 SSRF 面）；路徑 percent-encode，含 `.`／`..` 段落拒絕。沒有任何應用相關權限碼的人，連應用代碼存不存在都探不出來。
 - **上游 401 不原樣轉回**：服務拒絕平台簽章時回 502 `SERVICE_SIGNATURE_REJECTED` 並記 warning；原樣轉 401 會讓前端誤判登入過期而一直 refresh。
 - **日誌**只記 `app_code`、`service`、`method`、`status`、`duration_ms`，不記 header 與簽章；httpx 的 INFO 日誌（含完整 URL 與 query string）已關閉。
 - **TTL 與重放**：預設 60 秒。**簽章不涵蓋 method、path 與 body**（平台轉送的是解碼後的路徑，httpx 會重新編碼，Starlette 與 Next 讀到的編碼也不一致，簽進去會讓非 ASCII 或含空白的路徑驗不過），所以 60 秒內可以對同一個服務、同一個身分重放任意請求。刻意的取捨，前提是**服務 container 只能從平台或 runtime 的網路連到**（不對外發布 port，部署票要保證）。要更嚴可以改簽 method＋path，代價是編碼要正規化。
@@ -185,15 +185,28 @@ A05～A07 寫程式碼的能力完全由程式碼定義的工具決定（ADR-000
 
 ### 應用正式環境（P5-e1 #139，ADR-0020）
 
-- **沒有任何公開端點能建立正式部署**：`POST /applications/{id}/deployments` 只接受 `environment=test`（帶 `production` 回 422），正式部署與回復只由 worker 的內部函式 `deploy_production`／`rollback_production` 觸發（之後 P5-e2 的核准流程與 P7-h 的觀察期回復才會呼叫）。測試斷言 OpenAPI 沒有任何能建立 `environment=production` 部署的路由。AI 不能部署正式環境（ADR-0008）。
+- **沒有任何公開端點能直接建立正式部署**：`POST /applications/{id}/deployments` 只接受 `environment=test`（帶 `production` 回 422），正式部署與回復只由 worker 的內部函式 `deploy_production`／`rollback_production` 執行；呼叫它們的只有發布申請核准後的 worker 任務、手動回復的 worker 任務（P5-e2 #77，見〈發布申請與兩段核准〉）與之後 P7-h 的觀察期回復。測試斷言 OpenAPI 沒有任何能建立 `environment=production` 部署的路由。AI 不能部署正式環境（ADR-0008）。
 - **資料結構只做加法、永不 DROP**：正式部署遇到改型別、關聯實體、縮短長度、既有欄位改必填或唯一、新唯一索引遇重複一律擋下（空表也擋）；拿掉的實體、欄位、enum 選項、簽核狀態保留不動。回復只切版本指標，不還原資料。
 - **每次正式部署前備份**：ops-worker 對 `app_<code>` 做 `pg_dump`，備份失敗就不部署（`APP_BACKUP_FAILED`，runtime 沒被呼叫）。備份檔是該應用正式資料的完整副本（含使用者輸入的業務資料），放在 `<BACKUP_DIR>/apps/<code>/<deployment_id>.dump`（volume `backups`，只有 ops-worker 掛載可寫），沒有另外加密，主機與備份磁碟的存取權限要和資料庫同等級；`deployments.backup_path` 只記路徑。保留份數 `APP_BACKUP_KEEP`。人工還原步驟見 [OPERATIONS.md](OPERATIONS.md)「應用正式環境的備份與還原」。
 - **憑證分環境**：`app_secrets` 的 `environment` 欄位（`test`／`production`），部署只解密並注入同一個環境的憑證；正式環境的憑證不會進測試容器，反之亦然。缺正式憑證時部署停在 `waiting_secrets`，不啟動任何容器。
 - **簽章金鑰分環境**：測試環境維持 P4-b 的 `HMAC-SHA256(SERVICE_SIGNING_SECRET, "jb-one/service-signing/v1/" + app_code)`（既有容器不用重建）；正式環境是 `"jb-one/service-signing/v1/production/" + app_code`，兩個環境的金鑰不同，測試容器偽造不了正式環境的簽章。
-- **程式碼服務的正式容器**：容器名稱 `jb-one-svc-prod-<雜湊>`、標籤 `jb-one.environment=production`，隔離參數同測試環境（非 root、唯讀、不發布 port、只接 `code-services` 網路）；`DATABASE_URL` 樣板的 `{role}`／`{schema}` 是 `app_<code>`。**平台的程式碼服務代理（`/api/v1/apps/{code}/svc/...`）目前只轉到測試環境，正式環境的服務代理還沒做**（見風險表）。
+- **程式碼服務的正式容器**：容器名稱 `jb-one-svc-prod-<雜湊>`、標籤 `jb-one.environment=production`，隔離參數同測試環境（非 root、唯讀、不發布 port、只接 `code-services` 網路）；`DATABASE_URL` 樣板的 `{role}`／`{schema}` 是 `app_<code>`。平台的程式碼服務代理的正式環境路徑是 `/api/v1/apps/{code}/prod/svc/...`（P5-e2 #77，存取規則見〈程式碼服務簽章與代理〉）。
 - **有服務自帶 migration 的版本不能上正式環境**（`SERVICE_MIGRATION_UNSUPPORTED`，不備份、不碰 schema、不啟動容器）：服務 migration 的資料庫角色與執行機制還沒有。
 - **應用健康檢查**：`GET /runtime/internal/apps/{code}/health?environment=` 以請求角色讀 `schema_meta`，驗證角色與權限真的可用；失敗時 `current_version_id` 不切換並自動回復（`APP_HEALTH_CHECK_FAILED`）。
 - **稽核**：`application.production_deployed`、`application.production_rolled_back`（誰觸發、版本、備份路徑、原因、結果）；SSE `deploy.completed`／`deploy.rolled_back` 的 payload 有 `environment`。
+
+### 發布申請與兩段核准（P5-e2 #77，ADR-0008）
+
+流程與核准矩陣見 [RELEASE_PROCESS.md](RELEASE_PROCESS.md)。
+
+- **AI 不能發布**：發布申請、核准、退回、取消與正式環境回復的端點（`api/v1/releases.py`）只接受使用者的 access token（`CurrentUserDep`），沒有內部簽章、服務 token 或 Agent 的入口；測試（`apps/api/tests/test_release_rollback.py` 的 `test_release_endpoints_only_accept_user_tokens`）斷言沒帶 token 與帶偽造的內部簽章都回 401、OpenAPI 的每個發布與回復端點都要求 `HTTPBearer`。
+- **Agent 沒有任何發布工具**：Agent 的工具清單（`TOOLS`、`AGENT_TOOLS`、各階段定義的 `tools`／`model_tools`）沒有名稱含 `publish`、`approve`、`rollback`、`production`、`release_request`、`deploy` 的工具，唯一碰到部署的是 A12 的唯讀 `query_deployments`，且沒有 `release`／`production` 分類，由 `apps/agent-engine/tests/test_engine_release_guard.py` 守住；A12 的白名單修復動作（唯一會自動動手的 Agent）沒有發布、核准、回復或部署的動作，由 `test_maintenance_agent_whitelist_cannot_publish_or_roll_back` 守住。A11 的三個階段（`app_release`、`build`、`deployment`）是平台邏輯、不呼叫模型，也沒有發布工具。
+- **worker 任務自己再驗證**：`jb_one.run_release` 只接受 `release_request_id`（版本由申請決定，不接受任意應用或版本），申請必須是 `approved`、核准紀錄完整（owner 階段已核准；`code`／`destructive` 另有 IT Admin 階段核准，核准者不是申請者也不是 owner 階段的核准者）、正式版本仍是申請時的 `base_version_id`，才轉 `deploying` 呼叫 `deploy_production`。`jb_one.run_production_rollback` 只接受 `triggered_by=user`、`queued` 的正式回復部署（`auto_rollback`、`maintenance` 的不執行）。測試：`test_worker_tasks_only_run_approved_releases_and_user_rollbacks`。
+- **兩段核准的職責分離**：owner 階段由該 Project 的 owner 成員核准，**不能是申請者**（申請者本人是 Project owner 時 owner 階段在建立申請時自動通過，寫 `auto=true` 與稽核 `release.owner_auto_approved`）；`code`、`destructive` 還要 IT Admin 階段，核准者需要權限碼 `releases.approve.admin`（System Admin、IT Admin），**不能是申請者，也不能是 owner 階段的核准者**（IT Admin 自己是 Project owner 並提出申請時，一定要另一位 IT Admin 核准）。順序錯誤 409、不符資格 403、看不到應用 404。退回必填意見，退回後不能再核准；取消只限申請者。同一個應用同時只能有一筆進行中的申請（部分唯一索引）。
+- **閘門在最後一段核准時再檢查一次**：核准與部署之間版本、掃描、憑證或正式版本若改變，核准被擋下（409）或申請在部署前轉 `failed`（`RELEASE_BASE_CHANGED`），不會用過期的檢查結果部署。閘門不通過的錯誤只列項目與名稱（憑證只列名稱，不列值）。
+- **正式環境回復的權限**：Project owner 或 `applications.manage`，原因必填並寫稽核 `application.production_rollback_requested`；目標必須曾在正式環境部署成功過；回復只切版本指標與服務 image，不還原資料（ADR-0020）。
+- **稽核與通知**：每個狀態轉換都寫稽核（`release.*`，誰、何時、應用、版本、變更類型、意見）。平台事件（`release.requested`、`release.approved`、`release.rejected`、`release.deployed`、`release.failed`、`deployment.rolled_back`）的 payload 只有摘要，**不含申請說明與核准意見**；意見只在稽核與申請明細。站內通知依動作送給申請者、Project owner 或有 `releases.approve.admin` 的人（見 RELEASE_PROCESS.md）。
+- **QA 閘門預設關閉**：`RELEASE_REQUIRE_QA_PASSED` 預設 `false`（QA Agent P5-b1 完成前沒有 QA 結果可以要求），所以目前發布只擋資安掃描與其他閘門，QA 不擋；P5-b1 完成後要改成 `true`（見風險表）。
 
 ### Nginx 反向代理（P5-e1 #139）
 
@@ -265,10 +278,11 @@ Agent 能做什麼完全由程式碼裡的工具清單決定（`apps/agent-engin
 | A03 應用架構（`app_skeleton`）、A05 資料模型（`data_model`）、A04 UI（`ui`）、A08 流程（`workflow`） | 各自的提交工具（`submit_app_skeleton`、`submit_data_model`、`submit_pages`、`submit_approvals`）與唯讀的 `read_dsl_schema` | — | 已確認的需求文件、專案摘要、前面階段的 DSL 片段、上一版 DSL；`read_dsl_schema` 回傳的是 DSL 的 JSON Schema（純函式，沒有 IO），不是資料庫 schema |
 | A05 資料庫設計（`database`）、A06 後端、A07 前端 | `repo.read_tree`、`repo.read_file`、`repo.write_files`、`contract.read`、`dsl.read`、`sandbox.read_result`、`submit_work`（A05 不含 `sandbox.read_result`、寫入限 migration 與合成資料；細節見〈程式碼階段的 Agent 工具邊界〉） | `repo.open_pr`、`sandbox.run_checks`（A06、A07） | 該應用的 repo（Agent token）、已確認的合約與 DSL、建置結果 |
 | A12 維運 | `query_logs`、`query_metrics`、`query_task_records`、`query_deployments`、`submit_diagnosis` | `execute_remediation` | 日誌、指標、任務與部署的中繼資料 |
-| `app_release`、`build`、`deployment`（A11，平台邏輯、不呼叫模型） | 無 | `app_release`：無工具；`build`、`deployment`：註冊表只記 `sandbox.read_result` | — |
+| `app_release`、`build`、`deployment`（A11，平台邏輯、不呼叫模型；P5-e2 #77 起 A11 標為已實作） | 無 | `app_release`：無工具；`build`、`deployment`：註冊表只記 `sandbox.read_result` | — |
 
 - **沒有任何工具能連資料庫或讀應用資料**：整份清單沒有資料庫、SQL、HTTP（一般網路）、shell 的工具，也沒有「資料庫」這個工具分類（`ToolCategory` 是封閉集合）；Metadata 的四個 DSL Agent 的輸入（`GenerationInputs`）沒有任何應用資料列欄位。Agent 需要的上下文（需求文件、合約、DSL、既有服務清單）一律由 worker 唯讀提供。
 - **測試守住（`apps/agent-engine/tests/`）**：`test_engine_generation.py`（四個 DSL 階段的 `tools ⊆ {read_dsl_schema}`、`model_tools` 只有提交工具與 `read_dsl_schema`、`GenerationInputs` 與 `AppReleaseInputs` 欄位固定、`app_release` 沒有工具）、`test_engine_architect_contract.py`（逐一檢查所有已註冊階段的工具名稱不含 `db`／`sql`／`database`／`http`／`fetch`／`shell`／`exec`／`query`／`schema` 片段，唯一例外是 `read_dsl_schema`）、`test_engine_code_agents.py`（A05～A07 的工具清單沒有資料庫、shell、網路工具；沒有被授權的工具呼叫會被拒）、`test_engine_maintenance.py`（A12 的註冊表沒有 `database` 類工具、分類集合不含 `database`）。
+- **沒有發布工具**（P5-e2 #77）：整份清單沒有任何發布、核准、回復或部署的工具（A12 只有唯讀的 `query_deployments`），由 `test_engine_release_guard.py` 守住，見〈發布申請與兩段核准〉。
 - **限制**：這是程式碼層面的邊界。Agent 與 Gateway 跑在 worker 程序內，worker 的資料庫連線是平台擁有者帳號（見〈資料庫角色矩陣〉與風險表），所以資料庫權限本身不會擋住 worker 程式碼的改動；新增任何能讀資料的工具都要先更新 `AGENT_RULES.md` 並經 review（見「之後要守的規則」）。
 
 ### 資料庫角色矩陣（P3-b #81，migration 0010）
@@ -538,7 +552,8 @@ Metadata Runtime（#82）不用平台擁有者帳號連線，而是用兩個受�
 | Prometheus lifecycle API 沒有認證 | ops-worker 需要 `/-/reload`；能進 compose 網路的人也能 reload 或關掉 Prometheus | 有需要時在 Prometheus 前加反向代理認證 |
 | Prometheus／Alertmanager／Loki 沒有認證 | 只靠不對主機開 port 與 compose 內部網路隔離；能進 compose 網路的人可以讀全部指標與日誌 | 有需要時加反向代理認證 |
 | Grafana 沒有 HTTPS、沒有 MFA | Nginx 已建立（P5-e1），但**沒有轉送 Grafana**，仍只綁 127.0.0.1，維運用 SSH tunnel 存取；要對外時要另外加 Nginx location（TLS 已有）並解決 MFA | Grafana 要對外前 |
-| 正式環境的程式碼服務代理尚未實作（P5-e1） | 平台的程式碼服務代理 `/api/v1/apps/{code}/svc/...` 只讀測試部署的 `plan.services`，正式環境的服務容器已啟動並健康檢查，但使用者從正式環境的畫面呼叫不到；正式環境與測試環境的簽章金鑰、憑證已分開 | 之後的票（與代理搬到 runtime 一併處理） |
+| 發布的 QA 閘門預設關閉（P5-e2 #77） | `RELEASE_REQUIRE_QA_PASSED` 預設 `false`：QA Agent（P5-b1）完成前沒有 QA 結果可以要求，所以發布只擋資安掃描與其他閘門，沒有通過 QA 的版本也能申請與核准 | P5-b1 完成後把預設改成 `true`；在那之前核准者要自行確認測試結果 |
+| 同一個人可以同時是 Project owner 與 IT Admin（P5-e2 #77） | 一人兼兩個角色時，owner 階段與 IT Admin 階段在同一筆申請裡只能由他核准其中一段（IT Admin 階段不能是 owner 階段的核准者，申請者本人也不能核准），所以 `code`／`destructive` 一定要另一位 IT Admin；沒有第二位 IT Admin 時這類申請停在 `owner_approved`，要取消或另請 IT Admin | 維持；至少保留兩位有 `releases.approve.admin` 的人 |
 | 應用 schema 備份檔沒有加密（P5-e1） | `<BACKUP_DIR>/apps/<code>/*.dump` 含正式環境的完整業務資料，只靠 volume `backups` 的主機權限；備份在同一個 volume，主機磁碟損壞時備份一起遺失（與平台資料庫備份相同的限制） | 異地備份與加密；備份 volume 的存取權限與資料庫同等級 |
 | 正式環境沒有自動還原資料（P5-e1，ADR-0020） | 回復只切版本指標，不還原資料；資料損毀要由人工用備份檔還原（見 `OPERATIONS.md`），還原期間需停止寫入 | 評估自動化還原演練 |
 | A12 的 `rerun_task` 會停止「看起來卡住」的任務 | 前置檢查以「這次執行超過任務逾時」判斷卡住；若 worker 其實還活著，舊的執行可能與重跑的執行同時存在（舊的那次在下一次模型呼叫前檢查時，任務狀態是 queued／running，不會停下）。同一任務最多重跑一次 | 觀察實際發生率；必要時在 worker 加執行 id 比對 |
@@ -591,6 +606,7 @@ P4-a（#47）～P4-g（#55）各 PR 的風險與取捨合併成這一份（P4-h 
 | `contracts.confirm` | Project Owner、System Admin、IT Admin | 確認服務合約（`POST /specifications/{id}/confirm` 的合約分支）；非專案 owner 還要「可寫入該專案」，所以平台角色是 Project Owner 但不是這個專案的 owner 時回 403 |
 | `gitea.admin` | System Admin、IT Admin | 檢視 Gitea 設定與備份狀態——**目前沒有端點使用它** |
 | `app_secrets.manage` | System Admin、IT Admin | `PUT /applications/{id}/secrets`（填寫或刪除應用憑證）；`GET` 另外專案 owner 與 `applications.manage` 也可以看（只有名稱與是否已設定） |
+| `releases.approve.admin`（P5-e2 #77） | System Admin、IT Admin | `POST /releases/{id}/approve`、`/reject` 的 IT Admin 階段（`code`、`destructive` 的申請，核准者不能是申請者或 owner 階段的核准者）、`GET /releases?awaiting_me=true` 的 IT Admin 階段。申請、owner 階段、取消、回復沿用 Project 成員資格與 `applications.read`／`applications.manage`，不新增權限碼 |
 | `security.manage`（P5-c #74） | System Admin、IT Admin | `PUT /security/settings`（門檻）、`GET`／`POST /security/exceptions`、`DELETE /security/exceptions/{id}`（撤銷）。讀 findings、最近掃描、門檻不需要權限碼（應用可見性；門檻登入即可讀） |
 
 **owner 待決**：IT Admin 目前因為「全部扣掉 `users.manage`、`roles.manage`」的規則而擁有 `contracts.confirm`（#40 只寫 Project Owner）。IT Admin 能代替 Owner 確認服務合約、花 Token，是否保留要 owner 決定（見 `PHASE_4_REPORT.md`）。
@@ -602,7 +618,7 @@ P4-a（#47）～P4-g（#55）各 PR 的風險與取捨合併成這一份（P4-h 
 - Agent 的工具權限定義在程式碼，不能用 API 放大（ADR-0005）。新增任何能讀取資料的工具都要先更新 `AGENT_RULES.md` 並經 review。
 - 第一版對話只有 Anthropic Provider、embedding 有 Voyage 與 OpenAI（`AI_EMBEDDING_PROVIDER` 擇一）；新增 Provider 要走同一個 Gateway、同一套遮罩與 `llm_calls`（ADR-0014、0018）。
 - Agent 對 Gitea 的權限限縮到單一應用 repo，不能直接 push `main`（ADR-0006；#47 落實在 token 與分支保護，#53 的 repo 工具一律用該應用的 Agent token；合併 PR 是平台的測試環境部署階段用管理 token 做的，Agent 沒有合併工具。新增 Agent 的 repo 工具時不能用管理 token）。
-- 正式環境發布一律人工核准（ADR-0008）。
+- 正式環境發布一律人工核准（ADR-0008；P5-e2 #77 已實作兩段核准，發布、核准、回復端點只接受使用者 token，新增任何會碰到發布或回復的入口都要維持，並更新 `test_engine_release_guard.py` 與 `test_release_rollback.py` 的斷言）。
 - Project 相關 API（含 Agent 任務、日誌、SSE）套用同一套可見性檢查，且要有權限測試（ADR-0010）。
 - SSO 不自動建立帳號（ADR-0013）。
 - 密碼用 Argon2id；SSO 用 OIDC Authorization Code + PKCE（規格書 3.2、6.2）。

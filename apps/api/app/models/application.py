@@ -11,7 +11,7 @@
   （`services`，ADR-0002）＋應用 repo 的 commit（`git_commit_hash`）。`version` 在同一應用內遞增。
 - `deployments`：部署紀錄，環境 `test`／`production`（P5-e1 #139）；`plan`／`log` 存 DDL 計畫與
   執行結果。`triggered_by` 記觸發來源；正式部署另有 `backup_path`（部署前的應用 schema 備份）、
-  回復的 `rollback_reason`、發布申請 `release_request_id`（P5-e2 建表後補 FK）。
+  回復的 `rollback_reason`、發布申請 `release_request_id`（P5-e2 #77 的 FK）。
   同一個應用同時只能有一筆 queued／running 的正式部署（部分唯一索引）。
 - `app_role_assignments`：把使用者、部門（可含下層）或平台角色指派到 DSL 宣告的應用角色，三選一。
 - `app_repositories`：應用 repo 的建立狀態與加密的 Agent token。獨立成一張表，讓之後只給 worker
@@ -37,7 +37,6 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
-    Uuid,
     text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
@@ -51,6 +50,8 @@ APP_VERSION_STATUSES = ("validated", "deployed", "superseded", "rejected")
 APP_VERSION_SCAN_STATUSES = ("not_run", "passed", "failed", "not_applicable")
 # QA（P5-b1 寫入、P5-e2 讀取；P5-e1 #139 只建欄位）
 APP_VERSION_QA_STATUSES = ("not_run", "running", "passed", "failed")
+# 最近一次發布申請算出的變更類型（P5-e2 #77；與 release_requests.change_class 相同）
+APP_VERSION_CHANGE_CLASSES = ("dsl_only", "code", "destructive")
 DEPLOYMENT_ENVIRONMENTS = ("test", "production")
 # 部署的觸發來源（P5-e1 #139）：使用者在畫面操作、AI 任務、發布核准（P5-e2）、部署當下的自動回復、
 # 維運（P7-h 觀察期回復等）
@@ -106,6 +107,10 @@ class AppVersion(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         CheckConstraint("version > 0", name="version_positive"),
         CheckConstraint(_in("scan_status", APP_VERSION_SCAN_STATUSES), name="scan_status_valid"),
         CheckConstraint(_in("qa_status", APP_VERSION_QA_STATUSES), name="qa_status_valid"),
+        CheckConstraint(
+            f"change_class IS NULL OR {_in('change_class', APP_VERSION_CHANGE_CLASSES)}",
+            name="change_class_valid",
+        ),
     )
 
     application_id: Mapped[uuid.UUID] = mapped_column(
@@ -132,6 +137,8 @@ class AppVersion(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     git_commit_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     scan_status: Mapped[str] = mapped_column(String(20), nullable=False, server_default="not_run")
     qa_status: Mapped[str] = mapped_column(String(20), nullable=False, server_default="not_run")
+    # 最近一次發布申請算出的變更類型（P5-e2 #77）；還沒申請過是 NULL
+    change_class: Mapped[str | None] = mapped_column(String(20), nullable=True)
 
 
 class Deployment(UUIDPrimaryKeyMixin, TimestampMixin, Base):
@@ -176,8 +183,12 @@ class Deployment(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     rollback_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     # 正式部署前 pg_dump 的應用 schema 備份檔（`<BACKUP_DIR>/apps/<code>/<deployment_id>.dump`）
     backup_path: Mapped[str | None] = mapped_column(String(500), nullable=True)
-    # 發布申請（P5-e2 建表後補 FK）
-    release_request_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    # 發布申請（P5-e2 #77）：發布觸發的正式部署與它的自動回復都帶這個值
+    release_request_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("release_requests.id", ondelete="SET NULL", use_alter=True),
+        nullable=True,
+        index=True,
+    )
 
 
 class AppRoleAssignment(UUIDPrimaryKeyMixin, TimestampMixin, Base):

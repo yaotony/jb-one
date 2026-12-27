@@ -118,6 +118,13 @@ describe("activeHref", () => {
     expect(activeHref("/automation/schedules", NAV_ITEMS)).toBe("/automation/flows");
     expect(activeHref("/automation/integrations", NAV_ITEMS)).toBe("/automation/flows");
   });
+
+  it("發布核准只點亮自己，不同時點亮應用程式中心；應用明細仍點亮應用程式中心", () => {
+    expect(activeHref("/applications/releases", NAV_ITEMS)).toBe("/applications/releases");
+    expect(activeHref("/applications/releases/r-1", NAV_ITEMS)).toBe("/applications/releases");
+    expect(activeHref("/applications/a-1", NAV_ITEMS)).toBe("/applications");
+    expect(activeHref("/applications/mine", NAV_ITEMS)).toBe("/applications");
+  });
 });
 
 describe("維運中心選單（P7-d）", () => {

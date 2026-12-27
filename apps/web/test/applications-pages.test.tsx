@@ -7,6 +7,7 @@ import MyApplicationsPage from "@/app/applications/mine/page";
 import ApplicationsPage from "@/app/applications/page";
 
 import { departments, fail, mockApi, ok } from "./admin-helpers";
+import { makePreview } from "./release-fixtures";
 import { makeApplication, makeDeployment, makeRoles, makeVersion, makeVersionDetail } from "./application-fixtures";
 
 let pathname = "/applications";
@@ -220,12 +221,89 @@ describe("應用明細 /applications/[id]", () => {
     permissions = [];
   });
 
-  it("標頭：代碼與狀態；發布按鈕 disabled 並標示 Phase 5", async () => {
+  it("標頭：代碼與狀態；有測試版本時「申請發布」可按", async () => {
     mockApi(baseRoutes());
     await renderDetail();
     expect(screen.getByText("代碼 it_request・狀態 測試中")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "發布到正式環境" })).toBeDisabled();
-    expect(screen.getByText("Phase 5 起提供")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "申請發布" })).toBeEnabled();
+  });
+
+  it("按「申請發布」開啟對話框，預覽的是目前測試版本", async () => {
+    const api = mockApi({
+      ...baseRoutes(),
+      "GET /api/v1/applications/a-1/releases/preview": () => ok(makePreview()),
+    });
+    await renderDetail();
+    await userEvent.setup().click(screen.getByRole("button", { name: "申請發布" }));
+    expect(await screen.findByRole("dialog", { name: "申請發布" })).toBeInTheDocument();
+    await screen.findByText("v1 → v2");
+    expect(api.calls.find((c) => c.key.endsWith("/releases/preview"))!.url.searchParams.get("version_id")).toBe("v-2");
+  });
+
+  it("沒有測試版本：「申請發布」disabled 並說明", async () => {
+    mockApi({
+      "GET /api/v1/applications/a-1": () => ok(makeApplication({ test_version_id: null, test_version: null })),
+    });
+    await renderDetail();
+    expect(screen.getByRole("button", { name: "申請發布" })).toBeDisabled();
+    expect(screen.getByText("先部署一個版本到測試環境才能申請發布")).toBeInTheDocument();
+  });
+
+  it("?tab=releases 直接開啟「發布」分頁", async () => {
+    mockApi({
+      ...baseRoutes(),
+      "GET /api/v1/applications/a-1/releases": () => ok([], page(0)),
+      "GET /api/v1/applications/a-1/deployments": () => ok([], page(0)),
+    });
+    pathname = "/applications/a-1";
+    render(
+      await ApplicationDetailPage({
+        params: Promise.resolve({ id: "a-1" }),
+        searchParams: Promise.resolve({ tab: "releases" }),
+      }),
+    );
+    await screen.findByRole("heading", { level: 1, name: "IT 需求單" });
+    expect(screen.getByRole("tab", { name: "發布" })).toHaveAttribute("aria-selected", "true");
+    expect(await screen.findByText("還沒有發布申請")).toBeInTheDocument();
+  });
+
+  it("?tab=versions&from=&to= 直接開啟版本比較（發布申請明細的深連結）", async () => {
+    const api = mockApi({
+      ...baseRoutes(),
+      "GET /api/v1/applications/a-1/versions": () => ok([makeVersion()], page(1)),
+      "GET /api/v1/applications/a-1/versions/compare": () =>
+        ok({
+          from_version: { id: "v-1", version: 1, git_commit_hash: null, dsl_version: "1.0" },
+          to_version: { id: "v-2", version: 2, git_commit_hash: null, dsl_version: "1.0" },
+          services: [],
+          dsl_changes: [],
+          dsl_changes_truncated: false,
+        }),
+    });
+    pathname = "/applications/a-1";
+    render(
+      await ApplicationDetailPage({
+        params: Promise.resolve({ id: "a-1" }),
+        searchParams: Promise.resolve({ tab: "versions", from: "v-1", to: "v-2" }),
+      }),
+    );
+    expect(await screen.findByRole("region", { name: "版本比較" })).toBeInTheDocument();
+    const compare = api.calls.find((c) => c.key.endsWith("/versions/compare"))!;
+    expect(compare.url.searchParams.get("from")).toBe("v-1");
+    expect(compare.url.searchParams.get("to")).toBe("v-2");
+  });
+
+  it("不認得的 ?tab= 回到概覽", async () => {
+    mockApi(baseRoutes());
+    pathname = "/applications/a-1";
+    render(
+      await ApplicationDetailPage({
+        params: Promise.resolve({ id: "a-1" }),
+        searchParams: Promise.resolve({ tab: "nope" }),
+      }),
+    );
+    await screen.findByRole("heading", { level: 1, name: "IT 需求單" });
+    expect(screen.getByRole("tab", { name: "概覽" })).toHaveAttribute("aria-selected", "true");
   });
 
   it("404：找不到或沒有權限", async () => {
@@ -234,7 +312,7 @@ describe("應用明細 /applications/[id]", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("找不到這個應用，或你沒有權限查看");
   });
 
-  it("四個分頁可切換，tab 有 aria-selected", async () => {
+  it("分頁可切換，tab 有 aria-selected", async () => {
     mockApi({
       ...baseRoutes(),
       "GET /api/v1/applications/a-1/versions": () => ok([makeVersion()], page(1)),
@@ -249,6 +327,7 @@ describe("應用明細 /applications/[id]", () => {
       "概覽",
       "版本",
       "部署紀錄",
+      "發布",
       "應用角色指派",
     ]);
     expect(screen.getByRole("tab", { name: "概覽" })).toHaveAttribute("aria-selected", "true");
@@ -336,7 +415,7 @@ describe("應用明細 /applications/[id]", () => {
     );
     expect(within(rows[0]!).getByText("已部署")).toHaveAttribute("data-tone", "ok");
     expect(within(rows[1]!).getByText("已取代")).toHaveAttribute("data-tone", "gray");
-    expect(within(rows[1]!).getAllByText("—").length).toBe(4);
+    expect(within(rows[1]!).getAllByText("—").length).toBe(5);
 
     await u.click(within(rows[0]!).getByRole("button", { name: "檢視 DSL" }));
     const pre = await screen.findByLabelText("DSL 原文");

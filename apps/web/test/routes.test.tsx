@@ -121,7 +121,7 @@ describe("路由 /projects/[id]", () => {
 });
 
 describe("路由 /applications/[id]", () => {
-  it("掛載成功，側欄「應用程式中心」高亮，顯示應用名稱與四個分頁", async () => {
+  it("掛載成功，側欄「應用程式中心」高亮，顯示應用名稱與五個分頁", async () => {
     pathname = "/applications/a-1";
     vi.stubGlobal("fetch", routeFetch());
     render(
@@ -130,7 +130,7 @@ describe("路由 /applications/[id]", () => {
       </AppShell>,
     );
     expect(await screen.findByRole("heading", { level: 1, name: "IT 需求單" })).toBeInTheDocument();
-    expect(screen.getAllByRole("tab")).toHaveLength(4);
+    expect(screen.getAllByRole("tab")).toHaveLength(5);
     const sidebar = screen.getByRole("complementary", { name: "側邊導覽" });
     expect(within(sidebar).getByRole("link", { current: "page" })).toHaveAttribute("href", "/applications");
   });
@@ -156,7 +156,7 @@ describe("路由 /projects/[id]/workspace", () => {
 });
 
 describe("側欄選單", () => {
-  it("未登入時列出全部十五個選項（登入後依權限過濾）", () => {
+  it("未登入時列出全部十六個選項（登入後依權限過濾）", () => {
     pathname = "/";
     render(<AppShell>{null}</AppShell>);
     const links = within(screen.getByRole("navigation", { name: "主選單" })).getAllByRole("link");
@@ -166,6 +166,7 @@ describe("側欄選單", () => {
       "/dashboard",
       "/projects",
       "/applications",
+      "/applications/releases",
       "/agents",
       "/ops/monitoring",
       "/ops/incidents",

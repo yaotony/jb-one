@@ -1,6 +1,6 @@
 # 資料庫 ERD
 
-反映 Alembic migration `0001`～`0007`、`0009`～`0025`（`database/migrations/versions/`；套用順序 0001～0007 → 0009 → 0011～0016 → 0010 → 0017 → 0018 → 0019 → 0020 → 0021 → 0022 → 0023 → 0024 → 0025，`0008` 未使用（原本保留給 #69 的 event_outbox，最後接在 main 之後編為 `0019`）；Phase 7 的四個 migration 整合時從 `0008`～`0011` 重編為 `0013`～`0016`）與 ORM（`apps/api/app/models/`）。目前共 **51 張資料表**（不含 Alembic 自己的 `alembic_version`），以 PostgreSQL 實際 `alembic upgrade head` 後的結構核對過。改 schema 一律新增 migration，並同步本文件。
+反映 Alembic migration `0001`～`0007`、`0009`～`0026`（`database/migrations/versions/`；套用順序 0001～0007 → 0009 → 0011～0016 → 0010 → 0017 → 0018 → 0019 → 0020 → 0021 → 0022 → 0023 → 0024 → 0025 → 0026，`0008` 未使用（原本保留給 #69 的 event_outbox，最後接在 main 之後編為 `0019`）；Phase 7 的四個 migration 整合時從 `0008`～`0011` 重編為 `0013`～`0016`）與 ORM（`apps/api/app/models/`）。目前共 **53 張資料表**（不含 Alembic 自己的 `alembic_version`），以 PostgreSQL 實際 `alembic upgrade head` 後的結構核對過。改 schema 一律新增 migration，並同步本文件。
 
 | migration | 新增 |
 |---|---|
@@ -28,6 +28,7 @@
 | `0023` | `notification_preferences`、`notification_deliveries`（通知偏好與寄送紀錄，P6-c #63） |
 | `0024` | `security_findings`、`security_exceptions`、`security_settings`（資安掃描閘門，預設門檻 high）；`app_versions.scan_status`（既有資料：沒有程式碼服務的版本 `not_applicable`、其餘 `not_run`）；`agents` 的 A10 改為已實作（P5-c #74） |
 | `0025` | 應用正式環境（P5-e1 #139，ADR-0020；資料表數不變）：`deployments.environment` 加 `production`，新增 `triggered_by`（含回填）、`rollback_reason`、`backup_path`、`release_request_id`，部分唯一索引 `uq_deployments_production_in_progress`；`applications.status` 加 `published`、新增 `published_at`；`app_secrets.environment`，unique 改 `(application_id, environment, name)`；`app_versions.qa_status`。不建 DB 角色 |
+| `0026` | 發布申請與兩段核准（P5-e2 #77，ADR-0008；新增 2 張表）：`release_requests`（部分唯一索引 `uq_release_requests_application_active`：同一個應用只能有一筆進行中的申請）、`release_approvals`；`app_versions.change_class`（可 NULL）；補上 `deployments.release_request_id` 的 FK（SET NULL）與索引（既有的值先清成 NULL）；`agents` 的 A11 改為已實作、啟用。新權限碼 `releases.approve.admin` 由 seed 寫入 |
 
 ```mermaid
 erDiagram
@@ -79,6 +80,13 @@ erDiagram
     specifications |o--o{ app_versions : "source_specification_id"
     applications ||--o{ deployments : "application_id"
     app_versions ||--o{ deployments : "app_version_id"
+    applications ||--o{ release_requests : "application_id"
+    app_versions ||--o{ release_requests : "app_version_id／base_version_id"
+    users ||--o{ release_requests : "requested_by"
+    release_requests |o--o{ deployments : "release_request_id（SET NULL）"
+    deployments |o--o{ release_requests : "deployment_id（SET NULL）"
+    release_requests ||--o{ release_approvals : "release_request_id"
+    users ||--o{ release_approvals : "approver_id"
     applications ||--o{ app_role_assignments : "application_id"
     users |o--o{ app_role_assignments : "user_id"
     departments |o--o{ app_role_assignments : "department_id"
@@ -196,7 +204,7 @@ seed 的內建角色代碼：`system_admin`、`it_admin`、`department_admin`、
 | `code` | varchar(100) | NOT NULL，unique，格式 `<資源>.<動作>` |
 | `description` | text | 可 NULL |
 
-seed 的 **37 個**權限碼（定義在 `apps/api/app/core/permissions.py`）：`users.read`、`users.manage`、`departments.read`、`departments.manage`、`roles.read`、`roles.manage`、`projects.read`、`projects.create`、`projects.manage`、`conversations.read`、`conversations.write`、`audit_logs.read`、`settings.manage`、`system.health.read`，Phase 2 的 `agents.read`、`agents.manage`、`ai.usage.read`、`ai.tasks.manage`，Phase 4 的 `applications.read`、`applications.manage`、`contracts.confirm`、`gitea.admin`（P4-a #47；#40 的 `code_services.read` 併入 `applications.read`，`code_services.manage` 依 #44 改用 `applications.manage`）、`app_secrets.manage`（P4-f #54），Phase 7 的 `ops.backups.read`、`ops.backups.manage`、`ops.incidents.read`、`ops.incidents.manage`、`ops.rules.manage`、`ops.overview.read`、`ops.settings.manage`（#57）、`ops.reports.read`、`ops.reports.manage`（#59），以及 Phase 6 的 `automation.read`、`automation.manage`（#69）、`integrations.manage`（#61）、`knowledge.read`、`knowledge.manage`（#70）。
+seed 的 **39 個**權限碼（定義在 `apps/api/app/core/permissions.py`）：`users.read`、`users.manage`、`departments.read`、`departments.manage`、`roles.read`、`roles.manage`、`projects.read`、`projects.create`、`projects.manage`、`conversations.read`、`conversations.write`、`audit_logs.read`、`settings.manage`、`system.health.read`，Phase 2 的 `agents.read`、`agents.manage`、`ai.usage.read`、`ai.tasks.manage`，Phase 4 的 `applications.read`、`applications.manage`、`contracts.confirm`、`gitea.admin`（P4-a #47；#40 的 `code_services.read` 併入 `applications.read`，`code_services.manage` 依 #44 改用 `applications.manage`）、`app_secrets.manage`（P4-f #54），Phase 5 的 `security.manage`（P5-c #74）、`releases.approve.admin`（P5-e2 #77），Phase 7 的 `ops.backups.read`、`ops.backups.manage`、`ops.incidents.read`、`ops.incidents.manage`、`ops.rules.manage`、`ops.overview.read`、`ops.settings.manage`（#57）、`ops.reports.read`、`ops.reports.manage`（#59），以及 Phase 6 的 `automation.read`、`automation.manage`（#69）、`integrations.manage`（#61）、`knowledge.read`、`knowledge.manage`（#70）。
 
 ## user_roles
 
@@ -382,7 +390,7 @@ Orchestrator 的任務樹：父任務（`agent_code` A01、`task_type` generate�
 
 ## task_events（0006）
 
-SSE 的來源（事件先寫這張表、commit 後才經 Redis 推播）；沒有 `updated_at`、主鍵不是 uuid：`id` bigint identity（SSE event id）、`task_id`（FK CASCADE；0011 起可 NULL：手動建置的 `build.*` 事件不屬於任何 AI 任務）、`project_id`（FK CASCADE）、`event_type`（`task.status`、`stage.started`、`stage.completed`、`stage.failed`、`message.created`、`document.created`、`usage.updated`、`build.started`、`build.check`、`build.completed`、`build.failed`；`heartbeat` 不寫入）、`payload` jsonb、`created_at`。索引 `(project_id, id)`、`(task_id, id)`。
+SSE 的來源（事件先寫這張表、commit 後才經 Redis 推播）；沒有 `updated_at`、主鍵不是 uuid：`id` bigint identity（SSE event id）、`task_id`（FK CASCADE；0011 起可 NULL：手動建置的 `build.*` 事件不屬於任何 AI 任務）、`project_id`（FK CASCADE）、`event_type`（`task.status`、`stage.started`、`stage.completed`、`stage.failed`、`message.created`、`document.created`、`usage.updated`、`build.started`、`build.check`、`build.completed`、`build.failed`，以及 P5-e2 起的 `release.requested`／`approved`／`rejected`／`deploying`／`deployed`／`failed`、`rollback.started`／`completed`；`heartbeat` 不寫入）、`payload` jsonb、`created_at`。索引 `(project_id, id)`、`(task_id, id)`。
 
 ## specifications（0006）
 
@@ -431,7 +439,8 @@ SSE 的來源（事件先寫這張表、commit 後才經 Redis 推播）；沒�
 | `services` | jsonb | NOT NULL，預設 `{}`；程式碼服務名稱 → `{kind, image, image_digest, port, health_path, required_secrets, api_service?, build_id, migrations?}`（P4-f #54；`migrations` 是 P5-e1 起合併 PR 時依 repo 樹寫入的布林：服務目錄有 `migrations/versions/*.py`，正式部署據此擋下，見 [CODE_SERVICES.md](CODE_SERVICES.md)；`image` 是以 digest 鎖定的 `repository@sha256:…`，部署一律用它拉取） |
 | `git_commit_hash` | varchar(64) | 可 NULL；應用 repo 的 main commit（合併 PR 後建正式 image 的那一個） |
 | `scan_status` | varchar(20) | NOT NULL，預設 `not_run`，只能是 `not_run`／`passed`／`failed`／`not_applicable`（0024，P5-c #74）：合併建置的 `trivy_image` 結果；`services` 為空是 `not_applicable`；只改 DSL 沿用測試版本 `services` 的版本沿用那一版的狀態 |
-| `qa_status` | varchar(20) | NOT NULL，預設 `not_run`，只能是 `not_run`／`running`／`passed`／`failed`（0025）：只建欄位，P5-b1 寫入、P5-e2 讀取 |
+| `qa_status` | varchar(20) | NOT NULL，預設 `not_run`，只能是 `not_run`／`running`／`passed`／`failed`（0025）：只建欄位，P5-b1 寫入、P5-e2 讀取（發布閘門在 `RELEASE_REQUIRE_QA_PASSED=true` 時要求 `passed`） |
+| `change_class` | varchar(20) | 可 NULL，CHECK `change_class IS NULL OR change_class IN ('dsl_only', 'code', 'destructive')`（`ck_app_versions_change_class_valid`，0026，P5-e2 #77）：最近一次發布申請算出的變更類型，供版本頁顯示；還沒申請過是 NULL |
 
 版本怎麼產生（P4-f #54）：AI 任務的測試環境部署階段合併 PR 後，以 main commit 建正式 image，產生新版本（`dsl`／`dsl_version` 沿用目前測試版本、`services` 鎖每個服務的 digest、`git_commit_hash`、`source_task_id`）。**只改 DSL 的版本不重新 build**：`create_app_version` 沒有帶 `services` 時，`services` 與 `git_commit_hash` 沿用**目前的測試版本**（還沒有測試版本時用最大版本號的那一版），不會沿用到部署失敗被退回的 image。
 
@@ -441,7 +450,7 @@ SSE 的來源（事件先寫這張表、commit 後才經 Redis 推播）；沒�
 |---|---|---|
 | `application_id` | uuid | NOT NULL，FK → `applications.id`（CASCADE）；索引 `(application_id, created_at)` |
 | `app_version_id` | uuid | NOT NULL，FK → `app_versions.id`（RESTRICT），索引 |
-| `environment` | varchar(20) | NOT NULL，預設 `test`，只能是 `test`／`production`（0025；正式部署只由 worker 的內部函式建立，沒有公開端點） |
+| `environment` | varchar(20) | NOT NULL，預設 `test`，只能是 `test`／`production`（0025；正式部署只由發布核准後的 worker 任務或手動回復建立，沒有直接建立正式部署的公開端點） |
 | `status` | varchar(20) | NOT NULL，預設 `queued`，只能是 `queued`／`running`／`succeeded`／`failed`／`waiting_secrets`（0018：版本缺應用憑證，補齊後改回 `queued`） |
 | `plan`、`log` | jsonb | NOT NULL，預設 `{}`、`[]`；DDL 計畫與執行結果（#82 起 `plan` 是 `{status, operations, destructive, retained, is_rollback, from_app_version_id}`，`log` 每筆 `{at, level, event, message}`，見 `API_SPEC.md`〈部署到測試環境與重設測試資料〉）。`plan.services` 是程式碼服務代理讀的位址表，格式見 [CODE_SERVICES.md](CODE_SERVICES.md)「`deployments.plan.services` 的格式」（P4-f #54 起由部署步驟寫入：`{服務: {kind, image_digest, base_url, port, health_path, status, detail}}`，不含任何環境變數或憑證） |
 | `deployed_by` | uuid | 可 NULL，FK → `users.id`（SET NULL），索引 |
@@ -449,12 +458,47 @@ SSE 的來源（事件先寫這張表、commit 後才經 Redis 推播）；沒�
 | `triggered_by` | varchar(20) | NOT NULL，只能是 `user`／`agent`／`release`／`auto_rollback`／`maintenance`（0025）：畫面部署 `user`、AI 任務 `agent`、發布核准 `release`、部署失敗的自動回復 `auto_rollback`、維運 `maintenance`。既有資料回填：`rollback_from` 非 NULL 且 `log` 有帶 `failed_deployment_id` 的為 `auto_rollback`，其他有 `deployed_by` 的為 `user`，其餘 `agent` |
 | `rollback_reason` | text | 可 NULL（0025）；回復的原因，自動回復存「錯誤碼：摘要」 |
 | `backup_path` | varchar(500) | 可 NULL（0025）；只有正式部署有值：部署前的應用 schema 備份檔（見 `OPERATIONS.md`「應用正式環境的備份與還原」）；第一次發布 schema 不存在時為 NULL |
-| `release_request_id` | uuid | 可 NULL（0025）；發布申請 id，**沒有 FK**（P5-e2 建表後補） |
+| `release_request_id` | uuid | 可 NULL，FK → `release_requests.id`（SET NULL），索引 `ix_deployments_release_request_id`（0025 建欄位、0026 補 FK）；發布觸發的正式部署與它的自動回復帶發布申請 id |
 | `started_at`、`completed_at` | timestamptz | 可 NULL |
 
 部分唯一索引 `uq_deployments_production_in_progress`（0025）：同一個應用同時只能有一筆 `queued`／`running` 的正式部署（測試部署不受影響）。`rollback_from` 在正式環境的意義同測試環境：切回舊版與手動回復存「**目前正式版本**的 id」，部署當下的自動回復存「**失敗的那個版本**」。
 
 不建 `app_environments`：環境目前指向哪個版本看 `applications.test_version_id`（測試）與 `applications.current_version_id`（正式），部署歷程看這張表（#44）。
+
+## release_requests（0026，P5-e2 #77）
+
+發布申請：把一個應用版本發布到正式環境（ADR-0008）。流程、核准矩陣與閘門見 [RELEASE_PROCESS.md](RELEASE_PROCESS.md)，端點見 `API_SPEC.md`〈發布申請與核准〉。
+
+| 欄位 | 型別 | 限制 |
+|---|---|---|
+| `application_id` | uuid | NOT NULL，FK → `applications.id`（CASCADE）；索引 `ix_release_requests_application_id_created_at (application_id, created_at)` |
+| `app_version_id` | uuid | NOT NULL，FK → `app_versions.id`（RESTRICT），索引 |
+| `base_version_id` | uuid | 可 NULL，FK → `app_versions.id`（RESTRICT）；申請當時的正式版本，NULL＝第一次發布；部署前若正式版本已經不是它，申請轉 `failed`（`RELEASE_BASE_CHANGED`） |
+| `change_class` | varchar(20) | NOT NULL，CHECK `dsl_only`／`code`／`destructive`（`ck_release_requests_change_class_valid`）：建立申請時計算，決定需要幾段核准 |
+| `status` | varchar(20) | NOT NULL，預設 `pending`，CHECK `pending`／`owner_approved`／`approved`／`deploying`／`deployed`／`failed`／`rejected`／`cancelled`／`rolled_back`（`ck_release_requests_status_valid`）；轉換規則見 RELEASE_PROCESS.md |
+| `requested_by` | uuid | NOT NULL，FK → `users.id`（RESTRICT），索引 |
+| `note` | text | 可 NULL；申請說明（只進稽核與申請明細，不進平台事件） |
+| `gate_snapshot` | jsonb | NOT NULL，預設 `{}`；申請時的閘門結果（`gates`、`test_deployment`、`schema_check`、`services`） |
+| `deployment_id` | uuid | 可 NULL，FK → `deployments.id`（SET NULL）；發布觸發的正式部署，失敗時是失敗的那一筆 |
+| `decided_at` | timestamptz | 可 NULL；核准流程有結果的時間（最後核准、退回、取消） |
+| `error_code`、`error_message` | varchar(50)、text | 可 NULL；`failed` 的原因（`RELEASE_BASE_CHANGED`、`QUEUE_UNAVAILABLE`、部署的錯誤碼）；訊息是平台產生的說明，不含使用者輸入 |
+
+索引：`ix_release_requests_status_created_at (status, created_at)`；**部分唯一索引** `uq_release_requests_application_active`（`application_id`，條件 `status IN ('pending', 'owner_approved', 'approved', 'deploying')`）：同一個應用同時只能有一筆進行中的申請（應用層回 409 `RELEASE_IN_PROGRESS`）。
+
+## release_approvals（0026，P5-e2 #77）
+
+每個階段的核准或退回決定；沒有 `updated_at`（只有 `id` 與 `created_at`）。
+
+| 欄位 | 型別 | 限制 |
+|---|---|---|
+| `release_request_id` | uuid | NOT NULL，FK → `release_requests.id`（CASCADE） |
+| `stage` | varchar(20) | NOT NULL，CHECK `owner`／`it_admin`（`ck_release_approvals_stage_valid`）；`(release_request_id, stage)` unique：每個階段最多一筆決定 |
+| `approver_id` | uuid | NOT NULL，FK → `users.id`（RESTRICT），索引 |
+| `decision` | varchar(20) | NOT NULL，CHECK `approved`／`rejected`（`ck_release_approvals_decision_valid`） |
+| `comment` | text | 可 NULL；核准意見選填、退回必填（由 API 檢查） |
+| `auto` | boolean | NOT NULL，預設 `false`；CHECK `NOT auto OR stage = 'owner'`（`ck_release_approvals_auto_only_owner_stage`）：只有 owner 階段能自動通過（申請者本人就是 Project owner） |
+
+IT Admin 階段的核准者不能是申請者、也不能是 owner 階段的核准者：這兩條由應用層檢查（`services/releases.py`），不是資料庫約束。
 
 ## app_role_assignments（0009）
 
@@ -694,7 +738,7 @@ CHECK：`user_id`、`department_id`、`platform_role_code` 恰好一個有值。
 | 欄位 | 型別 | 限制 |
 |---|---|---|
 | `id` | uuid，PK | 事件 ID＝冪等鍵（header `X-JB-Event-Id` 與 body `event_id`） |
-| `event_type` | varchar(100) | NOT NULL；`specification.confirmed`／`agent_task.completed`／`agent_task.failed`／`schedule.tick`（程式碼白名單） |
+| `event_type` | varchar(100) | NOT NULL；`specification.confirmed`／`agent_task.completed`／`agent_task.failed`／`release.requested`／`release.approved`／`release.rejected`／`release.deployed`／`release.failed`／`deployment.rolled_back`（P5-e2 #77）／`schedule.tick`（程式碼白名單） |
 | `occurred_at` | timestamptz | NOT NULL，業務發生時間 |
 | `project_id` | uuid | 可 NULL，FK → `projects.id`（SET NULL） |
 | `actor_user_id` | uuid | 可 NULL，FK → `users.id`（SET NULL）；觸發者 |

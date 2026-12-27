@@ -73,6 +73,7 @@ P4-e（#53）加入程式碼階段：服務合約確認後，`worker` 依序執�
 | sandbox-worker | 同上（`jb_one_worker.builds`、`build_tasks`、`build_runtime`），compose 服務 `sandbox-worker` | 同一個 image、只聽 queue `sandbox`：`BuildRunner` 執行建置狀態機、寫 `code_service_builds` 與 `build.*` 事件、回報 Gitea 狀態檢查；`SANDBOX_MAX_CONCURRENT_BUILDS` 全平台併發上限（Redis，同 #29 的做法）。設定 `BuildWorkerSettings` 刻意不含 Gitea 管理 token 等平台秘密 |
 | runtime | `apps/runtime`（`jb_one_runtime`），compose 服務 `runtime` | Metadata Runtime：`GET /runtime/prod/apps/{code}/manifest`（正式）、`/runtime/test/apps/{code}/manifest`（測試；舊別名 `/runtime/apps/{code}/manifest`）、健康檢查、內部介面（部署、重設測試資料、待簽彙總、應用健康）。`settings`／`db`（兩個 engine、`app_role_connection`）／`identity`（應用角色解析）／`cache`／`manifest`／`ddl/`（型別對應、固定表、planner、deployer、reset）。**不 import `app.*`**（`test_runtime_boundaries.py` 守住）。見 [apps/runtime/README.md](../apps/runtime/README.md) |
 | deploy 任務 | `apps/worker`（`jb_one_worker.deploys`、`deploy_tasks`、`deploy_runtime`） | 任務 `jb_one.run_app_deployment`，走預設 `agents` 佇列（一般 worker 只消費它，不另開 worker）：呼叫 runtime 內部介面、更新 `deployments`／`applications`／`app_versions`、寫稽核、publish 快取失效通知。`DeployWorkerSettings` 只有 `RUNTIME_INTERNAL_SECRET` 等，不含 runtime 角色的密碼 |
+| 發布任務 | `apps/worker`（`jb_one_worker.production_release`、`release_tasks`） | 任務 `jb_one.run_release`（只帶 `release_request_id`）與 `jb_one.run_production_rollback`（只帶手動回復的部署 id），同樣走預設 `agents` 佇列（P5-e2 #77）：核准後的正式部署、手動回復，與正式部署前後的掛勾（回復通知、發布申請收尾）。見下方〈發布申請與核准〉 |
 | sandbox | `apps/runtime/sandbox`（`jb_one_sandbox`） | Sandbox runner 介面（`build`、`run_checks`、`scan`、`start_preview`、`stop_preview`、`push`、`release`）、Docker 實作 `DockerSandboxRunner`（docker SDK）、假實作 `testing.FakeSandbox`、秘密掃描與 Dockerfile 檢查（`static_checks`）、資安掃描的輸出解析與弱點資料庫新鮮度（`security`，P5-c #74）。base image 與 `sandbox-security` 掃描 image 在 `infrastructure/docker` |
 | event-dispatcher | `apps/worker/jb_one_worker/dispatcher.py`（compose 服務，與 api 同一個 image） | `python -m jb_one_worker.dispatcher`：認領 `event_outbox` 簽章後送 n8n（at-least-once、退避、告警）；每 `AUTOMATION_SCHEDULE_INTERVAL_SECONDS`（預設 30）秒檢查到期的平台排程並發 `schedule.tick`；healthcheck 看心跳檔 |
 | n8n | compose `n8n`（`n8nio/n8n:1.123.112`）、`integrations/n8n/` | 自動化流程執行器；內部網路、不開 port（開發 override 綁 `127.0.0.1:5678`）；非 root、`cap_drop: ALL`；資料在 `n8n` schema；編輯器只經 api 反向代理給 `automation.manage` |
@@ -83,7 +84,7 @@ P4-e（#53）加入程式碼階段：服務合約確認後，`worker` 依序執�
 | shared-types | `packages/shared-types` | 前後端共用型別（含 SSE 事件型別），對齊 `apps/api/app/schemas/` |
 | codegen | `apps/generator/code`（`jb_one_codegen`） | 程式碼服務模板（api＝FastAPI、page＝Next.js）、`jb-one.manifest.json` 的建置與驗證、代理簽章協定 v1（`signing.py` 只用標準函式庫，渲染 api 模板時原封不動複製進服務）、應用專屬衍生金鑰。api 以 path dependency 安裝。見 [CODE_SERVICES.md](CODE_SERVICES.md) |
 | application-dsl | `packages/application-dsl` | Python 套件 `jb_one_dsl`：Application DSL 的 JSON Schema（`dsl_version` 1.0）、Pydantic 模型、`validate()`／`load_dsl()`、MVP 範例 DSL；api 與 agent-engine 以 path dependency 安裝。TypeScript 型別在 `packages/shared-types`。見 [APPLICATION_DSL.md](APPLICATION_DSL.md) |
-| database | `database/` | Alembic migration `0001`～`0007`、`0009`～`0025`（鏈：0009 → 0011～0016 → 0010 → 0017 → 0018 → 0019 → 0020 → 0021 → 0022 → 0023 → 0024 → 0025；`0019`～`0023` 是 Phase 6 的事件 outbox、外部連線、知識庫、自動化流程、通知，`0024` 是 P5-c #74 的資安掃描閘門，`0025` 是 P5-e1 #139 的應用正式環境：部署、憑證、版本欄位，資料表數不變）；共 51 張資料表，見 `ERD.md`。冪等 seed（含 12 個 Agent；`SEED_DEMO_FLOW_PROJECT_ID` 有設定時寫入示範流程草稿）、`vector` 擴充初始化 |
+| database | `database/` | Alembic migration `0001`～`0007`、`0009`～`0026`（鏈：0009 → 0011～0016 → 0010 → 0017 → 0018 → 0019 → 0020 → 0021 → 0022 → 0023 → 0024 → 0025 → 0026；`0019`～`0023` 是 Phase 6 的事件 outbox、外部連線、知識庫、自動化流程、通知，`0024` 是 P5-c #74 的資安掃描閘門，`0025` 是 P5-e1 #139 的應用正式環境：部署、憑證、版本欄位，資料表數不變，`0026` 是 P5-e2 #77 的發布申請：`release_requests`、`release_approvals`）；共 53 張資料表，見 `ERD.md`。冪等 seed（含 12 個 Agent；`SEED_DEMO_FLOW_PROJECT_ID` 有設定時寫入示範流程草稿）、`vector` 擴充初始化 |
 | postgres、redis | `docker-compose.yml` | 只在 compose 內部網路；開發 override 才綁 `127.0.0.1` |
 | gitea | `docker-compose.yml`（`gitea/gitea:28.5.0-rootless`） | 內部 Gitea（ADR-0006），每個 Application 一個私有 repo（org `jb-one-apps`）。SQLite，資料在 volume `gitea-data`、設定在 `gitea-config`；不開註冊、未登入看不到內容、沒有 SSH、不用 Gitea Actions。開發綁 `127.0.0.1:3001` |
 | registry | `docker-compose.yml`（`registry:3.1.5`） | 內部 image registry（`registry:5000`），資料在 volume `registry-data`；正式環境不對主機開 port，開發綁 `127.0.0.1:5001` |
@@ -369,7 +370,7 @@ sequenceDiagram
 ```mermaid
 sequenceDiagram
     autonumber
-    participant P as 呼叫者（P5-e2 核准、P7-h 觀察期回復；目前只有測試與 smoke）
+    participant P as 呼叫者（發布核准後的 worker 任務 jb_one.run_release；P7-h 觀察期回復之後也呼叫）
     participant W as worker（production.py）
     participant O as ops-worker
     participant T as runtime
@@ -392,13 +393,48 @@ sequenceDiagram
     end
 ```
 
-- **沒有公開入口**：`POST /applications/{id}/deployments` 只接受 `environment=test`；正式部署只能由 `jb_one_worker.production.deploy_production`／`rollback_production` 觸發（AI 不能部署正式環境，ADR-0008）。P5-e2 的發布核准與 P7-h 的觀察期回復呼叫同一組函式。
+- **沒有公開入口**：`POST /applications/{id}/deployments` 只接受 `environment=test`；正式部署只能由 `jb_one_worker.production.deploy_production`／`rollback_production` 執行（AI 不能部署正式環境，ADR-0008）。發布核准後的 worker 任務與手動回復的 worker 任務（P5-e2 #77，見〈發布申請與核准〉）呼叫這組函式，P7-h 的觀察期回復之後也會呼叫。
 - **步驟**：鎖 → 檢查服務 migration → `AppBackupStep`（`pg_dump` 到 `<BACKUP_DIR>/apps/<code>/<deployment_id>.dump`，保留最近 `APP_BACKUP_KEEP` 份；第一次發布 schema 還不存在則略過）→ 回復才有的 `RuntimeDryRunStep` → runtime 套用 → `ServicesDeployStep`（正式容器 `jb-one-svc-prod-<雜湊>`、標籤 `jb-one.environment=production`）→ `ProductionHealthStep`（runtime 應用健康與服務健康，重試 `PROD_HEALTH_CHECK_RETRIES` 次、每次 `PROD_HEALTH_CHECK_TIMEOUT_SECONDS` 秒）→ 切換版本並清理不在新版名單上的**正式**容器（測試容器不動）。缺正式環境憑證時部署停在 `waiting_secrets`，補齊後自動重新部署。
 - **部署當下的自動回復**：schema 套用之後任何一步失敗，`current_version_id` 不動，建立 `triggered_by=auto_rollback`、`rollback_from`＝失敗版本的部署並立即執行（舊容器還在跑就沿用），SSE 發 `deploy.rolled_back`；第一次發布沒有上一版，只標失敗並移除這次啟動的正式容器。`rollback_production` 只切版本指標與服務 image、不還原資料；目標必須曾在正式環境成功過。
 - **兩個環境共用的東西**：`app_role_assignments`（同一份應用角色指派）、應用 DSL 的驗證；分開的東西：schema 與角色、`app_secrets`（`environment` 欄位）、服務容器與簽章金鑰、`AppCache`／`DslCache` 的 key、outbox 事件的 `environment`、待簽彙總。
 - **狀態與指標**：`applications.current_version_id` 是正式環境目前版本，`test_version_id` 是測試環境；第一次正式部署成功後 `status=published`、寫 `published_at`，之後測試部署成功不改狀態。
 - **web 路由**：`/apps/{code}` 是正式環境（未發布顯示「這個應用尚未發布」與測試環境連結），`/apps/{code}/test/...` 是測試環境；頁首標示目前環境。頁面代碼 `test` 因此是 DSL 的保留字。
-- **程式碼服務的限制**：版本有服務自帶 migration 時不能上正式環境（服務 migration 機制完成前）；平台的程式碼服務代理（`/api/v1/apps/{code}/svc/...`）目前只轉到測試環境，正式環境的服務代理尚未實作（見 [CODE_SERVICES.md](CODE_SERVICES.md)）。
+- **程式碼服務的限制**：版本有服務自帶 migration 時不能上正式環境（服務 migration 機制完成前）；平台的程式碼服務代理依環境分路徑：`/api/v1/apps/{code}/prod/svc/...`（正式，要有應用角色、用正式環境的簽章金鑰，P5-e2 #77）、`/test/svc/...`（測試），舊的 `/svc/...` 是測試別名（見 [CODE_SERVICES.md](CODE_SERVICES.md)）。
+
+## 發布申請與核准（P5-e2 #77，ADR-0008）
+
+正式環境本身與部署見上一節；這一節是把它們接上「發布申請 → 核准 → 部署」的人工流程。規則（核准矩陣、閘門、狀態機、回復）見 [RELEASE_PROCESS.md](RELEASE_PROCESS.md)，端點見 [API_SPEC.md](API_SPEC.md)「發布申請與核准」。
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant U as 使用者（access token）
+    participant A as api（api/v1/releases.py）
+    participant D as PostgreSQL
+    participant W as worker（jb_one.run_release）
+    participant P as production.deploy_production
+    participant R as Redis（SSE）
+
+    U->>A: POST /applications/{id}/releases
+    A->>A: release_gates：閘門、變更類型（runtime dry-run environment=production）
+    A->>D: release_requests（pending；申請者是 owner 則 owner 階段自動通過）＋稽核、通知、outbox 事件
+    U->>A: POST /releases/{id}/approve（owner；code／destructive 再 IT Admin）
+    A->>A: 最後一段核准：閘門再檢查一次
+    A->>D: status=approved（同一交易：稽核、通知、outbox 事件）
+    A->>W: enqueue_release(release_request_id)（失敗 → failed QUEUE_UNAVAILABLE、503）
+    W->>D: 鎖申請：approved、核准紀錄完整、正式版本仍是 base_version_id → deploying
+    W->>P: deploy_production(triggered_by="release", release_request_id)
+    P-->>W: 部署結果（成功，或失敗含部署當下已自動回復）
+    W->>D: finalize_release：deployed／failed（稽核、通知、outbox 事件）
+    W->>R: release.deploying／deployed／failed（SSE）
+```
+
+- **模組**：`apps/api/app/services/releases.py`（狀態機、核准資格、列表與明細）、`release_gates.py`（閘門與變更類型）、`release_events.py`（一個動作的副作用：稽核、站內通知、平台事件、SSE 事件，同一個交易累積、commit 後才推播）、`production_rollback.py`（回復預覽與目標檢查）；`api/v1/releases.py`；worker 的 `production_release.py`（`execute_release`、`finalize_release`、`before_production_deployment`／`after_production_deployment`）與 `release_tasks.py`；`production.create_production_rollback`（api 建立 `queued` 的手動回復部署）。
+- **api 不部署**：api 只負責檢查、記錄與交給 worker；部署永遠在 worker 的 `deploy_production`。worker 任務只接受 id，自己再驗證申請已核准、核准紀錄完整、正式版本沒變。
+- **掛勾**：`deploy_flow.execute_deployment` 在正式部署前後呼叫 `before_production_deployment`／`after_production_deployment`：回復部署開始時推 `rollback.started`，結束時寫 `deployment.rolled_back` 事件、通知 Project owner 與 IT Admin、推 `rollback.completed`，並把被回復版本的 `deployed` 申請改成 `rolled_back`；`triggered_by=release` 的部署結束時 `finalize_release`。部署當下的自動回復與 P7-h 的觀察期回復走同一個掛勾。
+- **手動回復**：`POST …/environments/production/rollback` 在 api 建立 `triggered_by=user` 的 `queued` 回復部署，交給 `jb_one.run_production_rollback`，由 worker 呼叫 `rollback_production`（先備份、再 dry-run、再切換）。
+- **事件與通知**：6 個平台事件（`release.requested`、`release.approved`、`release.rejected`、`release.deployed`、`release.failed`、`deployment.rolled_back`）寫進 `event_outbox`，給 Phase 6 的自動化流程訂閱；通知版型的重點欄位在 `notification_render.py`。站內通知寫 `notifications`（category `release`），前端頁首的通知鈴鐺每 60 秒與視窗取得焦點時讀 `GET /notifications`。
+- **web**：應用總覽的「申請發布」對話框、發布核准頁 `/applications/releases`（與 `[id]` 明細）、應用明細的「發布」分頁（申請紀錄、正式環境部署紀錄、手動回復）、頁首通知鈴鐺（`components/layout/notification-bell.tsx`）。
 
 ## 程式碼服務的合併與測試環境部署（P4-f #54）
 
@@ -494,14 +530,14 @@ flowchart TB
 
 | 決策 | 內容 | 影響 |
 |---|---|---|
-| [ADR-0001](adr/0001-metadata-apps-run-on-shared-runtime.md) | Metadata 應用由共用的 Metadata Runtime 讀 Application DSL 執行 | 不產生程式碼、不各自部署；發布＝切換版本指標；每個應用獨立 schema 與 DB Role；**已實作**（Phase 3：#82 runtime 服務與部署、#83 表單／列表／CRUD、#84 簽核與 Dashboard、#86 生成；Phase 5：P5-e1 #139 正式環境的版本切換與內部部署函式，發布申請與核准在 P5-e2） |
+| [ADR-0001](adr/0001-metadata-apps-run-on-shared-runtime.md) | Metadata 應用由共用的 Metadata Runtime 讀 Application DSL 執行 | 不產生程式碼、不各自部署；發布＝切換版本指標；每個應用獨立 schema 與 DB Role；**已實作**（Phase 3：#82 runtime 服務與部署、#83 表單／列表／CRUD、#84 簽核與 Dashboard、#86 生成；Phase 5：P5-e1 #139 正式環境的版本切換與內部部署函式，P5-e2 #77 發布申請與核准） |
 | [ADR-0002](adr/0002-code-services-attach-to-metadata-apps.md) | DSL 做不到的部分寫成附掛的程式碼服務 | 沒有 `generation_mode`；版本同時鎖 DSL 與 image digest；**已實作**（Phase 4：`app_versions.services` 鎖 digest、只改 DSL 的版本沿用服務；runtime 代理暫放 api） |
 | [ADR-0003](adr/0003-one-project-one-application.md) | 一個 Project 一個 Application | `applications.project_id` unique；**已實作**（#47，建立 Project 時自動建立） |
 | [ADR-0004](adr/0004-cloud-models-agents-never-see-production-data.md) | 雲端模型為主，Agent 不接觸正式資料 | 模型呼叫只能經 AI Gateway（遮罩、稽核、成本）；**已實作**，見 `SECURITY.md`、`AGENT_RULES.md` |
 | [ADR-0005](adr/0005-agents-defined-in-code.md) | Agent 的 prompt、工具、流程定義在程式碼 | DB 只存執行設定；沒有「建立 Agent」；**已實作** |
 | [ADR-0006](adr/0006-app-code-in-internal-gitea.md) | 應用程式碼放內部 Gitea | 一個應用一個 repo；build 在 Docker Sandbox；Gitea 要備份；**已實作**（Phase 4：#47 Gitea 服務、repo 與分支保護、限定 repo 的 token；#51 Docker Sandbox 建置與品質檢查、Gitea 狀態檢查；#54 合併與正式 image）；QA 與 Security Scan 閘門在 Phase 5；Gitea 的備份流程還沒建立 |
 | [ADR-0007](adr/0007-trunk-based-with-autopilot.md) | 平台 repo 用 trunk-based，由 autopilot 派工 | `main` 隨時可部署 |
-| [ADR-0008](adr/0008-production-publish-requires-human-approval.md) | 正式發布一律人工核准，回復可自動 | 需要發布申請與稽核；Phase 4 只做到測試環境（自動部署與自動退回），`POST /applications/{id}/publish` 固定回 501，Phase 5 實作核准流程 |
+| [ADR-0008](adr/0008-production-publish-requires-human-approval.md) | 正式發布一律人工核准，回復可自動 | 需要發布申請與稽核；Phase 4 只做到測試環境（自動部署與自動退回）；**已實作**（P5-e2 #77：發布申請與兩段核准〔Project owner、IT Admin〕、發布閘門、手動回復；`POST /applications/{id}/publish` 改回 410 `PUBLISH_ENDPOINT_REMOVED`；AI 不能發布，見 [RELEASE_PROCESS.md](RELEASE_PROCESS.md)） |
 | [ADR-0009](adr/0009-single-organization.md) | 單一公司 | 權限邊界是部門；查詢不帶 organization 條件 |
 | [ADR-0010](adr/0010-project-visibility.md) | Project 只有成員與管理者可見 | `project_members` 與一致的可見性檢查；**已實作**（Phase 1） |
 | [ADR-0011](adr/0011-approvals-run-in-metadata-runtime.md) | 簽核在 Metadata Runtime，n8n 只做周邊自動化 | runtime 需要事件 outbox；**已實作**（#84：簽核引擎、我的待簽、`outbox` 表在同一個應用交易內寫入）；平台層的 `event_outbox` 與 n8n 已實作（P6-a，#69），應用 schema 的 outbox 發送給 n8n 尚未實作（P6-a2，#68） |
@@ -530,7 +566,7 @@ flowchart LR
 
 | 元件 | 位置 | 內容 |
 |---|---|---|
-| 寫事件 | `apps/api/app/services/events.py` | `emit_event(session, …)` 在呼叫端的交易裡新增 outbox 列；業務 rollback 時事件一起消失。第一批：`specification.confirmed`、`agent_task.completed`、`agent_task.failed`。payload 只放摘要 |
+| 寫事件 | `apps/api/app/services/events.py` | `emit_event(session, …)` 在呼叫端的交易裡新增 outbox 列；業務 rollback 時事件一起消失。第一批：`specification.confirmed`、`agent_task.completed`、`agent_task.failed`；P5-e2 加上發布事件 `release.requested`／`approved`／`rejected`／`deployed`／`failed` 與 `deployment.rolled_back`。payload 只放摘要 |
 | 投遞 | `apps/api/app/services/event_delivery.py`、`apps/worker/jb_one_worker/dispatcher.py` | 獨立程序（compose `event-dispatcher`），`FOR UPDATE SKIP LOCKED`＋`locked_until` 租約認領，at-least-once；2xx delivered、5xx／404／429／逾時退避重試、其他 4xx failed；連續失敗寫稽核 |
 | 通道狀態 | `automation_delivery_state` | 連續失敗次數、是否已告警；放資料庫（不放 Redis），與 outbox 更新同一個交易、多副本以列鎖序列化 |
 | n8n | compose `n8n`（`n8nio/n8n:1.123.112`）、`integrations/n8n/` | 內部網路、不開 port；資料在 `n8n` schema、以受限 Role 連線（`n8n-db-init` 建立）；`n8n-import` 啟動前匯入驗章範例流程並套入 secret |

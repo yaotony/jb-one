@@ -1,8 +1,13 @@
-"""`/api/v1/apps/{app_code}/svc/{service}/{path}`：程式碼服務代理（P4-b #49）。
+"""`/api/v1/apps/{app_code}/{prod|test}/svc/{service}/{path}`：程式碼服務代理（P4-b #49）。
 
-登入的專案成員透過平台呼叫自己應用的程式碼服務；平台驗證身分與權限後，用應用專屬金鑰簽章
-（`X-JB-One-*`），再把請求原樣轉給測試環境部署的服務。細節見 `services/service_proxy.py` 與
+登入的使用者透過平台呼叫應用的程式碼服務；平台驗證身分與權限後，用應用專屬金鑰簽章
+（`X-JB-One-*`），再把請求原樣轉給該環境部署的服務。細節見 `services/service_proxy.py` 與
 docs/CODE_SERVICES.md。
+
+環境（P5-e2 #77）：`/apps/{code}/prod/svc/...` 轉到正式環境的容器（`jb-one-svc-prod-…`，
+使用者要有這個應用的應用角色，同 runtime 的正式環境）；`/apps/{code}/test/svc/...` 轉到測試環境
+（Project 成員）。舊的 `/apps/{code}/svc/...` 是測試環境的別名（與 runtime 的 `/runtime/apps/...`
+相同做法）。兩個環境的簽章金鑰不同（`derive_app_signing_key(..., environment)`）。
 
 **Phase 3 runtime（#82）出現後，這條代理要搬到 runtime 的 `/apps/{app_code}/svc/...`**；
 目前暫放在平台 api，只為了讓程式碼服務在 runtime 完成前就能被測試。
@@ -22,7 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.background import BackgroundTask
 from starlette.responses import Response, StreamingResponse
 
-from app.api.deps import CurrentUserDep
+from app.api.deps import CurrentUser, CurrentUserDep
 from app.core.config import Settings
 from app.core.database import get_session
 from app.core.errors import AppError
@@ -30,9 +35,11 @@ from app.core.logging import get_logger
 from app.middleware.request_context import REQUEST_ID_HEADER
 from app.schemas.common import ErrorCode
 from app.services.service_proxy import (
+    ProxyEnvironment,
     application_user_ids,
     build_forward_headers,
     filter_response_headers,
+    resolve_production_proxy_access,
     resolve_proxy_access,
     resolve_service_target,
     upstream_path,
@@ -64,12 +71,16 @@ async def _read_body(request: Request, limit: int) -> bytes:
     return b"".join(chunks)
 
 
+_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"]
+
+
 @router.api_route(
-    "/apps/{app_code}/svc/{service}/{path:path}",
-    methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
-    include_in_schema=False,
+    "/apps/{app_code}/svc/{service}/{path:path}", methods=_METHODS, include_in_schema=False
 )
-async def proxy_to_service(
+@router.api_route(
+    "/apps/{app_code}/test/svc/{service}/{path:path}", methods=_METHODS, include_in_schema=False
+)
+async def proxy_to_test_service(
     app_code: str,
     service: str,
     path: str,
@@ -77,9 +88,40 @@ async def proxy_to_service(
     current: CurrentUserDep,
     session: SessionDep,
 ) -> Response:
+    """測試環境（舊路徑 `/apps/{code}/svc/...` 是別名）：Project 成員。"""
+    return await _proxy(app_code, service, path, request, current, session, "test")
+
+
+@router.api_route(
+    "/apps/{app_code}/prod/svc/{service}/{path:path}", methods=_METHODS, include_in_schema=False
+)
+async def proxy_to_production_service(
+    app_code: str,
+    service: str,
+    path: str,
+    request: Request,
+    current: CurrentUserDep,
+    session: SessionDep,
+) -> Response:
+    """正式環境：有這個應用的應用角色（明確指派或 DSL 預設角色）。"""
+    return await _proxy(app_code, service, path, request, current, session, "production")
+
+
+async def _proxy(
+    app_code: str,
+    service: str,
+    path: str,
+    request: Request,
+    current: CurrentUser,
+    session: AsyncSession,
+    environment: ProxyEnvironment,
+) -> Response:
     settings: Settings = request.app.state.settings
-    access = await resolve_proxy_access(session, current, app_code)
-    target = await resolve_service_target(session, access.application, service)
+    if environment == "production":
+        application = await resolve_production_proxy_access(session, current, app_code)
+    else:
+        application = (await resolve_proxy_access(session, current, app_code)).application
+    target = await resolve_service_target(session, application, service, environment)
     # 先把路徑與 body 檢查完，再決定要不要連線；資料庫連線在這之後就用不到了
     forward_path = upstream_path(path)
     body = await _read_body(request, settings.service_proxy_max_body_bytes)
@@ -92,7 +134,9 @@ async def proxy_to_service(
     )
     headers = build_forward_headers(
         request.headers,
-        signing_key=derive_app_signing_key(settings.service_signing_secret_value, app_code),
+        signing_key=derive_app_signing_key(
+            settings.service_signing_secret_value, app_code, environment
+        ),
         user_id=user_id,
         department_id=department_id,
         app_code=app_code,

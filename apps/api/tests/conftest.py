@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 import os
 import subprocess
 import sys
@@ -104,6 +105,29 @@ def redis_url() -> str:
     if not asyncio.run(_redis_reachable(url)):
         _skip_or_fail("REDIS_URL 連不上 Redis，略過需要 Redis 的測試")
     return url
+
+
+def pytest_collection_finish(session: pytest.Session) -> None:
+    """收集完（所有模組都已匯入）先把現有物件凍結，排除在之後的 GC 之外。
+
+    整個 session 下來物件數到百萬級，第 2 代 GC 一次要停 0.5 秒以上（CI 更慢）；測試設定的
+    Redis 連線逾時是 `health_check_timeout_seconds`＝1 秒，剛好碰上 GC 時登入會因連不上 Redis 而
+    500（P5-e2 #77 的 CI 在同一個測試連續觀察到，GC 依配置次數觸發，位置固定）。
+    """
+    gc.collect()
+    gc.freeze()
+
+
+_last_module: list[str] = []
+
+
+def pytest_runtest_setup(item: pytest.Item) -> None:
+    """每換一個測試檔：回收上一檔的垃圾後凍結留下來的物件，讓第 2 代 GC 只掃這一檔新建的物件。"""
+    module = item.nodeid.split("::", 1)[0]
+    if _last_module and _last_module[0] != module:
+        gc.collect()
+        gc.freeze()
+    _last_module[:] = [module]
 
 
 def build_settings(

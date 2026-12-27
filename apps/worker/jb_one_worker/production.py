@@ -1,9 +1,12 @@
 """應用正式環境的部署與回復（P5-e1 #139；ADR-0008、ADR-0020）。
 
-**沒有任何 HTTP 端點直接呼叫這裡**：AI 不能部署正式環境（ADR-0008、規格 12.2 第 9 條）。
-發布核准（P5-e2）、觀察期回復（P7-h）、測試與 smoke 才會呼叫 `deploy_production`／
-`rollback_production`；它們在呼叫端的程序內直接執行（同 `release_runtime` 的做法，不排隊等自己），
-呼叫端要有部署任務的設定（`RUNTIME_INTERNAL_*`、`SECRETS_ENCRYPTION_KEY` 等，見 `deploy_runtime`）。
+**AI 不能部署正式環境**（ADR-0008、規格 12.2 第 9 條）：`deploy_production` 只由發布申請核准後的
+worker 任務呼叫（`production_release.run_release`，P5-e2 #77），`rollback_production` 由觀察期回復
+（P7-h）、測試與 smoke 呼叫；它們在呼叫端的程序內直接執行（同 `release_runtime` 的做法，
+不排隊等自己），呼叫端要有部署任務的設定（`RUNTIME_INTERNAL_*`、`SECRETS_ENCRYPTION_KEY` 等，
+見 `deploy_runtime`）。正式環境的手動回復（P5-e2）由 api 以使用者 token 呼叫
+`create_production_rollback` 建立 queued 的回復部署，再交給 worker 任務
+（`release_tasks.run_production_rollback`）執行。
 
 `deploy_production` 的步驟：
 
@@ -28,8 +31,9 @@
    部署並立即執行（上一版的容器還在跑就沿用）；第一次發布沒有上一版時只標失敗並移除這次啟動的
    正式容器。這是**部署當下**的回復；發布後觀察期的回復由 P7-h 呼叫 `rollback_production`。
 
-`rollback_production`：目標必須曾經在正式環境部署成功過、不能是目前的正式版本；同樣先備份、
-再 dry-run、再套用與切換。稽核：`application.production_deployed`／
+`rollback_production`＝`create_production_rollback`（檢查並建立 queued 的回復部署）＋在這個程序內
+執行：目標必須曾經在正式環境部署成功過、不能是目前的正式版本；同樣先備份、再 dry-run、再套用與
+切換。稽核：`application.production_deployed`／
 `application.production_rolled_back`（觸發來源、版本、備份路徑、原因；由 `DeploymentRunner` 寫）。
 """
 
@@ -39,9 +43,9 @@ import asyncio
 import json
 import time
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from datetime import UTC, datetime
-from typing import Any, Final
+from typing import Final
 
 import httpx
 from pydantic import ValidationError
@@ -55,6 +59,7 @@ from app.models import Application, AppVersion, Deployment
 from app.models.application import DEPLOYMENT_TRIGGERS
 from app.schemas.common import ErrorCode
 from app.services.deployments import log_entry, supersede_waiting
+from app.services.release_gates import services_with_own_migrations
 from jb_one_runtime.contracts import (
     APP_HEALTH_PATH_TEMPLATE,
     AppHealth,
@@ -89,7 +94,7 @@ logger = get_logger(__name__)
 
 PRODUCTION: Final = "production"
 IN_PROGRESS_STATUSES = ("queued", "running")
-SERVICE_MIGRATION_UNSUPPORTED = "SERVICE_MIGRATION_UNSUPPORTED"
+SERVICE_MIGRATION_UNSUPPORTED = ErrorCode.SERVICE_MIGRATION_UNSUPPORTED
 APP_BACKUP_FAILED = "APP_BACKUP_FAILED"
 APP_HEALTH_CHECK_FAILED = "APP_HEALTH_CHECK_FAILED"
 _IN_PROGRESS = "這個應用有正式部署正在進行，請等它完成"
@@ -97,22 +102,8 @@ _IN_PROGRESS = "這個應用有正式部署正在進行，請等它完成"
 
 # ---- 版本檢查 ----
 
-
-def services_with_own_migrations(services: Mapping[str, Any] | None) -> list[str]:
-    """自帶 migration 的服務名稱（依名稱排序）。
-
-    版本的 `services[*].migrations`（合併 PR 產生版本時依 repo 樹寫入）為 True 的服務；
-    沒有這個欄位的 api 服務（P5-e1 之前建立的版本）無法確認，一律算進來。page 服務不能有資料表
-    （服務合約的規則），所以沒有欄位時不算。
-    """
-    names: list[str] = []
-    for name, entry in sorted((services or {}).items()):
-        if not isinstance(entry, Mapping):
-            continue
-        flag = entry.get("migrations")
-        if flag is True or (flag is None and (entry.get("kind") or "api") == "api"):
-            names.append(name)
-    return names
+# `services_with_own_migrations`（自帶 migration 的服務）在 `app.services.release_gates`：
+# 發布閘門（api）與這裡用同一個判斷。
 
 
 # ---- 建立部署 ----
@@ -258,7 +249,7 @@ async def deploy_production(
     return await _reload(session, deployment_id)
 
 
-async def rollback_production(
+async def create_production_rollback(
     session: AsyncSession,
     application_id: uuid.UUID,
     target_version_id: uuid.UUID,
@@ -267,10 +258,10 @@ async def rollback_production(
     reason: str,
     actor_id: uuid.UUID | None,
 ) -> Deployment:
-    """把正式環境切回曾經部署成功過的版本（先備份、再 dry-run、再套用與切換）。
+    """檢查並建立（commit）一筆 queued 的正式回復部署；回傳（重新讀取的）部署紀錄，不執行。
 
     錯誤：還沒發布 409 `APP_NOT_DEPLOYED`；目標就是目前的正式版本、或從沒在正式環境成功過
-    409 `CONFLICT`；版本不屬於應用 422；已有正式部署進行中 409。回復本身的失敗記在部署紀錄。
+    409 `CONFLICT`；版本不屬於應用 422；已有正式部署進行中 409。
     """
     _check_trigger(triggered_by)
     if not reason.strip():
@@ -313,6 +304,31 @@ async def rollback_production(
         log=[log_entry("info", "queued", f"正式環境回復到 v{version.version}：{reason.strip()}")],
     )
     await _commit_new(session, deployment)
+    return await _reload(session, deployment_id)
+
+
+async def rollback_production(
+    session: AsyncSession,
+    application_id: uuid.UUID,
+    target_version_id: uuid.UUID,
+    *,
+    triggered_by: str,
+    reason: str,
+    actor_id: uuid.UUID | None,
+) -> Deployment:
+    """把正式環境切回曾經部署成功過的版本（先備份、再 dry-run、再套用與切換），在這個程序內執行完。
+
+    錯誤同 `create_production_rollback`；回復本身的失敗記在部署紀錄。
+    """
+    deployment = await create_production_rollback(
+        session,
+        application_id,
+        target_version_id,
+        triggered_by=triggered_by,
+        reason=reason,
+        actor_id=actor_id,
+    )
+    deployment_id = deployment.id
     await _run(deployment_id)
     return await _reload(session, deployment_id)
 

@@ -878,12 +878,12 @@ async def test_release_image_scan_failure_blocks_push_and_deployment(world: Worl
     assert all(not v.services for v in versions)
 
 
-# ---- 正式發布 501 ----
+# ---- 舊的正式發布端點：410（P5-e2 #77 改用發布申請）----
 
 
-async def test_publish_returns_501_until_phase_5(world: World) -> None:
+async def test_publish_endpoint_is_removed(world: World) -> None:
     response = await world.owner.post(f"{API}/applications/{world.application_id}/publish", {})
-    assert response.status_code == 501
+    assert response.status_code == 410
     error = response.json()["error"]
-    assert error["code"] == "PUBLISH_NOT_AVAILABLE"
-    assert "Phase 5" in error["message"] and "ADR-0008" in error["message"]
+    assert error["code"] == "PUBLISH_ENDPOINT_REMOVED"
+    assert "ADR-0008" in error["message"]

@@ -3,8 +3,11 @@
 - 權限：先走 `visible_application`（可見性，沿用 403／404 慣例），再要求是 Project 成員
   （有 `applications.read` 但不是成員的 IT Admin 也不行：服務可能改資料，不是唯讀檢視）。
   Project 已封存一律 404。
-- 位址：只讀「`applications.test_version_id` 對應的最新 succeeded test 部署」的
-  `plan.services[<service>].base_url`，使用者不能指定要轉去哪裡（沒有 SSRF 面）。
+- 正式環境（P5-e2 #77）：應用已發布、Project 未封存，而且使用者在正式版本的 DSL 有應用角色
+  （明確指派或 `default: true` 的角色，與 runtime 的 `resolve_app_roles` 同一套規則）；沒有角色
+  403 `APP_ACCESS_DENIED`。不要求 Project 成員：正式環境的使用者是應用使用者。
+- 位址：只讀「該環境目前版本（測試 `test_version_id`、正式 `current_version_id`）對應的最新
+  succeeded 部署」的 `plan.services[<service>].base_url`，使用者不能指定要轉去哪裡（沒有 SSRF 面）。
 - 簽章：用 `jb_one_codegen.signing`（協定 v1）與應用專屬衍生金鑰；平台主金鑰
   `SERVICE_SIGNING_SECRET` 不會離開這個程序。
 
@@ -19,7 +22,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import quote, urlsplit
 
 from sqlalchemy import select
@@ -28,12 +31,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import CurrentUser
 from app.core.errors import AppError
 from app.core.logging import get_logger
-from app.models import Application, Deployment
+from app.models import Application, AppVersion, Deployment, Project
 from app.schemas.common import ErrorCode
 from app.services.applications import ApplicationAccess, visible_application
 from app.services.project_scope import ARCHIVED, membership_roles
 from jb_one_codegen.contract import SERVICE_NAME_PATTERN
 from jb_one_codegen.signing import HEADER_PREFIX, sign_headers
+from jb_one_dsl import load_dsl
+from jb_one_runtime.identity import resolve_app_roles
 
 logger = get_logger(__name__)
 
@@ -59,6 +64,9 @@ _REQUEST_DROP_PREFIXES = (HEADER_PREFIX, "x-middleware-", "x-nextjs-")
 # 回應：不讓服務對瀏覽器設 cookie，也不讓服務自己決定 CORS（CORS 由平台的 middleware 負責）
 _RESPONSE_DROP_PREFIXES = ("access-control-",)
 _RESPONSE_DROP = _HOP_BY_HOP | {"set-cookie"}
+
+
+ProxyEnvironment = Literal["test", "production"]
 
 
 @dataclass(frozen=True)
@@ -91,11 +99,40 @@ async def resolve_proxy_access(
     return access
 
 
+async def resolve_production_proxy_access(
+    session: AsyncSession, current: CurrentUser, app_code: str
+) -> Application:
+    """正式環境：應用存在、已發布、Project 未封存，而且使用者有應用角色（403／404／503）。"""
+    row = (
+        await session.execute(
+            select(Application, Project.status)
+            .join(Project, Project.id == Application.project_id)
+            .where(Application.code == app_code)
+        )
+    ).first()
+    if row is None or row[1] == ARCHIVED:
+        raise AppError(404, ErrorCode.NOT_FOUND, _NOT_FOUND_APP)
+    application: Application = row[0]
+    if application.current_version_id is None:
+        raise _not_deployed("production")
+    version = await session.get(AppVersion, application.current_version_id)
+    if version is None:
+        raise _not_deployed("production")
+    conn = await session.connection()
+    roles = await resolve_app_roles(
+        conn, application_id=application.id, user_id=current.user.id, dsl=load_dsl(version.dsl)
+    )
+    if not roles:
+        raise AppError(403, ErrorCode.APP_ACCESS_DENIED, "你沒有這個應用的使用權限")
+    return application
+
+
 # ---- 位址 ----
 
 
-def _not_deployed() -> AppError:
-    return AppError(503, ErrorCode.SERVICE_NOT_DEPLOYED, "這個應用的程式碼服務還沒有部署到測試環境")
+def _not_deployed(environment: ProxyEnvironment = "test") -> AppError:
+    where = "正式環境" if environment == "production" else "測試環境"
+    return AppError(503, ErrorCode.SERVICE_NOT_DEPLOYED, f"這個應用的程式碼服務還沒有部署到{where}")
 
 
 def _valid_base_url(value: object) -> str | None:
@@ -116,36 +153,44 @@ def _valid_base_url(value: object) -> str | None:
 
 
 async def resolve_service_target(
-    session: AsyncSession, application: Application, service: str
+    session: AsyncSession,
+    application: Application,
+    service: str,
+    environment: ProxyEnvironment = "test",
 ) -> ServiceTarget:
     if not SERVICE_NAME_PATTERN.fullmatch(service):
         raise AppError(404, ErrorCode.NOT_FOUND, _NOT_FOUND_SERVICE)
-    if application.test_version_id is None:
-        raise _not_deployed()
+    version_id = (
+        application.current_version_id
+        if environment == "production"
+        else application.test_version_id
+    )
+    if version_id is None:
+        raise _not_deployed(environment)
     deployment = await session.scalar(
         select(Deployment)
         .where(
             Deployment.application_id == application.id,
-            Deployment.environment == "test",
+            Deployment.environment == environment,
             Deployment.status == "succeeded",
-            Deployment.app_version_id == application.test_version_id,
+            Deployment.app_version_id == version_id,
         )
         .order_by(Deployment.completed_at.desc().nulls_last(), Deployment.created_at.desc())
         .limit(1)
     )
     if deployment is None:
-        raise _not_deployed()
+        raise _not_deployed(environment)
     plan: Any = deployment.plan
     services: Any = plan.get("services") if isinstance(plan, dict) else None
     entry = services.get(service) if isinstance(services, dict) else None
     if not isinstance(entry, dict):
-        raise _not_deployed()
+        raise _not_deployed(environment)
     base_url = _valid_base_url(entry.get("base_url"))
     if base_url is None:
         logger.warning(
             "service_proxy_invalid_plan", application_id=str(application.id), service=service
         )
-        raise _not_deployed()
+        raise _not_deployed(environment)
     kind = entry.get("kind")
     return ServiceTarget(base_url=base_url, kind=kind if isinstance(kind, str) else None)
 

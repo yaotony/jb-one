@@ -35,6 +35,15 @@ describe("breadcrumbFor", () => {
     expect(breadcrumbFor("/applications/a-1").map((c) => c.label)).toEqual(["首頁", "應用程式中心", "應用明細"]);
   });
 
+  it("發布核准：列表與申請明細", () => {
+    expect(breadcrumbFor("/applications/releases").map((c) => c.label)).toEqual(["首頁", "發布核准"]);
+    expect(breadcrumbFor("/applications/releases/r-1")).toEqual([
+      { href: "/", label: "首頁" },
+      { href: "/applications/releases", label: "發布核准" },
+      { href: "/applications/releases/r-1", label: "申請明細" },
+    ]);
+  });
+
   it("不認得的路徑只有首頁", () => {
     expect(breadcrumbFor("/projects/a/b").map((c) => c.label)).toEqual(["首頁"]);
     expect(breadcrumbFor("/unknown").map((c) => c.label)).toEqual(["首頁"]);

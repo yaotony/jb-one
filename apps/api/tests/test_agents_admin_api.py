@@ -165,11 +165,11 @@ async def test_endpoints_require_login_and_no_create(make_auth_client: ClientFac
 async def test_unimplemented_agent_cannot_be_enabled_or_configured(
     make_auth_client: ClientFactory, migrated_database: str, agent_ids: dict[str, str]
 ) -> None:
-    """A03（#52）、A04／A08（#86）、A05～A07（#53）、A10（#74）與 A12（#57）已實作，
-    未實作的是 A09、A11。"""
+    """A03（#52）、A04／A08（#86）、A05～A07（#53）、A10（#74）、A11（#77）與 A12（#57）
+    已實作，未實作的是 A09。"""
     async with make_auth_client() as client:
         admin = await _actor(client, migrated_database, IT_ADMIN)
-        for code in ("A09", "A11"):
+        for code in ("A09",):
             agent = agent_ids[code]
             enable = await admin.post(f"{AGENTS}/{agent}/enable", {})
             patch = await admin.patch(f"{AGENTS}/{agent}", {"token_budget": 1000})
@@ -299,11 +299,14 @@ async def test_changes_are_audited_with_before_and_after(
 async def test_platform_logic_agent_hides_model_settings_and_rejects_them(
     make_auth_client: ClientFactory, migrated_database: str, agent_ids: dict[str, str]
 ) -> None:
-    """P5-c #74：A10 Security Agent 是平台邏輯、不呼叫模型；模型與預算等欄位回 409。"""
+    """P5-c #74：A10 Security Agent 是平台邏輯、不呼叫模型；模型與預算等欄位回 409。
+    P5-e2 #77：A11 DevOps Agent 也是平台邏輯（建置、合併、測試環境部署）。"""
     a10 = f"{AGENTS}/{agent_ids['A10']}"
+    a11 = f"{AGENTS}/{agent_ids['A11']}"
     async with make_auth_client() as client:
         admin = await _actor(client, migrated_database, IT_ADMIN)
         listed = {item["code"]: item for item in (await admin.get(AGENTS)).json()["data"]}
+        a11_patch = await admin.patch(a11, {"timeout_seconds": 60})
         rejected = [
             await admin.patch(a10, body)
             for body in (
@@ -316,6 +319,10 @@ async def test_platform_logic_agent_hides_model_settings_and_rejects_them(
         disable = await admin.post(f"{a10}/disable", {})
         enable = await admin.post(f"{a10}/enable", {})
     assert listed["A10"]["implemented"] is True and listed["A10"]["platform_logic"] is True
+    assert listed["A11"]["implemented"] is True and listed["A11"]["platform_logic"] is True
+    assert listed["A11"]["status"] == "enabled"
+    assert a11_patch.status_code == 409
+    assert a11_patch.json()["error"]["code"] == "AGENT_PLATFORM_LOGIC"
     assert listed["A01"]["platform_logic"] is False and listed["A12"]["platform_logic"] is False
     for response in rejected:
         assert response.status_code == 409, response.text

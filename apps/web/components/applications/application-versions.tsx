@@ -17,6 +17,8 @@ import { describeFailure } from "@/lib/projects-api";
 import { DASH, DeploymentPill, VersionPill } from "./application-status";
 import { DeployConfirm, DeployStatus, useDeploy } from "./application-deploy";
 import { Pager } from "./pager";
+import { ReleaseRequestDialog } from "./release-request-dialog";
+import { ChangeClassPill } from "./release-format";
 import { VersionScanPill } from "./security-format";
 import { VersionCompare, shortDigest } from "./version-compare";
 
@@ -37,19 +39,22 @@ async function loadVersions(id: string, page: number): Promise<ApiResult<{ items
  * 版本分頁：測試環境目前版本、版本列表（DSL 版本與各服務 image digest）；「檢視 DSL」在表格下方唯讀顯示 DSL 原文，可複製。
  * 勾選兩個版本可比較（服務檔案差異與 DSL 差異）。
  * `can_manage` 的人可以把版本部署到測試環境，或回復到舊版（走 rollback 端點）：按鈕 → 頁內確認 → 輪詢部署結果。
- * 「發布到正式環境」Phase 5 才提供，只顯示 disabled 按鈕（`showPublish`）。
+ * `showPublish` 時顯示「發布到正式環境」：開啟申請發布對話框（發布目前的測試版本；沒有測試版本時 disabled）。
  */
 export function ApplicationVersions({
   application,
   onDeployed,
   pollIntervalMs,
   showPublish = false,
+  initialCompare = null,
 }: {
   application: Application;
   onDeployed?: () => void;
   pollIntervalMs?: number;
-  /** 在版本頁上方顯示 disabled 的「發布到正式環境」（Phase 5 才提供）。 */
+  /** 在版本頁上方顯示「發布到正式環境」（申請發布）。 */
   showPublish?: boolean;
+  /** 一進來就開啟的版本比較（發布申請明細的深連結 `?tab=versions&from=&to=`）。 */
+  initialCompare?: { from: string; to: string } | null;
 }) {
   const applicationId = application.id;
   const [page, setPage] = React.useState(1);
@@ -58,7 +63,8 @@ export function ApplicationVersions({
   const [copyNotice, setCopyNotice] = React.useState<string | null>(null);
   const [confirming, setConfirming] = React.useState<AppVersionSummary | null>(null);
   const [selected, setSelected] = React.useState<string[]>([]);
-  const [comparing, setComparing] = React.useState<{ from: string; to: string } | null>(null);
+  const [comparing, setComparing] = React.useState<{ from: string; to: string } | null>(initialCompare);
+  const [publishing, setPublishing] = React.useState(false);
   const reloadVersions = versions.reload;
   const deploy = useDeploy({
     applicationId,
@@ -138,10 +144,16 @@ export function ApplicationVersions({
           {selected.length !== 2 ? <span className="text-ink-3">勾選兩個版本後可比較</span> : null}
           {showPublish ? (
             <>
-              <Button variant="secondary" disabled>
+              <Button
+                variant="secondary"
+                disabled={!application.test_version_id || publishing}
+                onClick={() => setPublishing(true)}
+              >
                 發布到正式環境
               </Button>
-              <span className="text-ink-3">Phase 5 提供</span>
+              {!application.test_version_id ? (
+                <span className="text-ink-3">先部署一個版本到測試環境才能申請發布</span>
+              ) : null}
             </>
           ) : null}
         </div>
@@ -159,6 +171,7 @@ export function ApplicationVersions({
             <Th>建立者</Th>
             <Th>狀態</Th>
             <Th>安全掃描</Th>
+            <Th>變更類型</Th>
             <Th>修改摘要</Th>
             <Th>建立時間</Th>
             <Th className="text-right">操作</Th>
@@ -206,6 +219,9 @@ export function ApplicationVersions({
               <Td>
                 <VersionScanPill status={version.scan_status} />
               </Td>
+              <Td>
+                <ChangeClassPill value={version.change_class} />
+              </Td>
               <Td>{version.change_summary ?? <span className="text-ink-3">{DASH}</span>}</Td>
               <Td className="data whitespace-nowrap">{formatDateTime(version.created_at)}</Td>
               <Td className="text-right">
@@ -235,6 +251,14 @@ export function ApplicationVersions({
         </tbody>
       </Table>
       <Pager page={page} pageSize={PAGE_SIZE} total={total} onPage={setPage} />
+
+      {publishing && application.test_version_id ? (
+        <ReleaseRequestDialog
+          applicationId={applicationId}
+          versionId={application.test_version_id}
+          onClose={() => setPublishing(false)}
+        />
+      ) : null}
 
       {comparing ? (
         <VersionCompare
