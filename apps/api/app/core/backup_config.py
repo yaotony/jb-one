@@ -39,6 +39,18 @@ class BackupConfig(BaseSettings):
         description="單次 pg_dump 的時間上限；排隊或執行超過這個時間的紀錄視為中斷",
     )
 
+    # ---- Gitea（P7-h #60）：每日排程在平台資料庫備份之後打包 gitea-data／gitea-config ----
+    gitea_backup_enabled: bool = Field(
+        default=True, description="每日排程是否也備份 Gitea（ops-worker 唯讀掛載它的 volume）"
+    )
+    gitea_data_dir: str = Field(
+        default="/data/gitea", description="Gitea 資料目錄（volume gitea-data，唯讀掛載）"
+    )
+    gitea_config_dir: str = Field(
+        default="/data/gitea-config",
+        description="Gitea 設定目錄（volume gitea-config，唯讀掛載；app.ini 含內部金鑰）",
+    )
+
     @field_validator("backup_schedule")
     @classmethod
     def _check_schedule(cls, value: str) -> str:

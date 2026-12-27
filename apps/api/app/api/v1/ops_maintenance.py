@@ -6,7 +6,7 @@
 | `POST /ops/incidents/{id}/actions` | `ops.incidents.manage`（執行白名單動作；不在白名單 400） |
 | `GET /ops/incidents/{id}/actions` | `ops.incidents.read`（這筆異常的修復紀錄） |
 | `GET /ops/settings` | `ops.incidents.read` 或 `ops.settings.manage` |
-| `PUT /ops/settings` | `ops.settings.manage`（總開關、預設上限、各動作啟用與上限；不能新增動作） |
+| `PUT /ops/settings` | `ops.settings.manage`（總開關、上限、各動作；P7-h #60 加觀察期、通知路由） |
 
 - 重新診斷：A12 沒啟用、已有進行中的診斷、或異常已關閉 → 409。建立 Phase 2 的任務（單層、
   沒有專案）後交給 Celery（`app.state.enqueue_diagnosis` 可在測試換掉）；排入失敗回 503，
@@ -45,6 +45,8 @@ from app.schemas.incidents import (
     DiagnoseRequest,
     DiagnoseResult,
     MaintenanceAgentInfo,
+    NotificationRoutingData,
+    ObservationSettingData,
     OpsSettingsData,
     OpsSettingsUpdate,
     RemediationActionItem,
@@ -55,6 +57,7 @@ from app.services import incidents as svc
 from app.services import maintenance
 from app.services.audit import AuditRecorder, client_ip, get_audit_recorder
 from app.services.ops_settings import (
+    InvalidSettingError,
     RemediationSettings,
     SettingsPatch,
     UnknownActionError,
@@ -62,7 +65,7 @@ from app.services.ops_settings import (
     update_settings,
 )
 from app.services.remediation import service as remediation
-from app.services.remediation.base import RemediationDeps
+from app.services.remediation.base import DEFAULT_SERVICE_DEPLOY_PREFIX, RemediationDeps
 from app.services.remediation.registry import ACTIONS
 from app.services.task_failures import QUEUE_UNAVAILABLE, failure
 
@@ -114,10 +117,28 @@ def _enqueue_agent_task(app: Any) -> Any:
     return enqueue
 
 
+def _enqueue_deployment(app: Any) -> Any:
+    enqueue = getattr(app.state, "enqueue_deployment", None)
+    if enqueue is None:
+        from jb_one_worker.deploy_tasks import enqueue_deployment
+
+        enqueue = enqueue_deployment
+    return enqueue
+
+
+def _dispatch_service_restart(app: Any) -> Any:
+    dispatch = getattr(app.state, "dispatch_service_restart", None)
+    if dispatch is None:
+        from jb_one_worker.service_deploy_tasks import enqueue_service_restart
+
+        dispatch = enqueue_service_restart
+    return dispatch
+
+
 def remediation_deps(request: Request) -> RemediationDeps:
     app = request.app
     config = _config(request)
-    return RemediationDeps(
+    deps = RemediationDeps(
         redis=app.state.redis.client,
         attachment_root=Path(app.state.settings.attachment_root),
         allowed_queues=config.remediation_queues,
@@ -125,7 +146,17 @@ def remediation_deps(request: Request) -> RemediationDeps:
         task_key_prefix=getattr(app.state, "task_redis_key_prefix", None)
         or os.environ.get("TASK_REDIS_KEY_PREFIX", DEFAULT_TASK_KEY_PREFIX),
         enqueue_agent_task=_enqueue_agent_task(app),
+        dispatch_service_restart=_dispatch_service_restart(app),
+        enqueue_deployment=_enqueue_deployment(app),
+        service_deploy_key_prefix=os.environ.get(
+            "SERVICE_DEPLOY_REDIS_KEY_PREFIX", DEFAULT_SERVICE_DEPLOY_PREFIX
+        ),
     )
+    wait = getattr(app.state, "remediation_wait_seconds", None)
+    if wait is not None:  # 測試縮短等待
+        deps.action_wait_seconds = float(wait)
+        deps.action_poll_seconds = min(deps.action_poll_seconds, 0.05)
+    return deps
 
 
 async def schedule_after_webhook(app: Any) -> int:
@@ -372,6 +403,13 @@ async def _settings_data(session: AsyncSession, settings: RemediationSettings) -
             status="enabled" if maintenance.is_enabled(agent) else "disabled",
             implemented=bool(agent and agent.implemented),
         ),
+        observation=ObservationSettingData(
+            minutes=settings.observation.minutes,
+            failure_threshold=settings.observation.failure_threshold,
+        ),
+        notification_routing=NotificationRoutingData.model_validate(
+            settings.notification_routing.as_value()
+        ),
         updated_at=settings.updated_at,
         updated_by=settings.updated_by,
     )
@@ -406,6 +444,16 @@ async def put_ops_settings(
         if payload.actions is None
         else {code: item.model_dump(exclude_unset=True) for code, item in payload.actions.items()}
     )
+    observation = (
+        None
+        if payload.observation is None
+        else payload.observation.model_dump(exclude_unset=True, exclude_none=True)
+    )
+    routing = (
+        None
+        if payload.notification_routing is None
+        else payload.notification_routing.model_dump(exclude_unset=True, mode="json")
+    )
     try:
         settings, changes = await update_settings(
             session,
@@ -414,9 +462,21 @@ async def put_ops_settings(
                 auto_remediation_enabled=payload.auto_remediation_enabled,
                 hourly_limit_default=payload.hourly_limit_default,
                 actions=actions,
+                observation=observation,
+                notification_routing=routing,
             ),
             user_id=current.user.id,
         )
+    except InvalidSettingError as exc:
+        await session.rollback()
+        raise AppError(
+            422,
+            ErrorCode.VALIDATION_ERROR,
+            "請求資料驗證失敗",
+            details=[
+                {"loc": ["body", *exc.field.split(".")], "msg": exc.message, "type": "value_error"}
+            ],
+        ) from None
     except UnknownActionError as exc:
         raise AppError(
             400,

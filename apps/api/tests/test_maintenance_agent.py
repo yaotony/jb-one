@@ -801,8 +801,18 @@ async def test_settings_roundtrip_and_cannot_add_actions(
             "rerun_task",
             "purge_expired_queue",
             "release_temp_attachments",
+            "restart_code_service",  # P7-h #60
+            "restore_test_environment",
         ]
-        assert all(a["enabled"] and a["effective_hourly_limit"] == 2 for a in initial["actions"])
+        limits = {a["code"]: a["effective_hourly_limit"] for a in initial["actions"]}
+        assert all(a["enabled"] for a in initial["actions"])
+        assert limits == {
+            "rerun_task": 2,
+            "purge_expired_queue": 2,
+            "release_temp_attachments": 2,
+            "restart_code_service": 2,
+            "restore_test_environment": 1,
+        }
         updated = await _put(
             actor,
             SETTINGS,

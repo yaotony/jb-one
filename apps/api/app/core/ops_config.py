@@ -99,6 +99,32 @@ class OpsConfig(BaseSettings):
         description="上傳後沒有送出的附件超過幾小時算過期暫存檔（「釋放附件暫存檔」動作）",
     )
 
+    # ---- 正式發布的觀察期（P7-h #60）----
+    prod_observation_minutes: int = Field(
+        default=10,
+        ge=0,
+        le=1440,
+        description=(
+            "正式發布成功後的觀察期（分鐘）預設值；0＝不觀察。IT Admin 在維運設定頁改過就以資料庫"
+            "（ops_settings.observation）為準"
+        ),
+    )
+    prod_observation_failure_threshold: int = Field(
+        default=3,
+        ge=1,
+        le=20,
+        description="觀察期內健康檢查連續失敗幾次就自動回復（或開異常）的預設值；同上",
+    )
+    prod_observation_interval_seconds: int = Field(
+        default=60,
+        ge=10,
+        le=3600,
+        description=(
+            "觀察期與應用健康檢查的間隔秒數（ops-worker 的 beat 排程，agents worker 執行）；"
+            "改了要重啟 ops-worker"
+        ),
+    )
+
     # ---- 維運報告（#59）----
     ops_report_enabled: bool = Field(
         default=True, description="是否啟用每週一與每月 1 日的排程報告（手動產生不受影響）"

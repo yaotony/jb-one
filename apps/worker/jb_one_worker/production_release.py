@@ -22,6 +22,7 @@
   手動回復都一樣）、推 SSE `rollback.completed`；成功時把被回復版本的 `deployed` 申請改成
   `rolled_back`（稽核 `release.rolled_back`）。
 - 發布觸發的部署（`triggered_by=release`）結束時呼叫 `finalize_release`。
+- 正式發布（不是回復）成功時開始觀察期（P7-h #60，`jb_one_worker.observation.start_observation`）。
 """
 
 from __future__ import annotations
@@ -355,6 +356,14 @@ async def after_production_deployment(
             logger.exception(
                 "production_rollback_followup_failed", deployment_id=str(deployment_id)
             )
+    if deployment.rollback_from is None and deployment.status == "succeeded":
+        # 正式發布成功：開始觀察期（P7-h #60）；失敗只記日誌，不影響發布結果
+        try:
+            from jb_one_worker.observation import start_observation
+
+            await start_observation(resources, deployment.id)
+        except Exception:
+            logger.exception("observation_start_failed", deployment_id=str(deployment_id))
     if deployment.triggered_by == "release" and deployment.release_request_id is not None:
         try:
             await finalize_release(resources, deployment.release_request_id)

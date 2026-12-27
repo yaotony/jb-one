@@ -16,6 +16,11 @@
 `http://<容器名稱>:<port>`。正式環境（P5-e1 #139）的名稱是 `jb-one-svc-prod-<雜湊>`、標籤
 `jb-one.environment=production`；測試環境維持 `jb-one-svc-<雜湊>`（P4-f 起的名稱不變，既有 container
 照樣沿用），標籤 `jb-one.environment=test`（P5-e1 之前建立的 container 沒有這個標籤，視為 test）。
+
+`restart(name)`（P7-h #60）：Maintenance Agent 的白名單動作「重啟不健康的程式碼服務」經
+sandbox-worker 的 `ServiceDeployer.restart` 呼叫；只重啟既有的 container（同一個 image 與
+環境變數），
+不重建、不換版本。
 """
 
 from __future__ import annotations
@@ -144,6 +149,10 @@ class ContainerRuntime(Protocol):
         """停止並移除（不存在不算錯）。"""
         ...
 
+    async def restart(self, name: str) -> None:
+        """重啟既有的 container（已停止的會啟動）；不存在或失敗丟 `ContainerStartError`。"""
+        ...
+
     async def check_health(self, url: str, timeout_seconds: float) -> HealthResult:
         """在時限內輪詢 `url`，回 2xx 就算健康。"""
         ...
@@ -250,6 +259,17 @@ class DockerContainerRuntime:
                 self._docker().containers.get(name).remove(force=True, v=True)
             except (NotFound, APIError):
                 return
+
+        await asyncio.to_thread(run)
+
+    async def restart(self, name: str) -> None:
+        def run() -> None:
+            try:
+                self._docker().containers.get(name).restart(timeout=10)
+            except NotFound:
+                raise ContainerStartError("container 不存在") from None
+            except (APIError, DockerException, RequestException) as exc:
+                raise ContainerStartError(f"container 重啟失敗（{type(exc).__name__}）") from None
 
         await asyncio.to_thread(run)
 

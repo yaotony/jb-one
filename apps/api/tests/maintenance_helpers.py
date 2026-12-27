@@ -84,6 +84,8 @@ def maintenance_env(
     clients: OpsClients | None = None,
     queues: tuple[str, ...] = ("agents", "ops"),
     enqueue: Enqueued | None = None,
+    dispatch_service_restart: Any = None,
+    action_wait_seconds: float | None = None,
 ) -> Iterator[Enqueued]:
     recorder = enqueue or Enqueued()
 
@@ -111,7 +113,11 @@ def maintenance_env(
         with (
             override_runtime(settings=settings, gateway_factory=gateway_factory),
             override_maintenance(
-                clients=clients or fake_ops_clients(), config=config, enqueue=recorder
+                clients=clients or fake_ops_clients(),
+                config=config,
+                enqueue=recorder,
+                dispatch_service_restart=dispatch_service_restart,
+                action_wait_seconds=action_wait_seconds,
             ),
         ):
             yield recorder

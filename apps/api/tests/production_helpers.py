@@ -43,6 +43,8 @@ from jb_one_worker.service_deploys import (
     override_service_deploys,
     run_service_cleanup,
     run_service_deploy,
+    run_service_probe,
+    run_service_restart,
 )
 from tests.application_helpers import dsl_for
 from tests.auth_helpers import audit_rows
@@ -113,6 +115,16 @@ def _inline_service_cleanup(job: dict[str, Any]) -> None:
 
 def _inline_app_backup(job: dict[str, Any]) -> None:
     run_sync(run_app_backup(job))
+
+
+def inline_service_probe(job: dict[str, Any]) -> None:
+    """觀察期的服務探測（P7-h #60）在程序內直接執行。"""
+    run_sync(run_service_probe(job))
+
+
+def inline_service_restart(job: dict[str, Any]) -> None:
+    """白名單動作的重啟服務（P7-h #60）在程序內直接執行。"""
+    run_sync(run_service_restart(job))
 
 
 def digest(seed: str) -> str:
@@ -186,6 +198,7 @@ class World:
                     dispatch_service_deploy=_inline_service_deploy,
                     dispatch_service_cleanup=_inline_service_cleanup,
                     dispatch_app_backup=_inline_app_backup,
+                    dispatch_service_probe=inline_service_probe,
                 ),
                 override_service_deploys(
                     settings=service_settings, container_factory=self.containers.factory

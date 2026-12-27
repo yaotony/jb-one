@@ -16,14 +16,26 @@ from app.services.remediation.registry import ACTIONS
 
 
 def test_whitelist_is_fixed_in_code() -> None:
-    assert list(ACTIONS) == ["rerun_task", "purge_expired_queue", "release_temp_attachments"]
+    assert list(ACTIONS) == [
+        "rerun_task",
+        "purge_expired_queue",
+        "release_temp_attachments",
+        "restart_code_service",  # P7-h #60
+        "restore_test_environment",
+    ]
     with pytest.raises(TypeError):
         ACTIONS["restart_container"] = ACTIONS["rerun_task"]  # type: ignore[index]
     for code, action in ACTIONS.items():
         assert isinstance(action, RemediationAction)
         assert action.code == code
         assert action.name and action.description and action.target_hint
-        assert action.target_type in ("agent_task", "queue", "attachment_temp")
+        assert action.target_type in (
+            "agent_task",
+            "queue",
+            "attachment_temp",
+            "code_service",
+            "test_environment",
+        )
         # 每個動作都有前置檢查、執行、驗證
         for method in ("precheck", "execute", "verify", "suggest_target"):
             assert callable(getattr(action, method))

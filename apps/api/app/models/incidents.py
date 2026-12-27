@@ -18,8 +18,11 @@
   （`app/services/alert_rule_catalog.py`），seed 寫入預設值；Prometheus rules 檔由 worker 依這張表
   產生並 reload。`silence_windows` 是靜音時段清單 `[{id, starts_at, ends_at, reason, created_by,
   created_at, updated_at}]`，期間內異常照常記錄但不通知。
-- `notifications`：平台內通知（目前只有 critical／high 異常建立時寄給有 `ops.incidents.manage`
-  的人）；Teams／Email 等 Phase 6 的通知管道。
+- `notifications`：平台內通知（異常依嚴重度的通知路由寄給有 `ops.incidents.manage` 的人）。
+- `incident_notifications`（P7-h #60）：異常要送 Teams／Email 的待寄清單（outbox）。異常建立或轉
+  「待人工處置」時，依維運設定的通知路由（`ops_settings.notification_routing`）在同一個交易寫入
+  `pending`；ops-worker 每次掃描時用 P6-c 的 `NotificationSender` 寄出（失敗重試到
+  `INCIDENT_NOTIFY_MAX_ATTEMPTS` 次），寄送明細照常寫 `notification_deliveries`。
 """
 
 from __future__ import annotations
@@ -62,6 +65,9 @@ CLOSED_INCIDENT_STATUSES = ("resolved", "false_positive")
 INCIDENT_SOURCES = ("alertmanager", "internal")
 INCIDENT_EVENT_TYPES = ("alert", "diagnosis", "action", "verification", "note", "status_change")
 INCIDENT_ACTORS = ("system", "agent", "user")
+INCIDENT_NOTIFY_KINDS = ("created", "waiting_human")
+INCIDENT_NOTIFY_CHANNELS = ("teams", "email")
+INCIDENT_NOTIFY_STATUSES = ("pending", "sent", "failed", "skipped")
 
 
 def _in(column: str, values: tuple[str, ...]) -> str:
@@ -191,6 +197,42 @@ class Notification(UUIDPrimaryKeyMixin, Base):
     resource_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
     link: Mapped[str | None] = mapped_column(String(500), nullable=True)
     read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class IncidentNotification(UUIDPrimaryKeyMixin, Base):
+    """異常的 Teams／Email 待寄清單（P7-h #60；見模組說明）。"""
+
+    __tablename__ = "incident_notifications"
+    __table_args__ = (
+        CheckConstraint(_in("kind", INCIDENT_NOTIFY_KINDS), name="kind_valid"),
+        CheckConstraint(_in("channel", INCIDENT_NOTIFY_CHANNELS), name="channel_valid"),
+        CheckConstraint(_in("status", INCIDENT_NOTIFY_STATUSES), name="status_valid"),
+        CheckConstraint("attempts >= 0", name="attempts_non_negative"),
+        Index(
+            "ix_incident_notifications_pending",
+            "created_at",
+            postgresql_where=text("status = 'pending'"),
+        ),
+    )
+
+    incident_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("incidents.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    kind: Mapped[str] = mapped_column(String(20), nullable=False)
+    channel: Mapped[str] = mapped_column(String(20), nullable=False)
+    connection_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("external_connections.id", ondelete="SET NULL"), nullable=True
+    )
+    severity: Mapped[str] = mapped_column(String(20), nullable=False)
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    body: Mapped[str | None] = mapped_column(Text, nullable=True)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, server_default="pending")
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )

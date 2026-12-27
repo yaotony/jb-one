@@ -251,12 +251,17 @@ class FakeContainerRuntime:
     - `unhealthy`：{服務名稱: 失敗說明}，該服務的健康檢查一律失敗
       （服務名稱取自 `jb-one.service` 標籤）。
     - `start_errors`：{服務名稱: 訊息}，啟動時丟 `ContainerStartError`。
-    - `calls`：`start:<服務>`、`remove:<名稱>`、`health:<url>`。
+    - `restart_errors`：{服務名稱: 訊息}，重啟時丟 `ContainerStartError`（P7-h #60）。
+    - `restart(name)` 會把該服務從 `unhealthy` 移除（重啟後恢復）；`stop(name)` 模擬
+      container 停掉。
+    - `calls`：`start:<服務>`、`remove:<名稱>`、`restart:<名稱>`、`health:<url>`。
     """
 
     unhealthy: dict[str, str] = field(default_factory=dict)
     start_errors: dict[str, str] = field(default_factory=dict)
+    restart_errors: dict[str, str] = field(default_factory=dict)
     started: list[ContainerSpec] = field(default_factory=list)
+    restarted: list[str] = field(default_factory=list)
     removed: list[str] = field(default_factory=list)
     containers: dict[str, ServiceContainer] = field(default_factory=dict)
     calls: list[str] = field(default_factory=list)
@@ -286,12 +291,32 @@ class FakeContainerRuntime:
         if self.containers.pop(name, None) is not None:
             self.removed.append(name)
 
+    async def restart(self, name: str) -> None:
+        """重啟：container 要存在；`unhealthy` 裡的服務重啟後會恢復健康（模擬卡住的程序）。"""
+        self.calls.append(f"restart:{name}")
+        container = self.containers.get(name)
+        if container is None:
+            raise ContainerStartError("container 不存在")
+        service = self._services.get(name, container.labels.get(LABEL_SERVICE, name))
+        if service in self.restart_errors:
+            raise ContainerStartError(self.restart_errors[service])
+        self.restarted.append(name)
+        self.unhealthy.pop(service, None)
+        self.containers[name] = ServiceContainer(name, dict(container.labels), True)
+
+    def stop(self, name: str) -> None:
+        """模擬 container 停掉（故障演練）：還在、但 running=False，健康檢查失敗。"""
+        container = self.containers[name]
+        self.containers[name] = ServiceContainer(name, dict(container.labels), False)
+
     async def check_health(self, url: str, timeout_seconds: float) -> HealthResult:
         self.calls.append(f"health:{url}")
         host = url.split("://", 1)[-1].split(":", 1)[0].split("/", 1)[0]
         service = self._services.get(host)
         if host not in self.containers:
             return HealthResult(False, "container 不存在")
+        if not self.containers[host].running:
+            return HealthResult(False, "連不上（container 已停止）")
         if service is not None and service in self.unhealthy:
             return HealthResult(False, self.unhealthy[service])
         return HealthResult(True, "HTTP 200")

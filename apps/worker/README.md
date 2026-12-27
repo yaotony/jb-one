@@ -29,6 +29,17 @@ celery -A jb_one_worker.celery_app worker --loglevel=INFO --queues=agents
   `MaintenanceRuntime` 的實作（Loki／Prometheus／部署紀錄經 `app.services.ops_clients`、任務中繼資料、
   白名單動作經 `app.services.remediation`）。自動排診斷在 `ops_monitor.monitor.schedule_diagnoses`
   （`scan_once` 最後一步）。測試用 `overrides.override_maintenance(clients=…, enqueue=…)` 注入假實作。
+- `observation.py`（P7-h #60）：正式發布後的觀察期與已發布應用的健康檢查。`start_observation` 由
+  `production_release.after_production_deployment` 在正式發布成功後呼叫；`observe_once` 是 beat 每
+  `PROD_OBSERVATION_INTERVAL_SECONDS` 排到 `agents` 佇列的 `jb_one.observe_production`（`observation_tasks.py`），
+  檢查 runtime 應用健康與服務健康（探測派到 sandbox 佇列），連續失敗呼叫 `production.rollback_production`
+  （`triggered_by=maintenance`）或開異常；觀察期以外建立 `app_unhealthy`／`code_service_unhealthy`。
+  狀態機 `decide` 是純函式。說明見 `docs/OPERATIONS.md`〈發布後的觀察期〉。
+- `ops_monitor.monitor.deliver_notifications`（P7-h #60）：`scan_once` 的最後一步，寄出異常的 Teams／Email
+  待寄清單（`app.services.incident_delivery`）。
+- `backups/gitea.py`（P7-h #60）：Gitea 的每日打包與還原演練。任務 `jb_one.backup.gitea` 走 `gitea-backup`
+  佇列，只由 compose 服務 `gitea-backup-worker`（uid 1000、唯讀掛載 gitea-data／gitea-config）消費；
+  `python -m jb_one_worker.backups gitea-prepare|gitea|gitea-drill`。
 - `runner.TaskRunner`：父任務 queued → running → 逐階段跑 Agent → 依子任務彙總成 succeeded／failed；
   每次轉換寫 `task_events` 並 `PUBLISH project:{id}`（SSE）。
 - `agent_runtime.DbAgentRuntime`：`AgentRuntime` 的資料庫實作；模型呼叫補上 metadata 與任務預算，
@@ -72,6 +83,8 @@ celery -A jb_one_worker.celery_app worker --loglevel=INFO --queues=agents
 celery -A jb_one_worker.celery_app worker --loglevel=INFO --queues=sandbox --hostname=sandbox@%h
 ```
 
+- `service_deploy_tasks`：啟動與清理程式碼服務 container（P4-f #54），以及 P7-h（#60）的
+  `run_service_restart`（白名單動作 `restart_code_service`）與 `run_service_probe`（觀察期的服務健康探測）。
 - `build_tasks.run_code_service_build(build_id)`：api 建好 `queued` 的建置後 `enqueue_build()`（`celery_app.TASK_ROUTES`
   固定送到 `sandbox` 佇列，一般 worker 拿不到）。
 - `builds.BuildRunner`：建置狀態機 `queued → building → checking → passed | failed`、`build.*` 事件、建置日誌、

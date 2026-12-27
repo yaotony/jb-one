@@ -9,6 +9,7 @@ from app.models.application import (
     AppSecret,
     AppVersion,
     Deployment,
+    DeploymentObservation,
 )
 from app.models.audit import AuditLog
 from app.models.auth import RefreshToken
@@ -31,7 +32,13 @@ from app.models.identity import (
     User,
     UserRole,
 )
-from app.models.incidents import AlertRule, Incident, IncidentEvent, Notification
+from app.models.incidents import (
+    AlertRule,
+    Incident,
+    IncidentEvent,
+    IncidentNotification,
+    Notification,
+)
 from app.models.integration import ExternalConnection, ExternalConnectionProject
 from app.models.knowledge import KnowledgeChunk, KnowledgeDocument
 from app.models.notification import NotificationDelivery, NotificationPreference
@@ -73,11 +80,13 @@ __all__ = [
     "Conversation",
     "Department",
     "Deployment",
+    "DeploymentObservation",
     "EventOutbox",
     "ExternalConnection",
     "ExternalConnectionProject",
     "Incident",
     "IncidentEvent",
+    "IncidentNotification",
     "KnowledgeChunk",
     "KnowledgeDocument",
     "LlmCall",

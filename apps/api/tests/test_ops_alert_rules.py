@@ -179,7 +179,7 @@ async def test_list_rules(db: str, make_auth_client: ClientFactory) -> None:
     assert response.status_code == 200
     rules = {rule["code"]: rule for rule in response.json()["data"]}
     assert set(rules) == {rule.code for rule in RULES}
-    assert len(rules) == 13  # P5-c #74 加 security_db_refresh_failed
+    assert len(rules) == 16  # P5-c #74 加 security_db_refresh_failed；P7-h #60 加應用層三條
     assert rules["security_db_refresh_failed"]["severity"] == "medium"
     backlog = rules["queue_backlog"]
     assert backlog["name"] == "佇列積壓"

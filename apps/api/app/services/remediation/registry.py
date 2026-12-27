@@ -12,10 +12,22 @@ from types import MappingProxyType
 from app.services.remediation.actions.purge_expired_queue import PurgeExpiredQueue
 from app.services.remediation.actions.release_temp_attachments import ReleaseTempAttachments
 from app.services.remediation.actions.rerun_task import RerunTask
+from app.services.remediation.actions.restart_code_service import RestartCodeService
+from app.services.remediation.actions.restore_test_environment import RestoreTestEnvironment
 from app.services.remediation.base import RemediationAction
 
 ACTIONS: Mapping[str, RemediationAction] = MappingProxyType(
-    {action.code: action for action in (RerunTask(), PurgeExpiredQueue(), ReleaseTempAttachments())}
+    {
+        action.code: action
+        for action in (
+            RerunTask(),
+            PurgeExpiredQueue(),
+            ReleaseTempAttachments(),
+            # P7-h #60：經 sandbox-worker 重啟服務、經部署服務回復測試環境
+            RestartCodeService(),
+            RestoreTestEnvironment(),
+        )
+    }
 )
 
 
