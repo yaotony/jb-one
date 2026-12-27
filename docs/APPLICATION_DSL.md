@@ -511,21 +511,21 @@ AI 生成應用時，DSL 不是一次寫完，而是四個 Agent 各交一段**�
 
 | 階段（任務樹的 `stage`） | Agent | 提交工具 | 片段內容（對應的 DSL 段落） |
 |---|---|---|---|
-| `app_skeleton` | A03 | `submit_app_skeleton` | `app`（名稱、說明，**沒有 `code`**）、`roles`、`menu`，另有 `skeleton`（模組、實體、頁面、各角色資料列範圍的規劃，只給後面三個階段看，**不進最終 DSL**） |
+| `app_skeleton` | A03 | `submit_app_skeleton` | `app`（名稱、說明，**沒有 `code`**）、`roles`、`menu`，另有 `skeleton`（模組、實體、頁面〔型別含 `report`，為每份報表規劃一個報表頁〕、各角色資料列範圍的規劃，只給後面三個階段看，**不進最終 DSL**） |
 | `data_model` | A05 | `submit_data_model` | `entities`、`permissions` |
-| `ui` | A04 | `submit_pages` | `pages`、`dashboards` |
+| `ui` | A04 | `submit_pages` | `pages`、`dashboards`、`reports`（P6-g2 #72 起報表由 A04 產生） |
 | `workflow` | A08 | `submit_approvals` | `approvals`（沒有簽核需求給空陣列） |
 | `app_release` | A11（平台邏輯，不呼叫模型） | — | 組裝、驗證、建版本、dry-run、部署（見下） |
 
 每一段片段存在子任務的 `result.dsl_fragment`；四段合起來才是整份 DSL。`services` 不由這四個階段產生，組裝時沿用上一版 DSL 的 `services`（沒有上一版是 `[]`）。
 
-**報表（P6-e #66）也還不由生成流程產生**（Agent 產生與修改報表留待 #72）：上一版 DSL 有 `reports` 時，組裝與 `ui`、`workflow` 階段的暫時 DSL 都沿用它（A04 修改模式可以保留引用它的報表頁與 `report` widget）；prompt 範例與測試樣本用 MVP 範例**去掉報表**的版本（`fragments.example_dsl()`），`read_dsl_schema` 的 `pages`、`dashboards` 也不列 `report` 型別，避免模型寫出引用不存在報表的頁面。已知限制：新版拿掉了報表引用的欄位或實體時，`app_release` 的完整驗證會回 `$.reports[...]` 的錯誤（`AI_DSL_INVALID`）。
+**報表（P6-e #66）由 A04 UI 階段產生（P6-g2 #72）**：A03 的 skeleton 在需求提到報表時為每份報表規劃一個 `report` 頁（`report` 欄位填報表代碼）並放進選單；A04 的 `submit_pages` 一起交 `pages`（含 `type: report` 的頁面）、`dashboards`（含 `report` widget）與 `reports`（報表定義），三者互相引用，放在同一個片段才能一起驗證。`app_release` 組裝時用 UI 片段的 `reports`；**舊任務的 UI 片段沒有 `reports` 鍵時沿用上一版 DSL 的 `reports`**（P6-g2 之前的行為），空陣列則不放這一段。修改時保留既有報表代碼（A04 prompt 要求只做加法），因為 A08 的自動化流程「匯出報表」節點引用的是報表代碼。prompt 範例與測試樣本用含報表的 MVP 範例（`fragments.example_dsl()`）；`read_dsl_schema` 的 `pages`、`dashboards` 不再隱藏 `report` 型別，也多一個 `reports` 段落。已知限制：新版拿掉了報表引用的欄位或實體時，`app_release` 的完整驗證會回 `$.reports[...]` 的錯誤（`AI_DSL_INVALID`）。
 
 **每一階段的生成與驗證**（`core.py`、`fragments.py`）：
 
 1. 輸入是已確認的需求文件（六份）、前面階段的片段與上一版 DSL；有上一版 DSL 時階段結果的 `mode` 是 `revision`，否則是 `new`。
-2. 模型只能用兩個工具：提交工具（強制呼叫）與唯讀的 `read_dsl_schema`（`schema_tool.py`，`section` 是 `app`、`roles`、`menu`、`entities`、`fields`、`permissions`、`pages`、`dashboards`、`approvals`、`conditions`，回傳 `jb_one_dsl.json_schema()` 裡對應的段落與它引用的 `$defs`）。沒有資料庫、HTTP、shell；輸入沒有任何應用資料列。
-3. 提交後先過 Pydantic（片段頂層結構），再過 `stage_issues()`：`app_skeleton` 用 `validate_sections()` 驗 `app`、`roles`、`menu` 的結構，再加上對照 `skeleton` 的自訂檢查（代碼格式與重複、引用的角色與實體是否存在等）；其他階段組一份「暫時 DSL」（還沒產生的段落放能通過驗證的 stub 資料）交給 `jb_one_dsl.validate()`，**只保留路徑落在本階段段落的錯誤**（`data_model` 看 `$.entities`、`$.permissions`；`ui` 看 `$.pages`、`$.dashboards`、`$.menu`）。
+2. 模型只能用兩個工具：提交工具（強制呼叫）與唯讀的 `read_dsl_schema`（`schema_tool.py`，`section` 是 `app`、`roles`、`menu`、`entities`、`fields`、`permissions`、`pages`、`dashboards`、`approvals`、`reports`、`conditions`，回傳 `jb_one_dsl.json_schema()` 裡對應的段落與它引用的 `$defs`）。沒有資料庫、HTTP、shell；輸入沒有任何應用資料列。
+3. 提交後先過 Pydantic（片段頂層結構），再過 `stage_issues()`：`app_skeleton` 用 `validate_sections()` 驗 `app`、`roles`、`menu` 的結構，再加上對照 `skeleton` 的自訂檢查（代碼格式與重複、引用的角色與實體是否存在等）；其他階段組一份「暫時 DSL」（還沒產生的段落放能通過驗證的 stub 資料）交給 `jb_one_dsl.validate()`，**只保留路徑落在本階段段落的錯誤**（`data_model` 看 `$.entities`、`$.permissions`；`ui` 看 `$.pages`、`$.dashboards`、`$.menu`、`$.reports`）。
 4. 不合格時錯誤（帶 JSON 路徑）以 `tool_result(is_error)` 回給模型重交。提交次數上限是 `agents.max_retries` ＋ 1，超過就失敗（`AI_DSL_INVALID`，任務失敗原因 `dsl_invalid`）；`max_tokens` 截斷又沒有可用提交是 `AI_OUTPUT_TRUNCATED`。
 5. 通過後由程式（不靠模型）從片段整理一張產出卡（`artifacts.py`，SSE `artifact.created`）。
 
@@ -535,6 +535,8 @@ AI 生成應用時，DSL 不是一次寫完，而是四個 Agent 各交一段**�
 2. **建立應用版本**：`create_app_version`（狀態 `validated`），`services`、`git_commit_hash` 沿用目前測試版本。
 3. **檢查資料結構變更**：呼叫 runtime 內部介面的 dry-run；回 `rejected`（有破壞性變更，ADR-0015）→ 版本標 `rejected`、階段失敗（`APP_DEPLOY_REJECTED`，失敗原因 `deploy_rejected`），測試環境維持原版本。
 4. **部署到測試環境**：建 `deployments` 並在同一個 worker 程序內執行到結束；失敗 → `APP_DEPLOY_FAILED`（`deploy_failed`）。成功後對話回「已部署 vN」與測試環境連結 `/apps/{code}/test`。
+
+**`automation` 階段（A08，P6-g2 #72）**：`app_release` 之後，A08 讀這次部署的 DSL（只讀，不修改 DSL）設計自動化流程：觸發的實體、IF 條件的狀態／動作／簽核關卡、收件人的應用角色、「匯出報表」的報表代碼都必須存在於這份 DSL，所以流程引用的是部署後的版本。流程是 n8n 草稿（`automation_flows`），不屬於 DSL；簽核仍由 DSL 的 `approvals` 與 Metadata Runtime 執行（ADR-0011），流程只做周邊的通知與串接。見 [AGENTS_CATALOG.md](AGENTS_CATALOG.md)「A08 自動化流程」。
 
 整個流程的錯誤代碼見 [API_SPEC.md](API_SPEC.md)「錯誤碼」。
 

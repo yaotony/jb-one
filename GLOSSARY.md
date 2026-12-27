@@ -50,6 +50,8 @@ _避免使用_：LLM Gateway（規格書 Phase 2 的寫法，指的是同一個�
 
 `apps/agent-engine` 裡用程式碼定義的一個工作角色（A01 Orchestrator 到 A12 Maintenance），有固定的 prompt、工具清單與流程。資料庫只存它的執行設定。見 ADR-0005。
 
+Workflow Agent（A08）有兩個任務樹階段、同一個 Agent 代碼：`workflow`（產 DSL 的簽核流程）與 `automation`（部署後產生[自動化流程草稿](#自動化流程草稿)，P6-g2 #72，ADR-0022）；兩個階段共用 A08 的模型、預算、逾時與重試設定。
+
 ## Agent 任務
 
 Orchestrator 分派給某個 Agent 的一件工作（`agent_tasks`），一次任務可能有多次執行（`agent_executions`）。
@@ -80,7 +82,7 @@ _避免使用_：API 規格、設計文件（指這個概念時）。
 
 ## 產出卡
 
-Metadata 階段完成後，工單區顯示的該階段產出摘要（模組與選單、資料模型、頁面、簽核流程、應用版本）：標題、摘要、數量與逐項清單，由程式從 DSL 片段產生（不靠模型），存在子任務 `result.artifact` 並以 SSE `artifact.created` 推送；「應用版本」卡有開啟測試環境的連結。
+Metadata 階段完成後，工單區顯示的該階段產出摘要（模組與選單、資料模型、頁面與報表、簽核流程、應用版本，以及 `automation` 階段的自動化流程）：標題、摘要、數量與逐項清單，由程式從 DSL 片段或流程規格產生（不靠模型），存在子任務 `result.artifact` 並以 SSE `artifact.created` 推送；「應用版本」卡有開啟測試環境的連結。
 
 ## Docker Sandbox 與建置
 
@@ -248,7 +250,7 @@ _避免使用_：報表（指 Dashboard 這個概念時；報表是 DSL 的 `rep
 
 ## 報表
 
-DSL `reports` 宣告的一份資料彙整（P6-e #66）：資料來源實體、固定篩選、執行參數（日期區間、部門）、**統計報表**（`group_by` 分組＋`measures` 聚合：count、sum、avg、min、max）或**明細報表**（`columns` 欄位清單）、排序與圖表型別（表格、長條、折線、圓餅、數字卡）。由 `report` 類型的頁面顯示，或放進[應用 Dashboard](#應用-dashboard) 的 `report` widget；runtime 以 `GET /runtime/{prod｜test}/apps/{code}/reports/{report}` 查詢、`/export` 匯出 Excel／PDF，資料套用使用者的[資料列範圍](#資料列範圍)，查詢有 statement timeout 與筆數上限。DSL 做不到的進階報表（跨實體、自訂版型）仍是[程式碼服務](#程式碼服務)的事。見 `docs/APPLICATION_DSL.md`〈reports〉。
+DSL `reports` 宣告的一份資料彙整（P6-e #66）：資料來源實體、固定篩選、執行參數（日期區間、部門）、**統計報表**（`group_by` 分組＋`measures` 聚合：count、sum、avg、min、max）或**明細報表**（`columns` 欄位清單）、排序與圖表型別（表格、長條、折線、圓餅、數字卡）。由 `report` 類型的頁面顯示，或放進[應用 Dashboard](#應用-dashboard) 的 `report` widget；runtime 以 `GET /runtime/{prod｜test}/apps/{code}/reports/{report}` 查詢、`/export` 匯出 Excel／PDF，資料套用使用者的[資料列範圍](#資料列範圍)，查詢有 statement timeout 與筆數上限。DSL 做不到的進階報表（跨實體、自訂版型）仍是[程式碼服務](#程式碼服務)的事。報表由 A04 UI Agent 產生（A03 的 skeleton 為每份報表規劃一個 `report` 頁，P6-g2 #72）。見 `docs/APPLICATION_DSL.md`〈reports〉。
 
 _避免使用_：報告（`ops_reports` 是平台的營運報告，和應用的報表無關）、報表服務（指程式碼服務時說「程式碼服務」）。
 
@@ -270,7 +272,7 @@ _避免使用_：報告（`ops_reports` 是平台的營運報告，和應用的�
 
 ## 組裝（app_release）
 
-任務樹的最後一個 Metadata 階段（`stage=app_release`，A11，平台邏輯、不呼叫模型）：把四段 DSL 片段組成整份 DSL 並完整驗證，建立新的應用版本（`app_versions`，狀態 `validated`），請 runtime dry-run 檢查資料結構變更（有破壞性變更就標 `rejected`、階段失敗），再部署到測試環境。完成後對話回「已部署 vN」與測試環境連結，並出現「應用版本」產出卡。
+任務樹的最後一個 Metadata 階段（`stage=app_release`，A11，平台邏輯、不呼叫模型）：把四段 DSL 片段組成整份 DSL 並完整驗證，建立新的應用版本（`app_versions`，狀態 `validated`），請 runtime dry-run 檢查資料結構變更（有破壞性變更就標 `rejected`、階段失敗），再部署到測試環境。完成後對話回「已部署 vN」與測試環境連結，並出現「應用版本」產出卡。之後 A08 的 `automation` 階段才依這份部署後的 DSL 產生[自動化流程草稿](#自動化流程草稿)。
 
 ## 自動化流程
 
@@ -284,12 +286,31 @@ _避免使用_：報告（`ops_reports` 是平台的營運報告，和應用的�
 - **執行紀錄**（`automation_flow_runs`）：n8n 每執行一次回報一筆（排隊中／執行中／成功／失敗）；失敗的可以「重跑」。
 - **平台排程**：觸發型別是 `schedule.tick` 的流程帶 cron（5 欄位，以 Asia/Taipei 解讀），由事件投遞程序每
   30 秒檢查到期的發一次；錯過的不補發。
+- **來源**（`source`）：`manual`（人在自動化中心建立）或 `agent`（Workflow Agent 產生的[草稿](#自動化流程草稿)，P6-g2 #72）。
 
 畫面上在側欄「自動化中心」（分頁：工作流程、排程管理、API 整合；API 整合只對 `integrations.manage` 顯示）。
 
 平台是流程定義的唯一真實來源：啟用時覆寫 n8n 裡的 workflow，在 n8n 裡人工改的不會同步回來；n8n 只是執行器，不保存業務狀態、不碰憑證。見 ADR-0019。
 
 _避免使用_：Workflow（規格書同時用它指簽核和自動化，容易混淆）。
+
+## 自動化流程草稿
+
+Workflow Agent（A08）在任務樹的 `automation` 階段依需求產生的[自動化流程](#自動化流程)（P6-g2 #72，ADR-0022）：`source=agent`、狀態 `draft`、版本 1，**不啟用、不同步 n8n**，由 Project Owner 在工作區右欄「自動化流程草稿」逐條[確認啟用](#確認啟用)。每條草稿有 Agent 給的流程代碼（`agent_key`，同 Project 唯一）與流程規格（`agent_spec`）；修改需求時 Agent 沿用同一個 key 產新版本，而不是再建一條。Agent 只能用 6 種節點、不能用 Code 節點；預設只處理正式環境的應用事件。
+
+_避免使用_：AI 流程、自動產生的流程（用「草稿」才表達出還沒啟用）。
+
+## 流程規格
+
+Workflow Agent 交出的流程描述（P6-g2 #72）：觸發（事件型別、實體、cron、環境）、節點圖（收件人解析、送 Email、送 Teams、呼叫外部連線／匯出報表、等待、IF，用 `after`／`branch` 組成樹狀分支）、需要的外部連線（key、類型、用途）與[需人工提供](#需人工提供)的項目。它**不是 n8n 的 workflow JSON**：平台的固定參數、觸發節點、篩選事件的 IF 與回報執行結果節點由平台程式（`compile.py`）編譯時補上，所以白名單是「只能表達這些」而不是事後過濾。見 ADR-0022。
+
+## 確認啟用
+
+Project Owner（有流程管理權限者）對[自動化流程草稿](#自動化流程草稿)按下的動作（`POST /automation-flows/{id}/confirm`）：把定義裡的外部連線佔位 `__JB_ONE_CONNECTION_<KEY>__` 換成一條啟用中、允許這個 Project、類型相符的[外部連線](#外部連線)（剛好一條可用就自動用，多條要選，沒有就回 409 `AUTOMATION_CONNECTION_REQUIRED`，請 IT Admin 建立），產新版本後推送到 n8n 並啟用。綁定記在流程規格，Agent 之後重新產生同一條流程時沿用。還有佔位的流程不能用一般的「啟用」。
+
+## 需人工提供
+
+[流程規格](#流程規格)裡 Agent 做不到、要人處理的項目：每條外部連線（要在確認啟用時選連線）加上 Agent 列的其他事項（例如外部 API 的路徑與欄位對照、要先指派的應用角色）。顯示在對話的說明訊息、`automation` 子任務的產出卡、工作區右欄的草稿清單與流程詳情頁的「AI 產生」區塊。
 
 ## 事件
 

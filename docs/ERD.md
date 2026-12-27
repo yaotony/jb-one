@@ -1,6 +1,6 @@
 # 資料庫 ERD
 
-反映 Alembic migration `0001`～`0007`、`0009`～`0029`（`database/migrations/versions/`；套用順序 0001～0007 → 0009 → 0011～0016 → 0010 → 0017 → 0018 → 0019 → 0020 → 0021 → 0022 → 0023 → 0024 → 0025 → 0026 → 0027 → 0028 → 0029，`0008` 未使用（原本保留給 #69 的 event_outbox，最後接在 main 之後編為 `0019`）；Phase 7 的四個 migration 整合時從 `0008`～`0011` 重編為 `0013`～`0016`）與 ORM（`apps/api/app/models/`）。目前共 **58 張資料表**（不含 Alembic 自己的 `alembic_version`），以 PostgreSQL 實際 `alembic upgrade head` 後的結構核對過。改 schema 一律新增 migration，並同步本文件。
+反映 Alembic migration `0001`～`0007`、`0009`～`0030`（`database/migrations/versions/`；套用順序 0001～0007 → 0009 → 0011～0016 → 0010 → 0017 → 0018 → 0019 → 0020 → 0021 → 0022 → 0023 → 0024 → 0025 → 0026 → 0027 → 0028 → 0029 → 0030，`0008` 未使用（原本保留給 #69 的 event_outbox，最後接在 main 之後編為 `0019`）；Phase 7 的四個 migration 整合時從 `0008`～`0011` 重編為 `0013`～`0016`）與 ORM（`apps/api/app/models/`）。目前共 **58 張資料表**（不含 Alembic 自己的 `alembic_version`），以 PostgreSQL 實際 `alembic upgrade head` 後的結構核對過。改 schema 一律新增 migration，並同步本文件。
 
 | migration | 新增 |
 |---|---|
@@ -32,6 +32,7 @@
 | `0028` | Metadata Runtime 寫平台事件 outbox（P6-a2 #68，ADR-0021；資料表數不變）：`runtime` 角色對 `event_outbox` 的欄位層級 INSERT（`id`、`event_type`、`occurred_at`、`project_id`、`actor_user_id`、`payload`、`target_flow_id`）、對 `automation_flows` 的欄位層級 SELECT（`id`、`project_id`、`trigger_event_type`、`status`、`created_at`）；`event_outbox` 啟用 Row Level Security，policy `runtime_app_events`（只對 `runtime` 的 INSERT：`record.%`／`approval.%`、`project_id` 屬於某個應用、`target_flow_id` 為 NULL 或同 Project 同型別的 active 流程） |
 | `0027` | QA 執行與測試案例（P5-b1 #75；新增 3 張表）：`qa_runs`（部分唯一索引 `uq_qa_runs_application_active`：同一個應用只能有一筆 `queued`／`running`）、`test_cases`（unique `(app_version_id, fingerprint)`）、`test_results`（unique `(qa_run_id, test_case_id)`）；`agents` 的 A09 改為已實作、啟用。`app_versions.qa_status`（0025）由這一版起寫入。不建 DB 角色（QA schema 的角色由 runtime 在執行時建立與刪除） |
 | `0029` | 應用對外 API 金鑰與呼叫紀錄（P6-d2 #67；新增 2 張表）：`app_api_keys`（unique `key_hash`）、`app_api_calls`；`runtime` 角色對 `app_api_keys` 的欄位層級 SELECT 與 `last_used_at` 的 UPDATE、對 `app_api_calls` 的欄位層級 INSERT |
+| `0030` | Workflow Agent 的自動化流程草稿（P6-g2 #72，ADR-0022；資料表數不變）：`automation_flows` 加 `source_task_id`（FK → `agent_tasks`，SET NULL，有索引）、`agent_key`（部分唯一索引 `uq_automation_flows_project_agent_key`：同一個 Project 內唯一，NULL 不算）、`agent_spec`（JSONB）；CHECK `agent_key_source`：`agent_key IS NULL OR source = 'agent'`。三欄都可 NULL，既有流程不受影響 |
 
 ```mermaid
 erDiagram
@@ -138,6 +139,7 @@ erDiagram
     automation_flows ||--o{ automation_flow_versions : "flow_id"
     automation_flows ||--o{ automation_flow_runs : "flow_id"
     automation_flows |o--o{ event_outbox : "target_flow_id"
+    agent_tasks |o--o{ automation_flows : "source_task_id"
     event_outbox |o--o{ automation_flow_runs : "event_id"
     automation_flow_runs |o--o{ automation_flow_runs : "rerun_of"
     users ||--o{ notification_preferences : "user_id"
@@ -901,16 +903,19 @@ CHECK：`user_id`、`department_id`、`platform_role_code` 恰好一個有值。
 | `trigger_event_type` | varchar(100) | NOT NULL；訂閱的事件型別（`app/services/events.py` 的 `EVENT_TYPES`） |
 | `cron` | varchar(100) | 可 NULL；5 欄位 cron，以 `AUTOMATION_SCHEDULE_TIMEZONE` 解讀。CHECK `cron_matches_trigger`：`(trigger_event_type = 'schedule.tick') = (cron IS NOT NULL)` |
 | `status` | varchar(20) | NOT NULL，預設 `draft`；CHECK draft／active／disabled |
-| `source` | varchar(20) | NOT NULL，預設 `manual`；CHECK manual／agent（agent 留給之後的 Workflow Agent） |
+| `source` | varchar(20) | NOT NULL，預設 `manual`；CHECK manual／agent（`agent`＝Workflow Agent 產生的草稿，P6-g2 #72） |
 | `current_version` | int | NOT NULL，預設 1，>= 1；最新版本號 |
 | `active_version` | int | 可 NULL；推送到 n8n、目前在跑的版本 |
 | `n8n_workflow_id` | varchar(64) | 可 NULL；n8n 裡的 workflow id（啟用時建立，失敗也保留） |
 | `next_run_at` | timestamptz | 可 NULL；排程型流程的下次觸發時間（UTC），停用時清空 |
 | `activated_at`、`deactivated_at` | timestamptz | 可 NULL |
 | `created_by` | uuid | 可 NULL，FK → `users.id`（SET NULL） |
+| `source_task_id` | uuid | 可 NULL，FK → `agent_tasks.id`（SET NULL）；`source='agent'`：產生這條流程（最新一版）的生成父任務（0030，P6-g2 #72） |
+| `agent_key` | varchar(64) | 可 NULL；Agent 給的流程代碼，修改需求時同 key 產新版本。UNIQUE `(project_id, agent_key)`（部分索引，`WHERE agent_key IS NOT NULL`）。CHECK `agent_key_source`：`agent_key IS NULL OR source = 'agent'`（0030） |
+| `agent_spec` | jsonb | 可 NULL；Agent 交的流程規格（觸發、節點圖、需要的外部連線、需人工提供的項目；確認啟用時在 `connections[].connection_id` 記下綁定的連線 ID）。不含 secret 與應用資料（0030） |
 | `created_at`、`updated_at` | timestamptz | NOT NULL |
 
-索引 `(project_id, status)`；部分索引 `ix_automation_flows_due`（`next_run_at`，`WHERE status = 'active' AND next_run_at IS NOT NULL`，平台排程撈到期）、`ix_automation_flows_subscription`（`(project_id, trigger_event_type)`，`WHERE status = 'active'`，事件分送）。
+索引 `(project_id, status)`；`ix_automation_flows_source_task_id`（`source_task_id`）；`uq_automation_flows_project_agent_key`（唯一，見上）；部分索引 `ix_automation_flows_due`（`next_run_at`，`WHERE status = 'active' AND next_run_at IS NOT NULL`，平台排程撈到期）、`ix_automation_flows_subscription`（`(project_id, trigger_event_type)`，`WHERE status = 'active'`，事件分送）。
 刪除是硬刪除（只允許 draft／disabled），版本、執行紀錄、副本事件一起 CASCADE。
 
 ## automation_flow_versions（0022，#62）

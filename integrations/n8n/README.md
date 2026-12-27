@@ -227,6 +227,32 @@ return $input.all();
 - 以上 JavaScript 沒有在真 n8n 上跑過（`this.helpers.httpRequest` 在 Code 節點的行為、`$execution.id` 的型別），
   需要 owner 驗證。
 
+### AI 產生的流程（P6-g2 #72）
+
+Workflow Agent（A08）的 `automation` 階段會依需求產生自動化流程**草稿**（`source=agent`、`draft`，不啟用、不同步 n8n；
+ADR-0022）。Agent 不寫 n8n JSON，只交流程規格，平台（`apps/agent-engine/jb_one_agents/agents/workflow/automation/compile.py`，
+純函式、結果固定）編成上面「平台管理的自動化流程」的定義格式：
+
+- **Agent 只用 6 種節點**：收件人解析、送 Email、送 Teams、呼叫外部連線（呼叫或匯出應用報表）、等待（`n8n-nodes-base.wait`）、
+  IF（`n8n-nodes-base.if`）。比平台的 `ALLOWED_NODE_TYPES` 窄：**不能用 Code 節點**（可以發任意 HTTP 請求）、Webhook、Set、
+  Merge、Switch。提交時驗一次，寫入草稿前平台再用 `validate_definition` 與「編譯得出的節點型別」驗一次（兩層白名單）。
+- **平台編譯時補上**：觸發節點「平台事件觸發」（path `jb-one-event`，secret 佔位）；`record.*`／`approval.*` 事件另加一個
+  「篩選事件」IF（只放行規格指定的實體 `data.entity.code` 與環境 `data.environment`，預設只處理 `production`，不符合的事件
+  就此結束、不回報執行結果）；每個葉節點接到「回報執行結果」。平台節點需要的 `baseUrl`、`internalSecret`、`secret`、`flowId`
+  都寫成明確的佔位字串，模型不寫、也不能寫。
+- **外部連線用佔位**：Agent 不知道連線 ID，送 Email／Teams／呼叫外部 API 的節點寫 `connectionId: "__JB_ONE_CONNECTION_<KEY>__"`
+  （`<KEY>` 是規格裡連線 key 的大寫，例如 `__JB_ONE_CONNECTION_SMTP_MAIN__`）。這個佔位**不是**上面三個由推送時替換的佔位字串：
+  它在 Project Owner「確認啟用」（`POST /automation-flows/{id}/confirm`，工作區右欄「自動化流程草稿」）時就換成連線 ID 並產新版本，
+  還有佔位的流程不能啟用（`POST /activate` 回 409 `AUTOMATION_CONNECTION_REQUIRED`）。連線要是啟用中、允許這個 Project、類型
+  相符（`smtp`／`teams_webhook`／`http`）；選單只顯示連線的名稱與 ID。匯出報表的節點不需要連線（`reportExport` 用平台內部介面）。
+- **收件人只用規則**：申請人、部門主管、目前簽核人（只限應用事件）、專案角色、DSL 的應用角色；不能指定個別使用者或寫死 Email。
+- **版本與修改**：同一個 Agent 流程代碼（`agent_key`）再次產生時，定義或觸發有變才產新版本；啟用中的流程不改觸發事件型別與 cron，
+  新版本要按「啟用新版本」才會推送。
+
+編出來的 **IF（`typeVersion` 2，`conditions.conditions[]` 用 `leftValue`／`rightValue`／`operator`）與 Wait（`typeVersion` 1.1，
+`resume=timeInterval`，`amount`／`unit`）的參數格式沒有在真的 n8n 上跑過**，單元測試只驗結構；要 owner 在真環境確認（見下方
+「owner 驗證」第 8 項）。
+
 ## 平台節點套件（#63）
 
 `nodes/` 是 n8n community node 套件 `n8n-nodes-jb-one`。**節點只負責呼叫平台**：收件人解析、通知版型、寄送、外部連線
@@ -343,6 +369,14 @@ docker compose logs n8n | grep -i "n8n-nodes-jb-one\|error"
 6. 測試環境改寄：設 `NOTIFICATIONS_REDIRECT_TO` 後重做步驟 2，信寄到測試信箱且頂部標示原收件人。
 7. 排程寄送報表（P6-e）：照「示範流程：排程寄送報表給主管」建立並重跑一次，確認每位主管收到的 Excel 只有自己部門的資料、
    檔名是中文（`各部門需求統計_YYYYMMDD.xlsx`），n8n 執行紀錄裡看不到檔案內容（只有附件 ID）。
+8. AI 產生的流程（P6-g2 #72）：用有簽核與報表的應用（例如 MVP 範例）在工作區描述「請款單逾期三天再提醒一次、每月 1 日寄各部門統計」，
+   生成完成後右欄出現流程草稿。對每條流程「確認啟用」（建一條 smtp 連線並允許這個 Project），確認 n8n 能匯入並啟用編出的定義：
+   - **IF 節點（`typeVersion` 2）**：「篩選事件」與逾期分支的 IF 在 n8n 編輯器能正常開啟、條件（`data.entity.code`、
+     `data.environment`、`data.to_state.code` 等）顯示正確，符合與不符合的事件分別走 true／false。
+   - **Wait 節點（`typeVersion` 1.1，`resume=timeInterval`）**：等待分支真的暫停並在時間到後繼續（可把 `amount` 暫時改小，
+     例如 1 分鐘）；`n8n` 重啟後等待中的執行仍會恢復。
+   - 逾期提醒：送出一張單、等 `approval.overdue`，確認「等待 → 收件人解析（目前簽核人）→ 送 Email」；到時候已簽完就沒有收件人、不寄。
+   - 流程執行紀錄成功；`Code` 節點不會出現在任何 AI 產生的流程裡。
 
 需要在真環境確認的疑點（單元測試是用假的 n8n context）：Webhook 的 `rawBody` 是否一定是 Buffer（取不到會用
 `JSON.stringify(body)` 重算，平台的序列化規則讓兩者相同）；`getWorkflowStaticData('node')` 在 webhook 回應前寫入、

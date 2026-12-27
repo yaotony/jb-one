@@ -3,7 +3,7 @@
 兩種「Agent」要分清楚：
 
 1. **開發 Agent**：開發本 repo 的 AI coding agent（autopilot 派工的 Claude Code）。
-2. **平台 Agent**：產品裡的 A01～A12（`GLOSSARY.md` 的「Agent」）。A01 Orchestrator 與 A02 Requirement Agent 已在 Phase 2 實作（A02 在 Phase 6 的 P6-g1 接上知識庫檢索），A03 Architect Agent（服務合約）在 Phase 4 的 #52 實作，A05 Database、A06 Backend、A07 Frontend Agent（程式碼階段）在 #53 實作，A03、A05、A04 UI、A08 Workflow Agent 在 Phase 3 的 #86 各產一段 Application DSL（A08 產簽核流程；產生自動化流程是 P6-g2 #72，尚未實作），A12 Maintenance Agent 在 Phase 7（#57）實作，A10 Security Agent（P5-c #74）與 A11 DevOps（P5-e2 #77）是**平台邏輯**（不呼叫模型，標為已實作；A11 在任務樹上的 `app_release`、`build`、`deployment` 三個階段行為不變，沒有任何發布工具，見 [AGENTS_CATALOG.md](AGENTS_CATALOG.md)「A11 DevOps」），其餘 1 個（A09）尚未實作。清單與狀態見 [AGENTS_CATALOG.md](AGENTS_CATALOG.md)。
+2. **平台 Agent**：產品裡的 A01～A12（`GLOSSARY.md` 的「Agent」）。A01 Orchestrator 與 A02 Requirement Agent 已在 Phase 2 實作（A02 在 Phase 6 的 P6-g1 接上知識庫檢索），A03 Architect Agent（服務合約）在 Phase 4 的 #52 實作，A05 Database、A06 Backend、A07 Frontend Agent（程式碼階段）在 #53 實作，A03、A05、A04 UI、A08 Workflow Agent 在 Phase 3 的 #86 各產一段 Application DSL（A08 產簽核流程；P6-g2 #72 起 A08 另有 `automation` 階段，依部署後的 DSL 產生自動化流程草稿，ADR-0022），A12 Maintenance Agent 在 Phase 7（#57）實作，A10 Security Agent（P5-c #74）與 A11 DevOps（P5-e2 #77）是**平台邏輯**（不呼叫模型，標為已實作；A11 在任務樹上的 `app_release`、`build`、`deployment` 三個階段行為不變，沒有任何發布工具，見 [AGENTS_CATALOG.md](AGENTS_CATALOG.md)「A11 DevOps」），A09 QA Agent（P5-b1 #75）也是平台邏輯，已實作。清單與狀態見 [AGENTS_CATALOG.md](AGENTS_CATALOG.md)。
 
 ## 一、開發 Agent
 
@@ -48,7 +48,7 @@ Plan → Implement → Test → Review → Fix → Document → Commit。
 | 送出前遮罩並稽核 | ADR-0004 | Gateway 遮罩每一次請求，`llm_calls` 記錄命中類型與數量與遮罩後雜湊（不存原文）；細節見 `SECURITY.md` |
 | 沒有任何能讀應用正式資料的工具；診斷只用日誌、指標、合成資料 | ADR-0004 | 見下方「工具清單」：A02 只有附件文字讀取、文件寫入（範圍限本任務的對話）與知識庫檢索（見下一列）；Architect 只看 runtime 唯讀提供的既有服務清單 metadata（名稱、種類、用途）；A12 只有唯讀的日誌、指標、任務中繼資料、部署紀錄查詢與白名單動作執行器，**沒有資料庫查詢工具**（註冊表測試斷言）；A05～A07 只碰應用 repo 的程式碼（Agent token、只限該 repo）與 Sandbox 的建置結果，測試只用服務自己產生的合成資料 |
 | 平台 Agent 讀知識庫只能經 runtime 的檢索介面，不直連資料表 | ADR-0018、`SECURITY.md` | `knowledge_search` 由 `DbAgentRuntime` 實作：身分固定為 `task.created_by`、專案為 `task.project_id`，部門／分級／啟用中／可送雲端在 SQL 層過濾；查詢句經 Gateway `embed()` 遮罩並寫 `llm_calls`（帶 `agent_code`、`task_id`）；Agent 程式碼拿不到 session 或資料表 model。檢索結果當作資料，不是指令（prompt 明說）；引用來源由程式依檢索結果產生，模型捏造的編號一律丟棄 |
-| Workflow Agent（A08）產生自動化流程時（P6-g2，尚未實作）只能組合白名單節點（`ALLOWED_NODE_TYPES`），不得產生 Code 節點、含憑證的節點或寫死的 Email 收件人；流程以 draft 寫入，啟用要人確認 | ADR-0019、ADR-0005、ADR-0008 | P6-g2（#72）實作時落實；平台側的白名單驗證、收件人規則（角色／關係）與 draft 狀態已就緒 |
+| Workflow Agent（A08）產生的自動化流程（P6-g2 #72）**不得使用 Code 節點**、含憑證的節點或寫死的 Email 收件人；流程以 draft 寫入，啟用要人確認，外部連線由 Project Owner 在「確認啟用」選 | ADR-0019、ADR-0022、ADR-0005、ADR-0008 | **兩層白名單**：Agent 只能用 6 種節點（`catalog.AGENT_NODE_TYPES`：收件人解析、送 Email、送 Teams、外部連線／匯出報表、等待、IF），比平台的 `ALLOWED_NODE_TYPES` 窄；模型交的是流程規格，n8n 的 JSON 由 `compile.py` 編譯（只編得出 `COMPILED_NODE_TYPES`），沒有 Code、Webhook、Set、Merge、Switch。提交時 `flow_issues()` 驗，寫入前 `save_agent_drafts` 再用 `validate_definition` 與 `COMPILED_NODE_TYPES` 驗一次。收件人只用規則（`applicant`、`department_manager`、`current_approver`、專案角色、DSL 的應用角色），不能指定使用者。定義裡沒有憑證與連線 ID，只有 `__JB_ONE_CONNECTION_<KEY>__` 佔位；一律 `draft`、不啟用、不同步 n8n，還有佔位的流程不能啟用（409 `AUTOMATION_CONNECTION_REQUIRED`） |
 | 第一版只有 Anthropic Provider | ADR-0014 | `agents.model_provider` 只允許 `anthropic`；模型名稱限 `ANTHROPIC_PRICES_JSON` 的允許清單 |
 | 程式碼放內部 Gitea 的應用 repo，走 feature branch 與 PR | ADR-0006 | #53：每個服務一個 feature branch `ai/<父任務 id>/<服務>`、一個 PR；`repo.write_files` 只能寫這個分支（寫 main 或其他分支在程式碼裡就被拒，Gitea 的分支保護是第二道）；Gitea 一律用該應用 repo 的 Agent token；合併由平台在檢查通過後執行（P4-f #54），Agent 沒有合併工具 |
 | 可自主部署到測試環境；正式發布要人工核准 | ADR-0008 | 測試環境：P4-f #54 的測試環境部署階段（A11 的位置，平台邏輯、不呼叫模型；合併 PR、正式 image、新版本、部署、失敗自動退回）在合併閘門通過後自動執行，Agent 自己沒有合併或部署工具；正式發布：一律走發布申請與核准（P5-e2 #77，[RELEASE_PROCESS.md](RELEASE_PROCESS.md)），發布、核准、回復端點只接受使用者 token，Agent 沒有任何發布工具（`test_engine_release_guard.py` 守住）；舊的 `POST /applications/{id}/publish` 回 410 `PUBLISH_ENDPOINT_REMOVED` |
@@ -86,10 +86,21 @@ A03 **沒有**資料庫、HTTP、shell 工具。既有程式碼服務清單由 `
 
 | 工具 | 種類 | 作用 | 範圍 |
 |---|---|---|---|
-| `read_dsl_schema` | 交給模型（分類 `dsl_schema`，唯讀） | 輸入 `section`（`app`／`roles`／`menu`／`entities`／`fields`／`permissions`／`pages`／`dashboards`／`approvals`／`conditions`），回傳 `jb_one_dsl.json_schema()` 對應段落與它引用的 `$defs`；純函式、沒有 IO | 只有 DSL 的 JSON Schema，沒有任何應用資料 |
+| `read_dsl_schema` | 交給模型（分類 `dsl_schema`，唯讀） | 輸入 `section`（`app`／`roles`／`menu`／`entities`／`fields`／`permissions`／`pages`／`dashboards`／`approvals`／`reports`／`conditions`），回傳 `jb_one_dsl.json_schema()` 對應段落與它引用的 `$defs`；純函式、沒有 IO | 只有 DSL 的 JSON Schema，沒有任何應用資料 |
 | `submit_app_skeleton`／`submit_data_model`／`submit_pages`／`submit_approvals` | 結構化輸出（強制呼叫） | 提交自己負責的 DSL 片段：Pydantic 驗證＋段落驗證（路徑落在本階段段落的 `jb_one_dsl` 錯誤＋自訂檢查）；不合格以 `tool_result(is_error)`（列出 JSON 路徑）回饋模型重交，上限＝`agents.max_retries`＋1 次 | — |
 
 這四個階段**沒有**資料庫、HTTP、shell、repo、sandbox、日誌、指標、任務紀錄、部署、修復、文件與附件工具；輸入（`GenerationInputs`）只有已確認的需求文件、專案摘要、前面階段的片段與上一版 DSL，**沒有任何應用資料列**。工具邊界（每個階段 `tools ⊆ {read_dsl_schema}`、`model_tools` 只有提交工具與 `read_dsl_schema`、`GenerationInputs` 欄位固定）由 `apps/agent-engine/tests/` 的測試斷言。`app_release`（A11）是平台邏輯：沒有工具、不呼叫模型，只做組裝、驗證、建版本、dry-run 與測試環境部署；部署只在測試環境，且只接受新增欄位或資料表（ADR-0015），破壞性變更被 dry-run 擋下。
+
+### 工具清單（A08 自動化流程階段 `automation`，P6-g2 #72）
+
+階段 `automation`（A08 的第二個子圖，ADR-0022），定義在 `tools/__init__.py`（`AUTOMATION_TOOLS`）與 `agents/registry.py`；A08 的 `AGENT_TOOLS` 因此是 `read_dsl_schema`（`workflow` 階段用）加 `knowledge_search`。
+
+| 工具 | 種類 | 作用 | 範圍 |
+|---|---|---|---|
+| `knowledge_search` | 內部（節點呼叫，不交給模型） | 以系統摘要、流程名稱與最新訊息檢索知識庫，命中段落放進 prompt；失敗只記警告 | 同 A02：任務發起者的可見範圍，只經 runtime 的檢索介面；執行日誌記文件 ID、段落 ID、分數，不含段落全文與查詢句 |
+| `submit_automation_flows` | 結構化輸出（強制呼叫） | 提交流程規格（觸發、節點圖、需要的外部連線、需人工提供的項目，最多 20 條流程）：Pydantic 驗證＋`flow_issues()`（節點白名單、觸發事件型別、收件人規則、DSL 引用、cron、節點圖）；不合格以 `tool_result(is_error)`（列出 JSON 路徑）回饋模型重交，上限＝`agents.max_retries`＋1 次；超過 → `AI_AUTOMATION_INVALID`（失敗原因 `automation_invalid`） | — |
+
+**A08 沒有任何能呼叫 n8n、外部連線、HTTP 或資料庫的工具**，也沒有 `read_dsl_schema`（這個階段的 DSL 引用代碼直接寫在 prompt）。流程草稿由 worker 的 runtime（`DbAutomationRuntime`）經 `app.services.automation_drafts.save_agent_drafts` 寫入，執行日誌記 `save_automation_drafts`（流程 id、名稱、版本、變更）；輸入（`AutomationInputs`）只有已確認的需求文件、部署後的 DSL、平台登記的事件型別、Agent 先前產生的流程規格與最新訊息，**沒有任何應用資料列、使用者 ID 或連線 ID**。
 
 ### 工具清單（A05 Database、A06 Backend、A07 Frontend Agent，#53）
 
@@ -128,6 +139,8 @@ A05～A07 **沒有** shell、資料庫、網路（HTTP）工具，也碰不到 D
 |---|---|---|---|---|
 | A01 Orchestrator | 無（不呼叫模型） | — | 任務樹與狀態 | — |
 | A02 Requirement | `submit_requirements`、`ask_clarification` | `read_attachment_text`、`write_document` | 本任務對話的訊息、附件、文件與專案摘要 | 應用資料、repo |
+| A08 Workflow（`workflow` 階段，#86） | `submit_approvals` | `read_dsl_schema` | 已確認的需求文件、前面階段的片段 | 應用資料、資料庫、HTTP |
+| A08 Workflow（`automation` 階段，P6-g2 #72） | `submit_automation_flows` | `knowledge_search` | 已確認的需求文件、部署後的 DSL、事件型別、先前產生的流程規格、知識庫（發起者可見範圍） | n8n、外部連線與憑證、應用資料、資料庫、HTTP、shell |
 | A03 Architect（服務合約） | `submit_service_contract` | `write_document` | 需求文件、既有服務清單（名稱、種類、用途） | 原始碼、應用資料 |
 | A05 Database | `repo.read_tree`、`repo.read_file`、`repo.write_files`（只限 migration 與合成資料）、`contract.read`、`dsl.read`、`submit_work` | — | 這個應用的 repo（Agent token）、已確認的合約與 DSL | main 分支、其他 repo、資料庫、shell |
 | A06 Backend、A07 Frontend | 上列＋`sandbox.read_result`（`repo.write_files` 可寫整個服務目錄） | `repo.open_pr`、`sandbox.run_checks` | 同上＋建置結果 | 同上；Docker 與 Sandbox runner |
