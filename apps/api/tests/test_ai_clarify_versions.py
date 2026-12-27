@@ -153,7 +153,11 @@ class _GatedProvider(FakeProvider):
         self.entered = asyncio.Event()
         self.release = asyncio.Event()
 
-    async def _run(self, request: GatewayRequest, timeout: float) -> FakeStep:
+    async def _run(
+        self,
+        request: GatewayRequest,
+        timeout: float,  # noqa: ASYNC109  # 與 FakeProvider 介面一致
+    ) -> FakeStep:
         step = await super()._run(request, timeout)
         if not self.entered.is_set():
             self.entered.set()
