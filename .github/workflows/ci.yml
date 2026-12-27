@@ -64,7 +64,8 @@ jobs:
   backend:
     name: backend
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    # P5-c（#141）之後整套 pytest 在 CI 約 19～20 分鐘，20 分鐘會被 timeout 取消；放寬到 30
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: apps/api
