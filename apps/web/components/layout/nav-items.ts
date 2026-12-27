@@ -10,6 +10,7 @@ import {
   LogIn,
   ScrollText,
   Settings,
+  ShieldCheck,
   SlidersHorizontal,
   Activity,
   Wrench,
@@ -52,6 +53,8 @@ export const NAV_ITEMS: readonly NavItem[] = [
   { href: "/settings/audit", label: "操作稽核", icon: ScrollText, permission: "audit_logs.read" },
   // Department Admin 也能管本部門知識文件但沒有 settings.manage，所以知識庫獨立一項，依 knowledge.manage 顯示。
   { href: "/settings/knowledge", label: "知識庫", icon: BookOpen, permission: "knowledge.manage" },
+  // 資安掃描（#74）：門檻與最近掃描所有登入者都能看，所以不設權限；例外清單在頁內依 security.manage 顯示。
+  { href: "/settings/security", label: "資安掃描", icon: ShieldCheck },
 ];
 
 export function isActive(pathname: string, href: string): boolean {

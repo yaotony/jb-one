@@ -145,6 +145,7 @@ export * from "./conversations";
 export * from "./tasks";
 export * from "./applications";
 export * from "./code-services";
+export * from "./security";
 export * from "./integrations";
 export * from "./runtime";
 export * from "./knowledge";

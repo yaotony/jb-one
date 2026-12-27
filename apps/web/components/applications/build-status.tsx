@@ -14,6 +14,8 @@ const CHECK_STATUS: Record<BuildCheckStatus, { tone: PillTone; label: string }> 
   passed: { tone: "ok", label: "通過" },
   failed: { tone: "bad", label: "未通過" },
   skipped: { tone: "gray", label: "略過" },
+  // 平台問題（例如弱點資料庫過期）：不是程式碼的錯，用警示色與「無法執行」和「未通過」區分
+  error: { tone: "warn", label: "無法執行" },
 };
 
 export const TRIGGER_LABEL: Record<BuildTrigger, string> = {

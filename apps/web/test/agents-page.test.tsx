@@ -30,6 +30,7 @@ const agent = (over: Partial<AgentItem> = {}): AgentItem => ({
   max_retries: 2,
   status: "enabled",
   implemented: true,
+  platform_logic: false,
   description: "任務編排",
   calls_7d: 12,
   cost_7d_twd: 34.5,
@@ -83,6 +84,36 @@ describe("Agent 管理頁 /agents", () => {
     expect(screen.getByTestId("agent-A02")).toHaveTextContent("已停用");
     expect(screen.getByTestId("agent-A03")).toHaveTextContent("尚未實作");
     expect(screen.queryByRole("button", { name: /建立|新增/ })).not.toBeInTheDocument();
+  });
+
+  it("平台邏輯的 Agent 顯示標示與啟停說明，隱藏模型、預算、逾時、重試與設定入口", async () => {
+    mockApi({
+      "GET /api/v1/agents": listRoute([
+        agent(),
+        agent({
+          id: "a-10",
+          code: "A10",
+          name: "Security Agent",
+          description: "安全掃描閘門",
+          platform_logic: true,
+          model_name: "claude-sonnet-5-5",
+          token_budget: 777777,
+          timeout_seconds: 4321,
+          max_retries: 7,
+        }),
+      ]),
+    });
+    render(<AgentsPage />);
+    const row = await screen.findByTestId("agent-A10");
+    expect(within(row).getByText("平台邏輯，不呼叫模型")).toBeInTheDocument();
+    expect(row).toHaveTextContent("啟停狀態不影響流程（平台邏輯階段不看啟停）");
+    expect(row).not.toHaveTextContent("claude-sonnet-5-5");
+    expect(row).not.toHaveTextContent("777,777");
+    expect(row).not.toHaveTextContent("4,321");
+    expect(within(row).queryByRole("button", { name: "設定 A10" })).not.toBeInTheDocument();
+    // 一般 Agent 不受影響
+    expect(screen.getByTestId("agent-A01")).toHaveTextContent("claude-sonnet-5-5");
+    expect(within(screen.getByTestId("agent-A01")).getByRole("button", { name: "設定 A01" })).toBeInTheDocument();
   });
 
   it("未實作的 Agent 設定與啟用鍵停用", async () => {

@@ -48,6 +48,7 @@ export function makeVersion(over: Partial<AppVersionSummary> = {}): AppVersionSu
     created_by: { id: "u-1", employee_no: "E001", username: "alice" },
     services: {},
     git_commit_hash: null,
+    scan_status: "not_run",
     created_at: "2026-12-21T03:00:00Z",
     ...over,
   };

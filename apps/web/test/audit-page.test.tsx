@@ -155,7 +155,7 @@ describe("管理分頁", () => {
     authStatus = "authenticated";
     render(<AdminTabs />);
     expect(screen.queryByRole("link", { name: "操作稽核" })).not.toBeInTheDocument();
-    expect(screen.getAllByRole("link")).toHaveLength(3);
+    expect(screen.getAllByRole("link")).toHaveLength(4);
   });
 
   it("有 audit_logs.read 時多出「操作稽核」分頁", () => {

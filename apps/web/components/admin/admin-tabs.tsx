@@ -13,6 +13,8 @@ const TABS: readonly { href: string; label: string; permission?: string }[] = [
   { href: "/settings/roles", label: "角色權限" },
   { href: "/settings/audit", label: "操作稽核", permission: "audit_logs.read" },
   { href: "/settings/knowledge", label: "知識庫", permission: "knowledge.manage" },
+  // 資安掃描：登入即可看（門檻、最近掃描）；例外分頁自己再檢查 security.manage
+  { href: "/settings/security", label: "資安掃描" },
 ];
 
 /** 管理頁之間的切換（不動側欄，所以放在頁面內）；操作稽核只有具 `audit_logs.read`、知識庫只有具 `knowledge.manage` 的人看得到。 */

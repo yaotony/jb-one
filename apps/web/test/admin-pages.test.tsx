@@ -48,6 +48,7 @@ describe("使用者管理頁 /settings/users", () => {
       "/settings/users",
       "/settings/departments",
       "/settings/roles",
+      "/settings/security",
     ]);
 
     const table = await screen.findByRole("table", { name: "使用者列表" });
