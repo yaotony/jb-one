@@ -278,6 +278,7 @@ worker 沒有 hot reload；改了 `apps/worker` 或 `apps/agent-engine` 要重�
 | `CODE_SERVICE_DATABASE_URL_TEMPLATE` | 空（不注入 `DATABASE_URL`） | worker | 服務連應用資料庫的連線字串樣板（`{role}`、`{schema}`、`{code}`） |
 | `CODE_SERVICE_DEPLOY_TIMEOUT_SECONDS`、`CODE_SERVICE_DEPLOY_POLL_SECONDS` | 600、2 | worker | 等服務啟動與健康檢查的上限與輪詢間隔 |
 | `PROD_HEALTH_CHECK_RETRIES`、`PROD_HEALTH_CHECK_TIMEOUT_SECONDS` | 3、60 | worker | 正式部署（P5-e1 #139）的健康檢查：runtime 應用健康與每個服務各檢查幾次、每次的時限（秒） |
+| `RELEASE_REQUIRE_QA_PASSED` | false | api | 發布閘門（P5-e2 #77）是否要求版本的 `qa_status` 為 `passed`；QA Agent（P5-b1）完成前預設關閉，P5-b1 完成後改成 true。見 [RELEASE_PROCESS.md](RELEASE_PROCESS.md)、[OPERATIONS.md](OPERATIONS.md)「應用的發布與回復」 |
 | `APP_BACKUP_KEEP`、`APP_BACKUP_TIMEOUT_SECONDS` | 10、1800 | worker | 正式部署前的應用 schema 備份：每個應用保留最近幾份、worker 等 ops-worker 備份完成的上限（秒）；備份目錄沿用 ops-worker 的 `BACKUP_DIR`，檔案在 `<BACKUP_DIR>/apps/<應用代碼>/`，見 [OPERATIONS.md](OPERATIONS.md)「應用正式環境的備份與還原」 |
 | `NGINX_TLS_CERT_FILE`、`NGINX_TLS_KEY_FILE`、`NGINX_HTTP_PORT`、`NGINX_HTTPS_PORT`、`NGINX_EDGE_IP`、`EDGE_SUBNET` | 見 `.env.example`（憑證路徑必填） | compose（nginx 服務） | **只在 `docker-compose.prod.yml`**，開發環境沒有 Nginx；TLS 憑證主機路徑、對外 port、nginx 在 `edge` 網路的固定位址與子網（api、runtime 的 `FORWARDED_ALLOW_IPS` 只信任它），說明見 [`infrastructure/nginx/README.md`](../infrastructure/nginx/README.md) |
 | `CODE_SERVICE_REGISTRY`、`CODE_SERVICE_REPOSITORY_PREFIX`、`CODE_SERVICE_NETWORK` | `127.0.0.1:5001`、`jb-one-apps`、`jb-one-code-services` | sandbox-worker、compose | 正式 image 推去哪裡；服務 container 唯一連接的 internal 網路 |
@@ -556,10 +557,10 @@ uv run --frozen python ../../scripts/phase6-smoke.py knowledge
 ```bash
 cd apps/api
 DATABASE_URL=postgresql+asyncpg://... uv run alembic -c ../../database/alembic.ini \
-  revision --autogenerate --rev-id 0026 -m "說明"
+  revision --autogenerate --rev-id 0027 -m "說明"
 ```
 
-目前最新是 `0025`（鏈為 `0001`～`0007` → `0009` → `0011`～`0016` → `0010` → `0017` → `0018` → `0019` → `0020` → `0021` → `0022` → `0023` → `0024` → `0025`；`0010` 沿用先前保留的編號；`0008` 未使用（原本保留給 #69，#69 的 event_outbox 最後接在 main 之後編為 `0019`）；Phase 7 的四個 migration 整合時重編為 `0013`～`0016`；`0020` 是外部連線 #61、`0021` 是知識庫 #70、`0022` 是自動化流程 #62、`0023` 是通知 #63、`0024` 是資安掃描閘門 #74、`0025` 是應用正式環境 #139），下一個用 `0026`，`down_revision` 接 `0025`。檢查產出的內容、把檔名改成英文 slug，更新 `docs/ERD.md`。應用啟動不會執行 migration。
+目前最新是 `0026`（鏈為 `0001`～`0007` → `0009` → `0011`～`0016` → `0010` → `0017` → `0018` → `0019` → `0020` → `0021` → `0022` → `0023` → `0024` → `0025` → `0026`；`0010` 沿用先前保留的編號；`0008` 未使用（原本保留給 #69，#69 的 event_outbox 最後接在 main 之後編為 `0019`）；Phase 7 的四個 migration 整合時重編為 `0013`～`0016`；`0020` 是外部連線 #61、`0021` 是知識庫 #70、`0022` 是自動化流程 #62、`0023` 是通知 #63、`0024` 是資安掃描閘門 #74、`0025` 是應用正式環境 #139），下一個用 `0026`，`down_revision` 接 `0025`。檢查產出的內容、把檔名改成英文 slug，更新 `docs/ERD.md`。應用啟動不會執行 migration。
 
 ## 外部連線本機設定與 rekey 指令（#61）
 

@@ -27,8 +27,9 @@
 | Application、版本、應用角色指派與應用 repo | `/projects/{id}/application`、`/applications`、`/applications/{id}`、`/applications/{id}/versions`、`/app-versions/{id}`、`/applications/{id}/role-assignments`、`/applications/{id}/repo/provision` | Application 與應用 repo |
 | 部署與重設測試資料 | `/applications/{id}/deployments`（GET、POST）、`/deployments/{id}`、`/applications/{id}/test-data/reset` | 部署到測試環境與重設測試資料 |
 | 程式碼服務與建置 | `/applications/{id}/services`、`/applications/{id}/services/sync`、`/services/{id}`、`/services/{id}/builds`、`/builds/{id}`（`/log`、`/diff`、`/retry`）、`/services/{id}/pull-requests/{n}/comments` | 程式碼服務與建置 |
-| 合併、回復、版本比較、發布與應用憑證 | `/applications/{id}/environments/test/rollback`、`/applications/{id}/versions/compare`、`/applications/{id}/publish`、`/applications/{id}/secrets`（`?environment=test｜production`） | 合併、回復、版本比較與應用憑證 |
-| 程式碼服務代理 | `/apps/{app_code}/svc/{service}/{path}`（暫放在 api，不在 OpenAPI；目前只轉到測試環境） | 程式碼服務代理 |
+| 合併、回復、版本比較、已移除的發布端點與應用憑證 | `/applications/{id}/environments/test/rollback`、`/applications/{id}/versions/compare`、`/applications/{id}/publish`（410）、`/applications/{id}/secrets`（`?environment=test｜production`） | 合併、回復、版本比較與應用憑證 |
+| 發布申請與核准、正式環境手動回復 | `/applications/{id}/releases*`、`/releases*`、`/applications/{id}/environments/production/rollback*` | 發布申請與核准（P5-e2 #77） |
+| 程式碼服務代理 | `/apps/{app_code}/prod/svc/{service}/{path}`（正式）、`/apps/{app_code}/test/svc/{service}/{path}`（測試）、舊別名 `/apps/{app_code}/svc/{service}/{path}`（= 測試）（暫放在 api，不在 OpenAPI） | 程式碼服務代理 |
 | Metadata Runtime | `/runtime/health*`、`/runtime/prod/apps/{code}/…`（正式）、`/runtime/test/apps/{code}/…`（測試）、舊別名 `/runtime/apps/{code}/…`（= 測試，deprecated；以下為路由範例）`/runtime/apps/{code}/manifest`、`/runtime/apps/{code}/entities/{entity}/records*`（含 `history`、`transitions/{transition}`、`approval/{approve｜reject}`、`approvals`）、`/runtime/apps/{code}/inbox`、`/runtime/apps/{code}/dashboards/{dashboard}`、`/runtime/apps/{code}/directory/{users｜departments}`、`/runtime/internal/*`（`deployments`、`apps/{code}/test-data/reset`、`users/{id}/inbox`、`apps/{code}/health`；獨立服務，port 8001，不在 `/api/v1` 底下） | Metadata Runtime API |
 | 資料庫備份 | `/ops/backups` | 資料庫備份 |
 | 異常紀錄與告警 | `/ops/alerts/webhook`、`/ops/incidents`、`/ops/events/ticket`、`/ops/alert-rules`、`/ops/silences`、`/ops/overview` | 異常紀錄與告警 |
@@ -344,6 +345,8 @@ SSE 事件的 wire 格式：`id: <task_events.id>`、`event: <event_type>`、`da
 | `pr.merged` | 測試環境部署階段用平台的 Gitea 管理 token 把 PR 合併到 main（P4-f #54，合併閘門通過後） | `task_id`（部署子任務）、`parent_task_id`、`stage`、`service`、`pr_number`、`pr_url`、`merge_commit` |
 | `deploy.completed` | 部署成功（P4-f #54；手動部署、回復與 AI 任務的部署都推；自動退回那一筆不推；P5-e1 起正式部署也推） | `deployment_id`、`application_id`、`environment`（`test`／`production`）、`app_version_id`、`version`、`rollback_from`、`services`（這次啟動或沿用的服務名稱）；`task_id` 是部署子任務，手動部署為 `null` |
 | `deploy.rolled_back` | 新版本的服務起不來或健康檢查失敗，平台已自動退回上一版（P4-f #54；正式環境 P5-e1 起也推） | `application_id`、`environment`、`failed_deployment_id`、`deployment_id`（回復那一筆）、`from_version`、`to_version`、`to_app_version_id`、`result`（回復本身 succeeded／failed）、`reason`、`error_code` |
+| `release.requested`／`release.approved`／`release.rejected`／`release.deploying`／`release.deployed`／`release.failed` | 發布申請的狀態轉換（P5-e2 #77；與稽核、站內通知、平台事件同一個交易之後推）。`approved` 每一段核准都推（申請者是 Project owner 時 owner 階段自動通過也推，`auto=true`）；`deploying` 在 worker 開始部署時；`deployed`／`failed` 在部署結束或部署前確認失敗時 | `release_request_id`、`application_id`、`app_version_id`、`version`、`change_class`、`status`，另有 `stage`（`approved`／`rejected`）、`auto`（`approved`）、`error_code`（`failed`）；`task_id` 為 `null` |
+| `rollback.started`／`rollback.completed` | 正式環境的回復（P5-e2 #77；手動回復、部署當下的自動回復與觀察期回復都推）：開始、結束 | `deployment_id`、`application_id`、`triggered_by`（`user`／`auto_rollback`／`maintenance`）、`from_version`、`to_version`；`completed` 另有 `result`（`succeeded`／`failed`） |
 | `heartbeat` | 沒有事件時每 `SSE_HEARTBEAT_SECONDS`（預設 15）秒 | `{event_type, at}`；不帶 `id`，不影響 Last-Event-ID，不寫入 `task_events` |
 
 `task_events.event_type` 是 `heartbeat` 以外的全部；`heartbeat` 只在串流中產生。`build.*` 走同一條 Project 事件流；手動建置不屬於任何 AI 任務，事件的 `task_id` 是 `null`（Agent 觸發的建置帶後端／前端子任務的 id，`trigger=agent`，#53）。一次建置的順序：`build.started` → `build.check` ×N（`build`、`secret_scan`、`dockerfile_user`，再依種類 `ruff`／`mypy`／`pytest` 或 `eslint`／`tsc`／`vitest`）→ `build.completed` 或 `build.failed`。
@@ -443,13 +446,13 @@ ADR-0005：Agent 的 prompt、工具與流程在程式碼裡，**沒有 `POST /a
 | GET | `/applications` | 應用程式中心列表（依 `updated_at` 新到舊）。Query：`page`、`page_size`（≤100，預設 20）、`q`（名稱或代碼，不分大小寫，≤100 字）、`department_id`、`status`（`draft`／`testing`／`published`）、`mine`（`true` 只列「我的應用」：自己有應用角色指派的應用，加上已發布、而且正式版本的 DSL 有 `default: true` 角色的應用——後者所有人都能使用，所以即使看不到所屬 Project 也會列出，P5-e1 #139）。其餘只列看得到的應用。`meta`：`page`、`page_size`、`total`。每筆同下方 ApplicationData | 401、403、422 |
 | GET | `/applications/{id}` | 明細（ApplicationData）：`code`、`name`、`status`（`draft`／`testing`／`published`）、`owner`、`department`、`test_version_id`、`test_version`（測試版本的版本號）、`latest_version`（最大版本號）、`test_environment_status`（測試環境最新一筆部署的 `queued`／`running`／`succeeded`／`failed`／`waiting_secrets`，沒有部署為 `null`）、`current_version_id`（正式環境目前版本，P5-e1 起有值，未發布為 `null`）、`current_version`（其版本號）、`published_at`（第一次正式部署成功的時間）、`production_environment_status`（正式環境最新一筆部署的狀態，沒有為 `null`）、`production_deployed_at`（正式環境最後一次部署成功的完成時間）、`gitea_repo`、`repo`（`status` pending／ready／failed、`attempts`、`last_error_code`、`last_error`、`last_attempt_at`、`provisioned_at`）、`can_manage` | 401、403、404 |
 | GET | `/applications/{id}/versions` | 版本列表（`version` 新到舊），`page`、`page_size`（≤100）；每筆 `version`、`dsl_version`、`status`、`change_summary`、`source_task_id`、`source_specification_id`、`created_by`、`services`、`git_commit_hash`、`qa_status`（`not_run`／`running`／`passed`／`failed`，P5-e1 只建欄位、預設 `not_run`）。不含 DSL 原文（用 `GET /app-versions/{id}`） | 401、403、404 |
-| GET | `/applications/{id}/deployments` | 部署紀錄（新到舊），`page`、`page_size`；每筆 `app_version_id`、`version`、`environment`（`test`／`production`）、`status`、`deployed_by`、`triggered_by`（`user`／`agent`／`release`／`auto_rollback`／`maintenance`）、`rollback_from`、`rollback_reason`、`backup_path`（只有正式部署有值）、`started_at`、`completed_at`。環境狀態由部署紀錄推導，**沒有** `/environments` 端點（不建 `app_environments`，依 #44） | 401、403、404 |
+| GET | `/applications/{id}/deployments` | 部署紀錄（新到舊），`page`、`page_size`、`environment`（`test`／`production`，P5-e2 #77，只列這個環境；不給＝全部，其他值 422）；每筆 `app_version_id`、`version`、`environment`（`test`／`production`）、`status`、`deployed_by`、`triggered_by`（`user`／`agent`／`release`／`auto_rollback`／`maintenance`）、`rollback_from`、`rollback_reason`、`backup_path`（只有正式部署有值）、`started_at`、`completed_at`。環境狀態由部署紀錄推導，**沒有** `/environments` 端點（不建 `app_environments`，依 #44） | 401、403、404 |
 | POST | `/applications/{id}/deployments` | 部署到測試環境，回 **202**（見下方〈部署到測試環境與重設測試資料〉）；**沒有任何公開端點能建立正式部署** | 401、403、404、409、422、503 |
 | GET | `/deployments/{id}` | 單一部署（含 `plan`、`log`） | 401、403、404 |
 | POST | `/applications/{id}/test-data/reset` | 重設測試資料，回 200 | 401、403、404、409、422、503 |
 | POST | `/applications/{id}/environments/test/rollback` | 把測試環境切回指定版本，回 **202**（P4-f #54，見下方〈合併、回復、版本比較與應用憑證〉） | 401、403、404、409、422、503 |
 | GET | `/applications/{id}/versions/compare?from=&to=` | 兩個版本的比較：每個服務的 image digest 與檔案差異、DSL 差異 | 401、403、404、422、503 |
-| POST | `/applications/{id}/publish` | 正式發布：固定 **501** `PUBLISH_NOT_AVAILABLE`（發布申請與核准在 P5-e2；P5-e1 只建正式環境本身與內部部署函式，ADR-0008） | 401、403、404、501 |
+| POST | `/applications/{id}/publish` | **已移除**：固定 **410** `PUBLISH_ENDPOINT_REMOVED`，改用發布申請（見〈發布申請與核准〉，P5-e2 #77，ADR-0008） | 401、403、404、410 |
 | GET | `/applications/{id}/secrets` | 應用憑證的名稱與是否已設定（不回值）；`?environment=test｜production`（預設 `test`） | 401、403、404 |
 | PUT | `/applications/{id}/secrets` | 設定或刪除應用憑證（`app_secrets.manage`）；`?environment=test｜production`（預設 `test`） | 401、403、404、409、422 |
 | PATCH | `/applications/{id}` | 修改 `name`（strip 後不可空）、負責人（`owner_id` 或 `owner_employee_no`，擇一，同時給 422）。順序：可見性（404）→ 管理權限（403「只有專案 owner 或應用管理者可以修改應用」）→ 專案已封存（409）→ 負責人不存在（422，`details: [{field: "owner_id"｜"owner_employee_no", message}]`）、負責人已停用（409）。有變更才寫入並記稽核 `application.updated`（`changes.name`、`changes.owner`）。回 ApplicationData | 401、403、404、409、422 |
@@ -550,7 +553,7 @@ body `{app_version_id}`。順序：可見性 404 → 管理權限（Project owne
 
 ### `POST /applications/{id}/publish`
 
-看得到應用時固定回 **501** `{"success": false, "error": {"code": "PUBLISH_NOT_AVAILABLE", "message": "正式發布在 Phase 5 才提供（ADR-0008：…）"}}`。
+**已移除**（P5-e2 #77）：看得到應用時固定回 **410** `{"success": false, "error": {"code": "PUBLISH_ENDPOINT_REMOVED", "message": "這個端點已移除：正式發布改用發布申請（POST /api/v1/applications/{id}/releases）…"}}`；看不到應用 404（順序同其他應用端點）。OpenAPI 標示 `deprecated`，前端不再呼叫。正式發布改走〈發布申請與核准〉。
 
 ### `GET|PUT /applications/{id}/secrets`
 
@@ -573,7 +576,7 @@ body `{app_version_id}`。順序：可見性 404 → 管理權限（Project owne
 
 ### 部署到正式環境（內部函式，沒有公開端點，P5-e1 #139、ADR-0020）
 
-正式環境的部署與回復**不經任何 HTTP 端點**（AI 不能部署正式環境，ADR-0008；OpenAPI 測試斷言沒有建立 `environment=production` 部署的路由）。只有 worker 的 `jb_one_worker.production.deploy_production(session, application_id, version_id, *, triggered_by, release_request_id=None, actor_id=None)` 與 `rollback_production(session, application_id, target_version_id, *, triggered_by, reason, actor_id)` 能建立；P5-e2 的發布核准與 P7-h 的觀察期回復才會呼叫。結果看 `GET /deployments/{id}`、`GET /applications/{id}/deployments`（`environment: production`）。
+**沒有任何 HTTP 端點能直接建立或執行正式部署**（AI 不能部署正式環境，ADR-0008；OpenAPI 測試斷言沒有建立 `environment=production` 部署的路由）。正式部署只由發布申請核准後的 worker 任務 `jb_one.run_release` 觸發；正式環境的手動回復端點（〈發布申請與核准〉）只建立一筆 `queued` 的回復部署，交給 worker 任務 `jb_one.run_production_rollback`。底層只有 worker 的 `jb_one_worker.production.deploy_production(session, application_id, version_id, *, triggered_by, release_request_id=None, actor_id=None)` 與 `rollback_production(session, application_id, target_version_id, *, triggered_by, reason, actor_id)` 能建立；發布核准（P5-e2 #77）與手動回復呼叫它們，P7-h 的觀察期回復之後也呼叫 `rollback_production`。結果看 `GET /deployments/{id}`、`GET /applications/{id}/deployments`（`environment: production`）。
 
 步驟與失敗碼（`deployments.log[].error_code`，見〈錯誤碼〉）：
 
@@ -588,6 +591,48 @@ body `{app_version_id}`。順序：可見性 404 → 管理權限（Project owne
 9. **schema 套用後任何一步失敗**：`current_version_id` 不動，建立 `triggered_by=auto_rollback`、`rollback_from`＝失敗版本、`rollback_reason`＝「錯誤碼：摘要」的部署並立即執行，推 `deploy.rolled_back`（`environment: production`）；第一次發布沒有上一版，只標失敗並移除這次啟動的正式容器。
 
 `rollback_production`：目標版本必須曾在正式環境成功過（否則 409 `CONFLICT`）、不能是目前正式版本（409）、應用還沒發布 409 `APP_NOT_DEPLOYED`；同樣先備份、再 dry-run、再套用與切換，只切版本指標與服務 image，不還原資料。
+
+## 發布申請與核准（`/api/v1`，P5-e2 #77）
+
+把版本從測試環境放上正式環境一律走「發布申請 → 核准 → 部署」（[ADR-0008](adr/0008-production-publish-requires-human-approval.md)）。核准矩陣、閘門、狀態機與回復規則見 [RELEASE_PROCESS.md](RELEASE_PROCESS.md)，本章只列端點與資料格式。後端 `api/v1/releases.py`、`schemas/release.py`、`services/releases.py`、`release_gates.py`、`release_events.py`、`production_rollback.py`，型別 `packages/shared-types/src/releases.ts`。
+
+**只接受使用者的 access token**：沒有內部簽章、服務 token 或 Agent 的入口（AI 不能發布，見 [SECURITY.md](SECURITY.md)）；沒帶或無效 401。
+
+**權限**：新增權限碼 `releases.approve.admin`（System Admin、IT Admin，IT Admin 階段的核准者）；其他動作沿用 Project 成員資格與 `applications.read`／`applications.manage`，不新增其他權限碼。
+
+- 申請（preview 與 POST）：該 Project 的成員（owner 或一般成員），或有 `applications.manage`；其他看得到應用的人 403。
+- owner 階段核准／退回：Project 的 owner 成員，**不能是申請者**。
+- IT Admin 階段核准／退回：有 `releases.approve.admin`，**不能是申請者，也不能是 owner 階段的核准者**。
+- 取消：只有申請者。回復預覽與回復：Project owner 或有 `applications.manage`。
+- 讀取：看得到應用就能看（`applications.read` 的 IT Admin、Auditor 看全部）；看不到應用或申請 404。
+
+| Method | Path | 說明 | 失敗 |
+|---|---|---|---|
+| GET | `/applications/{id}/releases/preview?version_id=` | 申請前預覽（不建立資料）：`version`、`base_version`（目前正式版本，第一次發布為 `null`）、`change_class`（資料結構會被擋下時為 `null`）、`required_stages`（`owner`／`it_admin`）、`owner_auto_approved`（申請者本人是 Project owner）、`gates[]`（`key`、`label`、`passed`、`message`、`code`、`fields`）、`gates_passed`、`schema_check`（正式環境 dry-run：`status`、`is_rollback`、`operations`、`blocked[]`、`retained[]`；閘門沒過或 runtime 無法使用時為 `null`）、`schema_blocked`、`services[]`（`name`、`status` added／removed／changed／unchanged、`from_image_digest`、`to_image_digest`）、`in_progress_release_id`、`can_request`。runtime 無法使用時不回 503，`can_request` 為 false | 401、403、404、422 |
+| POST | `/applications/{id}/releases` | 申請發布，body `{version_id, note?}`（`note` ≤ 2000 字，選填），回 **201** ReleaseDetailData。申請者是 Project owner 時 owner 階段在建立時自動通過（`auto=true`、稽核 `release.owner_auto_approved`）；`dsl_only` 因此直接 `approved` 並交給 worker 部署 | 401、403、404、409、422、503 |
+| GET | `/applications/{id}/releases` | 這個應用的申請（新到舊），`page`、`page_size`（≤100，預設 20）；`meta`：`page`、`page_size`、`total`；每筆 ReleaseData | 401、403、404、422 |
+| GET | `/releases` | 全部申請（新到舊），依應用可見性過濾。Query：`status`（`pending`／`owner_approved`／`approved`／`deploying`／`deployed`／`failed`／`rejected`／`cancelled`／`rolled_back`）、`application_id`、`awaiting_me`（`true` 只列待我核准的：我是 Project owner 且申請在 `pending` 且不是我申請的；或我有 `releases.approve.admin`、申請在 `owner_approved`、不是我申請也不是我做 owner 階段核准）、`page`、`page_size`（≤100，預設 20）。`meta` 同上 | 401、403、422 |
+| GET | `/releases/{id}` | 明細 ReleaseDetailData：ReleaseData 加 `approvals[]`、`gate_snapshot`、`compare`、`deployment` | 401、403、404 |
+| POST | `/releases/{id}/approve` | 核准目前的階段，body `{comment?}`；回 ReleaseDetailData。最後一段核准時（`dsl_only` 的 owner 階段、`code`／`destructive` 的 IT Admin 階段）再檢查一次閘門，通過後 `approved` 並交給 worker | 401、403、404、409、422、503 |
+| POST | `/releases/{id}/reject` | 退回，body `{comment}`（**必填**，1～2000 字）；資格同核准。`pending`、`owner_approved` 才能退回，退回後不能再核准 | 401、403、404、409、422 |
+| POST | `/releases/{id}/cancel` | 申請者取消，只有 `pending`、`owner_approved` | 401、403、404、409 |
+| GET | `/applications/{id}/environments/production/rollback-preview?to=` | 回復預覽：`from_version`（目前正式版本）、`to_version`、`schema_check`（同上，`environment=production` dry-run：會保留哪些欄位、是否被擋下）、`blocked`、`services[]`（digest 差異）。權限與錯誤同回復 | 401、403、404、409、422、503 |
+| POST | `/applications/{id}/environments/production/rollback` | 手動回復，body `{to_version_id, reason}`（`reason` **必填**，1～1000 字），回 **202** DeploymentData（`triggered_by=user`、`rollback_from`＝目前正式版本、`queued`），用 `GET /deployments/{id}` 輪詢；worker 任務 `jb_one.run_production_rollback` 先備份、再 dry-run、再套用與切換。成功後原本 `deployed` 的申請改成 `rolled_back`。稽核 `application.production_rollback_requested`（含原因） | 401、403、404、409、422、503 |
+
+**ReleaseData**：`id`、`application`（`id`、`code`、`name`、`project_id`）、`version`（`id`、`version`）、`base_version`、`change_class`（`dsl_only`／`code`／`destructive`）、`status`、`current_stage`（`pending`＝`owner`、`owner_approved`＝`it_admin`，其他 `null`）、`required_stages`、`requested_by`、`note`、`scan_status`、`qa_status`、`deployment_id`、`decided_at`、`error_code`／`error_message`（`failed` 的原因）、`can_approve`（目前的使用者可以核准或退回目前的階段）、`can_cancel`、`created_at`、`updated_at`。
+
+**ReleaseDetailData** 多：`approvals[]`（`id`、`stage`、`approver`、`decision`、`comment`、`auto`、`created_at`）、`gate_snapshot`（申請時的 `gates`、`test_deployment`、`schema_check`、`services`）、`compare`（`from_version_id`、`to_version_id`、`api_path`＝`GET /applications/{id}/versions/compare?from=&to=`，第一次發布為 `null`）、`deployment`（DeploymentData）。
+
+**錯誤與順序**：
+
+- 申請（POST）：看不到應用 404 → 不是成員也沒有 `applications.manage` 403 → 版本不存在或不屬於應用 422（`details[].field` 是 `version_id`）→ 已退回的版本 409 `CONFLICT` → 同一個應用有進行中的申請 409 `RELEASE_IN_PROGRESS` → 閘門沒過 409（只有一項不通過時是那一項的代碼：`SERVICE_MIGRATION_UNSUPPORTED`、`SECRETS_NOT_CONFIGURED`，其他或多項不通過是 `RELEASE_GATE_FAILED`；`details` 列出每一項未通過的閘門）→ 正式環境 dry-run 會擋下 409 `RELEASE_SCHEMA_BLOCKED`（`details` 是擋下的欄位與建議）→ 沒設定 runtime 內部密鑰 503 `RUNTIME_NOT_CONFIGURED`、runtime 連不上或回應不正確 503 `RUNTIME_UNAVAILABLE`。申請後正式版本剛好被改變 409 `RELEASE_BASE_CHANGED`。
+- 核准、退回：看不到 404 → 申請者本人或不符合該階段資格 403 → 順序錯誤或狀態不對 409 `RELEASE_INVALID_TRANSITION`（例如 `code` 申請在 `pending` 時 IT Admin 就按核准；已 `rejected` 再核准）→ 最後一段核准時閘門沒過 409（同上，申請狀態不變）→ 佇列無法使用 503（申請轉 `failed`，`error_code=QUEUE_UNAVAILABLE`，要重新申請）。
+- 取消：不是申請者 403、狀態不是 `pending`／`owner_approved` 409 `RELEASE_INVALID_TRANSITION`。
+- 回復預覽與回復：不是 owner 或管理者 403 → 還沒發布 409 `APP_NOT_DEPLOYED` → 版本不存在或不屬於應用 422 → 目標就是目前正式版本 409 `CONFLICT` → 目標從沒在正式環境部署成功過 409 `CONFLICT` → 預覽的資料結構不相容時 `blocked=true`（回復本身會被 dry-run 擋下，部署失敗 `DEPLOYMENT_REJECTED`）→ 有正式部署進行中 409 `DEPLOYMENT_IN_PROGRESS` → 佇列無法使用 503。
+
+**稽核**（`resource_type=release_request`；每筆有 `user_id`、時間、應用、版本、`change_class`、`status`、意見）：`release.requested`、`release.owner_auto_approved`、`release.approved`（含 `stage`、`final`）、`release.rejected`、`release.cancelled`、`release.deploying`、`release.deployed`、`release.failed`、`release.rolled_back`。正式部署與回復沿用 `application.production_deployed`、`application.production_rolled_back`，手動回復另有 `application.production_rollback_requested`。
+
+**平台事件**（`event_outbox`，給 Phase 6 的自動化流程訂閱；payload 只有摘要，沒有申請說明與意見）：`release.requested`、`release.approved`、`release.rejected`、`release.deployed`、`release.failed`、`deployment.rolled_back`。通知偏好頁與自動化中心的觸發型別自動列出；版型的重點欄位在 `services/notification_render.py`，見 [ARCHITECTURE.md](ARCHITECTURE.md)「通知與平台節點」。**站內通知**（category `release`）送給申請者、Project owner 與 IT Admin，收件人見 [RELEASE_PROCESS.md](RELEASE_PROCESS.md)「稽核、通知與事件」。**SSE** 見上方〈SSE 事件表〉的 `release.*`、`rollback.*`。
 
 ## Metadata Runtime API（獨立服務，port 8001，#82）
 
@@ -875,15 +920,21 @@ runtime（`apps/runtime/jb_one_runtime`）是另一個 FastAPI 程序，**不在
 - **例外比對**：應用＋工具＋規則 ID（＋套件：例外有填才比對）；只看沒撤銷、沒到期的。命中例外的 finding 仍寫入（`exception_id`），並由 sandbox-worker 寫稽核 `security.exception.applied`（`resource_type` 為 `code_service_build`，`details` 有 `exception_ids`、`rules`）。
 - **版本的掃描狀態**：`GET /applications/{id}/versions` 與 `GET /app-versions/{id}` 每版多 `scan_status`（not_run／passed／failed／not_applicable）。
 
-## 程式碼服務代理（`/api/v1/apps/{app_code}/svc/...`）
+## 程式碼服務代理（`/api/v1/apps/{app_code}/{prod｜test}/svc/...`）
 
-登入的專案成員透過平台呼叫自己應用的程式碼服務（P4-b #49）。**不在 OpenAPI**（同一條路由有五個 method）；後端 `api/v1/service_proxy.py`、`services/service_proxy.py`。**代理目前仍在 api，runtime 沒有承接這條路由；P5-e1 起它仍只轉到測試環境，正式環境的服務代理尚未實作；之後規劃搬到 runtime 的 `/apps/{app_code}/svc/...`（見 CODE_SERVICES.md）。** 簽章協定、header 過濾與 `deployments.plan.services` 的格式見 [CODE_SERVICES.md](CODE_SERVICES.md)。
+登入的使用者透過平台呼叫應用的程式碼服務（P4-b #49；正式環境路徑 P5-e2 #77）。**不在 OpenAPI**（同一條路由有五個 method）；後端 `api/v1/service_proxy.py`、`services/service_proxy.py`。**代理目前仍在 api，runtime 沒有承接這條路由；之後規劃搬到 runtime（見 CODE_SERVICES.md）。** 簽章協定、header 過濾與 `deployments.plan.services` 的格式見 [CODE_SERVICES.md](CODE_SERVICES.md)。
 
 | Method | Path | 說明 |
 |---|---|---|
-| GET、POST、PUT、PATCH、DELETE | `/apps/{app_code}/svc/{service}/{path}` | `app_code` 是應用代碼（不是 id）、`service` 是服務名稱、`path` 轉給服務（可為空）。query string 與 body 原樣轉送（body ≤ `SERVICE_PROXY_MAX_BODY_BYTES`，預設 10 MB）；服務的狀態碼、body、header 原樣轉回（移除 `Set-Cookie`、hop-by-hop、`Access-Control-*`） |
+| GET、POST、PUT、PATCH、DELETE | `/apps/{app_code}/prod/svc/{service}/{path}` | **正式環境**（P5-e2 #77）：轉到正式環境的容器（`jb-one-svc-prod-…`），用**正式環境**的應用專屬簽章金鑰。`app_code` 是應用代碼（不是 id）、`service` 是服務名稱、`path` 轉給服務（可為空），其餘同下一列 |
+| GET、POST、PUT、PATCH、DELETE | `/apps/{app_code}/test/svc/{service}/{path}` | **測試環境**：舊路徑 `/apps/{app_code}/svc/{service}/{path}` 是它的別名（與 runtime 的 `/runtime/apps/…` 同一種做法）。`app_code` 是應用代碼（不是 id）、`service` 是服務名稱、`path` 轉給服務（可為空）。query string 與 body 原樣轉送（body ≤ `SERVICE_PROXY_MAX_BODY_BYTES`，預設 10 MB）；服務的狀態碼、body、header 原樣轉回（移除 `Set-Cookie`、hop-by-hop、`Access-Control-*`） |
 
-權限：Bearer token → 應用看得到（沿用 `visible_application`：沒有應用相關權限碼 403、看不到 404）→ **必須是專案成員**（有 `applications.read` 但不是成員回 403）→ 專案已封存回 404。轉送位址只讀測試版本最新一筆成功的**測試**部署的 `plan.services`（正式環境的程式碼服務容器已啟動，但還沒有對應的代理），使用者不能指定。平台簽 `X-JB-One-*` header（使用者 id、部門 id、應用代碼、服務、時間戳、簽章），並移除請求裡的 `Authorization`、`Cookie` 與偽造的 `X-JB-One-*`。失敗碼見下方「程式碼服務代理」。
+權限依環境不同：
+
+- **測試環境**（`/api/v1/apps/{app_code}/test/svc/...`，舊的 `/api/v1/apps/{app_code}/svc/...` 是別名）：Bearer token → 應用看得到（沿用 `visible_application`：沒有應用相關權限碼 403、看不到 404）→ **必須是專案成員**（有 `applications.read` 但不是成員回 403）→ 專案已封存回 404。轉送位址只讀測試版本最新一筆成功的**測試**部署的 `plan.services`。
+- **正式環境**（`/api/v1/apps/{app_code}/prod/svc/...`）：應用存在、Project 未封存（否則 404）、應用已發布（`current_version_id` 不是空，否則 503 `SERVICE_NOT_DEPLOYED`），而且使用者在正式版本的 DSL 有**應用角色**（明確指派或 `default: true` 的角色，與 runtime 的 `resolve_app_roles` 同一套規則；沒有角色 403 `APP_ACCESS_DENIED`）。**不要求是 Project 成員**：正式環境的使用者是應用使用者。轉送位址只讀正式版本最新一筆成功的**正式**部署的 `plan.services`。
+
+兩個環境的簽章金鑰不同，測試環境的金鑰簽不過正式環境的服務。使用者都不能指定轉送位址。平台簽 `X-JB-One-*` header（使用者 id、部門 id、應用代碼、服務、時間戳、簽章），並移除請求裡的 `Authorization`、`Cookie` 與偽造的 `X-JB-One-*`。失敗碼見下方「程式碼服務代理」。
 
 ## 資料庫備份（`/api/v1/ops/backups`）
 
@@ -1180,8 +1231,9 @@ n8n 的平台節點（`integrations/n8n/nodes`）呼叫的內部端點，與使�
 | POST | `/notifications/send` | 平台解出憑證後寄送，每封寫 `notification_deliveries` | 通用內部簽章 |
 | POST | `/integrations/connections/{id}/invoke` | 平台代呼叫 HTTP 外部連線 | 通用內部簽章 |
 
-偏好驗證（422 `VALIDATION_ERROR`）：`event_type` 只能是 `specification.confirmed`、`agent_task.completed`、`agent_task.failed`
-或 `null`（全部事件；`schedule.tick` 不通知人）；`channel` 只能是 `email`／`teams`；`project_id` 必須存在；同一個
+偏好驗證（422 `VALIDATION_ERROR`）：`event_type` 只能是 `specification.confirmed`、`agent_task.completed`、`agent_task.failed`、
+`release.requested`、`release.approved`、`release.rejected`、`release.deployed`、`release.failed`、
+`deployment.rolled_back`（發布事件，P5-e2 #77）或 `null`（全部事件；`schedule.tick` 不通知人）；`channel` 只能是 `email`／`teams`；`project_id` 必須存在；同一個
 `(project_id, event_type, channel)` 不能重複。判斷順序：(Project, 事件) > (Project, 全部事件) > (全部專案, 事件) >
 (全部專案, 全部事件) > 預設開。
 
@@ -1359,13 +1411,27 @@ status: running|succeeded|failed, error?(≤4000，存前 2000 字), started_at?
 | 422 | `APPROVER_UNRESOLVED` | runtime：送出時解析不到核准人（找不到部門主管、user 欄位沒有值或停用、角色沒有成員、員工編號不存在），`details: [{step, group, type, message}]`（#84） |
 | 404／409 | `APP_NOT_DEPLOYED` | 還沒有部署到該環境（測試環境「還沒有部署到測試環境」、正式環境「還沒有發布到正式環境」）：runtime 的 manifest、記錄、名錄、簽核、Dashboard 是 404；`POST /applications/{id}/test-data/reset` 沒有測試版本是 409；`rollback_production` 還沒發布是 409 |
 | 409 | `DEPLOYMENT_IN_PROGRESS` | 這個應用有 `queued`／`running` 的部署：不能再部署、也不能重設測試資料（測試與正式環境各算各的；正式環境只有內部函式會碰到） |
-| 503 | `RUNTIME_NOT_CONFIGURED` | 重設測試資料、`GET /me/inbox` 時 api 尚未設定 `RUNTIME_INTERNAL_SECRET` |
-| 503 | `RUNTIME_UNAVAILABLE` | 重設測試資料、`GET /me/inbox` 時 runtime 連不上、逾時或回錯誤（重設測試資料的細節寫進稽核 `application.test_data_reset` 的 `error_code`） |
-| 501 | `PUBLISH_NOT_AVAILABLE` | `POST /applications/{id}/publish`：正式發布在 Phase 5 才提供（ADR-0008），看得到應用的人一律回這個（Phase 4，P4-f #54） |
+| 503 | `RUNTIME_NOT_CONFIGURED` | 重設測試資料、`GET /me/inbox`、申請發布與回復預覽（正式環境 dry-run，P5-e2）時 api 尚未設定 `RUNTIME_INTERNAL_SECRET` |
+| 503 | `RUNTIME_UNAVAILABLE` | 重設測試資料、`GET /me/inbox`、申請發布與回復預覽時 runtime 連不上、逾時或回錯誤（重設測試資料的細節寫進稽核 `application.test_data_reset` 的 `error_code`） |
+| 410 | `PUBLISH_ENDPOINT_REMOVED` | `POST /applications/{id}/publish`：端點已移除，改用發布申請（`POST /applications/{id}/releases`，ADR-0008）；看得到應用的人一律回這個（P5-e2 #77；P4-f 時是 501） |
 | 503 | `GIT_NOT_CONFIGURED` | 重建應用 repo 時尚未設定 Gitea（`GITEA_URL`、`GITEA_ADMIN_TOKEN`） |
 | 503 | `GIT_PROVISION_FAILED` | 重建應用 repo 失敗（Gitea 不可用、權限不足等），原因在 `message` 與 `repo.last_error_code`：`GIT_UNAVAILABLE`、`GIT_PERMISSION_DENIED`、`GIT_CONFLICT`、`GIT_NOT_FOUND`、`GIT_REQUEST_REJECTED`（`integrations/git/jb_one_git/errors.py`） |
 | 其他 4xx／5xx | `HTTP_ERROR` | 其他 `HTTPException` |
 | 500 | `INTERNAL_ERROR` | 未預期例外；不含 stack trace，完整內容只寫進伺服器日誌 |
+
+### 發布申請與核准（`api/v1/releases.py`，P5-e2 #77）
+
+| HTTP | `code` | 情境 |
+|---|---|---|
+| 409 | `RELEASE_GATE_FAILED` | 發布閘門有不通過的項目（Project 已封存、版本已是正式版本、不是目前測試版本或最近一次測試部署不是它且成功、資安掃描沒過、`RELEASE_REQUIRE_QA_PASSED=true` 時 QA 沒過）；多項不通過時也是這個碼。`details` 列出每一項未通過的閘門（`key`、`label`、`message`、`code`、`fields`）。建立申請與最後一段核准時都檢查 |
+| 409 | `RELEASE_SCHEMA_BLOCKED` | 正式環境 dry-run 會擋下這個版本的資料結構變更（改欄位型別或關聯實體、縮短長度、改必填或唯一等），正式部署不會成功：申請直接被拒，`details` 是擋下的欄位與建議，修改 DSL 後重新產生版本 |
+| 409 | `RELEASE_BASE_CHANGED` | 申請當時的正式版本已經不是目前的正式版本（另一個發布或回復剛完成）：建立申請的競爭情況回這個；核准後 worker 部署前才發現的，申請轉 `failed`（`error_code`）。要重新申請 |
+| 409 | `RELEASE_IN_PROGRESS` | 同一個應用已有 `pending`、`owner_approved`、`approved`、`deploying` 的申請（部分唯一索引也保證） |
+| 409 | `RELEASE_INVALID_TRANSITION` | 順序錯誤或狀態不對：IT Admin 階段在 owner 階段通過前核准、已 `rejected`／`approved`／`deployed` 等不能再核准或退回、不能取消 |
+| 409 | `SERVICE_MIGRATION_UNSUPPORTED` | 閘門：版本有程式碼服務自帶 migration（或無法確認），服務 migration 機制完成前不能上正式環境（ADR-0020；與 P5-e1 部署日誌同一個代碼） |
+| 409 | `SECRETS_NOT_CONFIGURED` | 閘門：正式環境的應用憑證沒有設定齊全；`details` 只列名稱，不列值 |
+
+另外會用到通用的 401、403（不是成員、不符合核准資格、申請者核准自己的申請、owner 階段的核准者核准 IT Admin 階段、沒有 `releases.approve.admin`）、404（看不到應用或申請）、409 `CONFLICT`（已退回的版本、回復目標就是目前版本或從沒在正式環境成功過）、409 `APP_NOT_DEPLOYED`（回復時還沒發布）、409 `DEPLOYMENT_IN_PROGRESS`、422 `VALIDATION_ERROR`、503 `SERVICE_UNAVAILABLE`（佇列無法使用）、503 `RUNTIME_NOT_CONFIGURED`／`RUNTIME_UNAVAILABLE`（申請與回復預覽要 dry-run）。
 
 ### 自動化流程（`api/v1/automation_flows.py`，#62）
 
@@ -1406,10 +1472,11 @@ cron 格式錯誤、觸發型別不在白名單是 422 `VALIDATION_ERROR`；回�
 | 413 | `PAYLOAD_TOO_LARGE` | 請求內容超過 `SERVICE_PROXY_MAX_BODY_BYTES` |
 | 502 | `SERVICE_UNREACHABLE` | 連不到程式碼服務 |
 | 502 | `SERVICE_SIGNATURE_REJECTED` | 服務回 401（拒絕了平台的簽章）；不原樣轉回 401，避免前端誤判登入過期而 refresh |
-| 503 | `SERVICE_NOT_DEPLOYED` | 沒有測試版本、沒有成功的測試部署，或 `plan.services` 裡沒有這個服務／內容不合格 |
+| 503 | `SERVICE_NOT_DEPLOYED` | 沒有該環境的版本（測試：沒有測試版本；正式：還沒發布）、沒有該環境成功的部署，或 `plan.services` 裡沒有這個服務／內容不合格 |
+| 403 | `APP_ACCESS_DENIED` | 正式環境的程式碼服務代理路徑：使用者在這個應用沒有任何應用角色（P5-e2 #77） |
 | 504 | `SERVICE_TIMEOUT` | 服務逾時（`SERVICE_PROXY_TIMEOUT_SECONDS`，預設 30 秒） |
 
-另外會用到通用的 401、403、404（應用代碼不存在、看不到、專案已封存、服務名稱格式不合格、路徑含 `.`／`..`）。
+另外會用到通用的 401、403（測試環境：不是專案成員）、404（應用代碼不存在、看不到、專案已封存、服務名稱格式不合格、路徑含 `.`／`..`）。
 
 ### 程式碼服務的建置、程式碼階段與部署（不是 HTTP 錯誤碼）
 
@@ -1502,12 +1569,12 @@ cron 格式錯誤、觸發型別不在白名單是 422 `VALIDATION_ERROR`；回�
 
 ## 之後的端點
 
-規格書第六章的 Application、Metadata、Testing、Deployment API：Application、版本、應用角色指派、部署、程式碼服務與建置、回復、版本比較、應用憑證與發布（501）已在 Phase 3～4 實作，Metadata Runtime 的記錄、簽核、待簽與 Dashboard 端點（`/runtime/*`）也已實作（見各章）。**Phase 4 票上規劃但還沒有的端點**：`POST /services/{id}/preview`（啟動預覽並回網址與到期時間；`DockerSandboxRunner.start_preview`／`stop_preview` 已有，API 與前端按鈕沒做）、查看 Gitea 設定與備份狀態的端點（權限碼 `gitea.admin` 已定義，沒有端點使用它）。Testing 與正式環境發布由 Phase 5 實作。實作前要注意 ADR 的修改：
+規格書第六章的 Application、Metadata、Testing、Deployment API：Application、版本、應用角色指派、部署、程式碼服務與建置、回復、版本比較、應用憑證已在 Phase 3～4 實作，發布申請與核准、正式環境手動回復在 Phase 5（P5-e2 #77）實作，Metadata Runtime 的記錄、簽核、待簽與 Dashboard 端點（`/runtime/*`）也已實作（見各章）。**Phase 4 票上規劃但還沒有的端點**：`POST /services/{id}/preview`（啟動預覽並回網址與到期時間；`DockerSandboxRunner.start_preview`／`stop_preview` 已有，API 與前端按鈕沒做）、查看 Gitea 設定與備份狀態的端點（權限碼 `gitea.admin` 已定義，沒有端點使用它）。Testing 由 Phase 5 的 QA Agent（P5-b1）實作。實作前要注意 ADR 的修改：
 
 - 沒有 `POST /agents`；`PATCH /agents/{id}` 只能改執行設定（ADR-0005；已實作，見〈Agent 管理〉）。
 - 規格書 6.5 的 `POST /ai/analyze`、`POST /ai/specifications` 不做，由 `POST /ai/generate` 的流程涵蓋。
 - 生成請求沒有 `generation_mode`（ADR-0002）。
-- 正式環境發布需要人工核准（ADR-0008）。
+- 正式環境發布需要人工核准（ADR-0008；已實作，見〈發布申請與核准〉）。
 - 回復的路徑維持 `/rollback`，中文稱「回復」。
 
 規格書 6.11 的 Idempotency Key 尚未做；列表端點的分頁與排序各端點自訂（見各章），沒有統一的 `sort` 白名單機制。CORS 已設定（`CORS_ORIGINS`，`app/main.py` 的 `CORSMiddleware`）。

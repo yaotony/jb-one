@@ -3,7 +3,7 @@
 兩種「Agent」要分清楚：
 
 1. **開發 Agent**：開發本 repo 的 AI coding agent（autopilot 派工的 Claude Code）。
-2. **平台 Agent**：產品裡的 A01～A12（`GLOSSARY.md` 的「Agent」）。A01 Orchestrator 與 A02 Requirement Agent 已在 Phase 2 實作（A02 在 Phase 6 的 P6-g1 接上知識庫檢索），A03 Architect Agent（服務合約）在 Phase 4 的 #52 實作，A05 Database、A06 Backend、A07 Frontend Agent（程式碼階段）在 #53 實作，A03、A05、A04 UI、A08 Workflow Agent 在 Phase 3 的 #86 各產一段 Application DSL（A08 產簽核流程；產生自動化流程是 P6-g2 #72，尚未實作），A12 Maintenance Agent 在 Phase 7（#57）實作，其餘 3 個（A09～A11）尚未實作；A11 DevOps 在任務樹上的 `app_release`、`build`、`deployment` 三個階段是**平台邏輯**（不呼叫模型，見 [AGENTS_CATALOG.md](AGENTS_CATALOG.md)「A11 DevOps」），所以 A11 本身仍標「未實作」。清單與狀態見 [AGENTS_CATALOG.md](AGENTS_CATALOG.md)。
+2. **平台 Agent**：產品裡的 A01～A12（`GLOSSARY.md` 的「Agent」）。A01 Orchestrator 與 A02 Requirement Agent 已在 Phase 2 實作（A02 在 Phase 6 的 P6-g1 接上知識庫檢索），A03 Architect Agent（服務合約）在 Phase 4 的 #52 實作，A05 Database、A06 Backend、A07 Frontend Agent（程式碼階段）在 #53 實作，A03、A05、A04 UI、A08 Workflow Agent 在 Phase 3 的 #86 各產一段 Application DSL（A08 產簽核流程；產生自動化流程是 P6-g2 #72，尚未實作），A12 Maintenance Agent 在 Phase 7（#57）實作，A10 Security Agent（P5-c #74）與 A11 DevOps（P5-e2 #77）是**平台邏輯**（不呼叫模型，標為已實作；A11 在任務樹上的 `app_release`、`build`、`deployment` 三個階段行為不變，沒有任何發布工具，見 [AGENTS_CATALOG.md](AGENTS_CATALOG.md)「A11 DevOps」），其餘 1 個（A09）尚未實作。清單與狀態見 [AGENTS_CATALOG.md](AGENTS_CATALOG.md)。
 
 ## 一、開發 Agent
 
@@ -51,7 +51,7 @@ Plan → Implement → Test → Review → Fix → Document → Commit。
 | Workflow Agent（A08）產生自動化流程時（P6-g2，尚未實作）只能組合白名單節點（`ALLOWED_NODE_TYPES`），不得產生 Code 節點、含憑證的節點或寫死的 Email 收件人；流程以 draft 寫入，啟用要人確認 | ADR-0019、ADR-0005、ADR-0008 | P6-g2（#72）實作時落實；平台側的白名單驗證、收件人規則（角色／關係）與 draft 狀態已就緒 |
 | 第一版只有 Anthropic Provider | ADR-0014 | `agents.model_provider` 只允許 `anthropic`；模型名稱限 `ANTHROPIC_PRICES_JSON` 的允許清單 |
 | 程式碼放內部 Gitea 的應用 repo，走 feature branch 與 PR | ADR-0006 | #53：每個服務一個 feature branch `ai/<父任務 id>/<服務>`、一個 PR；`repo.write_files` 只能寫這個分支（寫 main 或其他分支在程式碼裡就被拒，Gitea 的分支保護是第二道）；Gitea 一律用該應用 repo 的 Agent token；合併由平台在檢查通過後執行（P4-f #54），Agent 沒有合併工具 |
-| 可自主部署到測試環境；正式發布要人工核准 | ADR-0008 | 測試環境：P4-f #54 的測試環境部署階段（A11 的位置，平台邏輯、不呼叫模型；合併 PR、正式 image、新版本、部署、失敗自動退回）在合併閘門通過後自動執行，Agent 自己沒有合併或部署工具；正式發布：`POST /applications/{id}/publish` 固定回 501，Phase 5 實作核准流程 |
+| 可自主部署到測試環境；正式發布要人工核准 | ADR-0008 | 測試環境：P4-f #54 的測試環境部署階段（A11 的位置，平台邏輯、不呼叫模型；合併 PR、正式 image、新版本、部署、失敗自動退回）在合併閘門通過後自動執行，Agent 自己沒有合併或部署工具；正式發布：一律走發布申請與核准（P5-e2 #77，[RELEASE_PROCESS.md](RELEASE_PROCESS.md)），發布、核准、回復端點只接受使用者 token，Agent 沒有任何發布工具（`test_engine_release_guard.py` 守住）；舊的 `POST /applications/{id}/publish` 回 410 `PUBLISH_ENDPOINT_REMOVED` |
 | 不能自行修改或關閉權限與安全限制 | 規格書 10.4 | Agent 沒有任何寫入權限／設定的工具；Agent 設定只能由 `agents.manage` 的使用者改，且每次變更寫稽核 |
 
 ### 工具清單（A02 Requirement Agent）

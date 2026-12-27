@@ -1,6 +1,6 @@
 # 維運手冊
 
-平台上線後的日常維運：[備份與還原](#備份與還原)（含[應用正式環境的備份與還原](#應用正式環境的備份與還原)）、[異常紀錄與告警](#異常紀錄與告警)、[Maintenance Agent 與自動修復](#maintenance-agent-與自動修復)、[維運報告](#維運報告)、[效能測試](#效能測試)、[Nginx 反向代理（正式環境）](#nginx-反向代理正式環境)、[正式上線前資安複檢清單](#正式上線前資安複檢清單)。之後的票會再補上 runbook 與災難復原手冊（母單 #43）。
+平台上線後的日常維運：[備份與還原](#備份與還原)（含[應用正式環境的備份與還原](#應用正式環境的備份與還原)）、[應用的發布與回復](#應用的發布與回復)、[異常紀錄與告警](#異常紀錄與告警)、[Maintenance Agent 與自動修復](#maintenance-agent-與自動修復)、[維運報告](#維運報告)、[效能測試](#效能測試)、[Nginx 反向代理（正式環境）](#nginx-反向代理正式環境)、[正式上線前資安複檢清單](#正式上線前資安複檢清單)。之後的票會再補上 runbook 與災難復原手冊（母單 #43）。
 
 ## 備份與還原
 
@@ -185,6 +185,55 @@ pg_dump 版本必須不低於資料庫。image 內建 PostgreSQL 18 client（`ap
 
 **磁碟快滿**
 調小 `BACKUP_RETENTION_DAYS`，下一次成功備份後會清掉超過天數的檔案；或把 volume `backups` 移到較大的磁碟。
+
+## 應用的發布與回復
+
+P5-e2（#77，ADR-0008）起，把應用版本放上正式環境一律走「發布申請 → 核准 → 部署」。規則（核准矩陣、閘門、狀態機、三種回復）見 [RELEASE_PROCESS.md](RELEASE_PROCESS.md)；這裡只寫維運人員日常會碰到的操作。正式部署前的備份與人工還原見上一節〈應用正式環境的備份與還原〉。
+
+### 核准發布
+
+1. 申請者在應用總覽按「申請發布」（先要有已部署到測試環境的版本），對話框會顯示變更類型、需要誰核准、每一項閘門的結果；有閘門沒通過時不能送出，畫面會列出原因。
+2. 頁首的通知鈴鐺收到申請後，到側邊欄「發布核准」（`/applications/releases`）：「待我核准」分頁只列輪到自己的申請，「全部」分頁看所有看得到的申請。點進申請明細可看閘門結果、掃描與 QA 摘要、版本比較（`versions/compare`），然後核准或退回（退回必填意見）。
+3. `dsl_only`（只改 DSL）由 Project owner 核准後直接部署；`code`（程式碼服務有變）與 `destructive`（DSL 拿掉實體、欄位或選項）在 owner 核准後，還要**另一位**有 `releases.approve.admin` 的 IT Admin 核准（不能是申請者，也不能是 owner 階段的核准者）。通知鈴鐺會通知所有 IT Admin，維運上要保持至少兩位 IT Admin。
+4. 部署結果看申請明細的狀態（`deployed`／`failed`）與應用「發布」分頁的正式環境部署紀錄；失敗時 `error_code`／`error_message` 是原因，部署日誌看 `GET /deployments/{id}`。
+
+### 手動回復正式環境
+
+正式環境出問題（例如新版本上線後才發現行為錯誤）時，Project owner 或 IT Admin 可以把正式環境切回曾經部署成功過的版本：
+
+1. 到應用明細的「發布」分頁，在「可回復的版本」對目標版本按「回復到這個版本」。
+2. 畫面先顯示回復預覽：資料結構會保留哪些欄位、程式碼服務的 image 差異。顯示「不能回復到這個版本」（資料結構與目前不相容）時不能繼續，要改走發布新版本。
+3. 填寫回復原因（必填）並確認。回復是非同步的（202）：worker 先備份、再 dry-run、再切換版本指標與服務，完成後原本 `deployed` 的申請變成 `rolled_back`，Project owner 與 IT Admin 收到通知。結果看應用「發布」分頁的部署紀錄（`triggered_by` 是 `user`、有回復原因）。
+4. 回復**不還原資料**：資料被誤刪或寫壞要依〈應用正式環境的備份與還原〉人工還原。
+
+### 設定
+
+| 變數 | 預設 | 說明 |
+|---|---|---|
+| `RELEASE_REQUIRE_QA_PASSED` | `false` | `true` 時，版本的 `qa_status` 必須是 `passed` 才能申請與最後核准。QA Agent（P5-b1）完成前沒有 QA 結果，所以預設關閉（QA 不擋發布）；P5-b1 完成後改成 `true`，需要重啟 api（申請與核准都在 api 檢查） |
+
+### 常見問題
+
+**申請一直停在 `deploying`**
+通常是版本需要的**正式環境**應用憑證還沒設定：部署停在 `waiting_secrets`（申請保持 `deploying`，不會失敗）。IT Admin 在應用明細的憑證設定的「正式」欄補齊（`PUT /applications/{id}/secrets?environment=production`）後，部署自動重新排入，結束時申請會更新成 `deployed` 或 `failed`。缺哪些憑證看部署日誌的 `missing_secrets`（只有名稱）。不想補憑證時，沒有「取消」進行中部署的操作；`deploying` 的申請要等部署結束，必要時由 IT Admin 補齊憑證讓它跑完（或失敗）。
+
+**申請 `failed`，`error_code` 是 `RELEASE_BASE_CHANGED`**
+核准到部署之間，正式環境的版本已經被另一次發布或回復改變，原本的 dry-run 與變更類型不再準確，平台沒有部署。**重新申請**（原申請不能重送）；同一個應用同時只能有一筆進行中的申請。
+
+**申請 `failed`，`error_code` 是 `QUEUE_UNAVAILABLE`（核准時回 503）**
+最後一段核准時任務佇列（Redis／Celery）無法使用，沒有交給 worker。先確認 worker 與 Redis 正常（`docker compose ps worker redis`），再**重新申請**。
+
+**申請 `failed`，錯誤碼是 `APP_BACKUP_FAILED`、`APP_HEALTH_CHECK_FAILED`、`SERVICE_HEALTH_CHECK_FAILED` 等部署錯誤**
+正式部署本身失敗：備份失敗時 schema 沒有被碰；套用 schema 之後失敗時平台已自動回復上一個正式版本（部署紀錄有 `triggered_by=auto_rollback` 的那一筆，Project owner 與 IT Admin 會收到通知）。修正原因後重新申請。
+
+**申請時回 409 `RELEASE_GATE_FAILED`／`SERVICE_MIGRATION_UNSUPPORTED`／`SECRETS_NOT_CONFIGURED`**
+照 `details` 列出的項目處理：測試環境最近一次部署必須成功且是這個版本、資安掃描要 `passed`（或沒有程式碼服務）、有程式碼服務自帶 migration 的版本目前不能上正式環境、正式環境憑證要先補齊。核准時閘門也會再檢查一次。
+
+**申請時回 409 `RELEASE_SCHEMA_BLOCKED`**
+正式環境不允許這類資料結構變更（改欄位型別或關聯實體、縮短長度、改必填或唯一等）。修改 DSL 後重新產生版本再申請。
+
+**`code` 申請停在 `owner_approved`，沒有人可以核准**
+IT Admin 階段不能是申請者，也不能是 owner 階段的核准者；只剩一位 IT Admin 且他剛好是其中一個時沒人能核准。請另一位有 `releases.approve.admin` 的人核准，或由申請者取消後重新安排。
 
 ## 異常紀錄與告警
 
@@ -753,7 +802,7 @@ make security-recheck
 | 資料庫 | 平台使用受限 DB Role，而非 PostgreSQL 超級使用者（`SECURITY.md` 的已知風險，上線前處理或簽核接受風險） | `\du` 與連線字串 | |
 | 備份 | 資料庫與 Gitea 備份已排程並做過還原演練（P7-d 完成後）；應用正式環境的備份目錄 `/data/backups/apps/` 有空間，並依〈應用正式環境的備份與還原〉演練過一次人工還原 | 看備份紀錄與演練報告 | |
 | 稽核 | 稽核日誌（`audit_logs`）可查、append-only 觸發器存在；試跑一次登入失敗、權限變更，確認有紀錄 | 稽核頁 | |
-| Agent 邊界 | Agent 讀不到應用正式資料（ADR-0004）；模型呼叫只經 AI Gateway；正式發布需人工核准（ADR-0008） | 抽測一個應用的發布流程 | |
+| Agent 邊界 | Agent 讀不到應用正式資料（ADR-0004）；模型呼叫只經 AI Gateway；正式發布需人工核准（ADR-0008） | 抽測一個應用的發布流程（申請 → 核准 → 部署 → 手動回復，見〈應用的發布與回復〉；`RELEASE_REQUIRE_QA_PASSED` 的值是核定值） | |
 
 ### 簽核
 

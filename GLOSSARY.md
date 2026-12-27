@@ -96,13 +96,31 @@ _避免使用_：編譯、pipeline、CI（指這個概念時；平台不用 Gite
 
 ## 發布
 
-把 Application 的某個版本部署到正式環境。一律要人工核准，核准者依變更類型而定。見 ADR-0008。部署到測試環境不叫發布。
+把 Application 的某個版本部署到正式環境。一律走[發布申請](#發布申請)，要人工核准，核准者依[變更類型](#變更類型)而定（[兩段核准](#兩段核准)）；AI 不能發布。見 ADR-0008、`docs/RELEASE_PROCESS.md`。部署到測試環境不叫發布。
 
 _避免使用_：上線（容易和「平台正式上線」混淆）。
 
+## 發布申請
+
+把一個應用版本發布到正式環境的申請（`release_requests` 的一筆）：記錄申請者、版本、申請當時的正式版本（`base_version_id`）、[變更類型](#變更類型)、狀態（`pending` → `owner_approved` → `approved` → `deploying` → `deployed`／`failed`；也可能 `rejected`、`cancelled`、`rolled_back`）與申請時的[發布閘門](#發布閘門)結果。同一個應用同時只能有一筆進行中的申請。申請者是該 Project 的成員，或有 `applications.manage` 的人。最後一段核准後由 worker 呼叫正式部署。見 `docs/RELEASE_PROCESS.md`、ADR-0008。
+
+_避免使用_：發布單、上線申請。
+
+## 變更類型
+
+建立[發布申請](#發布申請)時，拿申請版本和申請當時的正式版本比較算出來的類型，決定需要幾段核准：`dsl_only`（只改 DSL，沒有保留項目）、`code`（程式碼服務的 image digest 不同或服務增減；第一次發布而且有程式碼服務）、`destructive`（DSL 拿掉實體、欄位、選項或簽核狀態，正式環境保留不 DROP；同時改到程式碼服務也算）。正式環境 dry-run 會擋下的變更（改型別、縮短長度等）不是一種類型，申請直接被拒（`RELEASE_SCHEMA_BLOCKED`）。算出的類型也寫在 `app_versions.change_class`，供版本頁顯示。
+
+## 發布閘門
+
+建立[發布申請](#發布申請)與最後一段核准時都要通過的檢查：Project 未封存、版本不是目前的正式版本、版本是目前的測試版本且最近一次測試環境部署成功、資安掃描 `passed` 或 `not_applicable`、（`RELEASE_REQUIRE_QA_PASSED=true` 時）QA 通過、沒有自帶 migration 的程式碼服務、正式環境憑證齊全。不通過回 409 並列出是哪一項。核准後、部署前 worker 還會再確認正式版本仍是申請時的那一版（否則 `RELEASE_BASE_CHANGED`）。
+
+## 兩段核准
+
+[發布申請](#發布申請)的核准流程：**owner 階段**由該 Project 的 owner 核准（不能是申請者；申請者本人就是 Project owner 時自動通過）；`code`、`destructive` 還要 **IT Admin 階段**，核准者需要權限碼 `releases.approve.admin`，而且不能是申請者，也不能是 owner 階段的核准者。`dsl_only` 只有 owner 階段。退回必填意見。
+
 ## 回復
 
-把環境退回先前的版本。測試環境：手動切回任一舊的 `app_versions`（`POST /applications/{id}/environments/test/rollback`），以及部署健康檢查失敗時的「自動退回」。正式環境（P5-e1）：內部函式 `rollback_production` 把 `current_version_id` 切回曾在正式環境成功過的版本，以及正式部署當下失敗的「自動退回」；**只切版本指標與程式碼服務的 image，不還原資料**（ADR-0020）。
+把環境退回先前的版本。測試環境：手動切回任一舊的 `app_versions`（`POST /applications/{id}/environments/test/rollback`），以及部署健康檢查失敗時的「自動退回」。正式環境：內部函式 `rollback_production` 把 `current_version_id` 切回曾在正式環境成功過的版本，三種來源——正式部署當下失敗的「自動退回」（P5-e1）、觀察期內告警的回復（P7-h）、Project owner 或 IT Admin 在畫面或 `POST /applications/{id}/environments/production/rollback` 做的手動回復（P5-e2，原因必填）；**只切版本指標與程式碼服務的 image，不還原資料**（ADR-0020）。
 
 _避免使用_：Rollback（中文文件裡統一用「回復」，API 路徑維持 `/rollback`）。
 
@@ -142,7 +160,7 @@ _避免使用_：預覽環境、staging。
 
 ## 正式環境
 
-Application 給一般使用者實際使用的執行環境：`/apps/<應用代碼>`（web）與 `/runtime/prod/apps/<應用代碼>/...`（runtime），讀 `applications.current_version_id` 指向的版本，資料在正式 schema `app_<code>`，與測試環境各有自己的 schema、資料庫角色、應用憑證與簽章金鑰，但共用 `app_role_assignments`。第一次正式部署成功後應用狀態是 `published`（`published_at`）。正式環境的資料結構只做加法且永不 DROP、沒有「重設資料」這條退路（ADR-0020）；部署前一律先做應用備份，部署與回復只由平台內部函式（`deploy_production`、`rollback_production`）觸發，沒有公開 API，也不是 AI 能做的事（ADR-0008）。見 `docs/ARCHITECTURE.md`「應用正式環境」。
+Application 給一般使用者實際使用的執行環境：`/apps/<應用代碼>`（web）與 `/runtime/prod/apps/<應用代碼>/...`（runtime），讀 `applications.current_version_id` 指向的版本，資料在正式 schema `app_<code>`，與測試環境各有自己的 schema、資料庫角色、應用憑證與簽章金鑰，但共用 `app_role_assignments`。第一次正式部署成功後應用狀態是 `published`（`published_at`）。正式環境的資料結構只做加法且永不 DROP、沒有「重設資料」這條退路（ADR-0020）；部署前一律先做應用備份，部署與回復只由平台內部函式（`deploy_production`、`rollback_production`）執行，沒有能直接部署的公開 API：只有核准後的[發布申請](#發布申請)與手動回復會交給 worker，也不是 AI 能做的事（ADR-0008）。見 `docs/ARCHITECTURE.md`「應用正式環境」「發布申請與核准」。
 
 _避免使用_：生產環境、上線環境（「上線」容易和「平台正式上線」混淆）。
 
@@ -234,7 +252,7 @@ _避免使用_：Workflow（規格書同時用它指簽核和自動化，容易�
 平台在某件業務發生後寫進 outbox（`event_outbox`）的一筆紀錄，例如「文件已確認」「Agent 任務已完成」。
 事件與觸發它的業務寫入在同一個資料庫交易；投遞程序以 at-least-once 送到 n8n，觸發自動化流程。
 每個事件有唯一的事件 ID（冪等鍵），payload 只放摘要，不含正式資料。型別名稱用 `<資源>.<過去式動作>`，
-例如 `specification.confirmed`。目前有 `specification.confirmed`、`agent_task.completed`、`agent_task.failed` 與平台排程的 `schedule.tick`；Metadata Runtime 的簽核與資料異動事件由 P6-a2（#68）接進同一條管線。見 ADR-0011、ADR-0019、`integrations/n8n/README.md`。
+例如 `specification.confirmed`。目前有 `specification.confirmed`、`agent_task.completed`、`agent_task.failed`、發布事件（`release.requested`、`release.approved`、`release.rejected`、`release.deployed`、`release.failed`、`deployment.rolled_back`，P5-e2）與平台排程的 `schedule.tick`；Metadata Runtime 的簽核與資料異動事件由 P6-a2（#68）接進同一條管線。見 ADR-0011、ADR-0019、`integrations/n8n/README.md`。
 
 一個事件寫進 outbox 時是一筆**廣播事件**（送到 n8n 的 `jb-one-events`），另外為每條訂閱它的啟用中自動化流程
 各寫一筆**副本**（`target_flow_id`＝該流程，送到 `jb-one-flows/{flow_id}`）。`schedule.tick`（平台排程到期）
