@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Query, Request
@@ -18,6 +19,7 @@ from app.api.deps import CurrentUserDep
 from app.core.database import get_session
 from app.core.errors import AppError
 from app.core.logging import get_logger
+from app.core.timezone import TAIPEI
 from app.models import Application, AppVersion, Deployment, Project, User
 from app.schemas.application import (
     ApplicationData,
@@ -30,6 +32,9 @@ from app.schemas.application import (
     DeploymentData,
     DeploymentDetailData,
     DeploymentEnvironment,
+    DeploymentListItem,
+    DeploymentStatus,
+    DeploymentTrigger,
     TestDataResetData,
     TestDataResetRequest,
 )
@@ -58,6 +63,7 @@ from app.services.deployments import (
     create_deployment,
     deployment_data,
     get_visible_deployment,
+    list_visible_deployments,
     mark_queue_unavailable,
     reset_test_data,
 )
@@ -98,6 +104,10 @@ async def list_applications(
     q: Annotated[str | None, Query(max_length=SEARCH_MAX_LENGTH)] = None,
     department_id: uuid.UUID | None = None,
     status: Literal["draft", "testing", "published"] | None = None,
+    published: Annotated[
+        bool | None,
+        Query(description="true 只列已發布到正式環境的應用，false 只列尚未發布的（P5-f #78）"),
+    ] = None,
     mine: bool = False,
 ) -> SuccessResponse[list[ApplicationData]]:
     """應用程式中心列表（依 `updated_at` 新到舊）。
@@ -124,6 +134,12 @@ async def list_applications(
         stmt = stmt.where(Application.department_id == department_id)
     if status is not None:
         stmt = stmt.where(Application.status == status)
+    if published is not None:
+        stmt = stmt.where(
+            Application.current_version_id.is_not(None)
+            if published
+            else Application.current_version_id.is_(None)
+        )
     total = await session.scalar(select(func.count()).select_from(stmt.subquery())) or 0
     rows = await session.execute(
         stmt.order_by(Application.updated_at.desc(), Application.id)
@@ -434,6 +450,63 @@ async def create_application_deployment(
     # eager 模式（測試）下部署已在別的 session 跑完：重新讀這一列
     await session.refresh(deployment)
     return SuccessResponse(data=await deployment_data(session, deployment))
+
+
+def _aware(value: datetime | None) -> datetime | None:
+    """沒帶時區的時間當成台灣時間；其餘轉成 UTC。"""
+    if value is None:
+        return None
+    return (value.replace(tzinfo=TAIPEI) if value.tzinfo is None else value).astimezone(UTC)
+
+
+@router.get(
+    "/deployments",
+    response_model=SuccessResponse[list[DeploymentListItem]],
+    responses=_errors(401, 403, 422),
+)
+async def list_all_deployments(
+    current: CurrentUserDep,
+    session: SessionDep,
+    page: Annotated[int, Query(ge=1)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=PAGE_SIZE_MAX)] = 20,
+    application_id: uuid.UUID | None = None,
+    environment: DeploymentEnvironment | None = None,
+    status: DeploymentStatus | None = None,
+    triggered_by: DeploymentTrigger | None = None,
+    from_: Annotated[
+        datetime | None,
+        Query(alias="from", description="建立時間起（含）；沒帶時區視為台灣時間"),
+    ] = None,
+    to: Annotated[
+        datetime | None, Query(description="建立時間迄（不含）；沒帶時區視為台灣時間")
+    ] = None,
+) -> SuccessResponse[list[DeploymentListItem]]:
+    """部署管理中心（P5-f #78）：跨應用的部署列表（新到舊），只含看得到的應用。
+
+    `applications.read`（IT Admin、System Admin、Auditor）看全部，其他人依應用可見性（ADR-0010）；
+    兩個權限碼都沒有回 403。不回 `plan`、`log`，要看全文用 `GET /deployments/{id}`。
+    """
+    created_from, created_to = _aware(from_), _aware(to)
+    if created_from is not None and created_to is not None and created_from >= created_to:
+        raise AppError(
+            422,
+            ErrorCode.VALIDATION_ERROR,
+            "from 必須早於 to",
+            details=[{"field": "from", "message": "from 必須早於 to"}],
+        )
+    items, total = await list_visible_deployments(
+        session,
+        current,
+        application_id=application_id,
+        environment=environment,
+        status=status,
+        triggered_by=triggered_by,
+        created_from=created_from,
+        created_to=created_to,
+        page=page,
+        page_size=page_size,
+    )
+    return SuccessResponse(data=items, meta={"page": page, "page_size": page_size, "total": total})
 
 
 @router.get(

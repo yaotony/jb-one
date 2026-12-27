@@ -92,6 +92,12 @@ export interface DashboardSummary {
   last_backup?: LastBackup;
   /** 未關閉異常數（依嚴重度）；有 ops.incidents.read 才有，0 筆也回（#56） */
   open_incidents?: { open_total: number; by_severity: Record<"critical" | "high" | "medium" | "low", number> };
+  /** 我看得到的應用本月（台灣時間）QA 通過率 0～100；本月沒有計入的執行為 null；看不到應用時欄位不出現（P5-f #78） */
+  qa_pass_rate_month?: number | null;
+  /** 我看得到的應用本月成功的部署數（不含回復），依環境 */
+  deployments_month?: { test: number; production: number };
+  /** 我看得到的應用本月回復部署數（所有環境）：自動與手動 */
+  rollbacks_month?: { auto: number; manual: number };
   /** 「等我簽核」：所有應用等我處理的簽核數；runtime 取不到時不出現（#84） */
   approvals_waiting_me?: number;
   /** 「我的應用」：我有角色、已部署到測試環境的應用數；runtime 取不到時不出現（#84） */

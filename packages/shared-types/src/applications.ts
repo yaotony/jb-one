@@ -6,7 +6,7 @@
  * Agent token 不在任何回應裡；`repo` 只有建立狀態。
  */
 
-import type { ChangeClass } from "./releases";
+import type { ChangeClass, ReleaseStatus } from "./releases";
 import type { DepartmentRef, UserRef } from "./projects";
 
 /** 應用狀態：draft（還沒有測試版本）、testing（測試環境有版本）、published（已發布到正式環境）。 */
@@ -47,6 +47,33 @@ export interface RepoProvision {
   provisioned_at: string | null;
 }
 
+/** 測試環境（`environments.test`）：目前測試版本與最新一筆部署（P5-f #78）。 */
+export interface TestEnvironment {
+  version_id: string;
+  version: number;
+  last_deployment: { id: string; status: DeploymentStatus; completed_at: string | null } | null;
+}
+
+/** 正式環境（`environments.production`）：目前正式版本與最新一筆部署（含回復）。 */
+export interface ProductionEnvironment {
+  version_id: string;
+  version: number;
+  /** 第一次正式部署成功的時間。 */
+  published_at: string | null;
+  last_deployment: {
+    id: string;
+    status: DeploymentStatus;
+    triggered_by: DeploymentTrigger;
+    completed_at: string | null;
+  } | null;
+}
+
+/** 兩個環境各自沒有版本（還沒部署、還沒發布）時為 null。 */
+export interface ApplicationEnvironments {
+  test: TestEnvironment | null;
+  production: ProductionEnvironment | null;
+}
+
 export interface Application {
   id: string;
   project_id: string;
@@ -73,6 +100,8 @@ export interface Application {
   production_environment_status: DeploymentStatus | null;
   /** 正式環境最後一次部署成功的完成時間；沒有為 null。 */
   production_deployed_at: string | null;
+  /** 兩個環境的目前版本與最新部署（P5-f #78）；上面的平面欄位保持不變。 */
+  environments: ApplicationEnvironments;
   /** Gitea 上的應用 repo（`owner/name`）；repo、分支保護、Agent token 都完成才有值。 */
   gitea_repo: string | null;
   repo: RepoProvision;
@@ -87,6 +116,15 @@ export type AppVersionScanStatus = "not_run" | "passed" | "failed" | "not_applic
 
 /** 版本的 QA 結果（版本頁與應用「測試」分頁顯示，P5-b1 #75）。 */
 export type AppVersionQaStatus = "not_run" | "running" | "passed" | "failed";
+
+/** 版本最近一筆發布申請（P5-f #78）。 */
+export interface LatestRelease {
+  id: string;
+  status: ReleaseStatus;
+  change_class: ChangeClass;
+  /** 核准流程有結果的時間；進行中為 null。 */
+  decided_at: string | null;
+}
 
 /** 版本列表的一筆（不含 DSL 原文）。 */
 export interface AppVersionSummary {
@@ -105,6 +143,10 @@ export interface AppVersionSummary {
   qa_status: AppVersionQaStatus;
   /** 相對於目前正式版本的變更類型（P5-e2）；還沒判定為 null。 */
   change_class: ChangeClass | null;
+  /** 這個版本最近一筆發布申請；沒申請過為 null（P5-f #78）。 */
+  latest_release: LatestRelease | null;
+  /** 這個版本目前在哪些環境（測試版本、正式版本）；可兩者都有或空。 */
+  environments: DeploymentEnvironment[];
   created_at: string;
 }
 
@@ -223,6 +265,29 @@ export interface DeploymentDetail extends DeploymentSummary {
   log: DeploymentLogEntry[];
 }
 
+/** 部署管理中心（`GET /deployments`，P5-f #78）的一筆：跨應用，不含 plan／log，要看全文用 `getDeployment`。 */
+export interface DeploymentListItem extends DeploymentSummary {
+  application_id: string;
+  application_code: string;
+  application_name: string;
+  /** `rollback_from` 對應的版本號。 */
+  rollback_from_version: number | null;
+  /** 發布申請 id（發布觸發的部署才有）。 */
+  release_request_id: string | null;
+}
+
+/** `GET /deployments` 的查詢參數；`from` 含、`to` 不含，比對部署建立時間，沒帶時區視為台灣時間。 */
+export interface ListDeploymentsParams {
+  page?: number;
+  pageSize?: number;
+  applicationId?: string;
+  environment?: DeploymentEnvironment;
+  status?: DeploymentStatus;
+  triggeredBy?: DeploymentTrigger;
+  from?: string;
+  to?: string;
+}
+
 /** `POST /applications/{id}/deployments` 的請求（回 202 `DeploymentSummary`）。 */
 export interface CreateDeploymentRequest {
   app_version_id: string;
@@ -265,6 +330,8 @@ export interface ListApplicationsParams {
   q?: string;
   departmentId?: string;
   status?: ApplicationStatus;
+  /** true 只列已發布到正式環境的應用，false 只列尚未發布的（P5-f #78）。 */
+  published?: boolean;
   /** 只列出自己有應用角色指派的應用。 */
   mine?: boolean;
 }

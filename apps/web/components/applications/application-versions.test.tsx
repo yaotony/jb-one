@@ -347,3 +347,56 @@ describe("版本頁：回復", () => {
     );
   });
 });
+
+describe("版本頁：五種標記與連結（P5-f #78）", () => {
+  const marked = [
+    makeVersion({
+      id: "v-3",
+      version: 3,
+      scan_status: "failed",
+      qa_status: "passed",
+      change_class: "code",
+      latest_release: { id: "r-9", status: "deployed", change_class: "code", decided_at: "2026-12-25T03:00:00Z" },
+      environments: ["test", "production"],
+    }),
+    makeVersion({ id: "v-2", version: 2, scan_status: "not_applicable", qa_status: "not_run", environments: ["production"] }),
+    makeVersion({
+      id: "v-1",
+      version: 1,
+      latest_release: { id: "r-1", status: "pending", change_class: "dsl_only", decided_at: null },
+    }),
+  ];
+
+  it("每版顯示掃描、QA、變更類型、發布申請狀態與所在環境", async () => {
+    mockApi({ "GET /api/v1/applications/a-1/versions": () => ok(marked, page(3)) });
+    const { row } = await renderVersions();
+    for (const name of ["安全掃描", "QA", "變更類型", "發布申請", "環境"]) {
+      expect(screen.getByRole("columnheader", { name })).toBeInTheDocument();
+    }
+    const three = within(row(3));
+    expect(three.getByText("未通過")).toBeInTheDocument(); // 掃描
+    expect(within(three.getByRole("link", { name: "查看 v3 的 QA 執行" })).getByText("通過")).toBeInTheDocument();
+    expect(three.getByText("程式碼服務")).toBeInTheDocument(); // 變更類型
+    expect(within(three.getByRole("link", { name: "查看 v3 的發布申請" })).getByText("已部署")).toHaveAttribute(
+      "data-tone",
+      "ok",
+    );
+    expect(three.getByText("測試")).toBeInTheDocument();
+    expect(three.getByText("正式")).toHaveAttribute("data-tone", "ok");
+    expect(within(row(2)).queryByText("測試")).not.toBeInTheDocument();
+    expect(within(row(2)).getByText("正式")).toBeInTheDocument();
+    expect(within(row(1)).getByText("待 owner 核准")).toHaveAttribute("data-tone", "warn");
+  });
+
+  it("掃描連到專案的程式碼服務（建置 findings）、QA 連到應用的測試分頁、發布申請連到申請明細", async () => {
+    mockApi({ "GET /api/v1/applications/a-1/versions": () => ok(marked, page(3)) });
+    const { row } = await renderVersions();
+    const three = within(row(3));
+    expect(three.getByRole("link", { name: "查看 v3 的掃描結果" })).toHaveAttribute("href", "/projects/p-1/application");
+    expect(three.getByRole("link", { name: "查看 v3 的 QA 執行" })).toHaveAttribute("href", "/applications/a-1?tab=tests");
+    expect(three.getByRole("link", { name: "查看 v3 的發布申請" })).toHaveAttribute("href", "/applications/releases/r-9");
+    // 不適用的掃描、未執行的 QA、沒申請過發布：沒有連結
+    const two = within(row(2));
+    expect(two.queryByRole("link", { name: /掃描結果|QA 執行|發布申請/ })).not.toBeInTheDocument();
+  });
+});

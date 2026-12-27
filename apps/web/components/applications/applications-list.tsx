@@ -21,6 +21,7 @@ import { describeFailure } from "@/lib/projects-api";
 import { DeploymentPill, versionLabel } from "./application-status";
 
 const PAGE_SIZE = 20;
+type PublishedFilter = "" | "yes" | "no";
 const SEARCH_DEBOUNCE_MS = 300;
 
 interface ApplicationsPage {
@@ -42,6 +43,7 @@ export function ApplicationsList({ mine }: { mine: boolean }) {
   const [appliedQ, setAppliedQ] = React.useState("");
   const [status, setStatus] = React.useState<ApplicationStatus | "">("");
   const [departmentId, setDepartmentId] = React.useState("");
+  const [published, setPublished] = React.useState<PublishedFilter>("");
   const [page, setPage] = React.useState(1);
 
   // 輸入停下來 300ms 後才帶 q 查詢，並回到第 1 頁
@@ -71,15 +73,16 @@ export function ApplicationsList({ mine }: { mine: boolean }) {
         q: appliedQ,
         status: status || undefined,
         departmentId: departmentId || undefined,
+        published: published === "" ? undefined : published === "yes",
         mine,
       }),
-    [page, appliedQ, status, departmentId, mine],
+    [page, appliedQ, status, departmentId, published, mine],
   );
 
   const state = applications.state;
   const total = state.status === "ready" ? state.data.total : 0;
   const pageCount = Math.max(1, Math.ceil(total / PAGE_SIZE));
-  const filtered = appliedQ !== "" || status !== "" || departmentId !== "";
+  const filtered = appliedQ !== "" || status !== "" || departmentId !== "" || published !== "";
 
   return (
     <div>
@@ -118,6 +121,21 @@ export function ApplicationsList({ mine }: { mine: boolean }) {
             <option value="draft">草稿</option>
             <option value="testing">測試中</option>
             <option value="published">已發布</option>
+          </Select>
+        </div>
+        <div>
+          <Label htmlFor="app-published">正式環境</Label>
+          <Select
+            id="app-published"
+            value={published}
+            onChange={(event) => {
+              setPublished(event.target.value as PublishedFilter);
+              setPage(1);
+            }}
+          >
+            <option value="">全部</option>
+            <option value="yes">已發布</option>
+            <option value="no">尚未發布</option>
           </Select>
         </div>
         {canReadDepartments ? (
@@ -180,6 +198,8 @@ export function ApplicationsList({ mine }: { mine: boolean }) {
               <Th>負責人</Th>
               <Th numeric>目前測試版本</Th>
               <Th>測試環境狀態</Th>
+              <Th numeric>正式版本</Th>
+              <Th>正式環境狀態</Th>
               <Th>最後更新</Th>
               {mine ? (
                 <Th>
@@ -208,6 +228,25 @@ export function ApplicationsList({ mine }: { mine: boolean }) {
                 <Td numeric>{versionLabel(application.test_version)}</Td>
                 <Td>
                   <DeploymentPill status={application.test_environment_status} />
+                </Td>
+                <Td numeric>
+                  {application.environments.production ? (
+                    versionLabel(application.environments.production.version)
+                  ) : (
+                    <span className="font-sans text-ink-3">尚未發布</span>
+                  )}
+                </Td>
+                <Td>
+                  {application.environments.production ? (
+                    <>
+                      <DeploymentPill status={application.production_environment_status} />
+                      {application.environments.production.last_deployment?.triggered_by === "auto_rollback" ? (
+                        <p className="text-[12px] text-ink-3">自動回復</p>
+                      ) : null}
+                    </>
+                  ) : (
+                    <span className="text-ink-3">尚未發布</span>
+                  )}
                 </Td>
                 <Td className="data whitespace-nowrap">{formatDateTime(application.updated_at)}</Td>
                 {mine ? (

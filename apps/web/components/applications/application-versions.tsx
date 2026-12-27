@@ -14,11 +14,11 @@ import type { ApiResult } from "@/lib/api-client";
 import { getAppVersion, listAppVersions } from "@/lib/applications-api";
 import { describeFailure } from "@/lib/projects-api";
 
-import { DASH, DeploymentPill, VersionPill } from "./application-status";
+import { DASH, DeploymentPill, ENVIRONMENT_LABEL, VersionPill } from "./application-status";
 import { DeployConfirm, DeployStatus, useDeploy } from "./application-deploy";
 import { Pager } from "./pager";
 import { ReleaseRequestDialog } from "./release-request-dialog";
-import { ChangeClassPill } from "./release-format";
+import { ChangeClassPill, ReleaseStatusPill } from "./release-format";
 import { VersionQaPill } from "./qa-format";
 import { VersionScanPill } from "./security-format";
 import { VersionCompare, shortDigest } from "./version-compare";
@@ -38,7 +38,8 @@ async function loadVersions(id: string, page: number): Promise<ApiResult<{ items
 
 /**
  * 版本分頁：測試環境目前版本、版本列表（DSL 版本與各服務 image digest）；「檢視 DSL」在表格下方唯讀顯示 DSL 原文，可複製。
- * 勾選兩個版本可比較（服務檔案差異與 DSL 差異）。
+ * 勾選兩個版本可比較（服務檔案差異與 DSL 差異）。每版另標示掃描、QA、變更類型、最近一筆發布申請與所在環境（P5-f #78），
+ * 掃描連到專案的程式碼服務（建置 findings）、QA 連到應用的測試分頁、發布申請連到申請明細。
  * `can_manage` 的人可以把版本部署到測試環境，或回復到舊版（走 rollback 端點）：按鈕 → 頁內確認 → 輪詢部署結果。
  * `showPublish` 時顯示「發布到正式環境」：開啟申請發布對話框（發布目前的測試版本；沒有測試版本時 disabled）。
  */
@@ -174,6 +175,8 @@ export function ApplicationVersions({
             <Th>安全掃描</Th>
             <Th>QA</Th>
             <Th>變更類型</Th>
+            <Th>發布申請</Th>
+            <Th>環境</Th>
             <Th>修改摘要</Th>
             <Th>建立時間</Th>
             <Th className="text-right">操作</Th>
@@ -219,13 +222,59 @@ export function ApplicationVersions({
                 <VersionPill status={version.status} />
               </Td>
               <Td>
-                <VersionScanPill status={version.scan_status} />
+                {version.scan_status === "passed" || version.scan_status === "failed" ? (
+                  <Link
+                    href={`/projects/${encodeURIComponent(application.project_id)}/application`}
+                    aria-label={`查看 v${version.version} 的掃描結果`}
+                    className="no-underline"
+                  >
+                    <VersionScanPill status={version.scan_status} />
+                  </Link>
+                ) : (
+                  <VersionScanPill status={version.scan_status} />
+                )}
               </Td>
               <Td>
-                <VersionQaPill status={version.qa_status} />
+                {version.qa_status === "not_run" ? (
+                  <VersionQaPill status={version.qa_status} />
+                ) : (
+                  <Link
+                    href={`/applications/${encodeURIComponent(applicationId)}?tab=tests`}
+                    aria-label={`查看 v${version.version} 的 QA 執行`}
+                    className="no-underline"
+                  >
+                    <VersionQaPill status={version.qa_status} />
+                  </Link>
+                )}
               </Td>
               <Td>
                 <ChangeClassPill value={version.change_class} />
+              </Td>
+              <Td>
+                {version.latest_release ? (
+                  <Link
+                    href={`/applications/releases/${encodeURIComponent(version.latest_release.id)}`}
+                    aria-label={`查看 v${version.version} 的發布申請`}
+                    className="no-underline"
+                  >
+                    <ReleaseStatusPill status={version.latest_release.status} />
+                  </Link>
+                ) : (
+                  <span className="text-ink-3">{DASH}</span>
+                )}
+              </Td>
+              <Td>
+                {version.environments.length > 0 ? (
+                  <span className="flex flex-wrap gap-1">
+                    {version.environments.map((environment) => (
+                      <Pill key={environment} tone={environment === "production" ? "ok" : "info"}>
+                        {ENVIRONMENT_LABEL[environment] ?? environment}
+                      </Pill>
+                    ))}
+                  </span>
+                ) : (
+                  <span className="text-ink-3">{DASH}</span>
+                )}
               </Td>
               <Td>{version.change_summary ?? <span className="text-ink-3">{DASH}</span>}</Td>
               <Td className="data whitespace-nowrap">{formatDateTime(version.created_at)}</Td>

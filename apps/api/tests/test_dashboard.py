@@ -65,7 +65,11 @@ async def test_projects_count_follows_visibility(
         admin = await sign_in(client, await create_user_in(db, other, SYSTEM_ADMIN))
 
         admin_before = (await _summary(admin))["projects_count"]
-        assert await _summary(owner) == {
+        # P5-f（#78）的三個應用數字依「看得到的應用」出現；共用的測試資料庫裡別的測試可能指派過
+        # general_user 角色，所以這裡只比對原有的欄位
+        figures = {"qa_pass_rate_month", "deployments_month", "rollbacks_month"}
+        before = {k: v for k, v in (await _summary(owner)).items() if k not in figures}
+        assert before == {
             "projects_count": 0,
             "ai_tasks_running": 0,
             "conversations_waiting_me": 0,

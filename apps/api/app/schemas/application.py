@@ -25,6 +25,17 @@ DeploymentStatus = Literal["queued", "running", "succeeded", "failed", "waiting_
 DeploymentTrigger = Literal["user", "agent", "release", "auto_rollback", "maintenance"]
 SecretEnvironment = Literal["test", "production"]
 RepoStatus = Literal["pending", "ready", "failed"]
+ReleaseStatus = Literal[
+    "pending",
+    "owner_approved",
+    "approved",
+    "deploying",
+    "deployed",
+    "failed",
+    "rejected",
+    "cancelled",
+    "rolled_back",
+]
 
 
 class RepoProvisionData(BaseModel):
@@ -34,6 +45,51 @@ class RepoProvisionData(BaseModel):
     last_error: str | None = Field(description="上次失敗的說明（不含任何憑證）")
     last_attempt_at: datetime | None
     provisioned_at: datetime | None
+
+
+class TestLastDeployment(BaseModel):
+    """測試環境最新一筆部署。"""
+
+    __test__ = False
+
+    id: uuid.UUID
+    status: DeploymentStatus
+    completed_at: datetime | None
+
+
+class ProductionLastDeployment(BaseModel):
+    """正式環境最新一筆部署（含自動回復與手動回復）。"""
+
+    id: uuid.UUID
+    status: DeploymentStatus
+    triggered_by: DeploymentTrigger
+    completed_at: datetime | None
+
+
+class TestEnvironmentData(BaseModel):
+    __test__ = False
+
+    version_id: uuid.UUID
+    version: int
+    last_deployment: TestLastDeployment | None = Field(
+        description="測試環境最新一筆部署；沒有部署紀錄為 null"
+    )
+
+
+class ProductionEnvironmentData(BaseModel):
+    version_id: uuid.UUID
+    version: int
+    published_at: datetime | None = Field(description="第一次正式部署成功的時間")
+    last_deployment: ProductionLastDeployment | None = Field(
+        description="正式環境最新一筆部署；沒有部署紀錄為 null"
+    )
+
+
+class ApplicationEnvironments(BaseModel):
+    """兩個環境的目前版本與最新部署（P5-f #78）；各自沒有版本時為 null。"""
+
+    test: TestEnvironmentData | None = Field(description="還沒有測試版本為 null")
+    production: ProductionEnvironmentData | None = Field(description="還沒發布為 null")
 
 
 class ApplicationData(BaseModel):
@@ -61,6 +117,9 @@ class ApplicationData(BaseModel):
     production_deployed_at: datetime | None = Field(
         description="正式環境最後一次部署成功的完成時間；還沒有為 null"
     )
+    environments: ApplicationEnvironments = Field(
+        description="測試與正式環境的目前版本與最新部署（P5-f #78）；上面的平面欄位保持不變"
+    )
     gitea_repo: str | None = Field(
         description="Gitea 上的應用 repo（owner/name）；repo、分支保護、Agent token 都完成才有值"
     )
@@ -70,6 +129,15 @@ class ApplicationData(BaseModel):
     )
     created_at: datetime
     updated_at: datetime
+
+
+class LatestReleaseData(BaseModel):
+    """版本最近一筆發布申請（P5-f #78）。"""
+
+    id: uuid.UUID
+    status: ReleaseStatus
+    change_class: ChangeClass
+    decided_at: datetime | None = Field(description="核准流程有結果的時間；進行中為 null")
 
 
 class AppVersionData(BaseModel):
@@ -100,6 +168,13 @@ class AppVersionData(BaseModel):
         default=None,
         description="最近一次發布申請算出的變更類型（P5-e2 #77）：dsl_only／code／destructive；"
         "還沒申請過是 null",
+    )
+    latest_release: LatestReleaseData | None = Field(
+        default=None, description="這個版本最近一筆發布申請（P5-f #78）；沒申請過為 null"
+    )
+    environments: list[DeploymentEnvironment] = Field(
+        default_factory=list,
+        description="這個版本目前在哪些環境：test（測試版本）、production（正式版本），可兩者都有或空",
     )
     created_at: datetime
 
@@ -133,6 +208,16 @@ class DeploymentDetailData(DeploymentData):
         description="runtime 回報的部署計畫：status、operations、destructive、retained 等"
     )
     log: list[Any] = Field(description="部署日誌（時間、層級、事件、訊息）")
+
+
+class DeploymentListItem(DeploymentData):
+    """部署管理中心（`GET /deployments`）的一筆：跨應用，不含 plan／log。"""
+
+    application_id: uuid.UUID
+    application_code: str
+    application_name: str
+    rollback_from_version: int | None = Field(description="`rollback_from` 對應的版本號")
+    release_request_id: uuid.UUID | None = Field(description="發布申請 id（發布觸發的部署才有）")
 
 
 class DeploymentCreate(BaseModel):

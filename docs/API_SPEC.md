@@ -25,7 +25,7 @@
 | 規格文件與專案上下文 | `/projects/{id}/specifications`、`/specifications`、`/projects/{id}/context` | 規格文件與專案上下文 |
 | Agent 管理 | `/agents` | Agent 管理 |
 | Application、版本、應用角色指派與應用 repo | `/projects/{id}/application`、`/applications`、`/applications/{id}`、`/applications/{id}/versions`、`/app-versions/{id}`、`/applications/{id}/role-assignments`、`/applications/{id}/repo/provision` | Application 與應用 repo |
-| 部署與重設測試資料 | `/applications/{id}/deployments`（GET、POST）、`/deployments/{id}`、`/applications/{id}/test-data/reset` | 部署到測試環境與重設測試資料 |
+| 部署與重設測試資料 | `/applications/{id}/deployments`（GET、POST）、`/deployments`（跨應用部署管理中心，P5-f #78）、`/deployments/{id}`、`/applications/{id}/test-data/reset` | 部署到測試環境與重設測試資料 |
 | 程式碼服務與建置 | `/applications/{id}/services`、`/applications/{id}/services/sync`、`/services/{id}`、`/services/{id}/builds`、`/builds/{id}`（`/log`、`/diff`、`/retry`）、`/services/{id}/pull-requests/{n}/comments` | 程式碼服務與建置 |
 | 合併、回復、版本比較、已移除的發布端點與應用憑證 | `/applications/{id}/environments/test/rollback`、`/applications/{id}/versions/compare`、`/applications/{id}/publish`（410）、`/applications/{id}/secrets`（`?environment=test｜production`） | 合併、回復、版本比較與應用憑證 |
 | 發布申請與核准、正式環境手動回復 | `/applications/{id}/releases*`、`/releases*`、`/applications/{id}/environments/production/rollback*` | 發布申請與核准（P5-e2 #77） |
@@ -173,8 +173,13 @@ OIDC Authorization Code Flow + PKCE。兩個端點都是瀏覽器整頁導向，
 | `ai_tasks_7d` | `ai.usage.read` | `{succeeded, failed}`：近 7 日結束的父任務數（取消、接管不計）；全平台 |
 | `last_backup` | `ops.backups.read` 且至少有一筆結束的備份 | 最後結束（成功或失敗）的一次資料庫備份：`{id, kind, status, started_at, finished_at, size_bytes}`；進行中的不算（#46） |
 | `open_incidents` | `ops.incidents.read` | 未關閉異常數：`{open_total, by_severity: {critical, high, medium, low}}`；0 筆也回（有資料的狀態，不是不出現）（#56） |
+| `qa_pass_rate_month` | 看得到至少一個應用 | 本月（Asia/Taipei，月初含、下月初不含）**結束**（`completed_at`）的 QA 執行中，`passed ÷（`passed`＋`failed`）`，0～100、小數一位（四捨五入）；`error`、`cancelled` 不計入分母；本月沒有任何計入的執行時為 `null`（欄位在、值為 null，不是不出現）。範圍是我看得到的應用（P5-f #78） |
+| `deployments_month` | 同上 | `{test, production}`：本月（`completed_at`）成功的部署數，依環境；回復部署（`rollback_from` 非 NULL）不算 |
+| `rollbacks_month` | 同上 | `{auto, manual}`：本月（`created_at`）建立的回復部署數，所有環境、不分狀態；`triggered_by=auto_rollback` 算 `auto`，`triggered_by=user` 且 `rollback_from` 非 NULL 算 `manual` |
 | `approvals_waiting_me` | 所有人，runtime 取得到時 | 等我處理的簽核數（「等我簽核」；來源同 `GET /me/inbox` 的 `pending_total`，#84）。**只算正式環境**；平台上沒有任何已發布的應用時才算測試環境（P5-e1） |
 | `my_apps_count` | 所有人，runtime 取得到時 | 「我的應用」數（`GET /me/inbox` 的 `my_apps_count`，#84，兩邊規則相同）：已發布且我在正式環境有應用角色的應用，加上已部署到測試環境、我是 Project 成員且在測試環境有應用角色的應用（不重複計算；P5-e1） |
+
+三個 P5-f 欄位的「看得到的應用」同應用可見性（`applications.read` 看全部，其餘依 ADR-0010 與應用角色指派）；一個應用都看不到（或兩個權限碼都沒有）時三個欄位都不出現。實作在 `services/dashboard_apps.py`；日期邊界用固定的 UTC+8（`core/timezone.py`）。
 
 `approvals_waiting_me`、`my_apps_count` 由 api 呼叫 runtime 內部介面 `GET /runtime/internal/users/{id}/inbox?limit=0&environment=`（逾時 3 秒；`environment` 依上面的規則由 api 決定）；api 沒設定 `RUNTIME_INTERNAL_SECRET`、runtime 連不上或回錯誤時**兩個欄位都不出現**，其他數字照常回傳。
 
@@ -445,11 +450,12 @@ ADR-0005：Agent 的 prompt、工具與流程在程式碼裡，**沒有 `POST /a
 | Method | Path | 說明 | 失敗 |
 |---|---|---|---|
 | GET | `/projects/{id}/application` | Project 的 Application | 401、403、404 |
-| GET | `/applications` | 應用程式中心列表（依 `updated_at` 新到舊）。Query：`page`、`page_size`（≤100，預設 20）、`q`（名稱或代碼，不分大小寫，≤100 字）、`department_id`、`status`（`draft`／`testing`／`published`）、`mine`（`true` 只列「我的應用」：自己有應用角色指派的應用，加上已發布、而且正式版本的 DSL 有 `default: true` 角色的應用——後者所有人都能使用，所以即使看不到所屬 Project 也會列出，P5-e1 #139）。其餘只列看得到的應用。`meta`：`page`、`page_size`、`total`。每筆同下方 ApplicationData | 401、403、422 |
-| GET | `/applications/{id}` | 明細（ApplicationData）：`code`、`name`、`status`（`draft`／`testing`／`published`）、`owner`、`department`、`test_version_id`、`test_version`（測試版本的版本號）、`latest_version`（最大版本號）、`test_environment_status`（測試環境最新一筆部署的 `queued`／`running`／`succeeded`／`failed`／`waiting_secrets`，沒有部署為 `null`）、`current_version_id`（正式環境目前版本，P5-e1 起有值，未發布為 `null`）、`current_version`（其版本號）、`published_at`（第一次正式部署成功的時間）、`production_environment_status`（正式環境最新一筆部署的狀態，沒有為 `null`）、`production_deployed_at`（正式環境最後一次部署成功的完成時間）、`gitea_repo`、`repo`（`status` pending／ready／failed、`attempts`、`last_error_code`、`last_error`、`last_attempt_at`、`provisioned_at`）、`can_manage` | 401、403、404 |
-| GET | `/applications/{id}/versions` | 版本列表（`version` 新到舊），`page`、`page_size`（≤100）；每筆 `version`、`dsl_version`、`status`、`change_summary`、`source_task_id`、`source_specification_id`、`created_by`、`services`、`git_commit_hash`、`qa_status`（`not_run`／`running`／`passed`／`failed`：QA 開始 `running`，結束 `passed`／`failed`，QA 環境錯誤或取消時回到 `not_run`；P5-b1 #75 起寫入）。不含 DSL 原文（用 `GET /app-versions/{id}`） | 401、403、404 |
+| GET | `/applications` | 應用程式中心列表（依 `updated_at` 新到舊）。Query：`page`、`page_size`（≤100，預設 20）、`q`（名稱或代碼，不分大小寫，≤100 字）、`department_id`、`status`（`draft`／`testing`／`published`）、`published`（`true` 只列已發布到正式環境〔`current_version_id` 有值〕的應用，`false` 只列尚未發布的；P5-f #78）、`mine`（`true` 只列「我的應用」：自己有應用角色指派的應用，加上已發布、而且正式版本的 DSL 有 `default: true` 角色的應用——後者所有人都能使用，所以即使看不到所屬 Project 也會列出，P5-e1 #139）。其餘只列看得到的應用。`meta`：`page`、`page_size`、`total`。每筆同下方 ApplicationData | 401、403、422 |
+| GET | `/applications/{id}` | 明細（ApplicationData）：`code`、`name`、`status`（`draft`／`testing`／`published`）、`owner`、`department`、`test_version_id`、`test_version`（測試版本的版本號）、`latest_version`（最大版本號）、`test_environment_status`（測試環境最新一筆部署的 `queued`／`running`／`succeeded`／`failed`／`waiting_secrets`，沒有部署為 `null`）、`current_version_id`（正式環境目前版本，P5-e1 起有值，未發布為 `null`）、`current_version`（其版本號）、`published_at`（第一次正式部署成功的時間）、`production_environment_status`（正式環境最新一筆部署的狀態，沒有為 `null`）、`production_deployed_at`（正式環境最後一次部署成功的完成時間）、`environments`（P5-f #78，見下方〈`environments`〉；上面的平面欄位保持不變）、`gitea_repo`、`repo`（`status` pending／ready／failed、`attempts`、`last_error_code`、`last_error`、`last_attempt_at`、`provisioned_at`）、`can_manage` | 401、403、404 |
+| GET | `/applications/{id}/versions` | 版本列表（`version` 新到舊），`page`、`page_size`（≤100）；每筆 `version`、`dsl_version`、`status`、`change_summary`、`source_task_id`、`source_specification_id`、`created_by`、`services`、`git_commit_hash`、`qa_status`（`not_run`／`running`／`passed`／`failed`：QA 開始 `running`，結束 `passed`／`failed`，QA 環境錯誤或取消時回到 `not_run`；P5-b1 #75 起寫入）、`scan_status`、`change_class`（最近一次發布申請算出的變更類型，沒申請過為 `null`）、`latest_release`（P5-f #78：這個版本最近一筆發布申請 `{id, status, change_class, decided_at}`，沒申請過為 `null`）、`environments`（P5-f #78：這個版本目前在哪些環境，`["test"]`、`["production"]`、兩者都有或 `[]`）。不含 DSL 原文（用 `GET /app-versions/{id}`，同樣有這些欄位） | 401、403、404 |
 | GET | `/applications/{id}/deployments` | 部署紀錄（新到舊），`page`、`page_size`、`environment`（`test`／`production`，P5-e2 #77，只列這個環境；不給＝全部，其他值 422）；每筆 `app_version_id`、`version`、`environment`（`test`／`production`）、`status`、`deployed_by`、`triggered_by`（`user`／`agent`／`release`／`auto_rollback`／`maintenance`）、`rollback_from`、`rollback_reason`、`backup_path`（只有正式部署有值）、`started_at`、`completed_at`。環境狀態由部署紀錄推導，**沒有** `/environments` 端點（不建 `app_environments`，依 #44） | 401、403、404 |
 | POST | `/applications/{id}/deployments` | 部署到測試環境，回 **202**（見下方〈部署到測試環境與重設測試資料〉）；**沒有任何公開端點能建立正式部署** | 401、403、404、409、422、503 |
+| GET | `/deployments` | 部署管理中心（P5-f #78）：跨應用的部署列表（`created_at` 新到舊），見下方〈部署管理中心〉 | 401、403、422 |
 | GET | `/deployments/{id}` | 單一部署（含 `plan`、`log`） | 401、403、404 |
 | POST | `/applications/{id}/test-data/reset` | 重設測試資料，回 200 | 401、403、404、409、422、503 |
 | POST | `/applications/{id}/environments/test/rollback` | 把測試環境切回指定版本，回 **202**（P4-f #54，見下方〈合併、回復、版本比較與應用憑證〉） | 401、403、404、409、422、503 |
@@ -472,6 +478,25 @@ ADR-0005：Agent 的 prompt、工具與流程在程式碼裡，**沒有 `POST /a
 ## 部署到測試環境與重設測試資料（`/api/v1`，#82）
 
 後端 `api/v1/applications.py`、`services/deployments.py`；實際部署在 worker（`jb_one_worker.deploys`）呼叫 runtime 的內部介面完成。型別 `packages/shared-types/src/applications.ts`。
+
+### `environments`（P5-f #78）
+
+`GET /applications`、`GET /applications/{id}`、`GET /projects/{id}/application` 的每筆 ApplicationData 多一個 `environments`，兩個環境各自沒有版本時為 `null`：
+
+| 欄位 | 說明 |
+|---|---|
+| `environments.test` | 還沒有測試版本為 `null`；否則 `{version_id, version, last_deployment}`，`last_deployment` 是測試環境最新一筆部署 `{id, status, completed_at}`（沒有部署紀錄為 `null`） |
+| `environments.production` | 還沒發布為 `null`；否則 `{version_id, version, published_at, last_deployment}`，`last_deployment` 是正式環境最新一筆部署（含自動與手動回復）`{id, status, triggered_by, completed_at}` |
+
+「最新一筆」依 `created_at` 新到舊。既有的平面欄位（`test_version`、`test_environment_status`、`current_version`、`production_environment_status`、`production_deployed_at`、`published_at`）不變。已發布應用的應用使用者（有應用角色指派而看得到應用的人）在列表與明細都看得到 `environments.production`。
+
+### 部署管理中心：`GET /deployments`（P5-f #78）
+
+跨應用的部署列表，依 `created_at` 新到舊。Query：`page`、`page_size`（≤100，預設 20）、`application_id`、`environment`（`test`／`production`）、`status`（`queued`／`running`／`succeeded`／`failed`／`waiting_secrets`）、`triggered_by`（`user`／`agent`／`release`／`auto_rollback`／`maintenance`）、`from`（建立時間起，**含**）、`to`（建立時間迄，**不含**）；不合法的值 422，`from` 不早於 `to` 也是 422。`from`、`to` 是 ISO 8601，沒帶時區視為台灣時間（`2026-12-01` ＝ `2026-12-01T00:00:00+08:00`）。
+
+**可見性**同應用可見性（ADR-0010）：有 `applications.read`（System Admin、IT Admin、Auditor）看全部，其他人只看得到自己看得到的應用的部署（Project 成員、本部門樹的 Department Admin、有應用角色指派的人）；看不到的應用在列表裡**不出現**（不是 404，`application_id` 指到看不到的應用得到空列表）。兩個權限碼都沒有回 403。唯讀端點，不改變任何權限規則。
+
+`meta`：`page`、`page_size`、`total`。每筆（DeploymentListItem）＝上面〈`GET /applications/{id}/deployments`〉的欄位，加上 `application_id`、`application_code`、`application_name`、`rollback_from_version`（`rollback_from` 對應的版本號）、`release_request_id`（發布申請 id，發布觸發的部署與它的自動回復才有）。**不回傳 `plan` 與 `log`**，要看用 `GET /deployments/{id}`。回復部署判斷：`rollback_from` 非 NULL；`triggered_by=auto_rollback` 是自動回復，`triggered_by=user` 是手動回復。
 
 ### `POST /applications/{id}/deployments`
 

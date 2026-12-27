@@ -24,6 +24,14 @@ export function makeApplication(over: Partial<Application> = {}): Application {
     published_at: null,
     production_environment_status: null,
     production_deployed_at: null,
+    environments: {
+      test: {
+        version_id: "v-2",
+        version: 2,
+        last_deployment: { id: "dep-1", status: "succeeded", completed_at: "2026-12-21T03:05:00Z" },
+      },
+      production: null,
+    },
     gitea_repo: "apps/it_request",
     repo: {
       status: "ready",
@@ -55,6 +63,8 @@ export function makeVersion(over: Partial<AppVersionSummary> = {}): AppVersionSu
     scan_status: "not_run",
     qa_status: "not_run",
     change_class: null,
+    latest_release: null,
+    environments: [],
     created_at: "2026-12-21T03:00:00Z",
     ...over,
   };

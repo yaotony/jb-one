@@ -25,8 +25,9 @@ from typing import Any
 
 import httpx
 from fastapi import Request
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased, defer
 
 from app.api.deps import CurrentUser
 from app.core.config import Settings
@@ -37,6 +38,7 @@ from app.schemas.application import (
     DeploymentCreate,
     DeploymentData,
     DeploymentDetailData,
+    DeploymentListItem,
     TestDataResetData,
     TestDataResetRequest,
 )
@@ -46,6 +48,7 @@ from app.services import task_controls as controls
 from app.services.applications import (
     ApplicationAccess,
     application_visibility,
+    serialize_deployment_items,
     serialize_deployments,
     visible_application,
 )
@@ -300,6 +303,72 @@ async def get_visible_deployment(
         plan=deployment.plan,
         log=deployment.log,
     )
+
+
+# ---- 部署管理中心（P5-f #78）----
+
+
+async def list_visible_deployments(
+    session: AsyncSession,
+    current: CurrentUser,
+    *,
+    application_id: uuid.UUID | None,
+    environment: str | None,
+    status: str | None,
+    triggered_by: str | None,
+    created_from: datetime | None,
+    created_to: datetime | None,
+    page: int,
+    page_size: int,
+) -> tuple[list[DeploymentListItem], int]:
+    """跨應用的部署列表（新到舊），只含看得到的應用；不載入 `plan`、`log`。
+
+    `created_from` 含、`created_to` 不含，都比對部署建立時間（`created_at`）。
+    """
+    visibility = await application_visibility(session, current)
+    rollback_version = aliased(AppVersion)
+    conditions = []
+    if visibility is not None:
+        conditions.append(visibility)
+    if application_id is not None:
+        conditions.append(Deployment.application_id == application_id)
+    if environment is not None:
+        conditions.append(Deployment.environment == environment)
+    if status is not None:
+        conditions.append(Deployment.status == status)
+    if triggered_by is not None:
+        conditions.append(Deployment.triggered_by == triggered_by)
+    if created_from is not None:
+        conditions.append(Deployment.created_at >= created_from)
+    if created_to is not None:
+        conditions.append(Deployment.created_at < created_to)
+    base = (
+        select(Deployment)
+        .join(Application, Application.id == Deployment.application_id)
+        .where(*conditions)
+    )
+    total = await session.scalar(select(func.count()).select_from(base.subquery())) or 0
+    rows = await session.execute(
+        select(
+            Deployment,
+            AppVersion.version,
+            rollback_version.version,
+            Application.code,
+            Application.name,
+        )
+        .join(Application, Application.id == Deployment.application_id)
+        .join(AppVersion, AppVersion.id == Deployment.app_version_id)
+        .outerjoin(rollback_version, rollback_version.id == Deployment.rollback_from)
+        .where(*conditions)
+        .order_by(Deployment.created_at.desc(), Deployment.id)
+        .limit(page_size)
+        .offset((page - 1) * page_size)
+        .options(defer(Deployment.plan), defer(Deployment.log))
+    )
+    items = await serialize_deployment_items(
+        session, [(d, v, rv, code, name) for d, v, rv, code, name in rows.all()]
+    )
+    return items, total
 
 
 # ---- 重設測試資料 ----

@@ -67,7 +67,7 @@ P4-e（#53）加入程式碼階段：服務合約確認後，`worker` 依序執�
 
 | 元件 | 位置 | 內容 |
 |---|---|---|
-| web | `apps/web` | Next.js App Router。AI 工作區 `/projects/[id]/workspace`（三欄：對話列表、對話、進度與產出）、AI Agent 中心 `/agents`（Agent 管理）、`/agents/tasks`（任務管理與明細，含檢索的知識文件）、`/agents/models`（模型管理）、應用程式中心 `/applications`、`/projects/[id]/application`（程式碼服務、版本、憑證設定三個分頁）、自動化中心 `/automation/*`（工作流程、排程管理、API 整合）、Dashboard、專案、設定（使用者、部門、角色、稽核、知識庫 `/settings/knowledge`、通知偏好） |
+| web | `apps/web` | Next.js App Router。AI 工作區 `/projects/[id]/workspace`（三欄：對話列表、對話、進度與產出）、AI Agent 中心 `/agents`（Agent 管理）、`/agents/tasks`（任務管理與明細，含檢索的知識文件）、`/agents/models`（模型管理）、應用程式中心 `/applications`（分頁：全部應用、我的應用 `/applications/mine`、我的待簽 `/applications/inbox`、部署管理中心 `/applications/deployments`〔P5-f #78〕）、`/projects/[id]/application`（程式碼服務、版本、憑證設定三個分頁）、自動化中心 `/automation/*`（工作流程、排程管理、API 整合）、Dashboard、專案、設定（使用者、部門、角色、稽核、知識庫 `/settings/knowledge`、通知偏好） |
 | api | `apps/api` | FastAPI 應用工廠 `app.main:create_app`；`/api/v1` 的全部端點見 `API_SPEC.md`；建立任務並交給 Celery，負責權限、SSE 推播、稽核；寫事件 outbox（`services/events.py`）、自動化流程與 n8n 同步、n8n 編輯器反向代理、外部連線、通知收件人解析／渲染／寄送、知識庫上傳與檢索 |
 | worker | `apps/worker`（`jb_one_worker`） | Celery worker，queue `agents`。`TaskRunner` 逐階段執行任務、寫 `task_events` 並推播；`DbAgentRuntime` 是 agent-engine 要求的 `AgentRuntime` 的資料庫實作（含 `search_knowledge()`）；程式碼階段用 `DbCodeRuntime`（`code_runtime.py`）、測試環境部署階段用 `DbReleaseRuntime`（`release_runtime.py`）；`concurrency` 管全平台同時執行名額；知識文件切段與 embedding 任務 `jb_one.process_knowledge_document` |
 | sandbox-worker | 同上（`jb_one_worker.builds`、`build_tasks`、`build_runtime`），compose 服務 `sandbox-worker` | 同一個 image、只聽 queue `sandbox`：`BuildRunner` 執行建置狀態機、寫 `code_service_builds` 與 `build.*` 事件、回報 Gitea 狀態檢查；`SANDBOX_MAX_CONCURRENT_BUILDS` 全平台併發上限（Redis，同 #29 的做法）。設定 `BuildWorkerSettings` 刻意不含 Gitea 管理 token 等平台秘密 |
@@ -434,7 +434,7 @@ sequenceDiagram
 - **掛勾**：`deploy_flow.execute_deployment` 在正式部署前後呼叫 `before_production_deployment`／`after_production_deployment`：回復部署開始時推 `rollback.started`，結束時寫 `deployment.rolled_back` 事件、通知 Project owner 與 IT Admin、推 `rollback.completed`，並把被回復版本的 `deployed` 申請改成 `rolled_back`；`triggered_by=release` 的部署結束時 `finalize_release`。部署當下的自動回復與 P7-h 的觀察期回復走同一個掛勾。
 - **手動回復**：`POST …/environments/production/rollback` 在 api 建立 `triggered_by=user` 的 `queued` 回復部署，交給 `jb_one.run_production_rollback`，由 worker 呼叫 `rollback_production`（先備份、再 dry-run、再切換）。
 - **事件與通知**：6 個平台事件（`release.requested`、`release.approved`、`release.rejected`、`release.deployed`、`release.failed`、`deployment.rolled_back`）寫進 `event_outbox`，給 Phase 6 的自動化流程訂閱；通知版型的重點欄位在 `notification_render.py`。站內通知寫 `notifications`（category `release`），前端頁首的通知鈴鐺每 60 秒與視窗取得焦點時讀 `GET /notifications`。
-- **web**：應用總覽的「申請發布」對話框、發布核准頁 `/applications/releases`（與 `[id]` 明細）、應用明細的「發布」分頁（申請紀錄、正式環境部署紀錄、手動回復）、頁首通知鈴鐺（`components/layout/notification-bell.tsx`）。
+- **web**：應用總覽的測試／正式兩張環境卡與「申請發布」對話框、版本頁每版的掃描／QA／變更類型／發布申請／環境標記（P5-f #78）、發布核准頁 `/applications/releases`（與 `[id]` 明細）、應用明細的「發布」分頁（申請紀錄、正式環境部署紀錄、手動回復）、頁首通知鈴鐺（`components/layout/notification-bell.tsx`）。
 
 ## QA 執行環境（P5-b1 #75，ADR-0004）
 
