@@ -212,9 +212,7 @@ def _release_highlights(
     return f"{link_base}/applications/releases/{release_id}" if release_id else None
 
 
-def _qa_highlights(
-    data: dict[str, Any], highlights: list[Highlight], link_base: str
-) -> str | None:
+def _qa_highlights(data: dict[str, Any], highlights: list[Highlight], link_base: str) -> str | None:
     """QA 事件（#152）的重點欄位；回傳 QA 執行明細的連結。"""
     application = _dict(data.get("application"))
     version = _dict(data.get("version"))

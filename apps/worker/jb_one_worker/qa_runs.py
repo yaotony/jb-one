@@ -499,7 +499,7 @@ class QaExecutor:
             if version.qa_status == "running":
                 version.qa_status = status if status in ("passed", "failed") else "not_run"
             await record_qa_completion(session, run, self.application, version)
-            event =await record_event(
+            event = await record_event(
                 session,
                 task_id=run.task_id,
                 project_id=self.application.project_id,
