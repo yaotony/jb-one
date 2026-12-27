@@ -20,6 +20,10 @@
 | `release.*`（requested／approved／rejected／deploying／deployed／failed） | 發布申請
   （P5-e2 #77）：release_request_id、application_id、app_version_id、version、change_class、
   status |
+| `qa.started`／`qa.case.completed`／`qa.completed` | QA 執行（P5-b1 #75）：qa_run_id、
+  application_id、app_version_id、version；case.completed 是批次（completed、total、results）；
+  completed 帶 status、summary、error_code。任務樹的 testing 階段 task_id 是子任務，手動執行是
+  null |
 | `rollback.started`／`.completed` | 正式環境回復（P5-e2 #77）：deployment_id、application_id、
   triggered_by、from_version、to_version；completed 多 result |
 | `heartbeat` | 只在 SSE 串流裡送，不寫資料庫 |
@@ -68,6 +72,9 @@ EventType = Literal[
     "release.failed",
     "rollback.started",
     "rollback.completed",
+    "qa.started",
+    "qa.case.completed",
+    "qa.completed",
     "artifact.created",
     "heartbeat",
 ]
@@ -95,6 +102,9 @@ EVENT_TYPES: tuple[str, ...] = (
     "release.failed",
     "rollback.started",
     "rollback.completed",
+    "qa.started",
+    "qa.case.completed",
+    "qa.completed",
     "artifact.created",
     "heartbeat",
 )

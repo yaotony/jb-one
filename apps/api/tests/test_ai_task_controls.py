@@ -554,8 +554,10 @@ async def test_eleventh_task_queues_then_starts_when_slot_frees(world: World) ->
         world.database_url,
         select(Message.role).where(Message.task_id == uuid.UUID(eleventh_id)),
     )
-    # 需求、需求分析摘要、閘門與 continue 的系統訊息（#86）、發布摘要（A11）、架構設計摘要（#52）
+    # 需求、需求分析摘要、閘門與 continue 的系統訊息（#86）、發布摘要（A11）、架構設計摘要（#52）、
+    # QA 通過（A09，P5-b1 #75）
     assert sorted(m.role for m in agent_messages) == [
+        "agent",
         "agent",
         "agent",
         "agent",

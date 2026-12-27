@@ -502,6 +502,37 @@ class NotificationSettings(BaseSettings):
         return (self.web_base_url or fallback).rstrip("/")
 
 
+class QaSettings(BaseSettings):
+    """QA 執行（P5-b1 #75）：worker 執行、api 讀日誌。
+
+    - `QA_CASE_TIMEOUT_SECONDS`：每個案例的時限（含它的所有 API 呼叫）。
+    - `QA_RUN_TIMEOUT_SECONDS`：整次執行的時限（prepare、全部案例、teardown）；超過結果是 `error`。
+    - `QA_MAX_CASES`：一次最多執行幾個案例；超過的標成 skipped。
+    - `QA_LOG_ROOT`：完整日誌目錄（`<application_id>/<qa_run_id>.log`；worker 寫、api 唯讀）。
+    """
+
+    model_config = SettingsConfigDict(case_sensitive=False, extra="ignore")
+
+    qa_case_timeout_seconds: float = Field(default=30.0, gt=0, le=600)
+    qa_run_timeout_seconds: float = Field(default=900.0, gt=0, le=6 * 3600)
+    qa_max_cases: int = Field(default=500, ge=1, le=5000)
+    qa_log_root: str = Field(
+        default="/data/qa-logs",
+        description="QA 完整日誌目錄（compose volume `qa-logs`；worker 寫、api 唯讀）",
+    )
+    qa_log_tail_bytes: int = Field(
+        default=512 * 1024, ge=1024, description="GET /qa/runs/{id}/logs 最多回傳的位元組（取結尾）"
+    )
+
+
+def load_qa_settings() -> QaSettings:
+    try:
+        return QaSettings()
+    except ValidationError as exc:
+        names = sorted({".".join(str(p) for p in e["loc"]).upper() for e in exc.errors()})
+        raise ConfigurationError("QA 設定格式錯誤：" + ", ".join(names)) from None
+
+
 class Settings(
     DatabaseSettings,
     AiContextSettings,
@@ -510,6 +541,7 @@ class Settings(
     IntegrationsSettings,
     KnowledgeSettings,
     NotificationSettings,
+    QaSettings,
 ):
     """後端 API 的完整設定。"""
 
@@ -623,10 +655,10 @@ class Settings(
 
     # ---- 發布申請（P5-e2 #77；ADR-0008）----
     release_require_qa_passed: bool = Field(
-        default=False,
+        default=True,
         description=(
-            "發布閘門是否要求版本的 QA 結果為 passed（qa_status）；"
-            "QA Agent（P5-b1）完成前預設 false"
+            "發布閘門是否要求版本的 QA 結果為 passed（qa_status）；P5-b1（#75）起預設 true，"
+            "設成 false 時 QA 不擋發布（只有緊急情況才關）"
         ),
     )
 

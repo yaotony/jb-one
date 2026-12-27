@@ -99,11 +99,14 @@ class ReleaseWorld:
             )
         )
 
-    async def tested_version(self, **kwargs: Any) -> uuid.UUID:
+    async def tested_version(self, *, qa_status: str = "passed", **kwargs: Any) -> uuid.UUID:
+        """測試環境部署成功、QA 通過的版本（P5-b1 #75 起發布閘門預設要求 QA 通過）。"""
         version_id = await self.w.version(**kwargs)
         await self.mark_tested(version_id)
+        values: dict[str, Any] = {"qa_status": qa_status}
         if kwargs.get("service_seed") is not None:
-            await self.set_version(version_id, scan_status="passed")
+            values["scan_status"] = "passed"
+        await self.set_version(version_id, **values)
         return version_id
 
     # ---- API ----

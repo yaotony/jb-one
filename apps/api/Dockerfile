@@ -106,9 +106,11 @@ RUN groupadd --system --gid 10001 app \
     # 備份目錄（compose volume `backups`，只有 ops-worker 掛載，#46）同理
     # 告警規則檔目錄（compose volume `prometheus-rules`，ops-worker 寫、Prometheus 讀，#48）同理
     # 弱點資料庫目錄（compose volume `trivy-db`，ops-worker 寫、sandbox-worker 唯讀，P5-c #74）同理
+    # QA 完整日誌目錄（compose volume `qa-logs`，worker 寫、api 唯讀，P5-b1 #75）同理
     && mkdir -p /data/attachments /data/build-logs /data/backups /data/prometheus-rules /data/trivy-db \
+        /data/qa-logs \
     && chown app:app /data/attachments /data/build-logs /data/backups /data/prometheus-rules \
-        /data/trivy-db
+        /data/trivy-db /data/qa-logs
 
 WORKDIR /srv/apps/api
 COPY --from=builder --chown=app:app /opt/venv /opt/venv

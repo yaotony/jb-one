@@ -318,7 +318,8 @@ async def test_agents_list(make_auth_client: ClientFactory, migrated_database: s
     assert [item["code"] for item in items] == [f"A{n:02d}" for n in range(1, 13)]
     implemented = [item["code"] for item in items if item["implemented"]]
     # A03 服務合約（#52）、A05～A07 程式碼階段（#53）、A12 Maintenance Agent（#57）、
-    # A04 UI 生成與 A08 流程（#86）、A10 Security Agent（#74）與 A11 DevOps Agent（#77，平台邏輯）
+    # A04 UI 生成與 A08 流程（#86）、A10 Security Agent（#74）、A11 DevOps Agent（#77）與
+    # A09 QA Agent（#75，平台邏輯）
     assert implemented == [
         "A01",
         "A02",
@@ -328,6 +329,7 @@ async def test_agents_list(make_auth_client: ClientFactory, migrated_database: s
         "A06",
         "A07",
         "A08",
+        "A09",
         "A10",
         "A11",
         "A12",

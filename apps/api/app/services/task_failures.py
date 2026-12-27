@@ -45,6 +45,9 @@ QUEUE_UNAVAILABLE = "queue_unavailable"
 DSL_INVALID = "dsl_invalid"
 DEPLOY_REJECTED = "deploy_rejected"
 DEPLOY_FAILED = "deploy_failed"
+# QA（P5-b1 #75）：測試沒有通過（應用失敗）、QA 環境無法使用（平台問題）
+QA_FAILED = "qa_failed"
+QA_ERROR = "qa_error"
 
 FAILURE_REASONS: dict[str, FailureReason] = {
     BUDGET_EXCEEDED: FailureReason(
@@ -92,6 +95,16 @@ FAILURE_REASONS: dict[str, FailureReason] = {
     DEPLOY_FAILED: FailureReason(
         "部署到測試環境失敗",
         "通常是暫時性的，請稍後按「重新執行」；持續發生請聯絡資訊中心。",
+    ),
+    QA_FAILED: FailureReason(
+        "QA 測試沒有通過",
+        "應用已部署到測試環境可以試用，但不能申請發布。請依失敗的案例調整需求或程式碼服務後，"
+        "在應用的「測試」分頁重新執行 QA。",
+    ),
+    QA_ERROR: FailureReason(
+        "QA 環境無法使用",
+        "這是平台問題，不是應用的錯誤。請稍後在應用的「測試」分頁重新執行 QA；"
+        "持續發生請聯絡資訊中心。",
     ),
 }
 

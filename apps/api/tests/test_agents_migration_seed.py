@@ -111,10 +111,12 @@ async def test_migration_0005_upgrades_and_downgrades(scratch_database: str) -> 
 
 
 async def test_unimplemented_agent_cannot_be_enabled(scratch_database: str) -> None:
+    """資料庫 CHECK：未實作的 Agent 不能是 enabled（P5-b1 #75 起 12 個都已實作，改用暫時改回
+    未實作的 A09 驗證）。"""
     _ok(alembic_args("upgrade", "head"), scratch_database)
     _ok([str(SEED_SCRIPT)], scratch_database)
     with pytest.raises(asyncpg.CheckViolationError):
-        await _execute(scratch_database, "UPDATE agents SET status = 'enabled' WHERE code = 'A09'")
+        await _execute(scratch_database, "UPDATE agents SET implemented = false WHERE code = 'A09'")
 
 
 async def test_agent_seed_is_idempotent_and_keeps_admin_settings(scratch_database: str) -> None:
@@ -133,6 +135,7 @@ async def test_agent_seed_is_idempotent_and_keeps_admin_settings(scratch_databas
         "A06",
         "A07",
         "A08",
+        "A09",
         "A10",
         "A11",
         "A12",
@@ -145,7 +148,9 @@ async def test_agent_seed_is_idempotent_and_keeps_admin_settings(scratch_databas
     assert status["A12"] == "disabled"
     assert status["A10"] == "enabled"  # P5-c #74：平台邏輯
     assert status["A11"] == "enabled"  # P5-e2 #77：平台邏輯
-    assert {row["status"] for row in rows if not row["implemented"]} == {"disabled"}
+    assert status["A09"] == "enabled"  # P5-b1 #75：平台邏輯
+    # P5-b1 #75 起沒有未實作的 Agent；有的話一律 disabled
+    assert {row["status"] for row in rows if not row["implemented"]} <= {"disabled"}
 
     # IT Admin 調整 A02 的模型、預算、逾時、重試並停用；有人改壞了名稱
     await _execute(

@@ -165,25 +165,33 @@ async def test_endpoints_require_login_and_no_create(make_auth_client: ClientFac
 async def test_unimplemented_agent_cannot_be_enabled_or_configured(
     make_auth_client: ClientFactory, migrated_database: str, agent_ids: dict[str, str]
 ) -> None:
-    """A03（#52）、A04／A08（#86）、A05～A07（#53）、A10（#74）、A11（#77）與 A12（#57）
-    已實作，未實作的是 A09。"""
-    async with make_auth_client() as client:
-        admin = await _actor(client, migrated_database, IT_ADMIN)
-        for code in ("A09",):
-            agent = agent_ids[code]
-            enable = await admin.post(f"{AGENTS}/{agent}/enable", {})
-            patch = await admin.patch(f"{AGENTS}/{agent}", {"token_budget": 1000})
-            assert enable.status_code == 409, code
-            assert enable.json()["error"]["code"] == "CONFLICT"
-            assert patch.status_code == 409, code
-        a09 = agent_ids["A09"]
-        disable = await admin.post(f"{AGENTS}/{a09}/disable", {})
-        missing = await admin.post(f"{AGENTS}/{uuid.uuid4()}/enable", {})
-    assert disable.status_code == 200  # 本來就停用，維持停用
-    assert disable.json()["data"]["status"] == "disabled"
-    assert missing.status_code == 404
-    (rows,) = await _run(migrated_database, select(Agent.status).where(Agent.code == "A09"))
-    assert rows[0][0] == "disabled"
+    """P5-b1（#75）起 12 個 Agent 都已實作；未實作的規則仍在（資料庫的 implemented=false 時
+    啟用與調整回 409），用暫時把 A09 改回未實作的資料驗證，測完還原。"""
+    a09 = agent_ids["A09"]
+    await _run(
+        migrated_database,
+        update(Agent).where(Agent.code == "A09").values(implemented=False, status="disabled"),
+    )
+    try:
+        async with make_auth_client() as client:
+            admin = await _actor(client, migrated_database, IT_ADMIN)
+            enable = await admin.post(f"{AGENTS}/{a09}/enable", {})
+            patch = await admin.patch(f"{AGENTS}/{a09}", {"token_budget": 1000})
+            disable = await admin.post(f"{AGENTS}/{a09}/disable", {})
+            missing = await admin.post(f"{AGENTS}/{uuid.uuid4()}/enable", {})
+        assert enable.status_code == 409
+        assert enable.json()["error"]["code"] == "CONFLICT"
+        assert patch.status_code == 409
+        assert disable.status_code == 200  # 本來就停用，維持停用
+        assert disable.json()["data"]["status"] == "disabled"
+        assert missing.status_code == 404
+        (rows,) = await _run(migrated_database, select(Agent.status).where(Agent.code == "A09"))
+        assert rows[0][0] == "disabled"
+    finally:
+        await _run(
+            migrated_database,
+            update(Agent).where(Agent.code == "A09").values(implemented=True, status="enabled"),
+        )
 
 
 async def test_architect_agent_is_implemented_and_can_be_toggled(
@@ -300,7 +308,8 @@ async def test_platform_logic_agent_hides_model_settings_and_rejects_them(
     make_auth_client: ClientFactory, migrated_database: str, agent_ids: dict[str, str]
 ) -> None:
     """P5-c #74：A10 Security Agent 是平台邏輯、不呼叫模型；模型與預算等欄位回 409。
-    P5-e2 #77：A11 DevOps Agent 也是平台邏輯（建置、合併、測試環境部署）。"""
+    P5-e2 #77：A11 DevOps Agent 也是平台邏輯（建置、合併、測試環境部署）。
+    P5-b1 #75：A09 QA Agent 也是平台邏輯（依 DSL 產生測試並在 QA 環境執行）。"""
     a10 = f"{AGENTS}/{agent_ids['A10']}"
     a11 = f"{AGENTS}/{agent_ids['A11']}"
     async with make_auth_client() as client:
@@ -320,6 +329,8 @@ async def test_platform_logic_agent_hides_model_settings_and_rejects_them(
         enable = await admin.post(f"{a10}/enable", {})
     assert listed["A10"]["implemented"] is True and listed["A10"]["platform_logic"] is True
     assert listed["A11"]["implemented"] is True and listed["A11"]["platform_logic"] is True
+    assert listed["A09"]["implemented"] is True and listed["A09"]["platform_logic"] is True
+    assert listed["A09"]["status"] == "enabled"
     assert listed["A11"]["status"] == "enabled"
     assert a11_patch.status_code == 409
     assert a11_patch.json()["error"]["code"] == "AGENT_PLATFORM_LOGIC"

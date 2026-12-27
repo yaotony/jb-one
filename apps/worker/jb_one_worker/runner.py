@@ -54,6 +54,10 @@
 在對話回覆＝修改需求（需求分析重跑、產生新版文件後再停回閘門）。舊任務樹（沒有 Metadata
 階段）不受影響。與 #52 的合約確認是先後兩道閘門。
 
+測試（P5-b1 #75）：最後一個階段 `testing`（A09，平台邏輯）用 `DbQaStageRuntime` 在同一個 worker
+程序內建立並執行一次 QA（對當時的 `test_version_id`）；階段逾時＝Agent 的逾時與 QA 整次時限取大者
+（＋1 分鐘給 prepare 與收尾）。QA 失敗時子任務 failed（失敗原因 `qa_failed`），父任務 failed。
+
 Metadata 階段（#86）：應用架構（A03）→ 資料模型（A05）→ UI 生成（A04）→ 流程（A08）各產一段
 DSL 片段（存在子任務 `result.dsl_fragment`），`app_release` 組裝、建版本、dry-run、**在同一個
 worker 程序內**部署到測試環境（`DbAppReleaseRuntime`）。子任務 `result.artifact` 是產出卡，
@@ -86,6 +90,8 @@ from app.services.task_failures import (
     DEPLOY_REJECTED,
     DSL_INVALID,
     MONTHLY_BUDGET_EXCEEDED,
+    QA_ERROR,
+    QA_FAILED,
     TIMEOUT,
     failure,
     reason_for_gateway_error,
@@ -97,6 +103,7 @@ from jb_one_agents.agents.registry import DEPLOY_STAGE
 from jb_one_agents.orchestrator import (
     CODE_STAGE_KEYS,
     DOCUMENTS_WAITING_REASON,
+    QA_STAGE_KEY,
     RELEASE_STAGE_KEY,
     TERMINAL_STATUSES,
     aggregate_status,
@@ -118,6 +125,7 @@ from jb_one_worker.app_release_runtime import DbAppReleaseRuntime
 from jb_one_worker.code_runtime import RUN_STARTED_KEY, DbCodeRuntime
 from jb_one_worker.concurrency import acquire_slot, release_and_dispatch
 from jb_one_worker.ops_monitor.monitor import after_stage_failure
+from jb_one_worker.qa_stage_runtime import DbQaStageRuntime
 from jb_one_worker.release_runtime import DbReleaseRuntime
 from jb_one_worker.runtime import WorkerResources, open_resources
 
@@ -132,6 +140,8 @@ _AGENT_REASONS = {
     "APP_DEPLOY_FAILED": DEPLOY_FAILED,
     "APP_RUNTIME_UNAVAILABLE": DEPLOY_FAILED,
     "APP_DEPLOYMENT_IN_PROGRESS": DEPLOY_FAILED,
+    "QA_FAILED": QA_FAILED,
+    "QA_ENVIRONMENT_UNAVAILABLE": QA_ERROR,
 }
 # 子任務結果合併進父任務時略過：錯誤另存、DSL 片段與產出卡留在子任務（#86）
 _PARENT_RESULT_EXCLUDE = frozenset({"error", "dsl_fragment", "artifact"})
@@ -252,7 +262,14 @@ class TaskRunner:
         ):
             # 產生版本與測試部署（#86）的逾時多了建置總時限（見 _start_stage）
             extra = self._res.settings.code_build_total_timeout_seconds
+        if any(c.stage == QA_STAGE_KEY and c.status in ("queued", "running") for c in children):
+            # 測試階段（P5-b1 #75）：QA 整次時限（見 _start_stage）
+            extra += self._qa_stage_timeout(0)
         return parent.timeout_seconds + extra
+
+    def _qa_stage_timeout(self, base: int) -> int:
+        """測試階段的逾時：Agent 的逾時與 QA 整次時限（＋60 秒給 prepare 與收尾）取大者。"""
+        return max(base, int(self._res.settings.qa_run_timeout_seconds) + 60)
 
     async def _cancel_requested(self, session: AsyncSession, task_id: uuid.UUID) -> bool:
         parent = await session.get(AgentTask, task_id)
@@ -407,6 +424,9 @@ class TaskRunner:
                 # （runtime 套用、服務 container、健康檢查、等鎖）另外給建置總時限
                 base = agent.timeout_seconds if agent is not None else child.timeout_seconds
                 child.timeout_seconds = base + self._res.settings.code_build_total_timeout_seconds
+            elif definition is not None and definition.qa_stage:
+                base = agent.timeout_seconds if agent is not None else child.timeout_seconds
+                child.timeout_seconds = self._qa_stage_timeout(base)
             execution = AgentExecution(
                 task_id=child.id,
                 attempt=int(previous_attempt or 0) + 1,
@@ -460,7 +480,15 @@ class TaskRunner:
                 select(AgentTask.timeout_seconds).where(AgentTask.id == child_id)
             )
         runtime: DbAgentRuntime
-        if definition is not None and definition.release_stage:
+        if definition is not None and definition.qa_stage:
+            runtime = DbQaStageRuntime(
+                self._res,
+                snapshot,
+                execution_id=execution_id,
+                model_name=model_name,
+                used_tokens=used,
+            )
+        elif definition is not None and definition.release_stage:
             runtime = DbAppReleaseRuntime(
                 self._res,
                 snapshot,

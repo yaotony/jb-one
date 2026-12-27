@@ -33,8 +33,10 @@ from pydantic import SecretStr
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.core.config import QaSettings
 from app.services.llm_calls import SqlCallLogStore
 from jb_one_agents.agents.architect.contract import SUBMIT_CONTRACT_TOOL_NAME
+from jb_one_agents.agents.qa import CaseOutcome, TestCaseSpec
 from jb_one_agents.agents.requirement import ASK_TOOL_NAME, SUBMIT_TOOL_NAME
 from jb_one_agents.testing import sample_contract, sample_requirements
 from jb_one_llm import AIGateway, RedisStateStore
@@ -47,6 +49,7 @@ from jb_one_llm.testing import (
 from jb_one_runtime.contracts import DEPLOYMENTS_PATH
 from jb_one_worker.celery_app import celery_app
 from jb_one_worker.deploy_runtime import DeployWorkerSettings, override_deploy_runtime
+from jb_one_worker.qa_runs import override_qa_settings
 from jb_one_worker.runtime import override_runtime
 from jb_one_worker.settings import WorkerSettings
 
@@ -235,9 +238,13 @@ def agent_worker(
     deploy_runtime: bool = True,
     embedding_provider: FakeEmbeddingProvider | None = None,
     worker_settings: dict[str, Any] | None = None,
+    qa_outcome: Callable[[TestCaseSpec], CaseOutcome] | None = None,
     **gateway_settings: object,
 ) -> Iterator[FakeRuntime]:
     """worker 環境。`deploy_runtime`（預設開）同時裝上假 runtime（`runtime_ok()`）並回傳它。
+
+    測試階段（P5-b1 #75）：QA 不呼叫假 runtime，每個平台產生的案例由 `qa_outcome(spec)` 決定結果
+    （預設全部通過）；QA 本身的行為在 `test_qa_runs.py`、`test_runtime_qa.py` 用真的 runtime 測。
 
     `embedding_provider`：知識庫檢索用的假 embedding Provider（#64；沒給＝Gateway 沒設定
     embedding，Agent 的檢索會失敗並略過）。`worker_settings`：額外的 worker 設定
@@ -277,6 +284,17 @@ def agent_worker(
         with ExitStack() as stack:
             stack.enter_context(
                 override_runtime(settings=settings, gateway_factory=gateway_factory)
+            )
+            decide = qa_outcome or (lambda _spec: CaseOutcome("passed"))
+
+            async def qa_case(spec: TestCaseSpec) -> CaseOutcome:
+                return decide(spec)
+
+            stack.enter_context(
+                override_qa_settings(
+                    QaSettings(qa_log_root=str(attachment_root / "qa-logs")),
+                    case_executor=qa_case,
+                )
             )
             if deploy_runtime:
                 runtime = stack.enter_context(runtime_ok(database_url, redis_url))
