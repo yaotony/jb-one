@@ -1,6 +1,6 @@
 # 維運手冊
 
-平台上線後的日常維運：[備份與還原](#備份與還原)（含[Gitea 的備份與還原演練](#gitea-的備份與還原演練)、[應用正式環境的備份與還原](#應用正式環境的備份與還原)）、[應用的發布與回復](#應用的發布與回復)（含[發布後的觀察期](#發布後的觀察期)）、[異常紀錄與告警](#異常紀錄與告警)（含[通知路由](#通知路由teamsemail)）、[Maintenance Agent 與自動修復](#maintenance-agent-與自動修復)、[維運報告](#維運報告)、[效能測試](#效能測試)、[Nginx 反向代理（正式環境）](#nginx-反向代理正式環境)、[正式上線前資安複檢清單](#正式上線前資安複檢清單)、[災難復原手冊](#災難復原手冊)、[內部試行兩週檢查清單](#內部試行兩週檢查清單)、[go／no-go 判斷表](#gono-go-判斷表)、[正式上線 runbook](#正式上線-runbook)。
+平台上線後的日常維運：[備份與還原](#備份與還原)（含[Gitea 的備份與還原演練](#gitea-的備份與還原演練)、[registry 的備份與還原演練](#registry-的備份與還原演練)、[應用正式環境的備份與還原](#應用正式環境的備份與還原)）、[應用的發布與回復](#應用的發布與回復)（含[發布後的觀察期](#發布後的觀察期)）、[異常紀錄與告警](#異常紀錄與告警)（含[通知路由](#通知路由teamsemail)）、[Maintenance Agent 與自動修復](#maintenance-agent-與自動修復)、[維運報告](#維運報告)、[效能測試](#效能測試)、[Nginx 反向代理（正式環境）](#nginx-反向代理正式環境)、[正式上線前資安複檢清單](#正式上線前資安複檢清單)、[災難復原手冊](#災難復原手冊)、[內部試行兩週檢查清單](#內部試行兩週檢查清單)、[go／no-go 判斷表](#gono-go-判斷表)、[正式上線 runbook](#正式上線-runbook)。
 
 ## 備份與還原
 
@@ -19,12 +19,12 @@ flowchart LR
     ow -->|失敗才寫| audit[(audit_logs<br/>ops.backup.failed)]
 ```
 
-- **ops-worker**（compose 服務）：Celery worker＋內嵌 beat，只消費 `ops` 佇列，是唯一掛載備份 volume `backups` 的服務。beat 內嵌在這裡，**只能跑一個實例**（不要 `--scale`，否則會重複排程）。執行 Agent 任務的 `worker` 不受影響。
+- **ops-worker**（compose 服務）：Celery worker＋內嵌 beat，只消費 `ops` 佇列，掛載備份 volume `backups`（另外只有 `gitea-backup-worker`、`registry-backup-worker` 寫各自的子目錄）。beat 內嵌在這裡，**只能跑一個實例**（不要 `--scale`，否則會重複排程）。執行 Agent 任務的 `worker` 不受影響。
 - **備份內容**：`pg_dump --format=custom` 整個平台資料庫（所有 schema）。檔名 `jb-one-platform-<UTC 時間>.dump`，先寫成 `.partial`，成功後才改名，失敗或逾時不會留下看起來完整的檔案。
 - **manifest**：同目錄的 `<備份檔>.manifest.json`，記錄備份當下每張表的筆數（與 pg_dump 用同一個 snapshot，數字完全對得上），還原演練以它為比對基準。
 - **紀錄**：每次一筆 `backup_runs`（`queued`→`running`→`succeeded`／`failed`）。失敗另外寫稽核 `ops.backup.failed`（操作者為系統）；成功只寫 `backup_runs`。手動觸發另寫稽核 `ops.backup.requested`（操作者為觸發的人）。
 - **保留天數**：每次**備份成功後**刪除超過 `BACKUP_RETENTION_DAYS` 的備份檔（依檔案修改時間），剛產生的那份永遠保留。備份失敗時不清除，連續失敗也不會把僅存的好備份刪光。`backup_runs` 紀錄不刪除，所以舊紀錄的 `location` 可能指向已清除的檔案。
-- **進行中與中斷**：同一時間只會有一個備份；已有 queued／running 的紀錄時，排程這次略過、手動觸發回 409。排隊或執行超過 `BACKUP_TIMEOUT_SECONDS` 仍未結束的紀錄（例如 ops-worker 重啟）在下一次備份時改成 failed（「視為中斷」）並寫稽核。
+- **進行中與中斷**：同一種類（`kind`）同一時間只會有一個備份（平台資料庫、Gitea、registry 各自獨立，可以同時跑）；已有 queued／running 的紀錄時，排程這次略過、手動觸發回 409。排隊或執行超過 `BACKUP_TIMEOUT_SECONDS` 仍未結束的紀錄（例如 ops-worker 重啟）在下一次備份時改成 failed（「視為中斷」）並寫稽核。
 - **密碼**：連線密碼只經環境變數 `PGPASSWORD` 傳給 pg_dump，不出現在指令列、日誌、錯誤訊息或稽核。
 
 ### 設定值
@@ -97,6 +97,26 @@ P7-h（#60）起，Gitea（應用 repo 與它的 SQLite 資料庫、`app.ini`）
 - 正式環境：`COMPOSE="docker compose -f docker-compose.yml -f docker-compose.prod.yml" ./infrastructure/deployment/restore-gitea-drill.sh`。
 - 真的要把 Gitea 救回來（不是演練）見〈災難復原手冊〉的「只還原 Gitea」。
 - **本機實測**（2026-12-28，P7-h #60，`gitea/gitea:28.5.0-rootless`）：對**執行中**的 Gitea（1 位使用者、2 個 repo）以 uid 1000 唯讀打包，0.8 秒、66 KB、80 個檔案，manifest 的 repo 數與 SQLite 筆數都是 2；解到兩個新的 volume 後 `integrity_check` 為 `ok`，臨時 Gitea 2 秒內通過 `/api/healthz`，用原帳號經 API 列出 2 個 repo、讀得到 `README.md`。當時用的是本機既有的 api image 掛上新的 `gitea.py` 逐步執行；`restore-gitea-drill.sh` 整支腳本與 `gitea-backup-worker` 服務要等新版 image 建好後在正式主機跑一次（`NEEDS_VERIFY`）。
+
+### registry 的備份與還原演練
+
+#159 起，內部 registry（程式碼服務的正式 image，volume `registry-data`）也每天備份一次，跟在平台資料庫備份之後。`app_versions` 以 digest 鎖定 image，重新建置的 digest 不同，所以 image 遺失後只能靠備份補回。
+
+- **誰做**：ops-worker 的每日備份任務建立 `<BACKUP_DIR>/registry/`（擁有者 uid 10001、群組 10001、setgid `2770`），把 `jb_one.backup.registry` 派到 `registry-backup` 佇列，由 compose 服務 **`registry-backup-worker`** 執行：api image、**唯讀**掛載 `registry-data`、只寫 `backups` 的 `registry/` 子目錄。它以 uid 0（`registry-data` 的擁有者，registry 的 image 以 root 執行）、群組 10001 執行，但 `cap_drop: ALL`、唯讀根檔案系統。
+- **內容**：`<BACKUP_DIR>/registry/jb-one-registry-<UTC 時間>.tar`（整個儲存區的 `repositories` 與 `blobs`，image layer 本身已壓縮所以不再 gzip；不含上傳中的 `_uploads`；先寫 `.partial`，成功才改名）＋`<檔名>.manifest.json`（打包前 `app_versions` 引用的 `repository@digest`、打包時就不存在的 `missing`、看不懂的引用 `unparsed`）。link 檔先打包、blob 後打包，備份期間有人 push 不會留下指向不存在 blob 的 link。
+- **紀錄與保留**：每次一筆 `backup_runs`（`kind=registry`，`details` 有 `references`、`missing`、`unparsed`、`files`）；失敗寫稽核 `ops.backup.failed` 並建立異常 `backup_failed`（目標 `registry`）。保留最近 `REGISTRY_BACKUP_KEEP` 份（預設 7）。**`missing` 不是 0 代表 registry 裡已經少了被引用的 image**（備份仍記成功，還原演練會不通過；日誌事件 `registry_backup_references_incomplete`）。
+- **磁碟**：每份約等於 `registry-data` 的大小，整個備份位置約需「`registry-data` 大小 ×（`REGISTRY_BACKUP_KEEP`＋1）」。超過 `BACKUP_TIMEOUT_SECONDS` 會中止並記失敗。
+- **關閉**：`.env` 設 `REGISTRY_BACKUP_ENABLED=false`。
+
+| 想做的事 | 指令 | 說明 |
+|---|---|---|
+| 立即打包一次 | `make backup-registry-now` | 先在 ops-worker 建好目錄（`registry-prepare`），再在 `registry-backup-worker` 同步執行；結束碼 0 成功、1 失敗、3 已有備份在跑 |
+| 還原演練 | `make restore-registry-drill`（＝`bash ./infrastructure/deployment/restore-registry-drill.sh [--file <檔名>]`） | 用 profile `restore-drill` 啟一個臨時 registry（`restore-registry`，不對主機開 port），把備份解到臨時 volume，對 manifest 裡的每個 digest `HEAD` manifest、再確認它引用的 config／layer blob 都在；結束時刪除臨時 registry 與 volume。報告在 `restore-drill-reports/restore-registry-drill-*.md` |
+
+- 比對基準是 **備份當下** `app_versions` 引用的 digest（寫在 manifest），不是演練當下的資料庫：備份之後才發布的版本本來就不在這份備份裡。
+- 結束碼：`0` 通過；`1` 有 image 缺少或引用看不懂；`2` 無法執行（找不到備份、沒有 manifest、目標不是空的、臨時 registry 連不上）。
+- 正式環境：`COMPOSE="docker compose -f docker-compose.yml -f docker-compose.prod.yml" bash ./infrastructure/deployment/restore-registry-drill.sh`。
+- `NEEDS_VERIFY`：`registry-backup-worker` 與演練腳本尚未在真 compose 上跑過（打包、還原、驗證邏輯由 pytest 以模擬的儲存區與 registry API 測過）。
 
 ### 正式還原（災難發生時）
 
@@ -926,11 +946,11 @@ P7-h（#60）。這份手冊給「平台或它的資料壞了、要從備份救�
 
 | 情境 | 影響 | 要用的備份 | 對應步驟 |
 |---|---|---|---|
-| 主機全毀（硬碟、整台機器遺失） | 全部服務停擺；volume 內的資料都在那顆磁碟上 | 異地的平台資料庫備份、Gitea 備份、`.env`、（有的話）registry 備份 | 見下方〈主機全毀的完整復原順序〉 |
+| 主機全毀（硬碟、整台機器遺失） | 全部服務停擺；volume 內的資料都在那顆磁碟上 | 異地的平台資料庫備份、Gitea 備份、registry 備份、`.env` | 見下方〈主機全毀的完整復原順序〉 |
 | 平台資料庫損毀或被誤刪（主機還在） | 平台功能全部不可用或資料錯誤；應用的正式資料也在同一個資料庫（各應用的 `app_<code>` schema） | 平台資料庫備份 `jb-one-platform-<UTC 時間>.dump` | 〈備份與還原 › 正式還原（災難發生時）〉（[連結](#正式還原災難發生時)） |
 | 單一應用的正式資料損毀（誤刪、被錯誤程式寫壞） | 只有該應用 | 該應用每次正式部署前的備份 `<BACKUP_DIR>/apps/<code>/<部署 id>.dump` | 〈應用正式環境的備份與還原 › 人工還原步驟〉（[連結](#人工還原步驟單一應用的正式-schema)） |
 | Gitea 資料損毀（repo 遺失、SQLite 壞掉） | 新的 Project 建不出應用 repo、程式碼階段與合併建置失敗；已部署的服務不受影響 | Gitea 備份 `<BACKUP_DIR>/gitea/jb-one-gitea-<UTC 時間>.tar.gz` 與 `.manifest.json` | 下方〈只還原 Gitea〉 |
-| 備份 volume `backups` 遺失（磁碟壞掉、誤刪 volume） | 平台與 Gitea 都沒有可用的備份，下一次災難無法復原 | 無；先確認是否有異地副本 | 立刻 `make backup-now`、`make backup-gitea-now` 重新產生一份，並修正備份位置（見〈正式上線 runbook〉第 12 步） |
+| 備份 volume `backups` 遺失（磁碟壞掉、誤刪 volume） | 平台、Gitea 與 registry 都沒有可用的備份，下一次災難無法復原 | 無；先確認是否有異地副本 | 立刻 `make backup-now`、`make backup-gitea-now`、`make backup-registry-now` 重新產生一份，並修正備份位置（見〈正式上線 runbook〉第 12 步） |
 
 #### 只還原 Gitea
 
@@ -955,12 +975,14 @@ $COMPOSE up -d gitea gitea-backup-worker api worker sandbox-worker
 
 | 名詞 | 定義 | 目標 | 依據 |
 |---|---|---|---|
-| RPO（Recovery Point Objective） | 災難發生時，可以接受遺失多久的資料 | 平台資料庫與 Gitea：**≤ 24 小時**；應用正式 schema：**到最近一次正式部署前**（每次部署前另有備份）。每天備份一次（預設 `BACKUP_SCHEDULE=02:30`），最壞情況是備份後一分鐘發生災難，遺失近 24 小時 | 每日備份的頻率 |
+| RPO（Recovery Point Objective） | 災難發生時，可以接受遺失多久的資料 | 平台資料庫、Gitea 與 registry：**≤ 24 小時**；應用正式 schema：**到最近一次正式部署前**（每次部署前另有備份）。每天備份一次（預設 `BACKUP_SCHEDULE=02:30`），最壞情況是備份後一分鐘發生災難，遺失近 24 小時 | 每日備份的頻率 |
 | RTO（Recovery Time Objective） | 從宣告災難到服務恢復的時間 | **建議 4 小時**（建議值，**待 owner 核定**） | 尚無實測資料；第一次演練後依實測調整 |
+
+**RTO 估算**（未實測，僅供規劃）：新主機與 `.env` 約 1 小時、取回異地備份視大小與頻寬、平台資料庫與 Gitea 還原約 30 分鐘、registry 還原約等於把 `registry-data` 大小的 tar 解開一次（以 100 MB/s 估，每 10 GB 約 2 分鐘）＋服務重新部署與驗證約 1 小時。有 registry 備份後，程式碼服務的應用**不必重新建置與發布**（沒有備份時這一步與應用數成正比，且正式發布要人工核准，4 小時做不到）。
 
 - 兩者都是**目標**，不是保證。RPO 最大的洞是「平台資料庫與 Gitea 的備份在同一台主機的 volume `backups`」：沒有異地副本時，主機全毀等於沒有備份，所以〈正式上線 runbook〉第 12 步要求把備份移到另一顆磁碟或異地同步。
 - `BACKUP_SCHEDULE` 只有一個時間點，目前沒有一天多次備份的設定；RPO 要低於 24 小時需要另開票。
-- 備份只涵蓋 PostgreSQL（平台資料庫與各應用 schema）與 Gitea。**沒有備份的東西**：registry 的程式碼服務 image（`registry-data`）、`.env` 與 TLS 憑證（主機上的檔案）、Redis（佇列與快取，可重建）、Loki／Prometheus 的歷史資料、n8n 的 `n8n-data`（設定目錄；流程資料在 PostgreSQL，隨平台資料庫備份）、`attachments` 與 `knowledge` volume（上傳的附件與知識庫檔案）、`build-logs`、`qa-logs`。主機全毀後這些要接受遺失或另行備份。
+- 備份只涵蓋 PostgreSQL（平台資料庫與各應用 schema）、Gitea 與內部 registry。**沒有備份的東西**：`.env` 與 TLS 憑證（主機上的檔案）、Redis（佇列與快取，可重建）、Loki／Prometheus 的歷史資料、n8n 的 `n8n-data`（設定目錄；流程資料在 PostgreSQL，隨平台資料庫備份）、`attachments` 與 `knowledge` volume（上傳的附件與知識庫檔案）、`build-logs`、`qa-logs`。主機全毀後這些要接受遺失或另行備份。
 
 ### 量測方式
 
@@ -968,7 +990,7 @@ $COMPOSE up -d gitea gitea-backup-worker api worker sandbox-worker
 |---|---|---|
 | RPO 實測 | 災難發生時間 − 使用的備份的 manifest `created_at` | 平台備份看 `<備份檔>.manifest.json`（及還原演練報告的「備份時間」）；Gitea 看 `gitea/jb-one-gitea-….tar.gz.manifest.json`。兩份各算一次，取較大者 |
 | RTO 實測 | 宣告災難的時間 → 恢復的時間 | 恢復＝主機上 `curl -fsS http://127.0.0.1:8000/health/ready` 回 200、可以用管理員帳號登入、Dashboard 數字合理 |
-| 各步驟耗時 | 每一步開始與結束各記一次時間（`date -u`） | 停服務、取回備份、還原平台資料庫、還原 Gitea、migrate、啟動服務、重建程式碼服務 image、驗證 |
+| 各步驟耗時 | 每一步開始與結束各記一次時間（`date -u`） | 停服務、取回備份、還原平台資料庫、還原 Gitea、還原 registry、migrate、啟動服務、重新部署程式碼服務、驗證 |
 
 還原演練報告已有「還原耗時」（平台資料庫：`restore-drill-reports/restore-drill-*.md`；Gitea：`restore-gitea-drill-*.md`），可當作單項步驟的下限；整體 RTO 還包含取回備份、建新主機、等待人工操作的時間，**必須在演練時以牆上時間量**。
 
@@ -992,18 +1014,19 @@ $COMPOSE up -d gitea gitea-backup-worker api worker sandbox-worker
    | TLS 憑證與私鑰（`NGINX_TLS_CERT_FILE`、`NGINX_TLS_KEY_FILE` 指的檔案） | 重新申請 |
 
    `.env` 的其他變數照〈正式上線 runbook〉第 3 步核對。
-3. **取回異地的備份**：找最近一份平台資料庫備份（`.dump`＋`.manifest.json`）、最近一份 Gitea 備份（`.tar.gz`＋`.manifest.json`），以及需要還原單一應用時的 `apps/<code>/` 備份。放進新主機的 volume `backups`（volume 由 compose 建立，名稱以 `docker volume ls` 為準，專案名稱 `jb-one` 時為 `jb-one_backups`），並讓 ops-worker（uid 10001）讀寫得到：
+3. **取回異地的備份**：找最近一份平台資料庫備份（`.dump`＋`.manifest.json`）、最近一份 Gitea 備份（`.tar.gz`＋`.manifest.json`）、最近一份 registry 備份（`.tar`＋`.manifest.json`），以及需要還原單一應用時的 `apps/<code>/` 備份。放進新主機的 volume `backups`（volume 由 compose 建立，名稱以 `docker volume ls` 為準，專案名稱 `jb-one` 時為 `jb-one_backups`），並讓 ops-worker（uid 10001）讀寫得到：
 
    ```bash
    $COMPOSE up --no-start ops-worker        # 先讓 compose 建出 volume
    docker run --rm --user 0:0 --entrypoint sh \
      -v jb-one_backups:/data/backups -v /path/to/offsite:/src:ro \
      "$API_IMAGE:$API_IMAGE_TAG" \
-     -c 'mkdir -p /data/backups/gitea &&
+     -c 'mkdir -p /data/backups/gitea /data/backups/registry &&
          cp /src/jb-one-platform-*.dump* /data/backups/ &&
          cp /src/jb-one-gitea-*.tar.gz* /data/backups/gitea/ &&
+         cp /src/jb-one-registry-*.tar* /data/backups/registry/ &&
          chown -R 10001:10001 /data/backups && chown -R 1000:10001 /data/backups/gitea &&
-         chmod 2770 /data/backups/gitea'
+         chmod 2770 /data/backups/gitea /data/backups/registry'
    ```
 
    Gitea 備份放在 `gitea/` 子目錄（擁有者 uid 1000、群組 10001、setgid 2770），與每日排程產生的權限相同（見〈Gitea 的備份與還原演練〉）。
@@ -1028,29 +1051,38 @@ $COMPOSE up -d gitea gitea-backup-worker api worker sandbox-worker
    ```
 
    `--file` 是 `/data/backups/gitea/` 裡的檔名；`--group-add 10001` 才讀得到這個目錄。報告輸出 repo 數與 SQLite `repository` 筆數與 manifest 比對，結束碼 `0` 才算通過（`1` 不一致、`2` 無法執行）。備份檔含 Gitea 的 `app.ini`（內有 Gitea 內部金鑰）與所有程式碼，保管與傳輸要比照 `.env`。`NEEDS_VERIFY`：還原到正式 volume 的這組指令是照演練腳本（`infrastructure/deployment/restore-gitea-drill.sh`）的做法整理的，尚未在正式主機跑過。
-7. **registry 的程式碼服務 image（目前的缺口）**：volume `registry-data` **沒有備份**。程式碼服務的正式 image 以 digest 鎖定（`repository@sha256:…`，見 `docs/CODE_SERVICES.md`），registry 遺失後這些 digest 不存在，重新建置出來的 image digest 不同，**不能直接補回**。復原後的現況是：有程式碼服務的應用，正式與測試環境的服務 container 起不來（找不到 image），只有純 DSL 的應用不受影響。可行的做法：
-   - 對每個有程式碼服務的應用重新走「合併建置 → 產生新版本 → 部署測試 → 申請發布」（耗時與應用數成正比，RTO 估算要把它算進去）。
-   - 預防：定期把 `registry-data` 與備份一併保存到異地（做法與備份 volume 相同，例如 `docker run --rm -v jb-one_registry-data:/src:ro -v "$PWD":/out <任一含 tar 的 image> tar czf /out/registry-data-$(date -u +%Y%m%dT%H%M%SZ).tar.gz -C /src .`；`NEEDS_VERIFY`：未在本票驗證）；或另開票把 registry 納入每日備份。
+7. **還原 registry**（程式碼服務的 image）：在啟動服務之前，把備份解到**空的** `registry-data`，再啟動 registry 確認 `app_versions` 引用的 digest 都在：
+
+   ```bash
+   $COMPOSE up --no-start registry          # 先讓 compose 建出空的 volume
+   $COMPOSE --profile restore-drill run --rm --no-deps -v jb-one_registry-data:/restore/real \
+     restore-registry-drill python -m jb_one_worker.backups registry-restore --data-dir /restore/real
+   $COMPOSE up -d registry
+   $COMPOSE --profile restore-drill run --rm --no-deps restore-registry-drill \
+     python -m jb_one_worker.backups registry-drill --verify-only --url http://registry:5000
+   ```
+
+   兩個指令都可以加 `--file <檔名>` 指定備份（`/data/backups/registry/` 裡；預設最新的一份）。驗證的結束碼 `0` 才算通過；缺少的 image 只能重新走「合併建置 → 產生新版本 → 部署測試 → 申請發布」。image 回來後服務 container 不會自己出現：第 8 步啟動平台後，有程式碼服務的應用要對目前版本重新部署一次（不必重新建置）。沒有 registry 備份時，這些應用的服務起不來（找不到 image），只有純 DSL 的應用不受影響。`NEEDS_VERIFY`：上面的指令與重新部署尚未在真的主機跑過。
 8. **啟動**：`$COMPOSE up -d`。若 image 比備份新，先 `COMPOSE="$COMPOSE" make migrate`（`make migrate` 預設只用開發組合，所以要傳 `COMPOSE`）。Nginx 需要 TLS 憑證與私鑰在主機上（第 2 步）。
 9. **驗證**：
    - `docker compose -f docker-compose.yml -f docker-compose.prod.yml ps` 全部 healthy；`curl -fsS http://127.0.0.1:8000/health/ready` 回 200。
    - 管理員可以登入、Dashboard 數字合理、〈備份與還原 › 查看狀態〉看得到歷史備份紀錄。
    - Gitea：`make restore-gitea-drill` 的演練對象是備份檔而不是正式服務，驗證正式 Gitea 要看 `$COMPOSE exec gitea gitea admin user list`、建一個測試 Project 看應用 repo 能建立。
    - 應用：抽查兩個應用的正式環境能開啟（`GET /runtime/internal/apps/<code>/health?environment=production` 的 `status` 為 `ok`）。
-   - 立即 `make backup-now`、`make backup-gitea-now` 產生復原後的第一份備份。
+   - 立即 `make backup-now`、`make backup-gitea-now`、`make backup-registry-now` 產生復原後的第一份備份。
 10. **記錄**：填〈演練紀錄表〉（真的災難也要填）、寫維運紀錄，並針對遺失的東西（備份後的資料、registry）通知受影響的使用者。
 
 ### 演練紀錄表
 
 | 日期 | 情境 | 使用的備份檔 | 備份時間 | 災難宣告時間 | 恢復時間 | RPO 實測 | RTO 實測 | 各步驟耗時 | 問題與改進 | 執行人 |
 |---|---|---|---|---|---|---|---|---|---|---|
-| | | | | | | | | 停服務：／還原 DB：／還原 Gitea：／migrate：／啟動：／驗證： | | |
+| | | | | | | | | 停服務：／還原 DB：／還原 Gitea：／還原 registry：／migrate：／啟動：／驗證： | | |
 
 `NEEDS_VERIFY`：第一次實際演練由 owner 在正式主機執行後填入。
 
 ### 演練頻率
 
-- 每季至少演練一次（建議在正式主機以外的測試主機做完整的「主機全毀」情境；在正式主機只做不影響服務的 `make restore-drill`、`make restore-gitea-drill`）。
+- 每季至少演練一次（建議在正式主機以外的測試主機做完整的「主機全毀」情境；在正式主機只做不影響服務的 `make restore-drill`、`make restore-gitea-drill`、`make restore-registry-drill`）。
 - 每次升級 PostgreSQL 或 Gitea 大版本之後也要演練（PostgreSQL 大版本也要同步改 `apps/api/Dockerfile` 的 `PG_CLIENT_MAJOR`，見〈備份與還原 › 常見問題〉）。
 - 每次演練的耗時與問題寫進上面的表，改進項目要有人負責與期限。
 
@@ -1299,8 +1331,8 @@ prod 必填變數（`docker-compose.prod.yml` 與基底 compose 的 `:?`，缺�
 
 | 項目 | 內容 |
 |---|---|
-| 指令或動作 | 依序：`COMPOSE="$COMPOSE" make backup-now`、`COMPOSE="$COMPOSE" make backup-gitea-now`、`COMPOSE="$COMPOSE" ./infrastructure/deployment/restore-drill.sh`（即 `make restore-drill` 的正式組合）、`COMPOSE="$COMPOSE" ./infrastructure/deployment/restore-gitea-drill.sh`（即 `make restore-gitea-drill`）。volume `backups` 改到另一顆磁碟，或把備份檔同步到異地，並確認異地副本能被取回 |
-| 預期結果 | 四個指令都成功；兩份報告在 `restore-drill-reports/`，結束碼 `0`；`GET /api/v1/ops/backups` 有 `postgres` 與 `gitea` 兩種紀錄；異地有最近一份備份 |
+| 指令或動作 | 依序：`COMPOSE="$COMPOSE" make backup-now`、`COMPOSE="$COMPOSE" make backup-gitea-now`、`COMPOSE="$COMPOSE" ./infrastructure/deployment/restore-drill.sh`（即 `make restore-drill` 的正式組合）、`COMPOSE="$COMPOSE" ./infrastructure/deployment/restore-gitea-drill.sh`（即 `make restore-gitea-drill`）、`COMPOSE="$COMPOSE" make backup-registry-now`、`COMPOSE="$COMPOSE" bash ./infrastructure/deployment/restore-registry-drill.sh`（即 `make restore-registry-drill`）。volume `backups` 改到另一顆磁碟，或把備份檔同步到異地，並確認異地副本能被取回 |
+| 預期結果 | 六個指令都成功；三份報告在 `restore-drill-reports/`，結束碼 `0`；`GET /api/v1/ops/backups` 有 `postgres`、`gitea`、`registry` 三種紀錄；異地有最近一份備份 |
 | 出錯怎麼辦 | 照〈備份與還原 › 常見問題〉與報告內的原因；演練「不通過」就是 no-go 項目，不可帶著上線 |
 
 `NEEDS_VERIFY`：正式主機上的實際結果與異地同步由 owner 驗證。

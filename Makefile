@@ -148,7 +148,7 @@ format: ## 自動排版
 	$(UV_RUN) ruff check --fix $(PY_PATHS)
 
 # ---- 資料庫備份與還原演練（#46，說明見 docs/OPERATIONS.md「備份與還原」） ----
-.PHONY: backup-now restore-drill backup-gitea-now restore-gitea-drill
+.PHONY: backup-now restore-drill backup-gitea-now restore-gitea-drill backup-registry-now restore-registry-drill
 
 backup-now: ## 立即備份一次平台資料庫（在 ops-worker container 同步執行，寫 backup_runs）
 	$(COMPOSE) run --rm ops-worker python -m jb_one_worker.backups run
@@ -162,3 +162,10 @@ backup-gitea-now: ## 立即打包一次 Gitea（P7-h #60；在 gitea-backup-work
 
 restore-gitea-drill: ## Gitea 還原演練（P7-h #60）：解到臨時 volume、比對 repo 數、啟臨時 Gitea，報告存到 restore-drill-reports/
 	./infrastructure/deployment/restore-gitea-drill.sh
+
+backup-registry-now: ## 立即打包一次內部 registry（#159；在 registry-backup-worker 唯讀讀取 registry-data，寫 backup_runs kind=registry）
+	$(COMPOSE) run --rm --no-deps ops-worker python -m jb_one_worker.backups registry-prepare
+	$(COMPOSE) run --rm registry-backup-worker python -m jb_one_worker.backups registry
+
+restore-registry-drill: ## registry 還原演練（#159）：解到臨時 volume、啟臨時 registry、逐一確認 app_versions 的 digest，報告存到 restore-drill-reports/
+	bash ./infrastructure/deployment/restore-registry-drill.sh

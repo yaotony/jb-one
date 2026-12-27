@@ -78,6 +78,8 @@ def test_beat_schedule_from_config() -> None:
     assert settings["task_routes"] == {
         # Gitea 的打包（P7-h #60）只給 gitea-backup-worker；完全相符的名稱優先於萬用字元
         "jb_one.backup.gitea": {"queue": "gitea-backup"},
+        # registry 的打包（#159）只給 registry-backup-worker
+        "jb_one.backup.registry": {"queue": "registry-backup"},
         "jb_one.backup.*": {"queue": OPS_QUEUE},
     }
 
@@ -111,6 +113,7 @@ def test_celery_app_routes_backups_to_ops_queue(monkeypatch: pytest.MonkeyPatch)
         "jb_one.run_service_restart": {"queue": "sandbox"},
         "jb_one.run_service_probe": {"queue": "sandbox"},
         "jb_one.backup.gitea": {"queue": "gitea-backup"},
+        "jb_one.backup.registry": {"queue": "registry-backup"},
         "jb_one.backup.*": {"queue": OPS_QUEUE},
         "jb_one.ops.*": {"queue": OPS_QUEUE},
         # 弱點資料庫更新（P5-c #74）

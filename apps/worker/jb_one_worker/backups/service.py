@@ -18,6 +18,9 @@ gitea-data／gitea-config）執行：每日排程的備份任務在平台資料�
 （`backup_failed`，目標 `gitea`）。`python -m jb_one_worker.backups gitea`
 可以手動執行一次。
 
+registry（#159）：`run_registry` 同樣的流程，`kind=registry`；打包前先查 `app_versions` 引用的
+image 寫進 manifest（`backups.registry`），由 `registry-backup-worker` 執行。
+
 測試用 `override_backups(commands=FakeBackupCommands(), settings=..., clock=...)` 注入假命令。
 """
 
@@ -34,15 +37,16 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.database import create_engine, create_session_factory
 from app.core.logging import get_logger
-from app.models import BackupRun
+from app.models import AppVersion, BackupRun
 from app.services.backups import find_active_run, lock_backup_runs, mark_failed, stale_runs
 from app.services.incidents import PendingEvent, publish_events_to
 from app.services.internal_incidents import report_backup_failure
-from jb_one_worker.backups import gitea
+from jb_one_worker.backups import gitea, registry
 from jb_one_worker.backups.commands import (
     BackupCommands,
     BackupError,
@@ -74,6 +78,13 @@ async def _publish_via_env(events: Sequence[PendingEvent]) -> None:
         logger.warning("backup_incident_publish_failed", exc_info=True)
 
 
+@dataclass(frozen=True)
+class _Archive:
+    location: str
+    size_bytes: int
+    details: dict[str, Any]
+
+
 class BackupService:
     def __init__(
         self,
@@ -99,73 +110,150 @@ class BackupService:
         return SKIPPED if run is None else run.status
 
     async def run_gitea(self, trigger: str) -> BackupRun | None:
-        """建一筆 `kind=gitea` 的 running 紀錄並打包 Gitea；已有進行中的備份回 None（P7-h #60）。"""
+        """建一筆 `kind=gitea` 的 running 紀錄並打包 Gitea；已有進行中的 Gitea 備份回 None。"""
+        directory = gitea.gitea_dir(Path(self._settings.backup_dir))
+
+        async def prepare(
+            _: AsyncSession, now: datetime, cancel: threading.Event
+        ) -> Callable[[], _Archive]:
+            target = directory / gitea.gitea_backup_filename(now)
+
+            def build() -> _Archive:
+                result = gitea.create_gitea_backup(
+                    Path(self._settings.gitea_data_dir),
+                    Path(self._settings.gitea_config_dir),
+                    target,
+                    now=now,
+                    cancel=cancel,
+                )
+                return _Archive(
+                    result.location,
+                    result.size_bytes,
+                    {
+                        "repositories": result.repository_count,
+                        "db_repositories": result.db_repositories,
+                        "files": result.files,
+                    },
+                )
+
+            return build
+
+        def prune(keep: str) -> list[str]:
+            return gitea.prune_gitea_backups(
+                directory,
+                retention_days=self._settings.backup_retention_days,
+                keep=keep,
+                now=self._now(),
+            )
+
+        return await self._run_archive("gitea", trigger, prepare, prune)
+
+    async def run_registry(self, trigger: str) -> BackupRun | None:
+        """建一筆 `kind=registry` 的 running 紀錄並打包內部 registry（#159）。"""
+        directory = registry.registry_dir(Path(self._settings.backup_dir))
+
+        async def prepare(
+            session: AsyncSession, now: datetime, cancel: threading.Event
+        ) -> Callable[[], _Archive]:
+            # 打包前先查：這時引用得到的 image 一定已經推送完成
+            rows = await session.scalars(select(AppVersion.services))
+            references, unparsed = registry.references_from_services(rows.all())
+            await session.commit()  # 打包可能很久，不讓交易開著
+            target = directory / registry.registry_backup_filename(now)
+
+            def build() -> _Archive:
+                result = registry.create_registry_backup(
+                    Path(self._settings.registry_data_dir),
+                    target,
+                    references,
+                    unparsed=unparsed,
+                    now=now,
+                    cancel=cancel,
+                )
+                if result.missing or result.unparsed:
+                    logger.warning(
+                        "registry_backup_references_incomplete",
+                        missing=result.missing,
+                        unparsed=result.unparsed,
+                    )
+                return _Archive(
+                    result.location,
+                    result.size_bytes,
+                    {
+                        "references": result.references,
+                        "missing": len(result.missing),
+                        "unparsed": len(result.unparsed),
+                        "files": result.files,
+                    },
+                )
+
+            return build
+
+        def prune(keep: str) -> list[str]:
+            return registry.prune_registry_backups(
+                directory, keep_count=self._settings.registry_backup_keep, keep=keep
+            )
+
+        return await self._run_archive("registry", trigger, prepare, prune)
+
+    async def _run_archive(
+        self,
+        kind: str,
+        trigger: str,
+        prepare: Callable[
+            [AsyncSession, datetime, threading.Event], Awaitable[Callable[[], _Archive]]
+        ],
+        prune: Callable[[str], list[str]],
+    ) -> BackupRun | None:
+        """volume 打包類備份的共同流程：建紀錄、在執行緒打包、成功後清除舊檔。"""
         async with self._factory() as session:
             now = self._now()
             await lock_backup_runs(session)
             active = await find_active_run(
-                session, now=now, timeout_seconds=self._settings.backup_timeout_seconds
+                session,
+                kind=kind,
+                now=now,
+                timeout_seconds=self._settings.backup_timeout_seconds,
             )
             if active is not None:
                 await session.commit()
-                logger.warning("gitea_backup_skipped_active_run", run_id=str(active.id))
+                logger.warning(f"{kind}_backup_skipped_active_run", run_id=str(active.id))
                 return None
-            run = BackupRun(kind="gitea", status="running", trigger=trigger, started_at=now)
+            run = BackupRun(kind=kind, status="running", trigger=trigger, started_at=now)
             session.add(run)
             await session.commit()
-            target = gitea.gitea_dir(Path(self._settings.backup_dir)) / gitea.gitea_backup_filename(
-                now
-            )
             cancel = threading.Event()
             try:
+                build = await prepare(session, now, cancel)
                 result = await asyncio.wait_for(
-                    asyncio.to_thread(
-                        gitea.create_gitea_backup,
-                        Path(self._settings.gitea_data_dir),
-                        Path(self._settings.gitea_config_dir),
-                        target,
-                        now=now,
-                        cancel=cancel,
-                    ),
-                    timeout=self._settings.backup_timeout_seconds,
+                    asyncio.to_thread(build), timeout=self._settings.backup_timeout_seconds
                 )
             except (BackupError, TimeoutError) as exc:
                 # 逾時只取消 await，執行緒還在跑：設旗標讓它停下並刪掉 .partial
                 cancel.set()
-                message = str(exc) or "Gitea 備份逾時"
+                message = str(exc) or f"{kind} 備份逾時"
                 mark_failed(session, run, message, now=self._now())
                 events = await report_backup_failure(session, run)
                 await session.commit()
                 await self._publish_events(events)
-                logger.error("gitea_backup_failed", run_id=str(run.id), error=message)
+                logger.error(f"{kind}_backup_failed", run_id=str(run.id), error=message)
                 return run
             try:
-                pruned = await asyncio.to_thread(
-                    gitea.prune_gitea_backups,
-                    gitea.gitea_dir(Path(self._settings.backup_dir)),
-                    retention_days=self._settings.backup_retention_days,
-                    keep=result.location,
-                    now=self._now(),
-                )
+                pruned = await asyncio.to_thread(prune, result.location)
             except OSError:
-                logger.exception("gitea_backup_prune_failed", run_id=str(run.id))
+                logger.exception(f"{kind}_backup_prune_failed", run_id=str(run.id))
                 pruned = []
             run.status = "succeeded"
             run.size_bytes = result.size_bytes
             run.location = result.location
             run.finished_at = self._now()
-            run.details = {
-                "repositories": result.repository_count,
-                "db_repositories": result.db_repositories,
-                "files": result.files,
-                "pruned": pruned,
-            }
+            run.details = {**result.details, "pruned": pruned}
             await session.commit()
             logger.info(
-                "gitea_backup_succeeded",
+                f"{kind}_backup_succeeded",
                 run_id=str(run.id),
                 size_bytes=result.size_bytes,
-                repositories=result.repository_count,
+                **result.details,
             )
             return run
 
@@ -179,7 +267,10 @@ class BackupService:
             await lock_backup_runs(session)
             stale_events = await self._fail_stale(session, now)
             active = await find_active_run(
-                session, now=now, timeout_seconds=self._settings.backup_timeout_seconds
+                session,
+                kind="postgres",
+                now=now,
+                timeout_seconds=self._settings.backup_timeout_seconds,
             )
             if active is not None:
                 await session.commit()
@@ -341,6 +432,12 @@ def overridden_settings() -> BackupSettings | None:
 async def execute_gitea(trigger: str) -> str:
     async with open_service() as service:
         run = await service.run_gitea(trigger)
+    return SKIPPED if run is None else run.status
+
+
+async def execute_registry(trigger: str) -> str:
+    async with open_service() as service:
+        run = await service.run_registry(trigger)
     return SKIPPED if run is None else run.status
 
 

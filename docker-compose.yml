@@ -173,6 +173,8 @@ services:
       BACKUP_TIMEOUT_SECONDS: ${BACKUP_TIMEOUT_SECONDS:-3600}
       # 每日排程是否也備份 Gitea（P7-h #60；ops-worker 唯讀掛載 gitea-data／gitea-config）
       GITEA_BACKUP_ENABLED: ${GITEA_BACKUP_ENABLED:-true}
+      # 每日排程是否也備份內部 registry（#159；由 registry-backup-worker 唯讀掛載 registry-data 打包）
+      REGISTRY_BACKUP_ENABLED: ${REGISTRY_BACKUP_ENABLED:-true}
       # ---- 知識庫（存在 volume `knowledge`；單檔上限位元組，預設 20 MB；#70）----
       KNOWLEDGE_ROOT: /data/knowledge
       KNOWLEDGE_MAX_BYTES: ${KNOWLEDGE_MAX_BYTES:-20971520}
@@ -657,7 +659,8 @@ services:
       SECURITY_DB_REPOSITORY: ${SECURITY_DB_REPOSITORY:-}
       SECURITY_DB_TIMEOUT_SECONDS: ${SECURITY_DB_TIMEOUT_SECONDS:-900}
     volumes:
-      # 備份檔（pg_dump 與 manifest）；ops-worker 與 gitea-backup-worker（只寫 gitea/ 子目錄）可寫
+      # 備份檔（pg_dump 與 manifest）；ops-worker、gitea-backup-worker（只寫 gitea/ 子目錄）與
+      # registry-backup-worker（只寫 registry/ 子目錄）可寫
       - backups:/data/backups
       # 告警規則檔（#48）：這個服務寫、Prometheus 唯讀掛載
       - prometheus-rules:/data/prometheus-rules
@@ -731,6 +734,61 @@ services:
       test:
         - CMD-SHELL
         - celery -A jb_one_worker.celery_app inspect ping --timeout 5 -d "gitea-backup@$${HOSTNAME}" | grep -q pong
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+    restart: unless-stopped
+
+  registry-backup-worker:
+    # 內部 registry 每日備份（#159）：Celery worker 只消費 `registry-backup` 佇列；ops-worker 的每日備份任務
+    # 在平台資料庫之後派工。以 registry-data 擁有者的 uid 0 讀檔（registry 的 image 以 root 執行），但
+    # cap_drop ALL、唯讀根檔案系統、registry-data **唯讀**掛載；群組 10001 只為了寫 backups 的 registry/
+    # 子目錄（ops-worker 建立，setgid、群組可寫）。只給它需要的變數（不用 *api-environment）。
+    image: ${API_IMAGE:-jb-one-api}:${API_IMAGE_TAG:-dev}
+    user: "0:10001"
+    command:
+      - celery
+      - -A
+      - jb_one_worker.celery_app
+      - worker
+      - --loglevel=INFO
+      - --queues=registry-backup
+      - --hostname=registry-backup@%h
+      - --concurrency=1
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
+      BACKUP_DIR: /data/backups
+      BACKUP_TIMEZONE: ${BACKUP_TIMEZONE:-Asia/Taipei}
+      BACKUP_TIMEOUT_SECONDS: ${BACKUP_TIMEOUT_SECONDS:-3600}
+      REGISTRY_BACKUP_ENABLED: ${REGISTRY_BACKUP_ENABLED:-true}
+      REGISTRY_BACKUP_KEEP: ${REGISTRY_BACKUP_KEEP:-7}
+      REGISTRY_DATA_DIR: /data/registry
+      # 不開 worker 指標 server（只有一個每日任務）
+      WORKER_METRICS_PORT: "0"
+    volumes:
+      - backups:/data/backups
+      - registry-data:/data/registry:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - celery -A jb_one_worker.celery_app inspect ping --timeout 5 -d "registry-backup@$${HOSTNAME}" | grep -q pong
       interval: 60s
       timeout: 10s
       retries: 3
@@ -838,6 +896,55 @@ services:
       timeout: 5s
       retries: 30
       start_period: 10s
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+
+  restore-registry-drill:
+    # registry 還原演練（#159，profile restore-drill）：把備份 volume 裡最新的 registry 備份解到臨時 volume
+    # （restore-registry-data），再向臨時 registry（restore-registry）逐一 HEAD `app_versions` 引用的 digest。
+    # 臨時 volume 的擁有者是 root，所以 uid 0（cap_drop ALL）；群組 10001 才讀得到 backups 的 registry/。
+    # 由 infrastructure/deployment/restore-registry-drill.sh 以 `run --rm` 執行。
+    image: ${API_IMAGE:-jb-one-api}:${API_IMAGE_TAG:-dev}
+    profiles: [restore-drill]
+    user: "0:10001"
+    command: ["python", "-m", "jb_one_worker.backups", "registry-drill"]
+    environment:
+      BACKUP_DIR: /data/backups
+      RESTORE_REGISTRY_DIR: /restore/registry
+      RESTORE_REGISTRY_URL: http://restore-registry:5000
+    volumes:
+      - backups:/data/backups:ro
+      - restore-registry-data:/restore/registry
+    depends_on:
+      restore-registry:
+        condition: service_healthy
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+
+  restore-registry:
+    # 臨時 registry（#159，profile restore-drill）：讀還原出來的儲存區；不對主機開 port，演練腳本結束時
+    # 連同臨時 volume 一起刪除。
+    image: registry:3.1.5
+    profiles: [restore-drill]
+    environment:
+      REGISTRY_LOG_LEVEL: warn
+      OTEL_TRACES_EXPORTER: none
+    volumes:
+      - restore-registry-data:/var/lib/registry
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:5000/v2/"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
     cap_drop:
       - ALL
     security_opt:
@@ -1297,6 +1404,8 @@ volumes:
   restore-gitea-data:
   restore-gitea-config:
   registry-data:
+  # registry 還原演練的臨時 volume（#159；演練腳本結束時刪除）
+  restore-registry-data:
   build-logs:
   # QA 完整日誌（P5-b1 #75）：worker 寫、api 唯讀
   qa-logs:

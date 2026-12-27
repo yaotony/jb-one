@@ -80,6 +80,7 @@ def _settings(database_url: str, **overrides: Any) -> BackupSettings:
         "database_url": database_url,
         "backup_dir": BACKUP_DIR,
         "gitea_backup_enabled": False,
+        "registry_backup_enabled": False,
     }
     values.update(overrides)
     return BackupSettings(**values)
@@ -267,6 +268,40 @@ async def test_gitea_backup_failure_records_error_and_incident(db: str, tmp_path
         ),
     )
     assert incidents and incidents[-1].title == "Gitea備份失敗"
+
+
+async def test_scheduled_backup_also_packs_registry(db: str, tmp_path: Path) -> None:
+    """#159：平台資料庫之後派 jb_one.backup.registry，另建一筆 kind=registry。"""
+    (tmp_path / "registry-data/docker/registry/v2/blobs").mkdir(parents=True)
+    settings = _settings(
+        db,
+        backup_dir=str(tmp_path / "backups"),
+        registry_backup_enabled=True,
+        registry_data_dir=str(tmp_path / "registry-data"),
+    )
+    with _eager(), override_backups(commands=FakeBackupCommands(), settings=settings):
+        assert run_scheduled_backup.apply().get() == "succeeded"
+    _, run = await _runs(db)
+    assert (run.kind, run.status, run.trigger) == ("registry", "succeeded", "scheduled")
+    assert run.location is not None
+    assert run.location.startswith(str(tmp_path / "backups" / "registry") + "/")
+    assert Path(run.location).exists() and run.details["pruned"] == []
+
+
+async def test_registry_backup_failure_records_error_and_audit(db: str, tmp_path: Path) -> None:
+    settings = _settings(
+        db,
+        backup_dir=str(tmp_path / "backups"),
+        registry_backup_enabled=True,
+        registry_data_dir=str(tmp_path / "missing"),
+    )
+    with _eager(), override_backups(commands=FakeBackupCommands(), settings=settings):
+        run_scheduled_backup.apply().get()
+    run = (await _runs(db))[-1]
+    assert (run.kind, run.status) == ("registry", "failed")
+    assert run.error is not None and "找不到 registry 資料目錄" in run.error
+    [audit] = await _audits(db, run.id)
+    assert audit.action == "ops.backup.failed" and audit.details["kind"] == "registry"
 
 
 async def test_unexpected_error_is_recorded_as_failure(db: str) -> None:

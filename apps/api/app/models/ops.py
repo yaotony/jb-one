@@ -1,7 +1,7 @@
 """維運（Phase 7）：資料庫備份紀錄、白名單修復動作、維運設定、維運報告。
 
-- `backup_runs`：每次備份（排程或手動）一筆。`kind` 目前只有 `postgres`（平台庫 pg_dump，#46）；
-  `gitea` 是母單 #43 預留的種類，之後的票才會寫入。
+- `backup_runs`：每次備份（排程或手動）一筆。`kind` 是 `postgres`（平台庫 pg_dump，#46）、
+  `gitea`（P7-h #60）或 `registry`（程式碼服務的 image，#159）。
 - 狀態：`queued`（手動觸發、等 worker 接手）→ `running` → `succeeded` | `failed`。排程備份由 worker
   直接建成 `running`。失敗另外寫稽核 `ops.backup.failed`；成功只寫這張表。
 - `location` 是備份檔在 worker 容器裡的路徑（備份 volume）；保留天數到期的檔案會被刪除，
@@ -31,7 +31,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
 
-BACKUP_KINDS = ("postgres", "gitea")
+BACKUP_KINDS = ("postgres", "gitea", "registry")
 BACKUP_STATUSES = ("queued", "running", "succeeded", "failed")
 BACKUP_TRIGGERS = ("scheduled", "manual")
 

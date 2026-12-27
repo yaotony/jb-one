@@ -255,7 +255,7 @@ P7-g（#50）在 MacBook（Docker Desktop、與其他工作共用）上的結果
 |---|---|---|---|---|---|---|---|
 | `NEEDS_VERIFY` | 主機全毀（在正式主機以外的測試主機做） | | | | | | |
 
-已知缺口：volume `registry-data`（程式碼服務的 image）沒有備份，主機全毀後有程式碼服務的應用要重新建置與發布（手冊第 7 步）。
+已補（#159）：volume `registry-data`（程式碼服務的 image）已納入每日備份與還原演練（`make backup-registry-now`、`make restore-registry-drill`，手冊第 7 步）。`NEEDS_VERIFY`：在真 compose 上打包、演練與還原到正式 volume 尚未跑過。
 
 ## 9. 內部試行紀錄
 
@@ -309,7 +309,7 @@ P7-g（#50）在 MacBook（Docker Desktop、與其他工作共用）上的結果
 
 ## 12. 已知限制與後續
 
-- **registry 沒有備份**：見第 8 節；建議另開票把 `registry-data` 納入備份或提供「從 repo 重建 image」的批次工具。
+- **registry 備份是整個 volume**（#159）：每份約等於 `registry-data` 的大小，image 多了以後要注意備份位置的容量（`REGISTRY_BACKUP_KEEP`）與打包時間（`BACKUP_TIMEOUT_SECONDS`）。
 - **觀察期的檢查在 `agents` 佇列**：AI 任務很多時，這一輪可能延後（過期的一輪會被丟掉，`expires`＝間隔）；若觀察期常常沒有結果，再評估獨立佇列。
 - **服務探測依賴 sandbox-worker**：建置佔滿 sandbox-worker 時探測沒有結果（算「不明」），觀察期在這段時間等於只看 runtime。
 - **白名單動作要等結果**：人工按 `restart_code_service`／`restore_test_environment` 時 API 最多等 120 秒才回應。

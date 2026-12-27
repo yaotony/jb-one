@@ -19,6 +19,10 @@
 #      而且只有 api（代理）、postgres（應用資料庫）、sandbox-worker（健康檢查）接在上面
 #  11. 弱點資料庫 volume `trivy-db`（P5-c #74）：名稱固定 jb-one-trivy-db；只有 ops-worker 可寫，
 #      sandbox-worker 一定要以唯讀掛載，其他服務都不能掛
+#  13. 備份服務的掛載限制（P7-h #60、#159）：gitea-backup-worker、registry-backup-worker 對來源 volume
+#      只能唯讀、只消費自己的佇列、不對外開 port、read_only、cap_drop ALL 且不加回、no-new-privileges；
+#      registry-data 只有 registry 可寫、只有 registry-backup-worker 唯讀掛載；還原演練對備份 volume
+#      唯讀，臨時服務不掛任何正式 volume
 #  12. Nginx 反向代理（P5-e1 #139，只在 prod 組合）：固定 tag、read_only、cap_drop ALL 且只加回
 #      NET_BIND_SERVICE、no-new-privileges、設定檔唯讀掛載、TLS 憑證唯讀掛載；**只有 nginx 發布 80／443**，
 #      其他服務發布的 port 一律只綁 127.0.0.1；api 與 runtime 的 FORWARDED_ALLOW_IPS 等於 nginx 在 edge 網路
@@ -156,6 +160,57 @@ for label in dev prod; do
     || fail "$label 組合唯讀掛載 trivy-db 的服務應該只有 sandbox-worker，實際是：${readers:-（沒有）}"
 done
 echo "trivy-db 只有 ops-worker 可寫，sandbox-worker 唯讀掛載"
+
+# 備份服務：來源 volume 唯讀、已加固、只消費自己的佇列
+drill_dev_json="$(render --profile restore-drill)"
+drill_prod_json="$(render -f docker-compose.yml -f docker-compose.prod.yml --profile restore-drill)"
+
+# mounts <json> <服務> → 排序後的 `volume:ro|rw` 清單
+mounts() {
+  jq -r --arg s "$2" '[(.services[$s].volumes // [])[] | "\(.source):\(if .read_only then "ro" else "rw" end)"] | sort | join(",")' <<<"$1"
+}
+
+for label in dev prod; do
+  json_var="${label}_json"
+  for entry in \
+    "gitea-backup-worker|gitea-backup|backups:rw,gitea-config:ro,gitea-data:ro" \
+    "registry-backup-worker|registry-backup|backups:rw,registry-data:ro"; do
+    IFS='|' read -r service queue expected <<<"$entry"
+    worker="$(jq -c --arg s "$service" '.services[$s] // empty' <<<"${!json_var}")"
+    [[ -n "$worker" ]] || fail "$label 組合缺少 $service"
+    actual="$(mounts "${!json_var}" "$service")"
+    [[ "$actual" == "$expected" ]] || fail "$label 組合的 $service 掛載應該是 ${expected}，實際是：$actual"
+    jq -e --arg q "--queues=$queue" '((.ports // []) | length == 0)
+      and (.read_only == true)
+      and ((.cap_drop // []) | index("ALL") != null)
+      and ((.cap_add // []) | length == 0)
+      and ((.security_opt // []) | any(. == "no-new-privileges:true"))
+      and ([(.command // [])[] | tostring] | any(. == $q))' \
+      <<<"$worker" > /dev/null || fail "$label 組合的 $service 缺少加固設定（無 port、read_only、cap_drop ALL、no-new-privileges、只聽 ${queue} 佇列）"
+    leaked="$(jq -r '[(.environment // {}) | keys[] | select(test("^(GITEA_ADMIN_TOKEN|JWT_SECRET|SERVICE_SIGNING_SECRET|SECRETS_ENCRYPTION_KEY|ANTHROPIC_API_KEY|ENTRA_CLIENT_SECRET)$"))] | join(",")' <<<"$worker")"
+    [[ -z "$leaked" ]] || fail "$label 組合的 $service 帶了不該有的憑證：$leaked"
+  done
+
+  drill_var="drill_${label}_json"
+  writers="$(jq -r '[.services | to_entries[] | select([(.value.volumes // [])[] | select(.source == "registry-data") | select((.read_only // false) | not)] | length > 0) | .key] | sort | join(",")' <<<"${!drill_var}")"
+  [[ "$writers" == "registry" ]] || fail "$label 組合可寫 registry-data 的服務應該只有 registry，實際是：${writers:-（沒有）}"
+  readers="$(jq -r '[.services | to_entries[] | select([(.value.volumes // [])[] | select(.source == "registry-data") | select(.read_only == true)] | length > 0) | .key] | sort | join(",")' <<<"${!drill_var}")"
+  [[ "$readers" == "registry-backup-worker" ]] \
+    || fail "$label 組合唯讀掛載 registry-data 的服務應該只有 registry-backup-worker，實際是：${readers:-（沒有）}"
+
+  for entry in \
+    "restore-drill|backups:ro" \
+    "restore-gitea-drill|backups:ro,restore-gitea-config:rw,restore-gitea-data:rw" \
+    "restore-registry-drill|backups:ro,restore-registry-data:rw" \
+    "restore-registry|restore-registry-data:rw"; do
+    IFS='|' read -r service expected <<<"$entry"
+    actual="$(mounts "${!drill_var}" "$service")"
+    [[ "$actual" == "$expected" ]] || fail "$label 組合的 $service 掛載應該是 ${expected}，實際是：${actual:-（沒有）}"
+    jq -e --arg s "$service" '.services[$s] | ((.ports // []) | length == 0) and ((.cap_add // []) | length == 0)' \
+      <<<"${!drill_var}" > /dev/null || fail "$label 組合的 $service 不可發布 port 或加 capability"
+  done
+done
+echo "備份服務對來源 volume 唯讀且已加固；registry-data 只有 registry 可寫；還原演練對備份唯讀、不掛正式 volume"
 
 # Nginx（P5-e1 #139）：唯一的對外入口，而且已加固；uvicorn 只信任它的 X-Forwarded-For
 nginx="$(jq -c '.services.nginx // empty' <<<"$prod_json")"

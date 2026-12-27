@@ -51,6 +51,17 @@ class BackupConfig(BaseSettings):
         description="Gitea 設定目錄（volume gitea-config，唯讀掛載；app.ini 含內部金鑰）",
     )
 
+    # ---- 內部 registry（#159）：每日排程在平台資料庫備份之後打包 registry-data ----
+    registry_backup_enabled: bool = Field(
+        default=True, description="每日排程是否也備份內部 registry（程式碼服務的 image）"
+    )
+    registry_data_dir: str = Field(
+        default="/data/registry", description="registry 儲存目錄（volume registry-data，唯讀掛載）"
+    )
+    registry_backup_keep: int = Field(
+        default=7, ge=1, le=365, description="保留最近幾份 registry 備份"
+    )
+
     @field_validator("backup_schedule")
     @classmethod
     def _check_schedule(cls, value: str) -> str:

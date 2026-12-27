@@ -8,7 +8,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-BackupKind = Literal["postgres", "gitea"]
+BackupKind = Literal["postgres", "gitea", "registry"]
 BackupStatus = Literal["queued", "running", "succeeded", "failed"]
 BackupTrigger = Literal["scheduled", "manual"]
 
