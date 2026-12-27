@@ -47,7 +47,8 @@ async def test_migration_0018_upgrades_and_downgrades(scratch_database: str) -> 
     with pytest.raises(asyncpg.CheckViolationError):
         await _execute(url, waiting_sql)
 
-    _ok(alembic_args("upgrade", "head"), url)
+    # 0025（P5-e1）之後 deployments.triggered_by、app_secrets.environment 必填，這裡停在 0024
+    _ok(alembic_args("upgrade", "0024"), url)
     assert "app_secrets" in await _tables(url)
     await _execute(url, waiting_sql)
     await _execute(

@@ -77,6 +77,7 @@ async def add_deployment(
                     app_version_id=version_id,
                     environment="test",
                     status=status,
+                    triggered_by="user",
                 )
             )
     finally:

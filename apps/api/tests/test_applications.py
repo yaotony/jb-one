@@ -394,6 +394,7 @@ async def test_versions_and_deployments_are_listed_newest_first(
                 application_id=app_id,
                 app_version_id=version_ids[1],
                 status="succeeded",
+                triggered_by="user",
                 deployed_by=owner_account.id,
                 plan={"ddl": ["CREATE TABLE x ()"]},
             ),

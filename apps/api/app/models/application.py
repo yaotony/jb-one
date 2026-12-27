@@ -3,16 +3,22 @@
 - `applications`：一個 Project 一個 Application（ADR-0003，`project_id` unique），
   建立 Project 時自動建立。`code` 是應用代碼（`^[a-z][a-z0-9_]*$`，2～40 字，
   Application DSL 的 AppCode），也是 Gitea repo 名稱；
-  `test_version_id` 指向測試環境目前的版本，`current_version_id` 預留給正式環境（Phase 5）。
+  `test_version_id` 指向測試環境目前的版本，`current_version_id` 指向正式環境目前的版本
+  （P5-e1 #139；只有 `jb_one_worker.production` 的正式部署會切換）。第一次正式部署成功時狀態改
+  `published`、記 `published_at`；之後的測試部署不會把狀態改回 `testing`。
   `gitea_repo`（`owner/name`）在 repo、分支保護、Agent token 全部完成後才填（ADR-0006）。
 - `app_versions`：一個版本＝一份 Application DSL（ADR-0001）＋每個程式碼服務的 image digest
   （`services`，ADR-0002）＋應用 repo 的 commit（`git_commit_hash`）。`version` 在同一應用內遞增。
-- `deployments`：部署紀錄，環境目前只有 `test`；`plan`／`log` 存 DDL 計畫與執行結果。
+- `deployments`：部署紀錄，環境 `test`／`production`（P5-e1 #139）；`plan`／`log` 存 DDL 計畫與
+  執行結果。`triggered_by` 記觸發來源；正式部署另有 `backup_path`（部署前的應用 schema 備份）、
+  回復的 `rollback_reason`、發布申請 `release_request_id`（P5-e2 建表後補 FK）。
+  同一個應用同時只能有一筆 queued／running 的正式部署（部分唯一索引）。
 - `app_role_assignments`：把使用者、部門（可含下層）或平台角色指派到 DSL 宣告的應用角色，三選一。
 - `app_repositories`：應用 repo 的建立狀態與加密的 Agent token。獨立成一張表，讓之後只給 worker
   讀（Phase 3 的 `runtime` 資料庫角色只 GRANT `applications`，碰不到這裡）。
 - `app_secrets`（P4-f #54）：程式碼服務 manifest 宣告的應用憑證，IT Admin 填寫、加密存放；
   部署時解密後注入服務 container 的環境變數。API 只回名稱與是否已設定。
+  依環境（`test`／`production`，P5-e1 #139）分開存放：正式環境的憑證只注入正式 container。
 """
 
 from __future__ import annotations
@@ -31,6 +37,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    Uuid,
     text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
@@ -38,11 +45,17 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
 
-APPLICATION_STATUSES = ("draft", "testing")
+APPLICATION_STATUSES = ("draft", "testing", "published")
 APP_VERSION_STATUSES = ("validated", "deployed", "superseded", "rejected")
 # 資安掃描（P5-c #74）：合併建置的 trivy_image 結果；沒有程式碼服務的版本是 not_applicable
 APP_VERSION_SCAN_STATUSES = ("not_run", "passed", "failed", "not_applicable")
-DEPLOYMENT_ENVIRONMENTS = ("test",)
+# QA（P5-b1 寫入、P5-e2 讀取；P5-e1 #139 只建欄位）
+APP_VERSION_QA_STATUSES = ("not_run", "running", "passed", "failed")
+DEPLOYMENT_ENVIRONMENTS = ("test", "production")
+# 部署的觸發來源（P5-e1 #139）：使用者在畫面操作、AI 任務、發布核准（P5-e2）、部署當下的自動回復、
+# 維運（P7-h 觀察期回復等）
+DEPLOYMENT_TRIGGERS = ("user", "agent", "release", "auto_rollback", "maintenance")
+SECRET_ENVIRONMENTS = ("test", "production")
 # waiting_secrets（P4-f #54）：版本缺少應用憑證，停在這裡不啟動 container；
 # IT Admin 補齊後自動重新排入
 DEPLOYMENT_STATUSES = ("queued", "running", "succeeded", "failed", "waiting_secrets")
@@ -81,6 +94,8 @@ class Application(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         ForeignKey("departments.id", ondelete="RESTRICT"), nullable=False, index=True
     )
     gitea_repo: Mapped[str | None] = mapped_column(String(200), nullable=True, unique=True)
+    # 第一次正式部署成功的時間（P5-e1 #139）
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class AppVersion(UUIDPrimaryKeyMixin, TimestampMixin, Base):
@@ -90,6 +105,7 @@ class AppVersion(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         CheckConstraint(_in("status", APP_VERSION_STATUSES), name="status_valid"),
         CheckConstraint("version > 0", name="version_positive"),
         CheckConstraint(_in("scan_status", APP_VERSION_SCAN_STATUSES), name="scan_status_valid"),
+        CheckConstraint(_in("qa_status", APP_VERSION_QA_STATUSES), name="qa_status_valid"),
     )
 
     application_id: Mapped[uuid.UUID] = mapped_column(
@@ -115,6 +131,7 @@ class AppVersion(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     )
     git_commit_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     scan_status: Mapped[str] = mapped_column(String(20), nullable=False, server_default="not_run")
+    qa_status: Mapped[str] = mapped_column(String(20), nullable=False, server_default="not_run")
 
 
 class Deployment(UUIDPrimaryKeyMixin, TimestampMixin, Base):
@@ -122,7 +139,14 @@ class Deployment(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __table_args__ = (
         CheckConstraint(_in("environment", DEPLOYMENT_ENVIRONMENTS), name="environment_valid"),
         CheckConstraint(_in("status", DEPLOYMENT_STATUSES), name="status_valid"),
+        CheckConstraint(_in("triggered_by", DEPLOYMENT_TRIGGERS), name="triggered_by_valid"),
         Index("ix_deployments_application_id_created_at", "application_id", "created_at"),
+        Index(
+            "uq_deployments_production_in_progress",
+            "application_id",
+            unique=True,
+            postgresql_where=text("environment = 'production' AND status IN ('queued', 'running')"),
+        ),
     )
 
     application_id: Mapped[uuid.UUID] = mapped_column(
@@ -148,6 +172,12 @@ class Deployment(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     )
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    triggered_by: Mapped[str] = mapped_column(String(20), nullable=False)
+    rollback_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # 正式部署前 pg_dump 的應用 schema 備份檔（`<BACKUP_DIR>/apps/<code>/<deployment_id>.dump`）
+    backup_path: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    # 發布申請（P5-e2 建表後補 FK）
+    release_request_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
 
 
 class AppRoleAssignment(UUIDPrimaryKeyMixin, TimestampMixin, Base):
@@ -225,13 +255,15 @@ class AppSecret(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 
     __tablename__ = "app_secrets"
     __table_args__ = (
-        UniqueConstraint("application_id", "name"),
+        UniqueConstraint("application_id", "environment", "name"),
         CheckConstraint(f"name ~ '{SECRET_NAME_PATTERN}'", name="name_format"),
+        CheckConstraint(_in("environment", SECRET_ENVIRONMENTS), name="environment_valid"),
     )
 
     application_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("applications.id", ondelete="CASCADE"), nullable=False
     )
+    environment: Mapped[str] = mapped_column(String(20), nullable=False)
     name: Mapped[str] = mapped_column(String(64), nullable=False)
     value_ciphertext: Mapped[str] = mapped_column(Text, nullable=False)
     updated_by: Mapped[uuid.UUID | None] = mapped_column(
