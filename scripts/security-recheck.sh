@@ -158,7 +158,7 @@ check_nginx() {
     fi
   done
   if ((${#files[@]} == 0)); then
-    record 略過 "$1" "找不到任何 Nginx 設定（infrastructure/nginx 目前只有 README）；上線前請以 --nginx-conf 指定正式設定"
+    record 略過 "$1" "找不到任何 Nginx 設定；上線前請以 --nginx-conf 指定正式設定"
     return
   fi
   local problems="" found
@@ -167,7 +167,8 @@ check_nginx() {
 import re
 import sys
 
-text = re.sub(r"#.*", "", open(sys.argv[1], encoding="utf-8").read())
+# 註解：行首或空白之後的 #（正規表示式裡的 [^#] 不算）
+text = re.sub(r"(?m)(^|[ \t])#[^\n]*", r"\1", open(sys.argv[1], encoding="utf-8").read())
 if "proxy_pass" not in text:
     sys.exit(0)
 blocked = re.compile(r"\bdeny\s+all\b|\breturn\s+(403|404)\b")
@@ -179,6 +180,89 @@ if not metrics_ok:
 for head, body in locations:
     if re.search(r"/health(?!/)", head) and not blocked.search(body):
         print("對外公開了 /health（含版本與環境名稱，只應開放 /health/live）")
+
+
+def blocks(text: str, start: int) -> int:
+    """從 start（`{` 的位置）找到對應的 `}`。"""
+    depth = 0
+    for i in range(start, len(text)):
+        if text[i] == "{":
+            depth += 1
+        elif text[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return i
+    return len(text)
+
+
+def servers(text: str) -> list[str]:
+    found = []
+    for match in re.finditer(r"\bserver\s*\{", text):
+        end = blocks(text, match.end() - 1)
+        found.append(text[match.end() : end])
+    return found
+
+
+def parse_locations(server: str) -> list[tuple[str, str, str]]:
+    result = []
+    for match in re.finditer(r"location\s+(=|\^~|~\*|~)?\s*([^\s{]+)\s*\{([^}]*)\}", server):
+        result.append((match.group(1) or "", match.group(2), match.group(3)))
+    return result
+
+
+def choose(locations: list[tuple[str, str, str]], uri: str) -> tuple[str, str, str] | None:
+    """照 Nginx 的規則選 location：完全相符 → 最長前綴（^~ 就停）→ 依序第一個 regex → 最長前綴。"""
+    for loc in locations:
+        if loc[0] == "=" and loc[1] == uri:
+            return loc
+    prefixes = [loc for loc in locations if loc[0] in ("", "^~") and uri.startswith(loc[1])]
+    longest = max(prefixes, key=lambda loc: len(loc[1]), default=None)
+    if longest is not None and longest[0] == "^~":
+        return longest
+    for loc in locations:
+        if loc[0] in ("~", "~*"):
+            flags = re.IGNORECASE if loc[0] == "~*" else 0
+            if re.search(loc[1], uri, flags):
+                return loc
+    return longest
+
+
+# 只給 compose 內部網路呼叫的端點（P5-e1 #139；清單見 infrastructure/nginx/README.md）：
+# 在每個有 proxy_pass 的 server 裡，這些網址都不能落到會轉送的 location
+internal = [
+    "/metrics",
+    "/health",
+    "/health/ready",
+    "/runtime/health/ready",
+    "/runtime/internal/deployments",
+    "/runtime/internal/apps/demo/test-data/reset",
+    "/runtime/internal/users/00000000-0000-0000-0000-000000000000/inbox",
+    "/runtime/internal/apps/demo/health",
+    "/api/v1/ops/alerts/webhook",
+    "/api/v1/automation/recipients/resolve",
+    "/api/v1/automation/runs/report",
+    "/api/v1/notifications/render",
+    "/api/v1/notifications/send",
+    "/api/v1/integrations/connections/00000000-0000-0000-0000-000000000000/resolve",
+    "/api/v1/integrations/connections/00000000-0000-0000-0000-000000000000/invoke",
+]
+public = ["/health/live", "/runtime/health/live", "/api/v1/auth/login", "/runtime/prod/apps/demo/manifest"]
+for server in servers(text):
+    if "proxy_pass" not in server or not re.search(r"listen\s+[^;]*443", server):
+        continue
+    locs = parse_locations(server)
+    for uri in internal:
+        loc = choose(locs, uri)
+        if loc is not None and "proxy_pass" in loc[2] and not blocked.search(loc[2]):
+            print(f"內部端點 {uri} 會被轉送（location {loc[0]} {loc[1]}）")
+    for uri in public:
+        loc = choose(locs, uri)
+        if loc is None or "proxy_pass" not in loc[2]:
+            print(f"{uri} 沒有轉送（應該對外開放）")
+    if "ticket=" not in text:
+        print("access log 沒有遮蔽 ticket query string")
+    if "limit_req " not in server:
+        print("沒有任何 limit_req（runtime、登入與 refresh 要限流）")
 PY
 )"
     [[ -z "$found" ]] || problems+="${f}：${found//$'\n'/、}；"
@@ -186,7 +270,7 @@ PY
   if [[ -n "$problems" ]]; then
     record 失敗 "$1" "$problems"
   else
-    record 通過 "$1" "檢查 ${#files[@]} 個 Nginx 設定檔：/metrics 已擋、/health 未公開"
+    record 通過 "$1" "檢查 ${#files[@]} 個 Nginx 設定檔：/metrics、/health 與內部端點都已擋，ticket 已遮蔽，有限流"
   fi
 }
 
@@ -224,7 +308,7 @@ run_check gitleaks "Secret 掃描（gitleaks，含完整 git 歷史）" check_gi
 run_check pip-audit "Python 相依套件弱點（pip-audit）" check_pip_audit
 run_check pnpm-audit "前端相依套件弱點（pnpm audit）" check_pnpm_audit
 run_check compose "Compose 暴露面（port、固定 tag、/metrics、假 Provider）" check_compose
-run_check nginx "Nginx 暴露面（/metrics、/health）" check_nginx
+run_check nginx "Nginx 暴露面（/metrics、/health、內部端點、ticket、限流）" check_nginx
 run_check live "已部署環境探測（/metrics、/health、/docs）" check_live
 
 pass=0 fail=0 skip=0

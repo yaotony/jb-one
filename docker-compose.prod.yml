@@ -18,7 +18,12 @@
 #   base image 的 tag 一律固定（SANDBOX_PYTHON_IMAGE／SANDBOX_NODE_IMAGE／SANDBOX_POSTGRES_IMAGE／
 #   SANDBOX_SECURITY_IMAGE）；ops-worker 要能連到 Trivy DB 的來源（或 SECURITY_DB_REPOSITORY 的內部鏡像）
 # - Gitea：GITEA_ROOT_URL 必填（對外網址）；GITEA_ADMIN_TOKEN 首次啟動後產生再填（見 docs/DEVELOPMENT.md）
-# - PostgreSQL、Redis、n8n 不對主機開 port；registry 只綁 127.0.0.1（主機 Docker daemon 推送與拉取程式碼服務 image，P4-f #54）；api、web、gitea 只綁 127.0.0.1，由反向代理（Nginx，之後的票）對外
+# - PostgreSQL、Redis、n8n 不對主機開 port；registry 只綁 127.0.0.1（主機 Docker daemon 推送與拉取程式碼服務 image，P4-f #54）；api、web、runtime、gitea 只綁 127.0.0.1（維運在主機上檢查用）
+# - Nginx 反向代理（P5-e1 #139，infrastructure/nginx/）：prod 組合中**只有 nginx 對外發布 80／443**；
+#   TLS 憑證由主機檔案掛入（NGINX_TLS_CERT_FILE、NGINX_TLS_KEY_FILE 必填）；nginx 在 `edge` 網路有固定位址
+#   （NGINX_EDGE_IP，預設 172.31.250.10，子網 EDGE_SUBNET），api 與 runtime 的 uvicorn 只信任這個位址的
+#   X-Forwarded-For（FORWARDED_ALLOW_IPS）。web image 的 NEXT_PUBLIC_API_URL、NEXT_PUBLIC_RUNTIME_URL 都設成
+#   對外的 https origin（同一個網域：/api/ 與 /runtime/ 由 Nginx 轉送），CORS_ORIGINS 也是這個 origin
 # - 知識庫（#70）：api／worker 的 embedding 與 KNOWLEDGE_* 變數由基底 compose 轉進（共用 api-environment）；
 #   volume `knowledge` 也在基底宣告。要用 embedding 需在 .env 設 VOYAGE_API_KEY；AI_EMBEDDING_DIMENSIONS
 #   在第一次 `make migrate`（migration 0021）建立 vector(N) 時固定，之後改它必須新增 migration 並重新處理全部文件
@@ -69,8 +74,14 @@ services:
       # 外部連線憑證的加密金鑰（base64 32 bytes）：正式環境必填，沒設定 api 不會啟動
       INTEGRATIONS_ENCRYPTION_KEY: ${INTEGRATIONS_ENCRYPTION_KEY:?請設定 INTEGRATIONS_ENCRYPTION_KEY（base64 32 bytes）}
       RUNTIME_INTERNAL_SECRET: ${RUNTIME_INTERNAL_SECRET:?請設定 RUNTIME_INTERNAL_SECRET（runtime 內部介面共享密鑰，至少 32 字元）}
+      # uvicorn 的 --forwarded-allow-ips：只信任 Nginx 的固定位址送來的 X-Forwarded-For（P5-e1 #139）
+      FORWARDED_ALLOW_IPS: ${NGINX_EDGE_IP:-172.31.250.10}
     ports:
       - "127.0.0.1:${API_HOST_PORT:-8000}:8000"
+    networks:
+      - default
+      - code-services
+      - edge
 
   runtime:
     # Metadata Runtime（#82）：與 api 同一個固定版本 image；只綁 127.0.0.1:8001，由反向代理對外，
@@ -85,8 +96,12 @@ services:
       JWT_SECRET: ${JWT_SECRET:?請設定 JWT_SECRET（與 api 相同，至少 32 字元）}
       CORS_ORIGINS: ${CORS_ORIGINS:?請設定 CORS_ORIGINS（前端 origin，逗號分隔）}
       RUNTIME_INTERNAL_SECRET: ${RUNTIME_INTERNAL_SECRET:?請設定 RUNTIME_INTERNAL_SECRET（runtime 內部介面共享密鑰，至少 32 字元）}
+      FORWARDED_ALLOW_IPS: ${NGINX_EDGE_IP:-172.31.250.10}
     ports:
       - "127.0.0.1:${RUNTIME_HOST_PORT:-8001}:8001"
+    networks:
+      - default
+      - edge
 
   worker:
     # 與 api 同一個固定版本 image（ENGINE_VERSION 在 CI build 時寫入）
@@ -182,6 +197,55 @@ services:
     pull_policy: missing
     ports:
       - "127.0.0.1:${WEB_HOST_PORT:-3000}:3000"
+    networks:
+      - default
+      - edge
+
+  # ---- 反向代理（P5-e1 #139）：唯一對外發布 80／443 的服務，設定見 infrastructure/nginx/ ----
+  nginx:
+    image: nginxinc/nginx-unprivileged:1.30.6-alpine3.24
+    depends_on:
+      api:
+        condition: service_healthy
+      runtime:
+        condition: service_healthy
+      web:
+        condition: service_healthy
+    ports:
+      - "${NGINX_HTTP_PORT:-80}:80"
+      - "${NGINX_HTTPS_PORT:-443}:443"
+    volumes:
+      - ./infrastructure/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ${NGINX_TLS_CERT_FILE:?請設定 NGINX_TLS_CERT_FILE（TLS 憑證鏈檔案的主機路徑）}:/etc/nginx/tls/fullchain.pem:ro
+      - ${NGINX_TLS_KEY_FILE:?請設定 NGINX_TLS_KEY_FILE（TLS 私鑰檔案的主機路徑）}:/etc/nginx/tls/privkey.pem:ro
+    # image 以 uid 101 執行；容器內的低號 port 靠 ip_unprivileged_port_start，能力只留 NET_BIND_SERVICE
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    security_opt:
+      - no-new-privileges:true
+    sysctls:
+      net.ipv4.ip_unprivileged_port_start: 0
+    networks:
+      edge:
+        ipv4_address: ${NGINX_EDGE_IP:-172.31.250.10}
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/health/live"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+        labels: com.docker.compose.service,com.docker.compose.project
+    restart: unless-stopped
 
   # ---- 監控（profile monitoring，#45）：固定版本 ----
   prometheus:
@@ -219,6 +283,13 @@ services:
       APP_ENV: production
       RUNTIME_DB_PASSWORD: ${RUNTIME_DB_PASSWORD:?請設定 RUNTIME_DB_PASSWORD（runtime 資料庫角色密碼，至少 16 字元英數）}
       RUNTIME_ADMIN_DB_PASSWORD: ${RUNTIME_ADMIN_DB_PASSWORD:?請設定 RUNTIME_ADMIN_DB_PASSWORD（runtime_admin 資料庫角色密碼，至少 16 字元英數）}
+
+networks:
+  # Nginx 與它轉送的 web、api、runtime；固定子網讓 uvicorn 只信任 Nginx 的位址
+  edge:
+    ipam:
+      config:
+        - subnet: ${EDGE_SUBNET:-172.31.250.0/24}
 
 configs:
   metrics_token:

@@ -21,8 +21,8 @@
   （`waiting_user`＋`waiting_reason=confirm_documents`，#86），這視為正常結束（結束碼 0）。
 - `generate-deploy`（#86）：真實模式在閘門後把 `result.documents` 的六份文件逐一
   `POST /specifications/{id}/confirm`、再 `POST /ai/tasks/{id}/continue`，訂閱 SSE 直到父任務
-  succeeded 或停在 `confirm_contract`，印出版本號、deployment 狀態與 `/apps/{code}`，再用登入 token 打
-  runtime `GET {AI_SMOKE_RUNTIME_URL 或 http://127.0.0.1:8001}/runtime/apps/{code}/manifest?env=test`，
+  succeeded 或停在 `confirm_contract`，印出版本號、deployment 狀態與 `/apps/{code}/test`，再用登入 token 打
+  runtime `GET {AI_SMOKE_RUNTIME_URL 或 http://127.0.0.1:8001}/runtime/test/apps/{code}/manifest`，
   印出選單與頁面數。`--dry-run` 則在程序內用假 Provider 與 `sample_fragments()` 跑四個 DSL Agent
   （應用架構、資料模型、UI 生成、流程）、組裝並驗證 DSL，不部署。
 
@@ -804,11 +804,9 @@ def report_deployment(
     deployment = api_data(client.get(f"/api/v1/deployments/{info['deployment_id']}"), "查詢部署")
     result.deployment_status = deployment["status"]
     log(f"應用版本 v{result.app_version}；部署 {result.deployment_status}；{result.app_url}")
-    manifest_url = f"{settings['runtime_url']}/runtime/apps/{result.app_code}/manifest"
+    manifest_url = f"{settings['runtime_url']}/runtime/test/apps/{result.app_code}/manifest"
     try:
-        response = client.get(
-            manifest_url, params={"env": "test"}, headers={"Accept": "application/json"}
-        )
+        response = client.get(manifest_url, headers={"Accept": "application/json"})
         body = response.json()
     except Exception as exc:  # runtime 沒啟動等
         log(f"讀不到 runtime manifest（{type(exc).__name__}）：{manifest_url}")
