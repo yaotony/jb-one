@@ -202,6 +202,20 @@ AI 任務的「測試環境部署」階段合併 PR 之前的條件。Phase 4 �
 
 _避免使用_：密碼、環境變數（指這個概念時）。
 
+## 應用 API 金鑰
+
+外部系統呼叫應用資料 API（runtime 的 `entities/{entity}/records`）用的憑證，綁定一個應用的一個環境（測試金鑰 `jbk_test_…`、正式金鑰 `jbk_prod_…`）。Project owner 或 `applications.manage` 在應用明細的「API」分頁建立，明文只在建立時顯示一次，平台只存雜湊；可以設定[權限碼](#api-權限碼)、速率限制與有效期，可撤銷。寫入的資料以建立金鑰的人為建立者。和[應用憑證](#應用憑證)方向相反：應用憑證是**我們**呼叫外部系統用的，API 金鑰是**外部系統**呼叫我們用的。見 `docs/SECURITY.md`「應用 API 金鑰」。
+
+_避免使用_：token、access token（那是平台登入的 token）、API key（指這個概念時）。
+
+## API 權限碼
+
+[應用 API 金鑰](#應用-api-金鑰)上列的授權，格式 `<實體代碼>:<動作>`（`read`、`create`、`update`、`delete`），例如 `work_request:read`。只能核發 DSL `permissions` 至少一個角色有的組合；金鑰沒有資料列範圍，有權限碼就是該實體這個動作的全部資料。和平台的權限碼（`applications.manage` 這種，給平台使用者的角色）是兩回事。
+
+## API 呼叫紀錄
+
+每次用[應用 API 金鑰](#應用-api-金鑰)呼叫資料 API 的紀錄（`app_api_calls`）：時間、金鑰、方法、路徑、狀態碼、耗時、來源 IP、Request ID，包含被拒絕（401、403、429）的呼叫。保留 `API_CALL_RETENTION_DAYS` 天。
+
 ## 自動退回
 
 部署時，新版本的程式碼服務起不來或沒通過健康檢查，平台自動建立一筆 `rollback_from` 的部署，把環境切回上一版（測試環境的 `applications.test_version_id`、正式環境的 `current_version_id` 本來就沒有切換）。正式環境的自動退回在 schema 套用之後任何一步失敗都會觸發（`triggered_by=auto_rollback`），第一次發布沒有上一版時只標失敗。手動切回舊版叫「回復」（`POST /applications/{id}/environments/test/rollback`）。

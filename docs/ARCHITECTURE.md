@@ -84,7 +84,7 @@ P4-e（#53）加入程式碼階段：服務合約確認後，`worker` 依序執�
 | shared-types | `packages/shared-types` | 前後端共用型別（含 SSE 事件型別），對齊 `apps/api/app/schemas/` |
 | codegen | `apps/generator/code`（`jb_one_codegen`） | 程式碼服務模板（api＝FastAPI、page＝Next.js）、`jb-one.manifest.json` 的建置與驗證、代理簽章協定 v1（`signing.py` 只用標準函式庫，渲染 api 模板時原封不動複製進服務）、應用專屬衍生金鑰。api 以 path dependency 安裝。見 [CODE_SERVICES.md](CODE_SERVICES.md) |
 | application-dsl | `packages/application-dsl` | Python 套件 `jb_one_dsl`：Application DSL 的 JSON Schema（`dsl_version` 1.0）、Pydantic 模型、`validate()`／`load_dsl()`、MVP 範例 DSL；api 與 agent-engine 以 path dependency 安裝。TypeScript 型別在 `packages/shared-types`。見 [APPLICATION_DSL.md](APPLICATION_DSL.md) |
-| database | `database/` | Alembic migration `0001`～`0007`、`0009`～`0028`（鏈：0009 → 0011～0016 → 0010 → 0017 → 0018 → 0019 → 0020 → 0021 → 0022 → 0023 → 0024 → 0025 → 0026 → 0027 → 0028；`0019`～`0023` 是 Phase 6 的事件 outbox、外部連線、知識庫、自動化流程、通知，`0024` 是 P5-c #74 的資安掃描閘門，`0025` 是 P5-e1 #139 的應用正式環境：部署、憑證、版本欄位，資料表數不變，`0026` 是 P5-e2 #77 的發布申請：`release_requests`、`release_approvals`，`0027` 是 P5-b1 #75 的 QA 執行：`qa_runs`、`test_cases`、`test_results`，`0028` 是 P6-a2 #68 讓 runtime 寫 `event_outbox` 的權限與 RLS，資料表數不變）；共 56 張資料表，見 `ERD.md`。冪等 seed（含 12 個 Agent；`SEED_DEMO_FLOW_PROJECT_ID` 有設定時寫入示範流程草稿）、`vector` 擴充初始化 |
+| database | `database/` | Alembic migration `0001`～`0007`、`0009`～`0029`（鏈：0009 → 0011～0016 → 0010 → 0017 → 0018 → 0019 → 0020 → 0021 → 0022 → 0023 → 0024 → 0025 → 0026 → 0027 → 0028 → 0029；`0019`～`0023` 是 Phase 6 的事件 outbox、外部連線、知識庫、自動化流程、通知，`0024` 是 P5-c #74 的資安掃描閘門，`0025` 是 P5-e1 #139 的應用正式環境：部署、憑證、版本欄位，資料表數不變，`0026` 是 P5-e2 #77 的發布申請：`release_requests`、`release_approvals`，`0027` 是 P5-b1 #75 的 QA 執行：`qa_runs`、`test_cases`、`test_results`，`0028` 是 P6-a2 #68 讓 runtime 寫 `event_outbox` 的權限與 RLS，資料表數不變，`0029` 是 P6-d2 #67 的應用 API 金鑰：`app_api_keys`、`app_api_calls`）；共 58 張資料表，見 `ERD.md`。冪等 seed（含 12 個 Agent；`SEED_DEMO_FLOW_PROJECT_ID` 有設定時寫入示範流程草稿）、`vector` 擴充初始化 |
 | postgres、redis | `docker-compose.yml` | 只在 compose 內部網路；開發 override 才綁 `127.0.0.1` |
 | gitea | `docker-compose.yml`（`gitea/gitea:28.5.0-rootless`） | 內部 Gitea（ADR-0006），每個 Application 一個私有 repo（org `jb-one-apps`）。SQLite，資料在 volume `gitea-data`、設定在 `gitea-config`；不開註冊、未登入看不到內容、沒有 SSH、不用 Gitea Actions。開發綁 `127.0.0.1:3001` |
 | registry | `docker-compose.yml`（`registry:3.1.5`） | 內部 image registry（`registry:5000`），資料在 volume `registry-data`；正式環境不對主機開 port，開發綁 `127.0.0.1:5001` |
@@ -473,6 +473,30 @@ sequenceDiagram
 - **執行**（worker `qa_runs.py`，Celery 任務 `jb_one.run_qa`，`agents` 佇列；只用 HTTP 呼叫 runtime，不需要 Docker）：每個案例逾時 `QA_CASE_TIMEOUT_SECONDS`、整次 `QA_RUN_TIMEOUT_SECONDS`、上限 `QA_MAX_CASES`；每個案例之前與每次呼叫 runtime 之前檢查取消，取消後不再呼叫 runtime。完整日誌寫 `QA_LOG_ROOT/<application_id>/<qa_run_id>.log`（逐行時間、遮罩）。runtime 不可用或 prepare 失敗是 `error`（平台問題，`qa_status` 回到 `not_run`）。
 - **任務樹的位置**：`testing`（A09）是 `STAGES` 的最後一個，`agent` 種類的平台邏輯階段：`deployment` 成功之後、或程式碼階段全部 skipped 時接在架構設計之後，對當時的 `test_version_id` 在**同一個 worker 程序內**執行一次 QA（`qa_stage_runtime.py`，同 `app_release` 的部署，不排 Celery 再輪詢）。QA 沒有通過：子任務與父任務 `failed`（`qa_failed`），應用已經在測試環境可以試用，只是不能申請發布。
 - **web**：工作區任務樹的「測試」階段卡（各類型通過、失敗數與 QA 執行連結）、應用明細的「測試」分頁（執行列表、明細、日誌下載、重新執行、取消）、版本頁的 `qa_status`、QA 中心 `/qa`（全平台最近的執行與各應用最近 30 天的通過率）。
+
+## 應用對外 API 與 API 金鑰（P6-d2 #67）
+
+外部系統（ERP、報表工具等）只能透過應用的資料 API 交換資料（規格 4.2、ADR-0004）：不連資料庫、不經 Agent。平台 api 管金鑰，runtime 驗金鑰與記錄呼叫。
+
+```mermaid
+flowchart LR
+    EXT["外部系統<br/>Authorization: Bearer jbk_prod_…"] --> NG["Nginx<br/>/runtime/ 依來源 IP 限流"]
+    NG --> RT["runtime<br/>entities/{entity}/records"]
+    RT -->|"key_hash 查表（runtime 角色，欄位層級 SELECT）"| PG[("app_api_keys")]
+    RT -->|"每把金鑰滑動視窗"| RD[("Redis")]
+    RT -->|"SET LOCAL ROLE app_&lt;code&gt;"| APP[("應用 schema")]
+    RT -.->|"佇列＋每秒批次 INSERT"| CALLS[("app_api_calls")]
+    WEB["web：應用明細 › API 分頁"] --> API["api<br/>/applications/{id}/api-keys、api-calls、openapi.json"]
+    API --> PG
+    API --> CALLS
+    OPS["ops-worker<br/>每小時清除過期紀錄"] --> CALLS
+```
+
+- **身分來源**：金鑰是 runtime 的第三種身分來源（平台 access token、QA 身分夾具之外），只接在 records 的六個路由（`records.context.load_request_context(allow_api_key=True)`）。認證後的 `RequestContext` 帶 `api_key`，`action_scopes()` 改由權限碼決定（一律 `all` 範圍），其餘處理管線（驗證、寫入、異動紀錄、事件）完全共用；寫入以建立金鑰的人為操作人。
+- **權限碼**：`<實體>:<動作>`（`jb_one_runtime/api_keys/codes.py`），只能核發 DSL 至少一個角色有的組合；api 建立時與 runtime 請求時用同一份程式判斷。
+- **速率限制**：Nginx 依來源 IP（全部 `/runtime/`，擋單一來源的洪水）＋ runtime 依金鑰（Redis 滑動視窗，`rate_limit_per_minute`，429＋`Retry-After`），分工見 `infrastructure/nginx/README.md`。
+- **呼叫紀錄**：`ApiCallLogMiddleware` 在回應後把紀錄丟進記憶體佇列，lifespan 的背景任務每秒批次寫入（不拖慢請求、失敗只記 warning）；保留期限由 ops-worker 清除（runtime 沒有 DELETE 權限）。
+- **OpenAPI**：`jb_one_runtime/openapi.py` 由環境目前版本的 DSL 產生（實體 CRUD、查詢參數、錯誤格式、Bearer 安全定義），api 的 `GET /applications/{id}/openapi.json` 提供給前端的「API」分頁。
 
 ## 程式碼服務的合併與測試環境部署（P4-f #54）
 

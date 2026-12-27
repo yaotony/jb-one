@@ -236,6 +236,28 @@ P5-e2（#77，ADR-0008）起，把應用版本放上正式環境一律走「發�
 **`code` 申請停在 `owner_approved`，沒有人可以核准**
 IT Admin 階段不能是申請者，也不能是 owner 階段的核准者；只剩一位 IT Admin 且他剛好是其中一個時沒人能核准。請另一位有 `releases.approve.admin` 的人核准，或由申請者取消後重新安排。
 
+## 應用 API 金鑰與呼叫紀錄
+
+外部系統用[應用 API 金鑰](../GLOSSARY.md#應用-api-金鑰)呼叫應用資料 API（P6-d2 #67）。金鑰由 Project owner 或應用管理者在「應用程式中心 › 應用明細 › API」建立、撤銷；規則見 `docs/API_SPEC.md`「應用對外 API 金鑰、呼叫紀錄與 OpenAPI」、資安考量見 `docs/SECURITY.md`「應用 API 金鑰」。
+
+### 呼叫紀錄的保留
+
+- runtime 把每次金鑰呼叫寫進 `app_api_calls`（記憶體佇列、每秒批次寫入；runtime 重啟時最多遺失幾秒的紀錄）。
+- ops-worker 的 beat 任務 `jb_one.ops.purge_api_calls` **每小時**刪除超過 `API_CALL_RETENTION_DAYS` 天（預設 90，1～3650）的紀錄，每批 5000 筆一個交易，不會長時間鎖表。ops-worker 沒在跑時紀錄只會累積、不會遺失。
+- 容量估算：一筆約 250 bytes（含索引約 500 bytes）；每天 10 萬次呼叫、保留 90 天約 4.5 GB。量大時調短保留天數，或請外部系統改用列表的 `page_size`（最多 100）減少呼叫次數。
+- 要留更久（例如稽核需求）：保留天數調大，或在清除前用 `pg_dump --table=app_api_calls` 另存。
+
+| 環境變數 | 預設 | 說明 |
+|---|---|---|
+| `API_CALL_RETENTION_DAYS` | `90` | 呼叫紀錄保留天數（ops-worker 讀；格式錯誤時啟動失敗） |
+
+### 常見問題
+
+- **外部系統一直收到 401**：在「API」分頁看金鑰狀態（已撤銷、已過期），以及呼叫紀錄的狀態碼與路徑。測試金鑰（`jbk_test_…`）只能打 `/runtime/test/…`，正式金鑰（`jbk_prod_…`）只能打 `/runtime/prod/…`；建立金鑰的人被停用後金鑰也會 401，要由其他管理者重建。
+- **收到 429**：超過金鑰的 `rate_limit_per_minute`，照回應的 `Retry-After` 秒數重試；需要更高的額度就建立新金鑰（速率建立後不能改）並撤銷舊的。整個來源 IP 太頻繁時是 Nginx 的限流（`/runtime/` 每秒 50 次，見 `infrastructure/nginx/README.md`）。
+- **呼叫紀錄沒有出現**：紀錄最多晚幾秒寫入；查不到的金鑰（打錯字）不會記錄。runtime 日誌出現 `api_call_log_write_failed`／`api_call_log_queue_full` 表示資料庫寫不進去。
+- **金鑰外洩**：立刻撤銷（下一個請求就 401），再用呼叫紀錄的來源 IP、路徑與時間追查影響範圍；有寫入權限碼時，從異動紀錄的 comment（「經由API 金鑰…」）找出被改過的資料。
+
 ## 異常紀錄與告警
 
 每一個告警都變成一筆可以追蹤到關閉的「異常紀錄」（#48）。來源有兩種，最後都走同一個建立／合併邏輯：
