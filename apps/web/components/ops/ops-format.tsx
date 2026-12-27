@@ -83,12 +83,16 @@ export const REMEDIATION_ACTION_NAME: Record<string, string> = {
   rerun_task: "重跑任務",
   purge_expired_queue: "清除過期佇列訊息",
   release_temp_attachments: "釋放附件暫存檔",
+  restart_code_service: "重啟不健康的程式碼服務",
+  restore_test_environment: "回復測試環境失敗部署",
 };
 
 export const REMEDIATION_TARGET_TYPE_LABEL: Record<string, string> = {
   agent_task: "Agent 任務",
   queue: "佇列",
   attachment_temp: "附件暫存檔",
+  code_service: "程式碼服務",
+  test_environment: "測試環境",
 };
 
 export const TRIGGERED_BY_LABEL: Record<string, string> = { agent: "Agent", user: "人工" };

@@ -293,13 +293,40 @@ describe("異常詳情：A12 處置按鈕", () => {
   });
 });
 
+const connection = (id: string, name: string, type: "teams_webhook" | "smtp") => ({
+  id,
+  name,
+  type,
+  status: "active",
+  config: {},
+  credentials_set: true,
+  credential_hint: null,
+  allowed_project_ids: [],
+  last_tested_at: null,
+  last_test_ok: null,
+  last_test_message: null,
+  created_by: null,
+  updated_by: null,
+  created_at: "2026-12-01T00:00:00Z",
+  updated_at: "2026-12-01T00:00:00Z",
+});
+
+const CONNECTIONS = {
+  "GET /api/v1/integrations/connections": ({ url }: { url: URL }) =>
+    ok(
+      url.searchParams.get("type") === "smtp"
+        ? [connection("c-smtp", "公司 SMTP", "smtp")]
+        : [connection("c-teams", "維運 Teams 頻道", "teams_webhook")],
+    ),
+};
+
 describe("維運設定頁 /ops/settings", () => {
   beforeEach(() => {
     permissions = [...IT_ADMIN];
   });
 
   it("載入：總開關、預設上限、白名單動作表、A12 狀態與 Agent 管理連結", async () => {
-    mockApi({ "GET /api/v1/ops/settings": () => ok(opsSettings()) });
+    mockApi({ ...CONNECTIONS, "GET /api/v1/ops/settings": () => ok(opsSettings()) });
     render(<SettingsRoute />);
     expect(screen.getByRole("heading", { level: 1, name: "維運設定" })).toBeInTheDocument();
 
@@ -322,6 +349,7 @@ describe("維運設定頁 /ops/settings", () => {
   it("暫停自動修復要先確認；取消不變更；確認後儲存送出 auto_remediation_enabled=false", async () => {
     const user = userEvent.setup();
     const { calls } = mockApi({
+      ...CONNECTIONS,
       "GET /api/v1/ops/settings": () => ok(opsSettings()),
       "PUT /api/v1/ops/settings": () => ok(opsSettings({ auto_remediation_enabled: false })),
     });
@@ -350,6 +378,7 @@ describe("維運設定頁 /ops/settings", () => {
   it("改預設上限、動作啟用與動作上限：只送有變的欄位；上限留白＝null", async () => {
     const user = userEvent.setup();
     const { calls } = mockApi({
+      ...CONNECTIONS,
       "GET /api/v1/ops/settings": () => ok(opsSettings()),
       "PUT /api/v1/ops/settings": () => ok(opsSettings({ hourly_limit_default: 6 })),
     });
@@ -375,7 +404,7 @@ describe("維運設定頁 /ops/settings", () => {
 
   it("上限超出 1～20 不送出並提示", async () => {
     const user = userEvent.setup();
-    const { calls } = mockApi({ "GET /api/v1/ops/settings": () => ok(opsSettings()) });
+    const { calls } = mockApi({ ...CONNECTIONS, "GET /api/v1/ops/settings": () => ok(opsSettings()) });
     render(<SettingsRoute />);
     const def = await screen.findByLabelText("每小時上限預設");
     await user.clear(def);
@@ -388,6 +417,7 @@ describe("維運設定頁 /ops/settings", () => {
   it("儲存失敗顯示後端訊息", async () => {
     const user = userEvent.setup();
     mockApi({
+      ...CONNECTIONS,
       "GET /api/v1/ops/settings": () => ok(opsSettings()),
       "PUT /api/v1/ops/settings": () => fail(422, "VALIDATION_ERROR", "上限不合法"),
     });
@@ -395,6 +425,163 @@ describe("維運設定頁 /ops/settings", () => {
     await user.click(await screen.findByRole("switch", { name: "啟用 重跑任務" }));
     await user.click(screen.getByRole("button", { name: "儲存" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("上限不合法");
+  });
+
+  it("載入：顯示觀察期與通知路由的目前值", async () => {
+    mockApi({ ...CONNECTIONS, "GET /api/v1/ops/settings": () => ok(opsSettings()) });
+    render(<SettingsRoute />);
+    expect(await screen.findByLabelText("觀察期（分鐘）")).toHaveValue(10);
+    expect(screen.getByLabelText("連續失敗門檻")).toHaveValue(3);
+    expect(screen.getByText("0 表示不觀察", { exact: false })).toBeInTheDocument();
+    expect(screen.getByLabelText("嚴重 送 Teams")).toBeChecked();
+    expect(screen.getByLabelText("中 送 Teams")).not.toBeChecked();
+    expect(screen.getByLabelText("中 送 平台內通知")).toBeChecked();
+    expect(screen.getByLabelText("低 送 Email")).not.toBeChecked();
+    expect(await screen.findByRole("option", { name: "維運 Teams 頻道" })).toBeInTheDocument();
+    expect(await screen.findByRole("option", { name: "公司 SMTP" })).toBeInTheDocument();
+    // 勾了 Teams／Email 但沒指定連線：提示
+    expect(screen.getAllByText("沒有指定連線，這個管道不會送出")).toHaveLength(2);
+  });
+
+  it("改觀察期：只送 observation", async () => {
+    const user = userEvent.setup();
+    const { calls } = mockApi({
+      ...CONNECTIONS,
+      "GET /api/v1/ops/settings": () => ok(opsSettings()),
+      "PUT /api/v1/ops/settings": () => ok(opsSettings({ observation: { minutes: 15, failure_threshold: 3 } })),
+    });
+    render(<SettingsRoute />);
+    const minutes = await screen.findByLabelText("觀察期（分鐘）");
+    await user.clear(minutes);
+    await user.type(minutes, "15");
+    await user.click(screen.getByRole("button", { name: "儲存" }));
+    expect(await screen.findByRole("status")).toHaveTextContent("維運設定已儲存");
+    expect(JSON.parse(calls.find((c) => c.method === "PUT")!.body!)).toEqual({
+      observation: { minutes: 15, failure_threshold: 3 },
+    });
+  });
+
+  it("觀察期超出範圍不送出", async () => {
+    const user = userEvent.setup();
+    const { calls } = mockApi({ ...CONNECTIONS, "GET /api/v1/ops/settings": () => ok(opsSettings()) });
+    render(<SettingsRoute />);
+    const minutes = await screen.findByLabelText("觀察期（分鐘）");
+    await user.clear(minutes);
+    await user.type(minutes, "1441");
+    await user.click(screen.getByRole("button", { name: "儲存" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("0～1440");
+    expect(calls.some((c) => c.method === "PUT")).toBe(false);
+  });
+
+  it("改路由勾選與連線：送完整 severities 與兩個連線 id；指定連線後提示消失", async () => {
+    const user = userEvent.setup();
+    const { calls } = mockApi({
+      ...CONNECTIONS,
+      "GET /api/v1/ops/settings": () => ok(opsSettings()),
+      "PUT /api/v1/ops/settings": () => ok(opsSettings()),
+    });
+    render(<SettingsRoute />);
+    await screen.findByRole("option", { name: "維運 Teams 頻道" });
+    await user.click(screen.getByLabelText("中 送 Email"));
+    await user.click(screen.getByLabelText("低 送 平台內通知"));
+    await user.selectOptions(screen.getByLabelText("Teams 連線"), "c-teams");
+    expect(screen.getAllByText("沒有指定連線，這個管道不會送出")).toHaveLength(1);
+    await user.selectOptions(screen.getByLabelText("Email 連線"), "c-smtp");
+    expect(screen.queryByText("沒有指定連線，這個管道不會送出")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "儲存" }));
+
+    await waitFor(() => expect(calls.some((c) => c.method === "PUT")).toBe(true));
+    expect(JSON.parse(calls.find((c) => c.method === "PUT")!.body!)).toEqual({
+      notification_routing: {
+        severities: {
+          critical: ["in_app", "teams", "email"],
+          high: ["in_app", "teams", "email"],
+          medium: ["in_app", "email"],
+          low: [],
+        },
+        teams_connection_id: "c-teams",
+        email_connection_id: "c-smtp",
+      },
+    });
+  });
+
+  it("路由儲存 422：顯示後端的中文原因", async () => {
+    const user = userEvent.setup();
+    mockApi({
+      ...CONNECTIONS,
+      "GET /api/v1/ops/settings": () => ok(opsSettings()),
+      "PUT /api/v1/ops/settings": () =>
+        fail(422, "VALIDATION_ERROR", "請求資料不合法", [
+          { loc: ["body", "notification_routing", "teams_connection_id"], msg: "連線類型必須是 teams_webhook" },
+        ]),
+    });
+    render(<SettingsRoute />);
+    await screen.findByRole("option", { name: "維運 Teams 頻道" });
+    await user.selectOptions(screen.getByLabelText("Teams 連線"), "c-teams");
+    await user.click(screen.getByRole("button", { name: "儲存" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/請求資料不合法|連線類型必須是 teams_webhook/);
+  });
+
+  it("外部連線清單載入失敗：頁面仍可用，下拉顯示無法載入並保留目前 id", async () => {
+    const user = userEvent.setup();
+    const { calls } = mockApi({
+      "GET /api/v1/integrations/connections": () => fail(403, "FORBIDDEN", "沒有權限"),
+      "GET /api/v1/ops/settings": () =>
+        ok(
+          opsSettings({
+            notification_routing: {
+              ...opsSettings().notification_routing,
+              teams_connection_id: "c-teams-old",
+            },
+          }),
+        ),
+      "PUT /api/v1/ops/settings": () => ok(opsSettings()),
+    });
+    render(<SettingsRoute />);
+    expect(await screen.findByLabelText("觀察期（分鐘）")).toBeInTheDocument();
+    expect(await screen.findAllByRole("option", { name: "無法載入外部連線清單" })).toHaveLength(2);
+    expect(screen.getByText("c-teams-old")).toBeInTheDocument();
+    // 改別的欄位儲存時，原本的連線 id 不會被清掉
+    await user.click(screen.getByLabelText("低 送 Email"));
+    await user.click(screen.getByRole("button", { name: "儲存" }));
+    await waitFor(() => expect(calls.some((c) => c.method === "PUT")).toBe(true));
+    expect(JSON.parse(calls.find((c) => c.method === "PUT")!.body!).notification_routing.teams_connection_id).toBe(
+      "c-teams-old",
+    );
+  });
+
+  it("白名單動作表顯示新增的兩個動作與目標類型", async () => {
+    mockApi({
+      ...CONNECTIONS,
+      "GET /api/v1/ops/settings": () =>
+        ok(
+          opsSettings({
+            actions: [
+              {
+                code: "restart_code_service",
+                name: "重啟不健康的程式碼服務",
+                description: "重啟不健康的程式碼服務",
+                target_type: "code_service",
+                enabled: true,
+                hourly_limit: null,
+                effective_hourly_limit: 3,
+              },
+              {
+                code: "restore_test_environment",
+                name: "回復測試環境失敗部署",
+                description: "回復測試環境失敗部署",
+                target_type: "test_environment",
+                enabled: true,
+                hourly_limit: null,
+                effective_hourly_limit: 3,
+              },
+            ],
+          }),
+        ),
+    });
+    render(<SettingsRoute />);
+    expect(await within(await screen.findByTestId("action-restart_code_service")).findByText("程式碼服務")).toBeInTheDocument();
+    expect(within(screen.getByTestId("action-restore_test_environment")).getByText("測試環境")).toBeInTheDocument();
   });
 
   it("沒有 ops.settings.manage：顯示無權限狀態，也不打 API", async () => {
@@ -407,7 +594,7 @@ describe("維運設定頁 /ops/settings", () => {
   });
 
   it("OpsTabs 有維運設定分頁", async () => {
-    mockApi({ "GET /api/v1/ops/settings": () => ok(opsSettings()) });
+    mockApi({ ...CONNECTIONS, "GET /api/v1/ops/settings": () => ok(opsSettings()) });
     render(<SettingsRoute />);
     expect(await screen.findByRole("link", { name: "維運設定" })).toHaveAttribute("href", "/ops/settings");
   });
