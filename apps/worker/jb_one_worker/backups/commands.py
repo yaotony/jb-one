@@ -221,21 +221,29 @@ def _tail(data: bytes) -> str:
 
 
 async def run_command(
-    args: list[str], *, env: dict[str, str], timeout_seconds: float, label: str
-) -> None:
-    """執行外部命令；找不到、逾時、非 0 結束碼都轉成 `BackupError`（附 stderr 末段）。"""
+    args: list[str],
+    *,
+    env: dict[str, str],
+    timeout_seconds: float,
+    label: str,
+    capture_stdout: bool = False,
+) -> bytes:
+    """執行外部命令；找不到、逾時、非 0 結束碼都轉成 `BackupError`（附 stderr 末段）。
+
+    `capture_stdout=True` 時回傳標準輸出（例如 `pg_restore -f -` 產生的 SQL），否則回傳空 bytes。
+    """
     try:
         process = await asyncio.create_subprocess_exec(
             *args,
             env=env,
             stdin=asyncio.subprocess.DEVNULL,
-            stdout=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE if capture_stdout else asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.PIPE,
         )
     except FileNotFoundError:
         raise BackupError(f"找不到 {label} 指令（{args[0]}）") from None
     try:
-        _, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout_seconds)
+        stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout_seconds)
     except TimeoutError:
         process.kill()
         await process.wait()
@@ -243,6 +251,7 @@ async def run_command(
     if process.returncode != 0:
         detail = _tail(stderr) or "（沒有錯誤輸出）"
         raise BackupError(f"{label} 失敗（結束碼 {process.returncode}）：{detail}")
+    return stdout or b""
 
 
 # ---- 正式實作 ----

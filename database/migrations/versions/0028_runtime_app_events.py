@@ -21,6 +21,8 @@ event-dispatcher 簽章後送到 n8n。這個 migration 只給 `runtime` 最小�
 - 不動 ORM 模型（權限與 RLS 不在 metadata 裡），`alembic check` 仍應是「No new upgrade operations
   detected」。
 - 降級：刪 policy、關 RLS、收回上述權限。
+- 平台備份（`pg_dump`）會帶這個 policy，policy 引用的 `runtime` 是 cluster 層級的角色、不在備份裡；
+  還原演練會先從備份列出 policy 引用的角色並補建成 NOLOGIN（`jb_one_worker/backups/drill.py`）。
 
 Revision ID: 0028
 Revises: 0027
@@ -37,21 +39,28 @@ down_revision: str | Sequence[str] | None = "0027"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
-_OUTBOX_COLUMNS = "id, event_type, occurred_at, project_id, actor_user_id, payload, target_flow_id"
-_FLOW_COLUMNS = "id, project_id, trigger_event_type, status, created_at"
-_POLICY = "runtime_app_events"
+# SQL 一律寫成字面字串（沒有任何組字串），欄位清單與 policy 名稱改了要同時改升級與降級
 
 
 def upgrade() -> None:
-    # nosemgrep（以下兩行）：只插入模組常數的欄位清單，沒有外部輸入
-    op.execute(sa.text(f"GRANT INSERT ({_OUTBOX_COLUMNS}) ON TABLE event_outbox TO runtime"))
-    op.execute(sa.text(f"GRANT SELECT ({_FLOW_COLUMNS}) ON TABLE automation_flows TO runtime"))
-    op.execute(sa.text("ALTER TABLE event_outbox ENABLE ROW LEVEL SECURITY"))
-    op.execute(sa.text(f"DROP POLICY IF EXISTS {_POLICY} ON event_outbox"))
     op.execute(
         sa.text(
-            f"""
-            CREATE POLICY {_POLICY} ON event_outbox
+            "GRANT INSERT (id, event_type, occurred_at, project_id, actor_user_id, payload, "
+            "target_flow_id) ON TABLE event_outbox TO runtime"
+        )
+    )
+    op.execute(
+        sa.text(
+            "GRANT SELECT (id, project_id, trigger_event_type, status, created_at) "
+            "ON TABLE automation_flows TO runtime"
+        )
+    )
+    op.execute(sa.text("ALTER TABLE event_outbox ENABLE ROW LEVEL SECURITY"))
+    op.execute(sa.text("DROP POLICY IF EXISTS runtime_app_events ON event_outbox"))
+    op.execute(
+        sa.text(
+            """
+            CREATE POLICY runtime_app_events ON event_outbox
             AS PERMISSIVE FOR INSERT TO runtime
             WITH CHECK (
                 (event_type LIKE 'record.%' OR event_type LIKE 'approval.%')
@@ -70,26 +79,27 @@ def upgrade() -> None:
                     )
                 )
             )
-            """  # noqa: S608 - 只插入模組常數的 policy 名稱
+            """
         )
     )
 
 
 def downgrade() -> None:
-    op.execute(sa.text(f"DROP POLICY IF EXISTS {_POLICY} ON event_outbox"))
+    op.execute(sa.text("DROP POLICY IF EXISTS runtime_app_events ON event_outbox"))
     op.execute(sa.text("ALTER TABLE event_outbox DISABLE ROW LEVEL SECURITY"))
     op.execute(
-        # nosemgrep：只插入模組常數的欄位清單，沒有外部輸入
-        sa.text(  # nosemgrep
-            f"""
+        sa.text(
+            """
             DO $$
             BEGIN
                 IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'runtime') THEN
-                    REVOKE INSERT ({_OUTBOX_COLUMNS}) ON TABLE event_outbox FROM runtime;
-                    REVOKE SELECT ({_FLOW_COLUMNS}) ON TABLE automation_flows FROM runtime;
+                    REVOKE INSERT (id, event_type, occurred_at, project_id, actor_user_id,
+                                   payload, target_flow_id) ON TABLE event_outbox FROM runtime;
+                    REVOKE SELECT (id, project_id, trigger_event_type, status, created_at)
+                        ON TABLE automation_flows FROM runtime;
                 END IF;
             END
             $$
-            """  # noqa: S608 - 只插入模組常數的欄位清單
+            """
         )
     )
