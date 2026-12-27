@@ -24,7 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from jb_one_dsl.v1_0 import models as m
 from jb_one_runtime.db import app_role_connection
 from jb_one_runtime.errors import ErrorCode, RuntimeAppError
-from jb_one_runtime.records.access import action_scopes, scope_condition
+from jb_one_runtime.records.access import scope_condition
 from jb_one_runtime.records.conditions import to_sql
 from jb_one_runtime.records.context import RequestContext
 from jb_one_runtime.records.serialize import to_json
@@ -63,7 +63,7 @@ def _number(spec: FieldSpec | None, value: Any) -> Any:
 
 
 def _where(ctx: RequestContext, et: EntityTable, widget: Any, now: datetime) -> list[Any]:
-    read = action_scopes(ctx.dsl, et.code, ctx.role_codes).get("read", frozenset())
+    read = ctx.action_scopes(et.code).get("read", frozenset())
     return [
         et.col("deleted_at").is_(None),
         scope_condition(et.table, read, ctx),
@@ -111,7 +111,7 @@ async def _reference_titles(
 ) -> dict[uuid.UUID, str]:
     target_code = spec.field.entity if isinstance(spec.field, m.ReferenceField) else ""
     target = build_entity_table(ctx.dsl, ctx.target, target_code) if target_code else None
-    read = action_scopes(ctx.dsl, target_code, ctx.role_codes).get("read")
+    read = ctx.action_scopes(target_code).get("read")
     title = target.entity.title_field if target else None
     if target is None or read is None or title is None or not ids:
         return {}

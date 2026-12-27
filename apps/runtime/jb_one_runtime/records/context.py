@@ -12,6 +12,12 @@ context（`role_codes` 是空的），因為核准人（部門主管、指定使
 
 身分與部門一律經 `RequestContext.identity`（`identities.IdentitySource`）查：一般請求是平台資料，
 QA 模式（P5-b1 #75）是身分夾具，兩者走同一套處理管線。
+
+**API 金鑰**（P6-d2 #67，`allow_api_key=True`，只有資料 API 的 records 路由）：`Bearer jbk_...`
+是第三種身分來源。認證見 `api_keys.auth`；動作與範圍改由金鑰的權限碼決定
+（`RequestContext.action_scopes`，一律 `all` 範圍，沒有應用角色、不是核准人）。寫入時的
+`created_by`、異動紀錄的操作人、事件的 actor 是**建立金鑰的人**（建立者停用 → 401），
+異動紀錄的 `comment` 註明是哪一把金鑰。
 """
 
 from __future__ import annotations
@@ -23,13 +29,16 @@ from fastapi import Request
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from jb_one_dsl import ApplicationDsl
-from jb_one_runtime.api.apps import authenticate, load_application
+from jb_one_runtime.api.apps import authenticate, bearer_token, load_application
+from jb_one_runtime.api_keys.auth import ApiKeyPrincipal, authenticate_api_key, mark_authenticated
+from jb_one_runtime.api_keys.codes import available_permissions, looks_like_api_key
 from jb_one_runtime.app_events import AppSource
 from jb_one_runtime.cache import AppEntry
 from jb_one_runtime.db import AppTarget
 from jb_one_runtime.errors import ErrorCode, RuntimeAppError
 from jb_one_runtime.identities import IdentitySource
-from jb_one_runtime.qa.state import identity_source
+from jb_one_runtime.qa.state import identity_source, qa_state
+from jb_one_runtime.records.access import action_scopes
 
 
 @dataclass(frozen=True)
@@ -43,6 +52,9 @@ class RequestContext:
     role_codes: frozenset[str]
     identity: IdentitySource
     dept_tree_ids: tuple[uuid.UUID, ...] = field(default_factory=tuple)
+    # API 金鑰呼叫時才有值；`key_permissions` 是金鑰權限碼與這個版本 DSL 可核發權限碼的交集
+    api_key: ApiKeyPrincipal | None = None
+    key_permissions: frozenset[str] = field(default_factory=frozenset)
 
     @property
     def app_code(self) -> str:
@@ -55,7 +67,25 @@ class RequestContext:
 
     @property
     def has_roles(self) -> bool:
-        return bool(self.role_codes)
+        """有應用角色（或是 API 金鑰）：決定 404 與 `APP_ACCESS_DENIED` 的區別。"""
+        return bool(self.role_codes) or self.api_key is not None
+
+    @property
+    def via_api_key(self) -> bool:
+        return self.api_key is not None
+
+    def action_scopes(self, entity_code: str) -> dict[str, frozenset[str]]:
+        """動作 → 範圍。
+
+        使用者依應用角色（`records.access.action_scopes`），金鑰依權限碼（一律 `all`）。
+        """
+        if self.api_key is None:
+            return action_scopes(self.dsl, entity_code, self.role_codes)
+        return {
+            action: frozenset({"all"})
+            for action in ("read", "create", "update", "delete")
+            if f"{entity_code}:{action}" in self.key_permissions
+        }
 
     @property
     def event_source(self) -> AppSource:
@@ -82,9 +112,59 @@ def unauthorized() -> RuntimeAppError:
     )
 
 
+async def _api_key_context(request: Request, token: str, code: str) -> RequestContext:
+    principal = await authenticate_api_key(request, token, code)
+    entry, dsl = await load_application(request, code)
+    if entry.application_id != principal.application_id:  # 保險：代碼不會重複
+        raise unauthorized()
+    identity = identity_source(request)
+    issuer = principal.created_by
+    if issuer is None:
+        raise _issuer_inactive()
+    async with identity.session() as ident:
+        if not await ident.is_active_user(issuer):
+            raise _issuer_inactive()
+        profile = await ident.user_profile(issuer)
+    if profile is None:
+        raise _issuer_inactive()
+    mark_authenticated(request, principal)
+    return RequestContext(
+        engine=request.app.state.runtime_engine,
+        entry=entry,
+        dsl=dsl,
+        user_id=issuer,
+        username=profile.username,
+        department_id=profile.department_id,
+        role_codes=frozenset(),
+        identity=identity,
+        api_key=principal,
+        key_permissions=principal.permissions & frozenset(available_permissions(dsl)),
+    )
+
+
+def api_key_token(request: Request) -> str | None:
+    """`Bearer` 的值是 API 金鑰時回傳它；QA 模式（內部子請求）一律不接受金鑰，回 None。"""
+    if qa_state(request) is not None:
+        return None
+    token = bearer_token(request)
+    return token if token is not None and looks_like_api_key(token) else None
+
+
+def _issuer_inactive() -> RuntimeAppError:
+    return RuntimeAppError(
+        401,
+        ErrorCode.UNAUTHORIZED,
+        "建立這把 API 金鑰的使用者已停用，請重新建立金鑰",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+
+
 async def load_request_context(
-    request: Request, code: str, *, allow_no_roles: bool = False
+    request: Request, code: str, *, allow_no_roles: bool = False, allow_api_key: bool = False
 ) -> RequestContext:
+    token = api_key_token(request) if allow_api_key else None
+    if token is not None:
+        return await _api_key_context(request, token, code)
     user_id = authenticate(request)
     entry, dsl = await load_application(request, code)
     engine: AsyncEngine = request.app.state.runtime_engine

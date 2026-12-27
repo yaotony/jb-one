@@ -39,6 +39,8 @@ class ErrorCode:
     INVALID_TRANSITION = "INVALID_TRANSITION"
     APPROVER_UNRESOLVED = "APPROVER_UNRESOLVED"
     APPROVER_INACTIVE = "APPROVER_INACTIVE"
+    # API 金鑰超過速率限制（P6-d2 #67）
+    RATE_LIMITED = "RATE_LIMITED"
     # QA 執行環境（P5-b1 #75）：execute 之前沒有 prepare，或登記已過期、已 teardown
     QA_NOT_PREPARED = "QA_NOT_PREPARED"
 
@@ -48,6 +50,7 @@ _HTTP_ERROR_CODES: dict[int, str] = {
     403: ErrorCode.FORBIDDEN,
     404: ErrorCode.NOT_FOUND,
     405: ErrorCode.METHOD_NOT_ALLOWED,
+    429: ErrorCode.RATE_LIMITED,
     503: ErrorCode.SERVICE_UNAVAILABLE,
 }
 
