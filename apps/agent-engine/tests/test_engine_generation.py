@@ -34,6 +34,7 @@ from jb_one_agents.agents.generation import (
     read_dsl_schema,
 )
 from jb_one_agents.agents.generation.core import GENERATION_GRAPH
+from jb_one_agents.agents.generation.fragments import example_dsl
 from jb_one_agents.testing import (
     SAMPLE_GENERATION_STAGES,
     DemoProvider,
@@ -104,8 +105,9 @@ def test_sample_fragments_assemble_into_a_valid_dsl() -> None:
     result = validate(dsl)
     assert result.ok, result.issues
     assert dsl["app"]["code"] == "demo_app" and dsl["services"] == []
-    # 範例的實質內容沒有被拆壞
-    example = mvp_example()
+    # 範例的實質內容沒有被拆壞（生成流程不產生報表，樣本是去掉報表的 MVP 範例）
+    example = example_dsl()
+    assert "reports" not in dsl
     assert dsl["entities"] == example["entities"]
     assert dsl["menu"] == example["menu"]
     assert dsl["approvals"] == example["approvals"]
@@ -139,6 +141,9 @@ def test_assemble_dsl_keeps_services_of_previous_version() -> None:
     previous = {**mvp_example(), "services": [service]}
     dsl = assemble_dsl(sample_fragments(), app_code="it_request_a1b2c3", previous_dsl=previous)
     assert dsl["services"] == [service]
+    # 報表（P6-e）也沿用上一版，組好的 DSL 照樣通過驗證
+    assert dsl["reports"] == mvp_example()["reports"]
+    assert validate(dsl).ok
     assert dsl["app"]["code"] == "it_request_a1b2c3"
     # 模型即使多寫了 app.code，一律以 applications.code 為準
     fragments = sample_fragments()
@@ -155,8 +160,26 @@ def test_assemble_dsl_keeps_services_of_previous_version() -> None:
         "permissions",
         "approvals",
         "dashboards",
+        "reports",
         "services",
     ]
+
+
+def test_ui_stage_sees_previous_reports_and_schema_tool_hides_report_types() -> None:
+    from jb_one_agents.agents.generation.fragments import provisional_dsl
+    from jb_one_agents.agents.generation.schema_tool import read_dsl_schema
+
+    previous = mvp_example()
+    inputs = dataclasses.replace(sample_generation_inputs("ui"), previous_dsl=previous)
+    # 修改模式：A04 保留上一版的報表頁，引用的報表在暫時 DSL 裡，不會被當成錯誤
+    dsl = provisional_dsl(
+        "ui", inputs, {"pages": previous["pages"], "dashboards": previous["dashboards"]}
+    )
+    assert dsl["reports"] == previous["reports"]
+    assert [i for i in validate(dsl).issues if i.path.startswith(("$.pages", "$.dashboards"))] == []
+    # Schema 查詢工具不列出 report 型別的頁面與 widget（#72 之前不讓模型自己寫報表）
+    assert "ReportPage" not in read_dsl_schema("pages")
+    assert "ReportWidget" not in read_dsl_schema("dashboards")
 
 
 # ---- 四個 Agent 一次通過 ----

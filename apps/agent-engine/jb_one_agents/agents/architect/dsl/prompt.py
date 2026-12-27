@@ -6,15 +6,14 @@ import json
 
 from jb_one_agents.agents.base import GenerationInputs
 from jb_one_agents.agents.generation.core import generation_step_labels
-from jb_one_agents.agents.generation.fragments import derive_skeleton
+from jb_one_agents.agents.generation.fragments import derive_skeleton, example_dsl
 from jb_one_agents.agents.generation.schema_tool import READ_DSL_SCHEMA_TOOL_NAME
-from jb_one_dsl import mvp_example
 
 STEP_LABELS = generation_step_labels("模組與選單")
 
 
 def _example() -> str:
-    dsl = mvp_example()
+    dsl = example_dsl()
     sample = {
         "app": {"name": dsl["app"]["name"], "description": dsl["app"]["description"]},
         "roles": dsl["roles"],

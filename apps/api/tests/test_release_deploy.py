@@ -60,7 +60,7 @@ from jb_one_worker.service_deploys import (
 )
 from jb_one_worker.settings import WorkerSettings
 from jb_one_worker.tasks import run_agent_task
-from tests.application_helpers import dsl_for, make_version
+from tests.application_helpers import generated_dsl_for, make_version
 from tests.auth_helpers import audit_rows
 from tests.conftest import ClientFactory
 from tests.project_helpers import (
@@ -218,7 +218,9 @@ class World:
 
     async def deploy_dsl_version(self) -> uuid.UUID:
         """先有一個只有 DSL 的測試版本 v1（runtime 建好 schema），之後的回復目標。"""
-        version_id = await make_version(self.url, self.application, dsl=dsl_for(self.code))
+        version_id = await make_version(
+            self.url, self.application, dsl=generated_dsl_for(self.code)
+        )
         with self.worker():
             response = await self.owner.post(
                 f"{API}/applications/{self.application_id}/deployments",
@@ -789,7 +791,7 @@ async def test_compare_versions_and_dsl_only_version_reuses_services(world: Worl
     assert data["dsl_changes"] == []
 
     # 只改 DSL 的版本：services 與 git_commit_hash 沿用上一版（不重新 build）
-    dsl = dsl_for(world.code, name="工時管理系統（改名）")
+    dsl = generated_dsl_for(world.code, name="工時管理系統（改名）")
     v3 = await make_version(world.url, world.application, dsl=dsl)
     _, versions, _ = await world.load()
     third = versions[-1]

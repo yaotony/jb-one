@@ -40,7 +40,7 @@ from jb_one_agents.agents.base import (
     ProjectContext,
 )
 from jb_one_agents.agents.database.dsl import SUBMIT_DATA_MODEL_TOOL_NAME
-from jb_one_agents.agents.generation.fragments import derive_skeleton
+from jb_one_agents.agents.generation.fragments import derive_skeleton, example_dsl
 from jb_one_agents.agents.generation.release import (
     AppReleaseInputs,
     DeployOutcome,
@@ -59,7 +59,6 @@ from jb_one_agents.agents.maintenance.base import (
 from jb_one_agents.agents.requirement import SUBMIT_TOOL_NAME
 from jb_one_agents.agents.ui import SUBMIT_PAGES_TOOL_NAME
 from jb_one_agents.agents.workflow import SUBMIT_APPROVALS_TOOL_NAME
-from jb_one_dsl import mvp_example
 from jb_one_llm import (
     AIGateway,
     BudgetExceededError,
@@ -534,7 +533,7 @@ def sample_fragments(app_code: str = "demo_app") -> dict[str, dict[str, Any]]:
     `validate()`（A2、B 與 compose 煙霧測試共用的假資料）。`app_code` 只用在摘要文字
     （片段沒有 app code，組裝時才填）。每次呼叫都回新的 dict，可以自由修改。
     """
-    dsl = mvp_example()
+    dsl = example_dsl()  # MVP 範例去掉報表（生成流程還不產生 reports，#72）
     name = dsl["app"]["name"]
     return {
         "app_skeleton": {
