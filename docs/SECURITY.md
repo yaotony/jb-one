@@ -245,6 +245,8 @@ A05～A07 寫程式碼的能力完全由程式碼定義的工具決定（ADR-000
 - 連線密碼只經 `PGPASSWORD` 環境變數傳給 pg_dump，不在指令列、日誌、錯誤訊息或稽核；錯誤訊息另外把密碼字串換成 `***`。
 - 還原演練的臨時 PostgreSQL（`restore-db`）只在 compose 內部網路、不對主機開 port、用 trust 認證，演練結束連同 volume 刪除；它不連正式資料庫。
 - 查看紀錄需 `ops.backups.read`、手動觸發需 `ops.backups.manage`；手動觸發與備份失敗都寫稽核。
+- **Gitea 備份**（P7-h #60）：ops-worker **唯讀**掛載 volume `gitea-data`、`gitea-config`（compose 的 `:ro`，ops-worker 本身也是 `read_only` 容器），每天打包到 `backups`。壓縮檔含**所有應用的程式碼**與 Gitea 的 `app.ini`（Gitea 自己的內部金鑰、JWT 簽章金鑰）與 SQLite 資料庫（使用者、存取 token 的雜湊），同樣沒有另外加密，保護等級與平台資料庫備份相同。SQLite 以唯讀方式開啟、用線上備份 API 取快照，不會寫入 Gitea 的資料。
+- **Gitea 還原演練**：`restore-gitea-drill`（api image，uid 1000）只掛 `backups` 唯讀與兩個臨時 volume；解壓縮時拒絕絕對路徑、`..`、連結與裝置檔，目標目錄不是空的就拒絕（不會蓋掉真的 Gitea）。臨時 Gitea（`restore-gitea`）不對主機開 port，演練結束連同 volume 刪除。
 
 ### 告警 webhook 與異常紀錄（Phase 7，#48）
 
@@ -254,13 +256,21 @@ A05～A07 寫程式碼的能力完全由程式碼定義的工具決定（ADR-000
 - **權限**：讀異常、規則、靜音時段需 `ops.incidents.read`（Auditor 也有）；處置需 `ops.incidents.manage`；改規則與靜音需 `ops.rules.manage`；系統監控彙總需 `ops.overview.read`。一般成員一律 403。處置、規則與靜音的變更都寫稽核。
 - **SSE**：`GET /ops/incidents/events` 用「範圍 ticket」（`scope=ops`，綁使用者、60 秒、一次性）；Project 的 ticket 不能拿來連，反之亦然；連線當下重新檢查 `ops.incidents.read`。
 - **資料內容**：異常與時間軸只存告警的 labels／annotations、內部事件的 id 與錯誤訊息（例如備份失敗原因、任務名稱與 agent_code），不存 prompt、正式資料或連線字串（備份錯誤訊息在 #46 已遮蔽密碼）。平台內通知只寄給有 `ops.incidents.manage` 的人。
+- **Teams／Email 通知**（P7-h #60）：依維運設定的嚴重度路由，把異常的標題、嚴重度、規則、目標、服務、狀態與摘要送到 IT Admin 指定的外部連線（`teams_webhook`、`smtp`）。內容與平台內通知相同（不含正式資料、prompt、連線字串），但會離開平台：Teams 頻道的成員都看得到，要選只有維運人員的頻道。寄送沿用 P6-c 的 `NotificationSender`（憑證只在平台解密、SSRF 檢查、測試環境改寄、每一封寫 `notification_deliveries`、失敗寫稽核）；收件人固定是有 `ops.incidents.manage` 的人，不看通知偏好、不受連線的允許 Project 清單限制（系統告警）。維運設定只接受類型正確、存在的連線。
 - **Prometheus reload**：ops-worker 呼叫 Prometheus 的 `POST /-/reload`（`--web.enable-lifecycle`）。這個 lifecycle API 沒有認證，任何能連到 Prometheus 的容器都能叫它 reload 或 `/-/quit`；Prometheus 只在 compose 內部網路、prod 不對主機開 port（見下方已知風險）。規則檔只由平台依規則目錄＋數字閾值產生，沒有使用者輸入的自由文字。
+
+### 發布觀察期與應用健康檢查（P7-h #60，ADR-0008）
+
+- **誰能自動回復正式環境**：只有平台的觀察期流程（`jb_one_worker.observation`），而且只在「正式發布後的觀察期內、健康檢查連續失敗達門檻、版本 `rollback_safe=true`、有上一版」時呼叫 `rollback_production`，只能切回發布前那個曾成功過的版本（ADR-0008：回復可以不經人工；發布一律人工核准）。沒有 API 能觸發它；A12 也不能（白名單沒有正式環境的回復）。`rollback_safe=false`（發布申請算出 `destructive`）的版本只開 critical 異常交給人判斷。
+- **檢查只讀**：worker 呼叫 runtime 的內部介面 `GET /runtime/internal/apps/{code}/health`（內部密鑰，與部署相同）；服務健康由 sandbox-worker 對 `http://jb-one-svc-…:<port><health_path>` 發 GET（`ServiceProbeJob` 以 pydantic 限制 container 名稱格式與 health_path，不能指到其他主機），不改任何 container。worker 本身不在 code-services 網路，ops-worker 沒有 runtime 內部密鑰與部署設定，兩者都維持原本的隔離（`scripts/check-compose.sh` 第 10 項不變）。
+- **不明不算失敗**：連不上 runtime 本身與 sandbox-worker 沒回探測結果不累計，避免平台重啟或建置佔滿 sandbox 時把正常的發布回復掉；runtime 停擺由 `service_unhealthy` 告警處理。
+- **稽核**：`application.observation_started`／`application.observation_finished`（結果、檢查與失敗次數、回復部署、異常），回復本身照舊寫 `application.production_rolled_back`（`triggered_by=maintenance`，`user_id` 為空）。
 
 ### Maintenance Agent 的工具邊界與白名單修復（Phase 7，#57，ADR-0004、0005）
 
 - **想做也做不到**：A12 的能力由 runtime 介面（`jb_one_agents.agents.maintenance.base.MaintenanceRuntime`）決定，介面上只有：經 Gateway 的模型呼叫、執行日誌、讀異常紀錄、四個唯讀查詢（Loki 日誌、Prometheus 指標、任務中繼資料、部署紀錄）、寫診斷、執行白名單動作。**沒有任何資料庫查詢工具**、沒有讀正式資料或應用 schema 的方法、沒有 Docker API、沒有改權限或設定的工具；`tests/test_engine_maintenance.py` 以工具註冊表（`AGENT_TOOLS["A12"]` 與每個工具的分類）斷言這件事。邊界不是靠 prompt 約束。
 - **交給模型的只有唯讀查詢**：模型可以自由呼叫的工具只有 `query_logs`、`query_metrics`、`query_task_records`、`query_deployments`；輸入先用 Pydantic 驗證並夾上限（日誌最近 6 小時、200 行，PromQL 一行 300 字）。LogQL 的服務名稱只接受 `[a-z0-9_-]`，關鍵字以 JSON 字串跳脫，不能注入選擇器。任務查詢只回狀態、錯誤代碼與原因、時間、Token，不回 input／result、對話、需求內容。查詢結果進模型前一律經 Gateway 遮罩。
-- **白名單動作**：只有程式碼固定的三個（`rerun_task`、`purge_expired_queue`、`release_temp_attachments`，見 AGENTS_CATALOG.md），每個都是可逆或只清掉過期暫存的操作性動作，透過既有服務執行（`task_controls.prepare_retry`、Redis `LREM` 已過期的 Celery 訊息、附件儲存區內的過期暫存檔）。模型只能「建議」，執行由 LangGraph 節點呼叫 `app.services.remediation.service.run_action`，一筆異常最多自動一個動作。API 不能新增動作（`PUT /ops/settings` 遇到不認得的代碼回 400）；`POST /ops/incidents/{id}/actions` 不在白名單回 400 且不留紀錄。
+- **白名單動作**：只有程式碼固定的五個（`rerun_task`、`purge_expired_queue`、`release_temp_attachments`，P7-h #60 加 `restart_code_service`、`restore_test_environment`，見 AGENTS_CATALOG.md），每個都是可逆或只清掉過期暫存的操作性動作，透過既有服務執行（`task_controls.prepare_retry`、Redis `LREM` 已過期的 Celery 訊息、附件儲存區內的過期暫存檔、派工給 sandbox-worker 的 `ServiceDeployer.restart`、部署服務的 `prepare_test_deployment`）。**api 與 worker 都不碰 Docker**：重啟服務只能重啟標籤（應用、環境、服務）與名稱都相符的既有 container（`ServiceRestartJob` 以 pydantic 限制 container 名稱格式與 health_path），不能建立、刪除或換 image；回復測試環境只能部署回曾經在測試環境部署成功的版本，不碰正式環境。模型只能「建議」，執行由 LangGraph 節點呼叫 `app.services.remediation.service.run_action`，一筆異常最多自動一個動作。API 不能新增動作（`PUT /ops/settings` 遇到不認得的代碼回 400）；`POST /ops/incidents/{id}/actions` 不在白名單回 400 且不留紀錄。
 - **煞車**：自動修復總開關（`ops.settings.manage`）關閉時 Agent 只診斷不動手；同一目標一小時內修復次數達上限（預設 2，人工與 Agent 一起算）時拒絕並轉「待人工處置」；動作前驗證沒過不執行；動作後驗證沒過轉「待人工處置」並通知；A12 停用時完全沒有診斷與自動修復（異常照常建立，監控不依賴 AI）。
 - **稽核**：每次動作（含被拒絕、前置檢查沒過）寫一筆 `ops.remediation.<status>`，Agent 觸發時 `user_id` 為空、`details` 帶診斷任務 id；人工觸發帶使用者、IP、request id。`remediation_actions.audit_log_id` 指向它（不加 FK，維持 `audit_logs` append-only 不被參照）。維運設定變更寫 `ops.settings.updated`（`changes` 前後值），重新診斷寫 `ops.incident.diagnose`。
 - **權限**：重新診斷與執行動作需 `ops.incidents.manage`；修復紀錄需 `ops.incidents.read`；維運設定讀取需 `ops.incidents.read` 或 `ops.settings.manage`，修改需 `ops.settings.manage`（seed 給 System Admin、IT Admin）。沒有專案的診斷任務只有 `ai.tasks.manage`／`agents.read`／`ops.incidents.read` 看得到，只有 `ai.tasks.manage` 能取消，不能重新執行或接管。
@@ -617,6 +627,9 @@ QA 不跑在 Project Owner 試用的 `app_<code>_test`，而是跑在**每次重
 | QA 只涵蓋平台依 DSL 推導得出的規則（P5-b1 #75） | 平台自動產生的測試（API、權限、資料列範圍、流程）驗證的是 DSL 宣告的規則有沒有被正確執行；程式碼服務只引用建置時的 pytest／vitest 結果，**沒有**對服務 API 做端到端測試，也沒有 E2E 畫面測試。無法自動產生的案例（例如 pattern 產生不出值、流程條件無法預測）標成 skipped，不會讓 QA 失敗 | P5-b2（#140）的 QA Agent 與 Playwright E2E；核准者仍要看 QA 執行的 skipped 案例 |
 | 同一個人可以同時是 Project owner 與 IT Admin（P5-e2 #77） | 一人兼兩個角色時，owner 階段與 IT Admin 階段在同一筆申請裡只能由他核准其中一段（IT Admin 階段不能是 owner 階段的核准者，申請者本人也不能核准），所以 `code`／`destructive` 一定要另一位 IT Admin；沒有第二位 IT Admin 時這類申請停在 `owner_approved`，要取消或另請 IT Admin | 維持；至少保留兩位有 `releases.approve.admin` 的人 |
 | 應用 schema 備份檔沒有加密（P5-e1） | `<BACKUP_DIR>/apps/<code>/*.dump` 含正式環境的完整業務資料，只靠 volume `backups` 的主機權限；備份在同一個 volume，主機磁碟損壞時備份一起遺失（與平台資料庫備份相同的限制） | 異地備份與加密；備份 volume 的存取權限與資料庫同等級 |
+| Gitea 備份含程式碼與 Gitea 金鑰（P7-h #60） | `jb-one-gitea-*.tar.gz` 含所有應用的程式碼、`app.ini`（Gitea 自己的內部金鑰）與使用者資料庫，沒有加密，和平台備份放在同一個 volume | 異地備份與加密；`registry-data`（程式碼服務的 image）沒有備份，災難後要從 repo 重建 image（見 OPERATIONS〈災難復原手冊〉） |
+| 異常通知送到外部頻道（P7-h #60） | Teams／Email 會收到異常標題與摘要（不含正式資料），頻道成員都看得到 | 只指定維運人員的頻道與信箱；測試環境用 `NOTIFICATIONS_REDIRECT_TO` 改寄 |
+| 觀察期的回復依賴健康檢查的正確性（P7-h #60） | 程式碼服務的 health_path 若沒有真的檢查依賴（只回 200），觀察期抓不到；反過來健康檢查太嚴格會把正常的發布回復掉 | 服務模板的 `/healthz` 規範；觀察期門檻與時間依試行結果調整 |
 | 正式環境沒有自動還原資料（P5-e1，ADR-0020） | 回復只切版本指標，不還原資料；資料損毀要由人工用備份檔還原（見 `OPERATIONS.md`），還原期間需停止寫入 | 評估自動化還原演練 |
 | A12 的 `rerun_task` 會停止「看起來卡住」的任務 | 前置檢查以「這次執行超過任務逾時」判斷卡住；若 worker 其實還活著，舊的執行可能與重跑的執行同時存在（舊的那次在下一次模型呼叫前檢查時，任務狀態是 queued／running，不會停下）。同一任務最多重跑一次 | 觀察實際發生率；必要時在 worker 加執行 id 比對 |
 | A12 查詢結果可能夾帶日誌裡的個資 | 日誌是平台與 Agent 的結構化日誌，進模型前經 Gateway 遮罩；遮罩涵蓋有限（見上） | 同「遮罩涵蓋有限」 |

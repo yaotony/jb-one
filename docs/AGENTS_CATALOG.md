@@ -137,13 +137,15 @@
 
 #### 白名單動作（程式碼固定，`app/services/remediation/registry.py`）
 
-API 只能啟用／停用與調每小時上限（`PUT /ops/settings`），不能新增；新增動作要寫模組、補測試、走 PR，並更新這張表。人工按「執行建議的修復」與 Agent 自動執行走同一條路徑（`remediation.service.run_action`）。
+API 只能啟用／停用與調每小時上限（`PUT /ops/settings`），不能新增（P7-h #60 加了兩個，共五個）；新增動作要寫模組、補測試、走 PR，並更新這張表。人工按「執行建議的修復」與 Agent 自動執行走同一條路徑（`remediation.service.run_action`）。
 
 | 代碼 | 名稱 | 目標 | 前置檢查 | 執行 | 驗證 |
 |---|---|---|---|---|---|
 | `rerun_task` | 重跑卡住或逾時的任務（最多一次） | 父任務 id（`task_stuck` 的 target） | AI 生成任務（不是診斷任務）；running 且這次執行超過逾時，或 failed 且原因是逾時；這個任務沒被這個動作重跑過；未達重試上限 | 卡住的先標成逾時失敗，再走 #29 的 `task_controls.prepare_retry`，釋放名額後排入 Celery | 任務回到 queued／running／waiting_user／succeeded 且 retry_count +1 |
 | `purge_expired_queue` | 清除過期的佇列訊息 | 佇列名稱（`OPS_REMEDIATION_QUEUES`，預設 agents、ops） | 佇列在允許清單、Redis 可用、有 `expires` 已過的訊息 | 逐筆 `LREM` 過期訊息（沒有 expires 的不動） | 重新掃描，過期訊息為 0 |
 | `release_temp_attachments` | 釋放過期的附件暫存檔 | 固定 `attachments` | 儲存目錄存在、有上傳後沒送出且超過 `OPS_TEMP_ATTACHMENT_MAX_AGE_HOURS`（24 小時）的附件 | 刪檔（原檔與縮圖，路徑限制在儲存根目錄）再刪資料列，一次最多 500 筆 | 過期暫存檔為 0、刪掉的檔案已不存在 |
+| `restart_code_service`（P7-h #60） | 重啟不健康的程式碼服務 | `<環境>/<應用代碼>/<服務>`，例如 `production/crm/report_api`（`code_service_unhealthy` 的 target） | 應用存在且這個環境有目前版本；目前版本最近一次成功的部署有這個服務（取 container 名稱、port、health_path）；這個環境沒有進行中的部署；有設定 sandbox 派工。每小時上限預設 2 | commit 後派 `ServiceRestartJob` 到 sandbox 佇列，sandbox-worker 的 `ServiceDeployer.restart` 只重啟**標籤相符**（同應用、同環境、同服務、同名）的既有 container，不建立、不換版本 | 等 sandbox-worker 的結果（最多 120 秒）：重啟成功而且健康檢查通過 |
+| `restore_test_environment`（P7-h #60） | 回復測試環境失敗部署 | 應用代碼 | 測試環境最近一筆部署是 `failed`、沒有進行中的部署、有部署成功過的其他版本（且沒有被退回）；有設定部署任務派工。每小時上限預設 1 | 用部署服務的 `prepare_test_deployment`（與 `POST …/environments/test/rollback` 同一個函式；`triggered_by=maintenance`）建部署，commit 後交給部署任務 | 等部署結束（最多 120 秒）：`succeeded` 而且測試版本是目標版本 |
 
 - **總開關**（`ops_settings.auto_remediation_enabled`，預設 `OPS_AUTO_REMEDIATION_ENABLED=true`）：關閉＝「暫停自動修復」，Agent 只診斷不動手；人工按的修復不受影響。
 - **每小時上限**：同一個 target 最近一小時實際執行過的次數（人工與 Agent 一起算；refused、precheck_failed 不算）達到上限（動作設定 → 動作模組預設 → `hourly_limit_default`，預設 `OPS_REMEDIATION_HOURLY_LIMIT=2`）時，下一次被拒絕（refused）並轉 waiting_human、通知。

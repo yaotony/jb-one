@@ -1,6 +1,6 @@
 # 資料庫 ERD
 
-反映 Alembic migration `0001`～`0007`、`0009`～`0030`（`database/migrations/versions/`；套用順序 0001～0007 → 0009 → 0011～0016 → 0010 → 0017 → 0018 → 0019 → 0020 → 0021 → 0022 → 0023 → 0024 → 0025 → 0026 → 0027 → 0028 → 0029 → 0030，`0008` 未使用（原本保留給 #69 的 event_outbox，最後接在 main 之後編為 `0019`）；Phase 7 的四個 migration 整合時從 `0008`～`0011` 重編為 `0013`～`0016`）與 ORM（`apps/api/app/models/`）。目前共 **58 張資料表**（不含 Alembic 自己的 `alembic_version`），以 PostgreSQL 實際 `alembic upgrade head` 後的結構核對過。改 schema 一律新增 migration，並同步本文件。
+反映 Alembic migration `0001`～`0007`、`0009`～`0031`（`database/migrations/versions/`；套用順序 0001～0007 → 0009 → 0011～0016 → 0010 → 0017 → 0018 → 0019 → 0020 → 0021 → 0022 → 0023 → 0024 → 0025 → 0026 → 0027 → 0028 → 0029 → 0030 → 0031，`0008` 未使用（原本保留給 #69 的 event_outbox，最後接在 main 之後編為 `0019`）；Phase 7 的四個 migration 整合時從 `0008`～`0011` 重編為 `0013`～`0016`）與 ORM（`apps/api/app/models/`）。目前共 **60 張資料表**（不含 Alembic 自己的 `alembic_version`），以 PostgreSQL 實際 `alembic upgrade head` 後的結構核對過。改 schema 一律新增 migration，並同步本文件。
 
 | migration | 新增 |
 |---|---|
@@ -33,6 +33,7 @@
 | `0027` | QA 執行與測試案例（P5-b1 #75；新增 3 張表）：`qa_runs`（部分唯一索引 `uq_qa_runs_application_active`：同一個應用只能有一筆 `queued`／`running`）、`test_cases`（unique `(app_version_id, fingerprint)`）、`test_results`（unique `(qa_run_id, test_case_id)`）；`agents` 的 A09 改為已實作、啟用。`app_versions.qa_status`（0025）由這一版起寫入。不建 DB 角色（QA schema 的角色由 runtime 在執行時建立與刪除） |
 | `0029` | 應用對外 API 金鑰與呼叫紀錄（P6-d2 #67；新增 2 張表）：`app_api_keys`（unique `key_hash`）、`app_api_calls`；`runtime` 角色對 `app_api_keys` 的欄位層級 SELECT 與 `last_used_at` 的 UPDATE、對 `app_api_calls` 的欄位層級 INSERT |
 | `0030` | Workflow Agent 的自動化流程草稿（P6-g2 #72，ADR-0022；資料表數不變）：`automation_flows` 加 `source_task_id`（FK → `agent_tasks`，SET NULL，有索引）、`agent_key`（部分唯一索引 `uq_automation_flows_project_agent_key`：同一個 Project 內唯一，NULL 不算）、`agent_spec`（JSONB）；CHECK `agent_key_source`：`agent_key IS NULL OR source = 'agent'`。三欄都可 NULL，既有流程不受影響 |
+| `0031` | 應用層維運（P7-h #60；新增 2 張表）：`deployment_observations`（正式發布的觀察期，部分唯一索引 `uq_deployment_observations_observing`：同一個應用只能有一筆 `observing`）、`incident_notifications`（異常的 Teams／Email 待寄清單，partial index `ix_incident_notifications_pending`）；`app_versions.rollback_safe`（boolean NOT NULL DEFAULT true，`change_class = 'destructive'` 的既有版本回填 false） |
 
 ```mermaid
 erDiagram
@@ -89,6 +90,8 @@ erDiagram
     users ||--o{ release_requests : "requested_by"
     release_requests |o--o{ deployments : "release_request_id（SET NULL）"
     deployments |o--o{ release_requests : "deployment_id（SET NULL）"
+    deployments ||--o| deployment_observations : "deployment_id（觀察期，P7-h）"
+    applications ||--o{ deployment_observations : "application_id"
     release_requests ||--o{ release_approvals : "release_request_id"
     users ||--o{ release_approvals : "approver_id"
     applications ||--o{ qa_runs : "application_id"
@@ -126,6 +129,7 @@ erDiagram
     users ||--o{ notifications : "user_id"
     agent_tasks |o--o{ incidents : "diagnosis_task_id"
     incidents ||--o{ remediation_actions : "incident_id"
+    incidents ||--o{ incident_notifications : "incident_id（Teams／Email 待寄，P7-h）"
     agent_tasks |o--o{ remediation_actions : "task_id"
     users |o--o{ remediation_actions : "triggered_by_user_id"
     users |o--o{ ops_settings : "updated_by"
@@ -457,6 +461,7 @@ SSE 的來源（事件先寫這張表、commit 後才經 Redis 推播）；沒�
 | `scan_status` | varchar(20) | NOT NULL，預設 `not_run`，只能是 `not_run`／`passed`／`failed`／`not_applicable`（0024，P5-c #74）：合併建置的 `trivy_image` 結果；`services` 為空是 `not_applicable`；只改 DSL 沿用測試版本 `services` 的版本沿用那一版的狀態 |
 | `qa_status` | varchar(20) | NOT NULL，預設 `not_run`，只能是 `not_run`／`running`／`passed`／`failed`（0025）：P5-b1（#75）寫入——QA 開始 `running`，結束 `passed`／`failed`，QA 環境錯誤（`error`）或取消時回到 `not_run`；P5-e2 讀取（發布閘門在 `RELEASE_REQUIRE_QA_PASSED=true`，預設，時要求 `passed`） |
 | `change_class` | varchar(20) | 可 NULL，CHECK `change_class IS NULL OR change_class IN ('dsl_only', 'code', 'destructive')`（`ck_app_versions_change_class_valid`，0026，P5-e2 #77）：最近一次發布申請算出的變更類型，供版本頁顯示；還沒申請過是 NULL |
+| `rollback_safe` | boolean | NOT NULL，預設 true（0031，P7-h #60）：發布後觀察期健康檢查失敗時能不能自動回復（ADR-0008）。建立發布申請時寫入：`change_class` 是 `destructive` 為 false，其他為 true；0031 依既有的 `change_class` 回填。false 的版本觀察期失敗只開 critical 異常 `app_observation_failed`，不自動回復 |
 
 版本怎麼產生（P4-f #54）：AI 任務的測試環境部署階段合併 PR 後，以 main commit 建正式 image，產生新版本（`dsl`／`dsl_version` 沿用目前測試版本、`services` 鎖每個服務的 digest、`git_commit_hash`、`source_task_id`）。**只改 DSL 的版本不重新 build**：`create_app_version` 沒有帶 `services` 時，`services` 與 `git_commit_hash` 沿用**目前的測試版本**（還沒有測試版本時用最大版本號的那一版），不會沿用到部署失敗被退回的 image。
 
@@ -472,12 +477,35 @@ SSE 的來源（事件先寫這張表、commit 後才經 Redis 推播）；沒�
 | `deployed_by` | uuid | 可 NULL，FK → `users.id`（SET NULL），索引 |
 | `rollback_from` | uuid | 可 NULL，FK → `app_versions.id`（SET NULL）；切回舊版與手動回復（`POST …/environments/test/rollback`）時存「**目前測試版本**的 id」（部署當下的 `applications.test_version_id`）；健康檢查失敗的自動退回存「**失敗的那個版本**」（P4-f #54）；一般部署為 NULL |
 | `triggered_by` | varchar(20) | NOT NULL，只能是 `user`／`agent`／`release`／`auto_rollback`／`maintenance`（0025）：畫面部署 `user`、AI 任務 `agent`、發布核准 `release`、部署失敗的自動回復 `auto_rollback`、維運 `maintenance`。既有資料回填：`rollback_from` 非 NULL 且 `log` 有帶 `failed_deployment_id` 的為 `auto_rollback`，其他有 `deployed_by` 的為 `user`，其餘 `agent` |
-| `rollback_reason` | text | 可 NULL（0025）；回復的原因，自動回復存「錯誤碼：摘要」 |
+| `rollback_reason` | text | 可 NULL（0025）；回復的原因，部署當下的自動回復存「錯誤碼：摘要」，發布觀察期的自動回復（P7-h #60，`triggered_by=maintenance`）以 `observation：` 開頭 |
 | `backup_path` | varchar(500) | 可 NULL（0025）；只有正式部署有值：部署前的應用 schema 備份檔（見 `OPERATIONS.md`「應用正式環境的備份與還原」）；第一次發布 schema 不存在時為 NULL |
 | `release_request_id` | uuid | 可 NULL，FK → `release_requests.id`（SET NULL），索引 `ix_deployments_release_request_id`（0025 建欄位、0026 補 FK）；發布觸發的正式部署與它的自動回復帶發布申請 id |
 | `started_at`、`completed_at` | timestamptz | 可 NULL |
 
 部分唯一索引 `uq_deployments_production_in_progress`（0025）：同一個應用同時只能有一筆 `queued`／`running` 的正式部署（測試部署不受影響）。`rollback_from` 在正式環境的意義同測試環境：切回舊版與手動回復存「**目前正式版本**的 id」，部署當下的自動回復存「**失敗的那個版本**」。
+
+## deployment_observations（0031，P7-h #60）
+
+正式發布成功後的觀察期，一筆對一筆正式部署（不含回復部署）。狀態機與檢查方式見 `jb_one_worker.observation`、`docs/OPERATIONS.md`〈發布後的觀察期〉。
+
+| 欄位 | 型別 | 限制 |
+|---|---|---|
+| `application_id` | uuid | NOT NULL，FK → `applications.id`（CASCADE），索引 |
+| `deployment_id` | uuid | NOT NULL，unique，FK → `deployments.id`（CASCADE）：被觀察的正式部署 |
+| `app_version_id` | uuid | NOT NULL，FK → `app_versions.id`（CASCADE）：被觀察的版本 |
+| `previous_version_id` | uuid | 可 NULL，FK → `app_versions.id`（SET NULL）：發布前的正式版本（自動回復的目標）；第一次發布為 NULL |
+| `status` | varchar(20) | NOT NULL，預設 `observing`，只能是 `observing`／`passed`（期滿）／`rolled_back`（自動回復成功）／`rollback_failed`（回復失敗，另開 critical 異常）／`alerted`（`rollback_safe=false` 或沒有上一版，只開 critical 異常）／`superseded`（期間內正式版本被其他發布或回復改變） |
+| `started_at`、`ends_at` | timestamptz | NOT NULL，CHECK `ends_at > started_at`；觀察期＝維運設定的 `observation.minutes` |
+| `failure_threshold` | int | NOT NULL，CHECK >= 1；開始時的維運設定 `observation.failure_threshold` |
+| `checks`、`failures`、`consecutive_failures` | int | NOT NULL，預設 0；有結果的檢查次數（「不明」不算）、失敗總數、目前連續失敗次數 |
+| `last_checked_at` | timestamptz | 可 NULL；最近一次有結果的檢查 |
+| `last_check` | jsonb | NOT NULL，預設 `{}`；最近一次檢查摘要 `{healthy, runtime: {ok, detail}, services: {名稱: {ok, detail}}}`（`ok` 為 null＝不明） |
+| `rollback_deployment_id` | uuid | 可 NULL，FK → `deployments.id`（SET NULL）：自動回復建立的部署 |
+| `incident_id` | uuid | 可 NULL，FK → `incidents.id`（SET NULL）：`alerted`／`rollback_failed` 時建立的異常 |
+| `reason` | text | 可 NULL；結束原因 |
+| `finished_at` | timestamptz | 可 NULL |
+
+另有 `id`、`created_at`、`updated_at`。部分唯一索引 `uq_deployment_observations_observing`：同一個應用同時只能有一筆 `observing`（新的發布開始觀察時，舊的一筆改 `superseded`）。開始與結束各寫稽核 `application.observation_started`／`application.observation_finished`。
 
 不建 `app_environments`：環境目前指向哪個版本看 `applications.test_version_id`（測試）與 `applications.current_version_id`（正式），部署歷程看這張表（#44）。
 
@@ -723,7 +751,7 @@ CHECK：`user_id`、`department_id`、`platform_role_code` 恰好一個有值。
 
 | 欄位 | 型別 | 說明 |
 |---|---|---|
-| `kind` | varchar(20)，預設 `postgres` | 種類，CHECK `postgres`／`gitea`；目前只有 `postgres`（平台庫 pg_dump），`gitea` 為母單 #43 預留 |
+| `kind` | varchar(20)，預設 `postgres` | 種類，CHECK `postgres`／`gitea`：`postgres` 是平台庫 pg_dump；`gitea`（P7-h #60）是每日排程在平台庫之後打包的 Gitea 資料與設定（`jb-one-gitea-<時間>.tar.gz`） |
 | `status` | varchar(20) | CHECK `queued`／`running`／`succeeded`／`failed` |
 | `trigger` | varchar(20) | CHECK `scheduled`（beat）／`manual`（API 或 `make backup-now`） |
 | `requested_by` | uuid，FK → users（SET NULL） | 手動觸發的人；排程與 `make backup-now` 為 NULL |
@@ -731,7 +759,7 @@ CHECK：`user_id`、`department_id`、`platform_role_code` 恰好一個有值。
 | `location` | varchar(1024) | 備份檔在 ops-worker 裡的路徑（成功才有；保留天數到期的檔案會被刪，紀錄保留） |
 | `started_at`、`finished_at` | timestamptz | 可 NULL；`finished_at` 有索引（Dashboard 取最後結束的一筆） |
 | `error` | text | 失敗原因（給人看，最多 2000 字；失敗另寫稽核 `ops.backup.failed`） |
-| `details` | jsonb，預設 `{}` | 成功時的摘要：`tables`（資料表數）、`rows`（總筆數）、`pruned`（這次清除的過期檔名）、清除失敗時 `prune_error` |
+| `details` | jsonb，預設 `{}` | 成功時的摘要：`postgres` 是 `tables`（資料表數）、`rows`（總筆數）、`pruned`（這次清除的過期檔名）、清除失敗時 `prune_error`；`gitea` 是 `repositories`（repo 目錄數）、`db_repositories`（SQLite `repository` 筆數）、`files`、`pruned` |
 
 另有 `created_at`（索引，列表排序）、`updated_at`。
 
@@ -766,7 +794,7 @@ CHECK：`user_id`、`department_id`、`platform_role_code` 恰好一個有值。
 
 ## alert_rules（0014）
 
-平台可調的告警規則參數（#48）。規則集合固定在 `apps/api/app/services/alert_rule_catalog.py`，seed 寫入 13 條預設規則（已存在時只更新 `description`；P5-c #74 加 `security_db_refresh_failed`）；Prometheus 規則檔由 ops-worker 依這張表產生。
+平台可調的告警規則參數（#48）。規則集合固定在 `apps/api/app/services/alert_rule_catalog.py`，seed 寫入 16 條預設規則（已存在時只更新 `description`；P5-c #74 加 `security_db_refresh_failed`；P7-h #60 加 `app_unhealthy`、`code_service_unhealthy`、`app_observation_failed`）；Prometheus 規則檔由 ops-worker 依這張表產生。
 
 | 欄位 | 型別 | 說明 |
 |---|---|---|
@@ -782,7 +810,25 @@ CHECK：`user_id`、`department_id`、`platform_role_code` 恰好一個有值。
 
 ## notifications（0014）
 
-平台內通知（#48 的最小版本；Teams／Email 在 Phase 6）：`user_id`（FK CASCADE）、`category`（目前只有 `incident`）、`severity`（可 NULL，CHECK 四種嚴重度）、`title` varchar(200)、`body` text、`resource_type`、`resource_id`、`link`（前端路由）、`read_at`、`created_at`；沒有 `updated_at`。索引 `(user_id, created_at)`、partial index `(user_id)` WHERE `read_at IS NULL`（未讀數）。
+平台內通知（#48 的最小版本；Teams／Email 在 Phase 6）：`user_id`（FK CASCADE）、`category`（`incident`、`release` 等）、`severity`（可 NULL，CHECK 四種嚴重度）、`title` varchar(200)、`body` text、`resource_type`、`resource_id`、`link`（前端路由）、`read_at`、`created_at`；沒有 `updated_at`。索引 `(user_id, created_at)`、partial index `(user_id)` WHERE `read_at IS NULL`（未讀數）。
+
+## incident_notifications（0031，P7-h #60）
+
+異常要送 Teams／Email 的待寄清單（outbox）。異常建立或轉「待人工處置」時，依維運設定的通知路由（`ops_settings.notification_routing`）在同一個交易寫入 `pending`；ops-worker 每次掃描（`OPS_MONITOR_INTERVAL_SECONDS`）用 P6-c 的寄送邏輯寄出，每一封照常寫 `notification_deliveries`。
+
+| 欄位 | 型別 | 說明 |
+|---|---|---|
+| `incident_id` | uuid，FK → incidents（CASCADE），索引 | 所屬異常 |
+| `kind` | varchar(20) | CHECK `created`（異常建立）／`waiting_human`（轉待人工處置） |
+| `channel` | varchar(20) | CHECK `teams`／`email` |
+| `connection_id` | uuid，FK → external_connections（SET NULL） | 寫入當下路由指定的連線；連線刪除後為 NULL（寄送時標 `skipped`） |
+| `severity`、`title`、`body` | varchar(20)、varchar(200)、text | 寫入當下的嚴重度、標題、說明（與平台內通知相同） |
+| `status` | varchar(20)，預設 `pending` | CHECK `pending`／`sent`／`failed`／`skipped` |
+| `attempts` | integer，預設 0 | CHECK >= 0；寄送嘗試次數，失敗到 3 次（`MAX_ATTEMPTS`）改 `failed` |
+| `last_error` | text | 最近一次失敗的原因（不含憑證） |
+| `sent_at`、`created_at` | timestamptz | `created_at` 預設 now()；partial index `(created_at)` WHERE `status = 'pending'` |
+
+沒有 `updated_at`。
 
 ## remediation_actions（0015）
 
@@ -792,7 +838,7 @@ CHECK：`user_id`、`department_id`、`platform_role_code` 恰好一個有值。
 |---|---|---|
 | `incident_id` | uuid，FK → incidents（CASCADE） | 所屬異常 |
 | `action_code` | varchar(100) | 白名單動作代碼（程式碼固定，`app/services/remediation/registry.py`） |
-| `target` | varchar(255) | 動作目標（父任務 id、佇列名稱、`attachments`）；每小時上限依它計算 |
+| `target` | varchar(255) | 動作目標（父任務 id、佇列名稱、`attachments`、`<環境>/<應用代碼>/<服務>`、應用代碼）；每小時上限依它計算 |
 | `status` | varchar(30) | CHECK `running`／`succeeded`／`verification_failed`／`failed`／`refused`／`precheck_failed` |
 | `triggered_by` | varchar(10) | CHECK `agent`／`user` |
 | `triggered_by_user_id` | uuid，FK → users（SET NULL） | 人工觸發的人 |
@@ -807,7 +853,7 @@ CHECK：`user_id`、`department_id`、`platform_role_code` 恰好一個有值。
 
 ## ops_settings（0015）
 
-維運設定（key-value，#57）：`key` varchar(100) 主鍵、`value` jsonb、`updated_by`（FK → users，SET NULL）、`updated_at`。目前的 key：`auto_remediation_enabled`（bool）、`hourly_limit_default`（int）、`actions`（`{代碼: {enabled, hourly_limit}}`）。沒有那一列時用環境變數的預設值（`OPS_AUTO_REMEDIATION_ENABLED`、`OPS_REMEDIATION_HOURLY_LIMIT`），所以 migration 與 seed 都不寫資料。母單 #43 的觀察期、備份保留天數之後也放這裡。
+維運設定（key-value，#57）：`key` varchar(100) 主鍵、`value` jsonb、`updated_by`（FK → users，SET NULL）、`updated_at`。目前的 key：`auto_remediation_enabled`（bool）、`hourly_limit_default`（int）、`actions`（`{代碼: {enabled, hourly_limit}}`）、`report_ai_summary_enabled`（bool，#59）、`observation`（`{minutes, failure_threshold}`，P7-h #60）、`notification_routing`（`{severities: {critical|high|medium|low: [in_app|teams|email]}, teams_connection_id, email_connection_id}`，P7-h #60）。沒有那一列時用環境變數或程式碼的預設值（`OPS_AUTO_REMEDIATION_ENABLED`、`OPS_REMEDIATION_HOURLY_LIMIT`、`PROD_OBSERVATION_MINUTES`、`PROD_OBSERVATION_FAILURE_THRESHOLD`；通知路由預設 critical／high 平台內＋Teams＋Email、medium／low 只有平台內），所以 migration 與 seed 都不寫資料。
 
 ## ops_reports（0016）
 
@@ -827,7 +873,7 @@ CHECK：`user_id`、`department_id`、`platform_role_code` 恰好一個有值。
 
 索引 `(period_start)`；部分唯一索引 `(period_type, period_start) WHERE generated_by = 'schedule'`（同一期間的排程報告只有一份，手動產生可重複）。
 
-`ops_settings` 另有 key `report_ai_summary_enabled`（bool）：報告是否加 AI 摘要，沒有那一列時用 `OPS_REPORT_AI_SUMMARY_ENABLED`。
+`ops_settings` 另有 key `report_ai_summary_enabled`（bool）：報告是否加 AI 摘要，沒有那一列時用 `OPS_REPORT_AI_SUMMARY_ENABLED`（ops_settings 的完整 key 清單見上一節）。
 
 ## event_outbox（0019，#69）
 
@@ -1020,7 +1066,7 @@ compose 的一次性服務 `n8n-db-init`（`integrations/n8n/db-init.sh`）建�
 
 - 連結表（`user_roles`、`role_permissions`）另有自己的 `id` 與時間欄位。
 - 規格書 5.1 列的 `created_by`、`deleted_at`：只有部分表有 `created_by`（`conversations`、`attachments`、`agent_tasks`、`app_versions`、`external_connections`、`knowledge_documents`、`automation_flows`、`automation_flow_versions`、`automation_flow_runs`），沒有任何表有 `deleted_at`；Project 與對話用 `status = archived` 封存，不實體刪除。
-- `status` 只有 `organizations`、`users`、`projects`、`conversations`、`agents`、`llm_calls`、`agent_tasks`、`agent_executions`、`specifications`、`applications`、`app_versions`、`deployments`、`app_repositories`、`code_services`、`code_service_builds`、`backup_runs`、`incidents`、`remediation_actions`、`external_connections`、`knowledge_documents`（另有 `processing_status`）、`event_outbox`、`automation_flows`、`automation_flow_runs`、`notification_deliveries` 有。
+- `status` 只有 `organizations`、`users`、`projects`、`conversations`、`agents`、`llm_calls`、`agent_tasks`、`agent_executions`、`specifications`、`applications`、`app_versions`、`deployments`、`app_repositories`、`code_services`、`code_service_builds`、`backup_runs`、`incidents`、`incident_notifications`、`remediation_actions`、`deployment_observations`、`external_connections`、`knowledge_documents`（另有 `processing_status`）、`event_outbox`、`automation_flows`、`automation_flow_runs`、`notification_deliveries` 有。
 - 規格書 5.2 E 的 `data_models`、`pages`、`api_definitions`、`workflows` 不建表，都在 `app_versions.dsl` 裡（ADR-0001）；`applications` 沒有 `generation_mode`、`app_type`（ADR-0002）；`app_environments` 不建，改看 `deployments` 與 `applications.test_version_id`（#44）。
 - 母單 #43 的 `incidents` 另加 `rule_code`、`target`（組成指紋）、`title`、`summary`、`source_recovered_at`；`incident_events` 另加 `actor_user_id`；`alert_rules` 另加 `description`、`updated_by`（#48）。
 - 母單 #43 的 `remediation_actions` 另加 `triggered_by`、`triggered_by_user_id`、`task_id`、`reason`、`precheck`、`result`、`error`；`incidents` 加 `diagnosis_task_id`；新增 `ops_settings`（#57）。

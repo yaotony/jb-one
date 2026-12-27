@@ -84,7 +84,7 @@ P4-e（#53）加入程式碼階段：服務合約確認後，`worker` 依序執�
 | shared-types | `packages/shared-types` | 前後端共用型別（含 SSE 事件型別），對齊 `apps/api/app/schemas/` |
 | codegen | `apps/generator/code`（`jb_one_codegen`） | 程式碼服務模板（api＝FastAPI、page＝Next.js）、`jb-one.manifest.json` 的建置與驗證、代理簽章協定 v1（`signing.py` 只用標準函式庫，渲染 api 模板時原封不動複製進服務）、應用專屬衍生金鑰。api 以 path dependency 安裝。見 [CODE_SERVICES.md](CODE_SERVICES.md) |
 | application-dsl | `packages/application-dsl` | Python 套件 `jb_one_dsl`：Application DSL 的 JSON Schema（`dsl_version` 1.0）、Pydantic 模型、`validate()`／`load_dsl()`、MVP 範例 DSL；api 與 agent-engine 以 path dependency 安裝。TypeScript 型別在 `packages/shared-types`。見 [APPLICATION_DSL.md](APPLICATION_DSL.md) |
-| database | `database/` | Alembic migration `0001`～`0007`、`0009`～`0030`（鏈：0009 → 0011～0016 → 0010 → 0017 → 0018 → 0019 → 0020 → 0021 → 0022 → 0023 → 0024 → 0025 → 0026 → 0027 → 0028 → 0029 → 0030；`0019`～`0023` 是 Phase 6 的事件 outbox、外部連線、知識庫、自動化流程、通知，`0024` 是 P5-c #74 的資安掃描閘門，`0025` 是 P5-e1 #139 的應用正式環境：部署、憑證、版本欄位，資料表數不變，`0026` 是 P5-e2 #77 的發布申請：`release_requests`、`release_approvals`，`0027` 是 P5-b1 #75 的 QA 執行：`qa_runs`、`test_cases`、`test_results`，`0028` 是 P6-a2 #68 讓 runtime 寫 `event_outbox` 的權限與 RLS，資料表數不變，`0029` 是 P6-d2 #67 的應用 API 金鑰：`app_api_keys`、`app_api_calls`，`0030` 是 P6-g2 #72 的 Workflow Agent 流程草稿：`automation_flows` 加 `source_task_id`、`agent_key`、`agent_spec`，資料表數不變）；共 58 張資料表，見 `ERD.md`。冪等 seed（含 12 個 Agent；`SEED_DEMO_FLOW_PROJECT_ID` 有設定時寫入示範流程草稿）、`vector` 擴充初始化 |
+| database | `database/` | Alembic migration `0001`～`0007`、`0009`～`0031`（鏈：0009 → 0011～0016 → 0010 → 0017 → 0018 → 0019 → 0020 → 0021 → 0022 → 0023 → 0024 → 0025 → 0026 → 0027 → 0028 → 0029 → 0030 → 0031；`0019`～`0023` 是 Phase 6 的事件 outbox、外部連線、知識庫、自動化流程、通知，`0024` 是 P5-c #74 的資安掃描閘門，`0025` 是 P5-e1 #139 的應用正式環境：部署、憑證、版本欄位，資料表數不變，`0026` 是 P5-e2 #77 的發布申請：`release_requests`、`release_approvals`，`0027` 是 P5-b1 #75 的 QA 執行：`qa_runs`、`test_cases`、`test_results`，`0028` 是 P6-a2 #68 讓 runtime 寫 `event_outbox` 的權限與 RLS，資料表數不變，`0029` 是 P6-d2 #67 的應用 API 金鑰：`app_api_keys`、`app_api_calls`，`0030` 是 P6-g2 #72 的 Workflow Agent 流程草稿：`automation_flows` 加 `source_task_id`、`agent_key`、`agent_spec`，資料表數不變，`0031` 是 P7-h #60 的應用層維運：`deployment_observations`、`incident_notifications`、`app_versions.rollback_safe`）；共 60 張資料表，見 `ERD.md`。冪等 seed（含 12 個 Agent；`SEED_DEMO_FLOW_PROJECT_ID` 有設定時寫入示範流程草稿）、`vector` 擴充初始化 |
 | postgres、redis | `docker-compose.yml` | 只在 compose 內部網路；開發 override 才綁 `127.0.0.1` |
 | gitea | `docker-compose.yml`（`gitea/gitea:28.5.0-rootless`） | 內部 Gitea（ADR-0006），每個 Application 一個私有 repo（org `jb-one-apps`）。SQLite，資料在 volume `gitea-data`、設定在 `gitea-config`；不開註冊、未登入看不到內容、沒有 SSH、不用 Gitea Actions。開發綁 `127.0.0.1:3001` |
 | registry | `docker-compose.yml`（`registry:3.1.5`） | 內部 image registry（`registry:5000`），資料在 volume `registry-data`；正式環境不對主機開 port，開發綁 `127.0.0.1:5001` |
@@ -300,7 +300,7 @@ flowchart LR
     SCAN -->|"任務卡住、熔斷"| RI
     BK -->|"備份失敗"| RI
     RI["incidents.report_incident<br/>指紋＝規則＋目標<br/>未關閉就合併"] --> DB[("incidents<br/>incident_events")]
-    RI -->|"critical／high、不在靜音時段"| N[("notifications")]
+    RI -->|"依嚴重度路由、不在靜音時段"| N[("notifications<br/>incident_notifications")]
     DB -->|"commit 後 PUBLISH ops:incidents"| SSE["GET /ops/incidents/events（SSE）"]
     UI["維運人員（API）"] -->|"確認、轉人工、解決、誤報、指派、備註"| ST["incidents.transition"] --> DB
     RULES[(alert_rules)] --> SYNC["ops-worker<br/>產生 rules 檔＋reload"] --> PROM[Prometheus] --> AM
@@ -312,9 +312,9 @@ flowchart LR
 | 去重 | 指紋＝規則代碼＋目標；advisory lock 串行化同指紋，partial unique index 保證只有一筆未關閉；`occurrence_key`（Alertmanager 的 startsAt、內部事件的執行或備份 id）相同的重複訊號只更新 `last_seen` |
 | 狀態機 | `open → acknowledged → diagnosing → auto_fixing → resolved`；`diagnosing／auto_fixing → waiting_human → resolved`；`acknowledged → waiting_human`（人工直接接手）；任一 → `false_positive`。非法轉換 409。關閉後同指紋再觸發開新的一筆 |
 | 事件與 SSE | 每次建立、合併、恢復、轉換、指派、備註、通知都寫 `incident_events`，commit 後 PUBLISH `ops:incidents`；SSE 沿用 Phase 2 的格式、心跳與 Last-Event-ID，另外每 5 秒從資料庫補抓。ticket 改用不綁 Project 的範圍 ticket（`scope=ops`） |
-| 告警規則 | 規則集合固定在 `app/services/alert_rule_catalog.py`（13 條，8 條 Prometheus、5 條內部事件；P5-c #74 加「弱點資料庫更新失敗」）；`alert_rules` 只存可調參數。ops-worker 依表產生 rules 檔到 volume `prometheus-rules` 並 `POST /-/reload`；API 改規則後立刻排一次，beat 也定期同步（reload 失敗會重試） |
+| 告警規則 | 規則集合固定在 `app/services/alert_rule_catalog.py`（16 條，8 條 Prometheus、8 條內部事件；P5-c #74 加「弱點資料庫更新失敗」，P7-h #60 加應用健康、程式碼服務健康、觀察期失敗）；`alert_rules` 只存可調參數。ops-worker 依表產生 rules 檔到 volume `prometheus-rules` 並 `POST /-/reload`；API 改規則後立刻排一次，beat 也定期同步（reload 失敗會重試） |
 | 靜音 | 每條規則的靜音時段（`alert_rules.silence_windows`）；期間內照常記錄、不建立通知 |
-| 通知 | `app/services/notifications.py`：`NotificationChannel` 介面，目前只有平台內通知（`notifications` 表），Phase 6 加 Teams／Email |
+| 通知 | `app/services/notifications.py`＋`notification_routing.py`（P7-h #60）：依維運設定的嚴重度路由送平台內通知（`notifications`），Teams／Email 先寫 `incident_notifications`（同一個交易），ops-worker 掃描時用 P6-c 的 `NotificationSender` 寄出（`incident_delivery.py`，重試 3 次） |
 | 外部系統 | Prometheus、Alertmanager、備份狀態查詢是介面（`app/services/ops_clients.py`），有假實作（`ops_testing.py`）；查不到時系統監控彙總降級，不影響平台 |
 
 ## Metadata Runtime 與部署（#82）
@@ -372,7 +372,7 @@ sequenceDiagram
 ```mermaid
 sequenceDiagram
     autonumber
-    participant P as 呼叫者（發布核准後的 worker 任務 jb_one.run_release；P7-h 觀察期回復之後也呼叫）
+    participant P as 呼叫者（發布核准後的 worker 任務 jb_one.run_release；P7-h 觀察期回復呼叫 rollback_production）
     participant W as worker（production.py）
     participant O as ops-worker
     participant T as runtime
@@ -395,7 +395,7 @@ sequenceDiagram
     end
 ```
 
-- **沒有公開入口**：`POST /applications/{id}/deployments` 只接受 `environment=test`；正式部署只能由 `jb_one_worker.production.deploy_production`／`rollback_production` 執行（AI 不能部署正式環境，ADR-0008）。發布核准後的 worker 任務與手動回復的 worker 任務（P5-e2 #77，見〈發布申請與核准〉）呼叫這組函式，P7-h 的觀察期回復之後也會呼叫。
+- **沒有公開入口**：`POST /applications/{id}/deployments` 只接受 `environment=test`；正式部署只能由 `jb_one_worker.production.deploy_production`／`rollback_production` 執行（AI 不能部署正式環境，ADR-0008）。發布核准後的 worker 任務與手動回復的 worker 任務（P5-e2 #77，見〈發布申請與核准〉）呼叫這組函式，P7-h（#60）的發布觀察期回復也呼叫 `rollback_production`（見〈發布後的觀察期與應用健康〉）。
 - **步驟**：鎖 → 檢查服務 migration → `AppBackupStep`（`pg_dump` 到 `<BACKUP_DIR>/apps/<code>/<deployment_id>.dump`，保留最近 `APP_BACKUP_KEEP` 份；第一次發布 schema 還不存在則略過）→ 回復才有的 `RuntimeDryRunStep` → runtime 套用 → `ServicesDeployStep`（正式容器 `jb-one-svc-prod-<雜湊>`、標籤 `jb-one.environment=production`）→ `ProductionHealthStep`（runtime 應用健康與服務健康，重試 `PROD_HEALTH_CHECK_RETRIES` 次、每次 `PROD_HEALTH_CHECK_TIMEOUT_SECONDS` 秒）→ 切換版本並清理不在新版名單上的**正式**容器（測試容器不動）。缺正式環境憑證時部署停在 `waiting_secrets`，補齊後自動重新部署。
 - **部署當下的自動回復**：schema 套用之後任何一步失敗，`current_version_id` 不動，建立 `triggered_by=auto_rollback`、`rollback_from`＝失敗版本的部署並立即執行（舊容器還在跑就沿用），SSE 發 `deploy.rolled_back`；第一次發布沒有上一版，只標失敗並移除這次啟動的正式容器。`rollback_production` 只切版本指標與服務 image、不還原資料；目標必須曾在正式環境成功過。
 - **兩個環境共用的東西**：`app_role_assignments`（同一份應用角色指派）、應用 DSL 的驗證；分開的東西：schema 與角色、`app_secrets`（`environment` 欄位）、服務容器與簽章金鑰、`AppCache`／`DslCache` 的 key、outbox 事件的 `environment`、待簽彙總。
@@ -437,6 +437,27 @@ sequenceDiagram
 - **手動回復**：`POST …/environments/production/rollback` 在 api 建立 `triggered_by=user` 的 `queued` 回復部署，交給 `jb_one.run_production_rollback`，由 worker 呼叫 `rollback_production`（先備份、再 dry-run、再切換）。
 - **事件與通知**：6 個平台事件（`release.requested`、`release.approved`、`release.rejected`、`release.deployed`、`release.failed`、`deployment.rolled_back`）寫進 `event_outbox`，給 Phase 6 的自動化流程訂閱；通知版型的重點欄位在 `notification_render.py`。站內通知寫 `notifications`（category `release`），前端頁首的通知鈴鐺每 60 秒與視窗取得焦點時讀 `GET /notifications`。
 - **web**：應用總覽的測試／正式兩張環境卡與「申請發布」對話框、版本頁每版的掃描／QA／變更類型／發布申請／環境標記（P5-f #78）、發布核准頁 `/applications/releases`（與 `[id]` 明細）、應用明細的「發布」分頁（申請紀錄、正式環境部署紀錄、手動回復）、頁首通知鈴鐺（`components/layout/notification-bell.tsx`）。
+
+## 發布後的觀察期與應用健康（P7-h #60，ADR-0008）
+
+```mermaid
+flowchart LR
+    REL["正式發布成功<br/>（after_production_deployment）"] -->|start_observation| OBS[("deployment_observations<br/>observing")]
+    BEAT["ops-worker beat<br/>每 PROD_OBSERVATION_INTERVAL_SECONDS"] -->|"jb_one.observe_production<br/>（agents 佇列）"] W["worker<br/>observation.observe_once"]
+    W -->|"GET /runtime/internal/apps/{code}/health"| RT[runtime]
+    W -->|"jb_one.run_service_probe<br/>（sandbox 佇列）"| SB["sandbox-worker<br/>打每個服務的 health_path"]
+    SB -->|Redis 結果| W
+    W -->|"觀察中：連續失敗達門檻"| RB["rollback_production<br/>triggered_by=maintenance"]
+    W -->|"rollback_safe=false／第一次發布／回復失敗"| INC1["critical 異常<br/>app_observation_failed"]
+    W -->|"觀察期以外：連續失敗達規則門檻"| INC2["app_unhealthy／<br/>code_service_unhealthy"]
+    INC2 -->|"A12 診斷 → 白名單 restart_code_service"| SB
+```
+
+- **觀察期**：正式發布（不是回復）成功後建一筆 `deployment_observations`，期間與連續失敗門檻來自維運設定（`ops_settings.observation`，預設 10 分鐘、3 次）。每一輪檢查 runtime 的應用健康（`status=ok`、`query_ok`、schema 是觀察中的版本）與各服務的 health_path；連續失敗達門檻就呼叫 `rollback_production(triggered_by="maintenance")` 回到發布前的版本（`rollback_reason` 以 `observation：` 開頭）。版本 `rollback_safe=false`（發布申請算出 `destructive`）或第一次發布只開 critical 異常、通知 Project owner 與 IT Admin，不回復。回復成功後的事件、通知與發布申請 `rolled_back` 走 P5-e2 的掛勾。
+- **不明不算失敗**：連不上 runtime 本身（平台層故障，由 `service_unhealthy` 告警處理）與 sandbox-worker 沒有回探測結果（忙於建置）都算「不明」，不累計，不會因為平台重啟而回復正常的發布。
+- **誰執行**：beat 在 ops-worker（只能一個實例），但檢查與回復在一般 worker：它有 runtime 內部介面與正式部署需要的設定，ops-worker 刻意沒有。worker 不在 code-services 網路，服務健康由 sandbox-worker 探測（`ServiceDeployer.probe`，不改任何 container）。Redis 鎖保證同一時間只有一輪；有正式部署進行中的應用該輪略過。
+- **應用健康檢查**：同一輪也檢查觀察期以外的已發布應用，連續失敗次數記在 Redis；達規則門檻建立 `app_unhealthy`（目標 `production/<code>`）或 `code_service_unhealthy`（`production/<code>/<服務>`），恢復時標「來源已恢復」。指標 `jb_one_app_health{app, component}`。
+- **白名單動作**：`restart_code_service`（派 `ServiceRestartJob` 給 sandbox-worker，只重啟標籤相符的既有 container，再做健康檢查）、`restore_test_environment`（用部署服務的 `prepare_test_deployment` 建部署交給部署任務）。兩者都不在 api／worker 直接呼叫 Docker。
 
 ## QA 執行環境（P5-b1 #75，ADR-0004）
 
