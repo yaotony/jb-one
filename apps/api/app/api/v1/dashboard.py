@@ -132,7 +132,9 @@ async def summary(
     else:
         data.approvals_waiting_me = inbox.pending_total
         data.my_apps_count = apps_count
-    return SuccessResponse(data=data)
+    # response_model_exclude_unset 會連 `success`、`meta` 的預設值一起剔掉，前端 api-client 以
+    # `success === true` 判斷格式，所以這兩個欄位要明確設定
+    return SuccessResponse(success=True, data=data, meta={})
 
 
 _RUNNING_STATUSES = ("queued", "running")
