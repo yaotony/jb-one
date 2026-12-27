@@ -12,9 +12,10 @@ import hmac
 import uuid
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, Query, Request, Response
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from jb_one_runtime.api.apps import load_application
 from jb_one_runtime.approvals import inbox
 from jb_one_runtime.approvals.current import lookup_current_approvers
 from jb_one_runtime.contracts import (
@@ -27,6 +28,7 @@ from jb_one_runtime.contracts import (
     QaPrepareRequest,
     QaPrepareResult,
     QaTeardownResult,
+    ReportExportRequest,
     ResetResult,
 )
 from jb_one_runtime.ddl.app_health import app_health
@@ -36,6 +38,9 @@ from jb_one_runtime.errors import ErrorCode, RuntimeAppError
 from jb_one_runtime.logging import get_logger
 from jb_one_runtime.qa.dispatch import execute_qa
 from jb_one_runtime.qa.environment import prepare_qa, teardown_qa
+from jb_one_runtime.qa.state import identity_source
+from jb_one_runtime.records.context import user_context
+from jb_one_runtime.reports.service import export_report, export_response
 from jb_one_runtime.responses import ErrorResponse, SuccessResponse
 from jb_one_runtime.settings import RuntimeSettings
 
@@ -179,6 +184,82 @@ async def app_health_endpoint(
     """
     result = await app_health(request.app.state.runtime_engine, code, environment)
     return SuccessResponse(data=result)
+
+
+# ---- 報表與應用角色（P6-e #66：排程寄送報表）----
+
+MAX_ROLE_MEMBERS = 500
+
+
+@router.post(
+    "/apps/{code}/reports/{report}/export",
+    responses={
+        **_ERRORS,
+        403: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        413: {"model": ErrorResponse},
+        422: {"model": ErrorResponse},
+        504: {"model": ErrorResponse},
+    },
+)
+async def internal_report_export(
+    code: str, report: str, payload: ReportExportRequest, request: Request
+) -> Response:
+    """以 `user_id` 的身分匯出報表（api 的 `POST /api/v1/automation/reports/export` 用）。
+
+    和使用者自己按匯出完全相同：應用角色、報表的 `roles`、資料列範圍、逾時與大小上限。使用者
+    不存在或停用 422；沒有應用角色 403 `APP_ACCESS_DENIED`；看不到報表或沒有實體的 read 403。
+    """
+    request.state.environment = payload.environment
+    async with identity_source(request).session() as ident:
+        active = await ident.is_active_user(payload.user_id)
+    if not active:
+        raise RuntimeAppError(
+            422,
+            ErrorCode.VALIDATION_ERROR,
+            "資料驗證失敗",
+            [{"field": "user_id", "code": "user_inactive", "message": "使用者不存在或已停用"}],
+        )
+    ctx = await user_context(request, code, payload.user_id)
+    exported, result = await export_report(
+        ctx, report, payload.query_items(), request.app.state.settings
+    )
+    return export_response(exported, result)
+
+
+@router.get(
+    "/apps/{code}/roles/{role}/members",
+    response_model=SuccessResponse[dict[str, Any]],
+    responses={**_ERRORS, 404: {"model": ErrorResponse}, 422: {"model": ErrorResponse}},
+)
+async def app_role_members(
+    code: str,
+    role: str,
+    request: Request,
+    environment: Annotated[Environment, Query()] = "production",
+) -> SuccessResponse[dict[str, Any]]:
+    """擁有這個應用角色的啟用中使用者（收件人解析的 `app_role` 規則用）。
+
+    指派方式和簽核的 `role` 核准人相同（本人、部門含下層、平台角色；`default` 角色＝全部啟用中的
+    使用者）。最多 500 人，超過時 `truncated=true`。角色不在這個環境的 DSL 裡 404。
+    """
+    request.state.environment = environment
+    entry, dsl = await load_application(request, code)
+    if role not in {r.code for r in dsl.roles}:
+        raise RuntimeAppError(404, ErrorCode.NOT_FOUND, "這個應用沒有這個角色")
+    async with identity_source(request).session() as ident:
+        members = await ident.role_member_ids(
+            dsl=dsl,
+            application_id=entry.application_id,
+            role=role,
+            limit=MAX_ROLE_MEMBERS + 1,
+        )
+    return SuccessResponse(
+        data={
+            "user_ids": [str(user_id) for user_id in members[:MAX_ROLE_MEMBERS]],
+            "truncated": len(members) > MAX_ROLE_MEMBERS,
+        }
+    )
 
 
 # ---- QA 執行環境（P5-b1 #75）----

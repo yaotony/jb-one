@@ -248,3 +248,32 @@ class QaTeardownResult(BaseModel):
     code: str
     dropped: bool
     kept: bool
+
+
+# ---- 報表（P6-e #66）：平台代排程寄送呼叫的內部介面 ----
+
+
+class ReportExportRequest(BaseModel):
+    """`POST /runtime/internal/apps/{code}/reports/{report}/export`：以 `user_id` 的身分與權限匯出。
+
+    日期與部門參數的規則和對外的匯出 API 相同（字串原樣交給報表參數解析）。
+    """
+
+    environment: Environment = "production"
+    user_id: uuid.UUID
+    format: Literal["xlsx", "pdf"]
+    from_: str | None = Field(default=None, alias="from", max_length=20)
+    to: str | None = Field(default=None, max_length=20)
+    range: str | None = Field(default=None, max_length=20)
+    department_id: str | None = Field(default=None, max_length=40)
+
+    model_config = {"populate_by_name": True, "extra": "forbid"}
+
+    def query_items(self) -> dict[str, str | None]:
+        return {
+            "format": self.format,
+            "from": self.from_,
+            "to": self.to,
+            "range": self.range,
+            "department_id": self.department_id,
+        }

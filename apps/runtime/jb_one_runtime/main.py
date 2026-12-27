@@ -19,7 +19,7 @@ from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from redis.asyncio import Redis
 
-from jb_one_runtime.api import approvals, apps, directory, health, internal, records
+from jb_one_runtime.api import approvals, apps, directory, health, internal, records, reports
 from jb_one_runtime.api.environment import APP_PREFIXES, environment_dependency
 from jb_one_runtime.api_keys.call_log import ApiCallLog, ApiCallLogMiddleware
 from jb_one_runtime.approvals.overdue import run_overdue_loop
@@ -126,7 +126,13 @@ def create_app(settings: RuntimeSettings | None = None) -> FastAPI:
         allow_credentials=False,
         allow_methods=["GET", "POST", "PATCH", "DELETE"],
         allow_headers=["Authorization", "Content-Type", REQUEST_ID_HEADER],
-        expose_headers=[REQUEST_ID_HEADER],
+        # 報表匯出（P6-e #66）：前端要讀檔名與筆數
+        expose_headers=[
+            REQUEST_ID_HEADER,
+            "Content-Disposition",
+            "X-Report-Rows",
+            "X-Report-Truncated",
+        ],
         max_age=600,
     )
     app.add_middleware(RequestContextMiddleware)
@@ -134,7 +140,13 @@ def create_app(settings: RuntimeSettings | None = None) -> FastAPI:
     app.include_router(health.router)
     # 應用的對外 API：同一組路由掛在正式、測試與（即將移除的）舊前綴底下，環境由前綴決定
     for prefix, environment, deprecated in APP_PREFIXES:
-        for router in (apps.router, records.router, approvals.router, directory.router):
+        for router in (
+            apps.router,
+            records.router,
+            approvals.router,
+            directory.router,
+            reports.router,
+        ):
             app.include_router(
                 router,
                 prefix=prefix,

@@ -96,6 +96,38 @@ class RuntimeSettings(BaseSettings):
         default=300.0, ge=10, le=86400, description="多久掃描一次逾期的簽核（秒）"
     )
 
+    # ---- 報表（P6-e #66）----
+    runtime_report_statement_timeout_ms: int = Field(
+        default=10_000,
+        ge=100,
+        le=600_000,
+        description="報表查詢的 `SET LOCAL statement_timeout`（毫秒）；超過回 504 `REPORT_TIMEOUT`",
+    )
+    runtime_report_max_rows: int = Field(
+        default=10_000,
+        ge=1,
+        le=100_000,
+        description="報表最多幾列（DSL 的 `max_rows` 不能超過它；超過的列不回傳）",
+    )
+    runtime_report_export_max_bytes: int = Field(
+        default=10 * 1024 * 1024,
+        ge=64 * 1024,
+        le=100 * 1024 * 1024,
+        description="匯出檔（xlsx／pdf）的大小上限（bytes）；超過回 413 `REPORT_TOO_LARGE`",
+    )
+    runtime_report_pdf_font_path: str | None = Field(
+        default=None,
+        description=(
+            "PDF 要內嵌的中文字型（TrueType .ttf／.ttc）；沒設定時用 PDF 內建的繁體中文 CID 字型"
+            " MSung-Light（不內嵌，由閱讀器的系統字型顯示）"
+        ),
+    )
+
+    @field_validator("runtime_report_pdf_font_path", mode="before")
+    @classmethod
+    def _empty_font_is_unset(cls, value: object) -> object:
+        return None if isinstance(value, str) and not value.strip() else value
+
     @field_validator("runtime_database_url", "runtime_admin_database_url")
     @classmethod
     def _require_asyncpg(cls, value: str) -> str:

@@ -8,6 +8,7 @@ manifest 只包含這位使用者「看得到」的內容：
   `actions: []`、`scope: null`。
 - 簽核 `transitions` 只列 `roles` 與使用者角色有交集的。
 - 系統欄位來自 `SYSTEM_FIELD_TYPES`，不含 `deleted_at`（軟刪除的資料 runtime 一律不回傳）。
+- 報表（P6-e）：只列 `roles` 與使用者角色有交集（或沒寫 `roles`）的報表定義。
 """
 
 from __future__ import annotations
@@ -153,4 +154,6 @@ def build_manifest(
         "pages": [_dump(page) for page in visible_pages],
         "entities": _entities(dsl, user_roles),
         "dashboards": [_dump(d) for d in dsl.dashboards if d.code in dashboard_codes],
+        # 使用者能看的報表（`roles` 與使用者角色有交集或空）；頁面另依自己的 `roles` 過濾
+        "reports": [_dump(r) for r in dsl.reports if _visible(r.roles, user_roles)],
     }

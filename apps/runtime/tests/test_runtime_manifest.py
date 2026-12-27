@@ -94,9 +94,17 @@ def test_menu_and_pages_are_filtered_by_roles() -> None:
         }
     ]
     assert applicant["dashboards"] == []
+    assert applicant["reports"] == []  # 報表只給 manager、it_staff
 
     manager = manifest_for(mvp_example(), MANAGER)
-    assert page_codes(manager) == ["request_list", "request_detail", "overview_dashboard"]
+    assert page_codes(manager) == [
+        "request_list",
+        "request_detail",
+        "overview_dashboard",
+        "department_report",
+        "trend_report",
+        "closed_report",
+    ]
     assert manager["menu"] == [
         {
             "type": "group",
@@ -104,8 +112,22 @@ def test_menu_and_pages_are_filtered_by_roles() -> None:
             "children": [{"type": "page", "name": "需求單", "page": "request_list"}],
         },
         {"type": "page", "name": "需求總覽", "page": "overview_dashboard"},
+        {
+            "type": "group",
+            "name": "報表",
+            "children": [
+                {"type": "page", "name": "各部門需求統計", "page": "department_report"},
+                {"type": "page", "name": "每月需求趨勢", "page": "trend_report"},
+                {"type": "page", "name": "結案明細", "page": "closed_report"},
+            ],
+        },
     ]
     assert [d["code"] for d in manager["dashboards"]] == ["overview"]
+    assert [r["code"] for r in manager["reports"]] == [
+        "requests_by_department",
+        "monthly_trend",
+        "closed_requests",
+    ]
 
 
 def test_pages_are_dsl_objects_as_written() -> None:
@@ -131,7 +153,11 @@ def test_group_with_its_own_roles_is_hidden_for_other_roles() -> None:
     dsl["menu"][0]["roles"] = ["it_staff"]
 
     assert [i["name"] for i in manifest_for(dsl, APPLICANT)["menu"]] == []
-    assert [i["name"] for i in manifest_for(dsl, IT_STAFF)["menu"]] == ["需求管理", "需求總覽"]
+    assert [i["name"] for i in manifest_for(dsl, IT_STAFF)["menu"]] == [
+        "需求管理",
+        "需求總覽",
+        "報表",
+    ]
 
 
 def test_menu_item_pointing_to_hidden_page_is_hidden() -> None:

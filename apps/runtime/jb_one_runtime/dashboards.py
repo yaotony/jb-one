@@ -244,6 +244,17 @@ async def dashboard_data(ctx: RequestContext, code: str) -> dict[str, Any]:
     titles: dict[str, dict[uuid.UUID, str]] = {}
     async with app_role_connection(ctx.engine, ctx.target) as conn:
         for widget in dashboard.widgets:
+            if isinstance(widget, m.ReportWidget):
+                # 報表 widget 只回引用；資料由前端呼叫報表 API（各自套用報表的 roles 與限制）
+                results.append(
+                    {
+                        "code": widget.code,
+                        "type": widget.type,
+                        "title": widget.title,
+                        "report": widget.report,
+                    }
+                )
+                continue
             et = build_entity_table(ctx.dsl, ctx.target, widget.entity)
             assert et is not None  # noqa: S101 - DSL 驗證已確認實體存在
             base = {
