@@ -1,6 +1,6 @@
 # 資料庫 ERD
 
-反映 Alembic migration `0001`～`0007`、`0009`～`0023`（`database/migrations/versions/`；套用順序 0001～0007 → 0009 → 0011～0016 → 0010 → 0017 → 0018 → 0019 → 0020 → 0021 → 0022 → 0023，`0008` 未使用（原本保留給 #69 的 event_outbox，最後接在 main 之後編為 `0019`）；Phase 7 的四個 migration 整合時從 `0008`～`0011` 重編為 `0013`～`0016`）與 ORM（`apps/api/app/models/`）。目前共 **48 張資料表**（不含 Alembic 自己的 `alembic_version`），以 PostgreSQL 實際 `alembic upgrade head` 後的結構核對過。改 schema 一律新增 migration，並同步本文件。
+反映 Alembic migration `0001`～`0007`、`0009`～`0024`（`database/migrations/versions/`；套用順序 0001～0007 → 0009 → 0011～0016 → 0010 → 0017 → 0018 → 0019 → 0020 → 0021 → 0022 → 0023 → 0024，`0008` 未使用（原本保留給 #69 的 event_outbox，最後接在 main 之後編為 `0019`）；Phase 7 的四個 migration 整合時從 `0008`～`0011` 重編為 `0013`～`0016`）與 ORM（`apps/api/app/models/`）。目前共 **51 張資料表**（不含 Alembic 自己的 `alembic_version`），以 PostgreSQL 實際 `alembic upgrade head` 後的結構核對過。改 schema 一律新增 migration，並同步本文件。
 
 | migration | 新增 |
 |---|---|
@@ -26,6 +26,7 @@
 | `0021` | `CREATE EXTENSION vector`；`knowledge_documents`、`knowledge_chunks`；`llm_calls.call_type`（P6-f，#70） |
 | `0022` | `automation_flows`、`automation_flow_versions`、`automation_flow_runs`；`event_outbox.target_flow_id`（自動化流程，P6-b #62） |
 | `0023` | `notification_preferences`、`notification_deliveries`（通知偏好與寄送紀錄，P6-c #63） |
+| `0024` | `security_findings`、`security_exceptions`、`security_settings`（資安掃描閘門，預設門檻 high）；`app_versions.scan_status`（既有資料：沒有程式碼服務的版本 `not_applicable`、其餘 `not_run`）；`agents` 的 A10 改為已實作（P5-c #74） |
 
 ```mermaid
 erDiagram
@@ -122,6 +123,11 @@ erDiagram
     users |o--o{ notification_deliveries : "recipient_user_id"
     automation_flows |o--o{ notification_deliveries : "flow_id"
     projects |o--o{ notification_deliveries : "project_id"
+    code_service_builds ||--o{ security_findings : "build_id"
+    security_exceptions |o--o{ security_findings : "exception_id"
+    applications ||--o{ security_exceptions : "application_id"
+    users |o--o{ security_exceptions : "created_by／revoked_by"
+    users |o--o{ security_settings : "updated_by"
 ```
 
 ## 共通欄位
@@ -422,6 +428,7 @@ SSE 的來源（事件先寫這張表、commit 後才經 Redis 推播）；沒�
 | `created_by` | uuid | 可 NULL，FK → `users.id`（SET NULL），索引 |
 | `services` | jsonb | NOT NULL，預設 `{}`；程式碼服務名稱 → `{kind, image, image_digest, port, health_path, required_secrets, api_service?, build_id}`（P4-f #54：`image` 是以 digest 鎖定的 `repository@sha256:…`，部署一律用它拉取） |
 | `git_commit_hash` | varchar(64) | 可 NULL；應用 repo 的 main commit（合併 PR 後建正式 image 的那一個） |
+| `scan_status` | varchar(20) | NOT NULL，預設 `not_run`，只能是 `not_run`／`passed`／`failed`／`not_applicable`（0024，P5-c #74）：合併建置的 `trivy_image` 結果；`services` 為空是 `not_applicable`；只改 DSL 沿用測試版本 `services` 的版本沿用那一版的狀態 |
 
 版本怎麼產生（P4-f #54）：AI 任務的測試環境部署階段合併 PR 後，以 main commit 建正式 image，產生新版本（`dsl`／`dsl_version` 沿用目前測試版本、`services` 鎖每個服務的 digest、`git_commit_hash`、`source_task_id`）。**只改 DSL 的版本不重新 build**：`create_app_version` 沒有帶 `services` 時，`services` 與 `git_commit_hash` 沿用**目前的測試版本**（還沒有測試版本時用最大版本號的那一版），不會沿用到部署失敗被退回的 image。
 
@@ -507,18 +514,55 @@ CHECK：`user_id`、`department_id`、`platform_role_code` 恰好一個有值。
 | `git_commit` | varchar(64) | NOT NULL；手動建置在觸發時解析分支的 head |
 | `pr_number` | int | 可 NULL，> 0；Agent 開 PR 後的建置才有 |
 | `status` | varchar(20) | NOT NULL，預設 `queued`，只能是 `queued`／`building`／`checking`／`passed`／`failed`；索引 `(status, created_at)` |
-| `checks` | jsonb | NOT NULL，預設 `[]`；每項檢查 `{name, label, status, summary, details[], duration_ms}`（`build`、`secret_scan`、`dockerfile_user`、`ruff`／`mypy`／`pytest` 或 `eslint`／`tsc`／`vitest`） |
+| `checks` | jsonb | NOT NULL，預設 `[]`；每項檢查 `{name, label, status, summary, details[], duration_ms}`（`build`、`secret_scan`、`dockerfile_user`、`ruff`／`mypy`／`pytest` 或 `eslint`／`tsc`／`vitest`，再加資安掃描 `semgrep`、`trivy_image`、`gitleaks`〔P5-c #74〕；`status` 為 `passed`／`failed`／`skipped`／`error`） |
 | `image_digest` | varchar(128) | 可 NULL；image 建出來就有（檢查失敗也保留）。`trigger=merge`（P4-f #54，合併後的正式 image）是 registry 的 digest，完整參照在 `checks` 的 `push.details[0]` |
 | `duration_ms` | int | 可 NULL，>= 0 |
 | `log_path` | varchar(500) | 可 NULL；相對於 `BUILD_LOG_ROOT` 的路徑 `<service_id>/<build_id>.log` |
 | `attempt` | int | NOT NULL，預設 1，> 0；第幾次修正（重試＋1） |
 | `task_id` | uuid | 可 NULL，FK → `agent_tasks.id`（SET NULL），索引；觸發的 AI 任務 |
-| `error_code`、`error_message` | varchar(50)、text | 可 NULL；`CHECKS_FAILED`、`SANDBOX_BUILD_FAILED`、`SANDBOX_UNAVAILABLE`、`SANDBOX_SOURCE_INVALID`、`REPO_NOT_READY`、`QUEUE_UNAVAILABLE`、`STALE_BUILD`、`INTERNAL_ERROR` |
+| `error_code`、`error_message` | varchar(50)、text | 可 NULL；`CHECKS_FAILED`、`SANDBOX_BUILD_FAILED`、`SANDBOX_UNAVAILABLE`、`SANDBOX_SOURCE_INVALID`、`REPO_NOT_READY`、`QUEUE_UNAVAILABLE`、`STALE_BUILD`、`INTERNAL_ERROR`、`SECURITY_GATE_BLOCKED`、`SECURITY_DB_STALE`（P5-c #74） |
 | `triggered_by` | uuid | 可 NULL，FK → `users.id`（SET NULL），索引 |
 | `retry_of` | uuid | 可 NULL，FK → `code_service_builds.id`（SET NULL） |
 | `started_at`、`finished_at` | timestamptz | 可 NULL |
 
-與 #40 的差異：`duration` 落成 `duration_ms`；另加 `error_code`／`error_message`、`triggered_by`、`retry_of`、`started_at`／`finished_at`。`merged` 狀態沒有加：P4-f（#54）合併後的正式 image 是另一筆 `trigger=merge` 的建置（branch `main`、main commit），狀態一樣走到 `passed`／`failed`，checks 只有 `build`、`push`（不再跑品質檢查）。
+與 #40 的差異：`duration` 落成 `duration_ms`；另加 `error_code`／`error_message`、`triggered_by`、`retry_of`、`started_at`／`finished_at`。`merged` 狀態沒有加：P4-f（#54）合併後的正式 image 是另一筆 `trigger=merge` 的建置（branch `main`、main commit），狀態一樣走到 `passed`／`failed`，checks 只有 `build`、`trivy_image`（P5-c #74，push 之前）、`push`（不再跑品質檢查）。
+
+## security_findings（0024，P5-c #74）
+
+每次建置的資安掃描發現（三種工具轉成同一個格式）；命中例外的也寫入。
+
+| 欄位 | 型別 | 限制 |
+|---|---|---|
+| `build_id` | uuid | NOT NULL，FK → `code_service_builds.id`（CASCADE）；索引 `ix_security_findings_build_id` |
+| `tool` | varchar(20) | NOT NULL，只能是 `semgrep`／`trivy_image`／`gitleaks`；索引 `(tool, rule_id)` |
+| `rule_id` | varchar(200) | NOT NULL；Semgrep 規則 ID、CVE 編號、gitleaks 規則 |
+| `severity` | varchar(10) | NOT NULL，只能是 `critical`／`high`／`medium`／`low`／`unknown` |
+| `file`、`line` | varchar(500)、int | 可 NULL；`line` > 0 |
+| `package`、`installed_version`、`fixed_version` | varchar(255)、varchar(100)、varchar(255) | 可 NULL；Trivy 才有 |
+| `message` | text | NOT NULL；不含秘密本身（gitleaks 只存規則說明） |
+| `fingerprint` | varchar(64) | NOT NULL；sha256（工具、規則、檔案、行、套件、版本） |
+| `exception_id` | uuid | 可 NULL，FK → `security_exceptions.id`（SET NULL）；被例外蓋掉時指向那筆例外 |
+| `created_at` | timestamptz | NOT NULL，預設 now() |
+
+## security_exceptions（0024，P5-c #74）
+
+掃描例外：以「應用＋工具＋規則 ID（＋套件，可省略）」比對；撤銷只寫 `revoked_at`／`revoked_by`，不刪除。
+
+| 欄位 | 型別 | 限制 |
+|---|---|---|
+| `application_id` | uuid | NOT NULL，FK → `applications.id`（CASCADE）；索引 `(application_id, tool, rule_id)` |
+| `tool` | varchar(20) | NOT NULL，只能是 `semgrep`／`trivy_image`／`gitleaks` |
+| `rule_id` | varchar(200) | NOT NULL |
+| `package` | varchar(255) | 可 NULL；NULL＝這條規則的全部 finding |
+| `reason` | text | NOT NULL，CHECK 去掉空白後不可空 |
+| `expires_at` | timestamptz | NOT NULL，CHECK `expires_at > created_at AND expires_at <= created_at + 90 days` |
+| `created_by`、`revoked_by` | uuid | 可 NULL，FK → `users.id`（SET NULL） |
+| `revoked_at` | timestamptz | 可 NULL |
+| `created_at`、`updated_at` | timestamptz | 共通欄位 |
+
+## security_settings（0024，P5-c #74）
+
+單列設定：`id` smallint 主鍵（CHECK `id = 1`）、`severity_threshold` varchar(10)（CHECK `critical`／`high`／`medium`／`low`，預設 `high`；migration 寫入那一列）、`updated_by`（FK → users，SET NULL）、`updated_at`。
 
 ## backup_runs（0013）
 
@@ -569,7 +613,7 @@ CHECK：`user_id`、`department_id`、`platform_role_code` 恰好一個有值。
 
 ## alert_rules（0014）
 
-平台可調的告警規則參數（#48）。規則集合固定在 `apps/api/app/services/alert_rule_catalog.py`，seed 寫入 12 條預設規則（已存在時只更新 `description`）；Prometheus 規則檔由 ops-worker 依這張表產生。
+平台可調的告警規則參數（#48）。規則集合固定在 `apps/api/app/services/alert_rule_catalog.py`，seed 寫入 13 條預設規則（已存在時只更新 `description`；P5-c #74 加 `security_db_refresh_failed`）；Prometheus 規則檔由 ops-worker 依這張表產生。
 
 | 欄位 | 型別 | 說明 |
 |---|---|---|

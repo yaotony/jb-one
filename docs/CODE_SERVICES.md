@@ -294,6 +294,8 @@ POST /services/{id}/builds {branch} ─► api：解析分支 head、建 queued 
                                             │  Docker：base image 建 image（--network none）
                                             │  檢查容器：ruff、mypy、pytest／eslint、tsc、vitest
                                             │  worker 內：秘密掃描、Dockerfile 非 root
+                                            │  掃描容器（P5-c #74）：semgrep、trivy_image、gitleaks
+                                            │    → 門檻與例外判定、findings 寫 security_findings
                                             └► checks、build.* 事件、Gitea 狀態檢查（jb-one/checks）
 ```
 
@@ -308,10 +310,11 @@ POST /services/{id}/builds {branch} ─► api：解析分支 head、建 queued 
 | `build(repo, commit, service) -> BuiltImage` | 經 `GitClient` 取出 commit 的服務目錄（只收 UTF-8 文字檔，有檔數與大小上限），建 image；建不起來丟 `SandboxBuildError`，平台這端的問題（Docker 連不上、base image 不存在）丟 `SandboxUnavailableError` |
 | `run_checks(image, service) -> list[CheckResult]` | 共同兩項（`secret_scan`、`dockerfile_user`）＋依種類三項工具；單項失敗不中斷，全部跑完回傳 |
 | `start_preview(image) -> Preview`、`stop_preview(preview)` | 在 internal 預覽網路啟動服務，回平台內部網址與到期時間（API 與前端的預覽入口在之後的票） |
+| `scan(image, service, *, tools=SECURITY_CHECKS) -> list[CheckResult]` | 資安掃描（P5-c #74）：`semgrep`、`gitleaks` 掃原始碼，`trivy_image` 掃剛建好的 image，每項帶 `findings`（統一格式的 `ScanFinding`）。**不判斷門檻與例外**（worker 依資料庫設定判定）：工具跑完是 `passed`，無法執行是 `error`（弱點資料庫過期時 `error_code=SECURITY_DB_STALE`）；`tools=("trivy_image",)` 用在合併後的正式 image。找不到掃描 image 丟 `SandboxUnavailableError` |
 | `push(image, repository) -> str` | 把 image 推到內部 registry，回以 digest 鎖定的 `repository@sha256:…`（P4-f #54：合併後的正式 image）；推送失敗丟 `SandboxUnavailableError` |
 | `release(image)` | 移除 image 與暫存來源碼（冪等，worker 一定會呼叫） |
 
-runner 由 `RunnerFactory(git, log)` 每次建置建立一個：`git` 是只限該 repo 的 Agent token client，`log` 寫建置日誌。Docker 實作 `DockerSandboxRunner`；假實作 `jb_one_sandbox.testing.FakeSandbox`（依服務名或 `(服務名, attempt)` 回腳本化結果，秘密掃描與 Dockerfile 檢查照樣跑 repo 裡的真檔案）。
+runner 由 `RunnerFactory(git, log)` 每次建置建立一個：`git` 是只限該 repo 的 Agent token client，`log` 寫建置日誌。Docker 實作 `DockerSandboxRunner`；假實作 `jb_one_sandbox.testing.FakeSandbox`（依服務名或 `(服務名, attempt)` 回腳本化結果，秘密掃描與 Dockerfile 檢查照樣跑 repo 裡的真檔案；`Script(scan_findings=…, scan_errors=…, scan_durations=…, trivy_db_stale=…, release_scan_findings=…)` 腳本化掃描，`sandbox.scans` 記錄每次掃描的服務與工具）。
 
 ### 檢查項目
 
@@ -326,10 +329,31 @@ runner 由 `RunnerFactory(git, log)` 每次建置建立一個：`git` 是只限�
 | `eslint` | page | `pnpm exec eslint .` |
 | `tsc` | page | `pnpm exec tsc --noEmit` |
 | `vitest` | page | `pnpm exec vitest run` |
+| `semgrep` | 全部 | 掃描容器：`semgrep scan --config <image 內的規則集> --metrics=off --json`（規則集 `infrastructure/docker/sandbox-security/semgrep-rules.yml`） |
+| `trivy_image` | 全部 | 掃描容器：`docker save` 的 tar 交給 `trivy image --input … --skip-db-update --offline-scan --scanners vuln --ignore-unfixed`（上游沒有修正版的不判定），Trivy DB 唯讀掛載。**base image 的套件也在掃描範圍內**：base image 有已修正的 High 弱點時每次建置都會被擋，要重建 `make sandbox-images`（tag 加一） |
+| `gitleaks` | 全部 | 掃描容器：`gitleaks dir /workspace --redact`（補強規則式的 `secret_scan`，兩項都保留） |
 
-任一項 `failed` 整次建置 `failed`（`error_code=CHECKS_FAILED`）。每項結果寫進 `code_service_builds.checks`（`{name, label, status, summary, details, duration_ms}`，`details` 是最多 40 行的重點錯誤，已遮掉秘密），並各推一個 `build.check` 事件。
+任一項 `failed` 或 `error` 整次建置 `failed`（`error_code=CHECKS_FAILED`；掃描本身無法執行時見下一節）。每項結果寫進 `code_service_builds.checks`（`{name, label, status, summary, details, duration_ms}`，`details` 是最多 40 行的重點錯誤，已遮掉秘密），並各推一個 `build.check` 事件。
 
 **api 服務需要資料庫的測試**：服務有 `migrations/versions/*.py` 或 `tests/synthetic_data.py` 時，Sandbox 臨時啟動 PostgreSQL，測試容器拿到 `DATABASE_URL` 環境變數（`postgresql://sandbox:<隨機>@<容器>:5432/sandbox`）。合成資料一律由服務自己的 `tests/synthetic_data.py` 產生（Agent 不會拿到任何正式資料）。
+
+### 資安掃描（P5-c #74）
+
+掃描併入品質檢查，不另外建 Orchestrator 子圖：**掃描沒過＝建置沒過**，A06／A07 的自動修正迴圈照其他檢查失敗一樣接手（下方「自動修正迴圈」）。只改 DSL、沒有程式碼服務的版本不掃描（`app_versions.scan_status=not_applicable`）。
+
+| 建置 | 掃描 | 沒過時 |
+|---|---|---|
+| `trigger=agent`／`manual` | 既有檢查之後跑 `semgrep`、`trivy_image`、`gitleaks` | 該項 `failed`、建置 `CHECKS_FAILED`，交給 Agent 修 |
+| `trigger=merge`（合併後的正式 image） | `push` **之前**只跑 `trivy_image`（模板沒有 lockfile，合併後重建可能裝到不同版本的套件，不能只信 feature branch 的結果） | **不推送**；建置 `error_code=SECURITY_GATE_BLOCKED`，部署階段以同一個代碼失敗 |
+
+- **嚴重度**：`critical`／`high`／`medium`／`low`／`unknown`；Semgrep 的 `ERROR`／`WARNING`／`INFO` 對應 high／medium／low，gitleaks 一律 high，Trivy 照原樣。
+- **門檻**：`security_settings.severity_threshold`（預設 high，設定頁「設定 › 資安掃描」改）。有任何**未被例外蓋掉**、嚴重度 ≥ 門檻的 finding，該項 `failed`；`unknown` 不擋。
+- **例外**：「應用＋工具＋規則 ID（＋套件，可省略）」比對；理由與到期日必填（最長 90 天）；到期或撤銷後不再生效，下一次建置再擋。命中例外的 finding 仍寫進 `security_findings`（`exception_id`），並寫稽核 `security.exception.applied`。
+- **修正迴圈收到的內容**：該項 `details` 只列擋下的 finding，一行一筆「`[HIGH] semgrep py-eval-exec service/main.py:12 — 說明`」（Trivy 另附「套件 x 版本，修正版本 y」），修正指令送模型前經 Gateway 遮罩（#53）。
+- **平台問題不交給 Agent**：弱點資料庫過期或不存在 → `trivy_image` 為 `error`、建置 `SECURITY_DB_STALE`；掃描工具無法執行或找不到掃描 image → `SANDBOX_UNAVAILABLE`。兩者 Gitea 狀態檢查都回報 `error`，AI 任務直接失敗（不浪費修正輪數）。弱點資料庫的更新與處理見 [OPERATIONS.md](OPERATIONS.md)「弱點資料庫（Trivy DB）」。
+- **版本的掃描狀態**（`app_versions.scan_status`）：合併後產生的版本依合併建置的 `trivy_image` 結果寫 `passed`／`failed`（沒有掃描紀錄是 `not_run`）；沒有程式碼服務是 `not_applicable`；只改 DSL 而沿用測試版本 `services` 的版本沿用那一版的掃描狀態（image 沒變）。
+- **API 與畫面**：`GET /builds/{id}/findings`、`GET /security/findings`、`GET /security/scans`、`GET／PUT /security/settings`、`GET／POST /security/exceptions`、`DELETE /security/exceptions/{id}`（見 [API_SPEC.md](API_SPEC.md)）；建置明細的「安全掃描發現」表、設定頁「資安掃描」（門檻、例外清單、最近掃描）、版本頁的掃描狀態。
+- **A10 Security Agent**：平台邏輯、不呼叫模型（`platform_logic`，見 [AGENTS_CATALOG.md](AGENTS_CATALOG.md)）。
 
 ### base image（`make sandbox-images`）
 
@@ -337,6 +361,7 @@ runner 由 `RunnerFactory(git, log)` 每次建置建立一個：`git` 是只限�
 |---|---|
 | `jb-one/sandbox-python:3.13.18-1` | `python:3.13.18-slim-trixie`＋uv 0.14.0（`/uv` 與 `/usr/local/bin/uv`）＋預熱的 uv 快取（api 模板的相依與 dev 群組、`httpx`、`openpyxl`、`python-dateutil`），`UV_OFFLINE=1` |
 | `jb-one/sandbox-node:24.24-1` | `node:24.24-alpine3.25`＋pnpm 10.15.0＋預熱的 npm 快取與 pnpm store（page 模板的相依），`npm_config_offline=true` |
+| `jb-one/sandbox-security:2026.12-1`（P5-c #74） | `python:3.13.18-slim-trixie`＋Semgrep 1.146.0（pip `--require-hashes`）＋Trivy 0.77.0＋gitleaks 8.30.1（官方 release 驗 sha256）＋規則集，`USER 10001`；不含弱點資料庫（ops-worker 下載到 volume `trivy-db`） |
 
 模板 Dockerfile 以 build arg 換成這兩個 image（`PYTHON_IMAGE`＝`UV_IMAGE`＝python base、`NODE_IMAGE`＝node base），建置與檢查都離線完成。**服務要用快取裡沒有的套件會建置失敗**：改 `infrastructure/docker/sandbox-*/` 的相依清單、tag 加一（`-2`）、`make sandbox-images`，並同步 `.env` 的 `SANDBOX_*_IMAGE`。`make sandbox-images-push` 推到內部 registry（預設開發用的 `127.0.0.1:5001`），其他主機以同一個 tag 拉取。
 
@@ -346,7 +371,7 @@ runner 由 `RunnerFactory(git, log)` 每次建置建立一個：`git` 是只限�
 
 ### 設定（sandbox-worker 的環境變數）
 
-`SANDBOX_MAX_CONCURRENT_BUILDS`（2）、`SANDBOX_CPUS`（1）、`SANDBOX_MEMORY_MB`（1024）、`SANDBOX_PIDS_LIMIT`（256）、`SANDBOX_BUILD_TIMEOUT_SECONDS`（900）、`SANDBOX_CHECK_TIMEOUT_SECONDS`（600）、`SANDBOX_BUILD_NETWORK`（none）、`SANDBOX_PYTHON_IMAGE`、`SANDBOX_NODE_IMAGE`、`SANDBOX_POSTGRES_IMAGE`、`SANDBOX_MAX_SOURCE_FILES`（2000）、`SANDBOX_MAX_SOURCE_BYTES`（20 MB）、`BUILD_LOG_ROOT`、`BUILD_LOG_MAX_BYTES`；api 另讀 `BUILD_LOG_ROOT`、`BUILD_LOG_TAIL_BYTES`。完整說明在 `.env.example`。
+`SANDBOX_MAX_CONCURRENT_BUILDS`（2）、`SANDBOX_CPUS`（1）、`SANDBOX_MEMORY_MB`（1024）、`SANDBOX_PIDS_LIMIT`（256）、`SANDBOX_BUILD_TIMEOUT_SECONDS`（900）、`SANDBOX_CHECK_TIMEOUT_SECONDS`（600）、`SANDBOX_BUILD_NETWORK`（none）、`SANDBOX_PYTHON_IMAGE`、`SANDBOX_NODE_IMAGE`、`SANDBOX_POSTGRES_IMAGE`、`SANDBOX_MAX_SOURCE_FILES`（2000）、`SANDBOX_MAX_SOURCE_BYTES`（20 MB）、`BUILD_LOG_ROOT`、`BUILD_LOG_MAX_BYTES`；資安掃描（P5-c #74）：`SANDBOX_SECURITY_IMAGE`、`SANDBOX_SCAN_TIMEOUT_SECONDS`（600）、`SANDBOX_TRIVY_DB_VOLUME`（jb-one-trivy-db）、`SANDBOX_TRIVY_DB_DIR`（/data/trivy-db）、`SECURITY_DB_MAX_AGE_HOURS`（72）；api 另讀 `BUILD_LOG_ROOT`、`BUILD_LOG_TAIL_BYTES`。完整說明在 `.env.example`。
 
 ## 服務合約（Architect Agent 產出，#52）
 
@@ -443,9 +468,10 @@ runner 由 `RunnerFactory(git, log)` 每次建置建立一個：`git` 是只限�
 ```
 建置（attempt k）── passed ─→ 下一個服務
       │ failed
-      ├─ 平台問題（Sandbox 不可用、佇列、repo 未就緒、建置總時限）→ 階段 failed，不交給 Agent
+      ├─ 平台問題（Sandbox 不可用、佇列、repo 未就緒、建置總時限、弱點資料庫過期）→ 階段 failed，不交給 Agent
       ├─ 已修正 N 輪 → 對話「需要人處理」＋最後錯誤，階段 failed（CODE_CHECKS_FAILED），PR 保留
-      └─ 修正指令（失敗項目＋每項最多 40 行重點錯誤，**經 Gateway 遮罩**）→ 同一個 Agent 修 → 建置（attempt k+1）
+      └─ 修正指令（失敗項目＋每項最多 40 行重點錯誤，資安掃描只列擋下的 finding，**經 Gateway 遮罩**）
+         → 同一個 Agent 修 → 建置（attempt k+1）
 ```
 
 - N＝該 Agent 的 `agents.max_retries`（A05～A07 預設 3，AI Agent 中心可調）。修正指令的遮罩後內容前 800 字與命中數寫進執行日誌（`type=fix`）。
@@ -484,9 +510,11 @@ Owner（或 `applications.manage`）在平台呼叫 `POST /services/{id}/pull-re
    ↓        PR 一定落後 main）；合併前先查 PR：已經合併而且 head 就是那個 commit 時直接採用（冪等），
    ↓        被關閉時任務失敗；每個 PR 推 pr.merged、稽核 application.pr_merged
 正式 image ─ 讀 main 的 jb-one.manifest.json；每個服務以 main commit 在 sandbox-worker 建置
-   ↓        （code_service_builds：trigger=merge、branch main），不跑品質檢查，push 到內部 registry
+   ↓        （code_service_builds：trigger=merge、branch main），不跑品質檢查；push 之前跑 trivy_image
+   ↓        （P5-c #74），沒過不推送、任務以 SECURITY_GATE_BLOCKED 失敗；通過才 push 到內部 registry
 新版本 ─ app_versions：version＋1、dsl／dsl_version 沿用目前測試版本（沒有就用最大版本號那一版）、
-   ↓        services 鎖 digest、git_commit_hash＝main commit、status validated、source_task_id
+   ↓        services 鎖 digest、git_commit_hash＝main commit、status validated、source_task_id、
+   ↓        scan_status 依合併建置的 trivy_image 結果
 部署 ─ 建立 test 部署並在同一個程序執行（#82 的 schema 部署＋啟動服務 container＋健康檢查）
 ```
 
@@ -574,6 +602,8 @@ manifest 的 `required_secrets`（例如 `ERP_API_KEY`）由 IT Admin（`app_sec
 程式碼階段（P4-e）：`make test` 跑 `apps/agent-engine/tests/test_engine_code_agents.py`（假 Provider＋`FakeGitClient`＋`FakeSandbox`：A05→A06→建置與檢查、修正迴圈與遮罩、輪數用完、平台錯誤、重新執行、PR 意見、工具邊界、Token 預算、輪數上限）與 `apps/api/tests/test_code_agents.py`（真 PostgreSQL／Redis：合約確認到待合併、修正、需要人處理與 SSE `build.failed`、PR 意見 API、Token 總預算、建置總時限、取消、Agent 停用）。
 
 合併與部署（P4-f）：`make test` 跑 `apps/api/tests/test_release_deploy.py`（真 PostgreSQL／Redis＋runtime ASGI＋假 Gitea／Sandbox／container runtime／Provider：待合併到 PR merged、digest 寫進新版本、測試環境指向新版、`deploy.completed`、任務 succeeded；健康檢查失敗自動退回與 `deploy.rolled_back`；手動回復與 403；等待憑證到 IT Admin 填入後成功、憑證不外流；container 啟動參數；版本比較與只改 DSL 不重建；publish 501）、`test_release_migration.py`（0018 可升可降）、`test_version_compare_unit.py`、`apps/agent-engine/tests/test_engine_deploy_stage.py`（合併閘門擋下沒建置的 commit、接續、退回訊息）與 `apps/worker/tests/test_service_deploys_unit.py`（沿用、部署不停舊版而由清理移除、失敗或例外只移除新建的、世代與期限、registry 限制）、`apps/runtime/sandbox/tests/test_service_containers.py`（以 mock 的 docker client 斷言實際交給 Docker 的隔離參數）。
+
+資安掃描（P5-c #74）：`apps/runtime/sandbox/tests/test_security_scan.py`（三種工具輸出解析、弱點資料庫新鮮度、假 runner 的腳本化、Docker 實作以 mock 的 docker client 斷言掃描容器的隔離參數）、`apps/api/tests/test_security_scan.py`（High 擋下、Medium 放行、unknown 不擋、例外命中放行與稽核、例外到期與撤銷後再擋、DB 過期 `SECURITY_DB_STALE`、findings 可見性、設定與例外的權限）、`test_code_agents.py`（掃描沒過交回 A06、第 2 輪通過、修正指令遮罩）、`test_release_deploy.py`（merge image 掃描沒過不 push、部署 `SECURITY_GATE_BLOCKED`、版本 scan_status）、`test_security_migration.py`、`test_security_db_refresh.py` 與 `apps/worker/tests/test_security_db_unit.py`。真 Docker＋真 Trivy DB 見 [OPERATIONS.md](OPERATIONS.md)「弱點資料庫（Trivy DB）」的驗證指令。
 
 建置與品質檢查（P4-c）：`make test` 跑 `apps/runtime/sandbox/tests`（秘密掃描命中與不誤殺、Dockerfile、假 runner、輸出解析）與 `apps/api/tests/test_code_services.py`（假 Gitea＋假 runner＋Celery eager：狀態機與 SSE 序列、腳本化失敗、Gitea 狀態、併發排隊、重試、diff、權限矩陣）。**Docker 的真實流程只在 `scripts/code-service-smoke.py`**（`JB_ONE_CODE_SERVICE_SMOKE=1` 才執行，CI 不跑），見 [DEVELOPMENT.md](DEVELOPMENT.md)「code-service-smoke」。
 

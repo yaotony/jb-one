@@ -266,6 +266,9 @@ worker 沒有 hot reload；改了 `apps/worker` 或 `apps/agent-engine` 要重�
 | `SANDBOX_CPUS`、`SANDBOX_MEMORY_MB`、`SANDBOX_PIDS_LIMIT` | 1、1024、256 | sandbox-worker | 每個 Sandbox 容器的資源上限 |
 | `SANDBOX_BUILD_TIMEOUT_SECONDS`、`SANDBOX_CHECK_TIMEOUT_SECONDS`、`SANDBOX_BUILD_NETWORK` | 900、600、`none` | sandbox-worker | 建置與檢查時限；建置網路（只有 owner 接受風險時才改 `bridge`） |
 | `SANDBOX_PYTHON_IMAGE`、`SANDBOX_NODE_IMAGE`、`SANDBOX_POSTGRES_IMAGE` | `jb-one/sandbox-python:3.13.18-1`、`jb-one/sandbox-node:24.24-1`、`pgvector/pgvector:0.8.7-pg18-trixie` | sandbox-worker | base image 與臨時資料庫 image（固定 tag，不可用 `latest`） |
+| `SANDBOX_SECURITY_IMAGE`、`SANDBOX_SCAN_TIMEOUT_SECONDS` | `jb-one/sandbox-security:2026.12-1`、600 | sandbox-worker | 資安掃描 image（Semgrep、Trivy、gitleaks，`make sandbox-images` 一起建）與一個掃描容器的時限（P5-c #74） |
+| `SANDBOX_TRIVY_DB_VOLUME`、`SANDBOX_TRIVY_DB_DIR`、`SECURITY_DB_MAX_AGE_HOURS` | `jb-one-trivy-db`、`/data/trivy-db`、72 | sandbox-worker | Trivy DB 的 volume 名稱（掃描容器唯讀掛載）、sandbox-worker 唯讀掛載的位置；超過幾小時沒更新就擋下建置（`SECURITY_DB_STALE`） |
+| `SECURITY_DB_REFRESH_ENABLED`、`SECURITY_DB_REFRESH_HOURS`、`SECURITY_DB_CHECK_INTERVAL_MINUTES`、`SECURITY_DB_REPOSITORY`、`SECURITY_DB_TIMEOUT_SECONDS`、`SECURITY_DB_DIR` | true、24、60、空、900、`/data/trivy-db` | ops-worker | 弱點資料庫更新：每 N 分鐘檢查、超過 N 小時才下載（預設＝每日）、來源（空白＝Trivy 預設）、下載時限、volume 掛載位置；見 [OPERATIONS.md](OPERATIONS.md)「弱點資料庫（Trivy DB）」 |
 | `BUILD_LOG_MAX_BYTES`、`BUILD_LOG_TAIL_BYTES` | 5 MB、512 KB | sandbox-worker、api | 建置日誌單次上限、`GET /builds/{id}/log` 回傳的結尾長度（`BUILD_LOG_ROOT` 在 compose 固定為 `/data/build-logs`） |
 | `CODE_GENERATION_TOKEN_BUDGET`、`CODE_BUILD_TOTAL_TIMEOUT_SECONDS`、`CODE_BUILD_POLL_SECONDS`、`CODE_AGENT_MAX_TURNS` | 2,000,000、3600、3、25 | worker | 一次生成的 Token 總預算、建置合計等待上限、輪詢間隔、工具迴圈輪數 |
 | `CODE_AUTO_MERGE_ENABLED` | true | worker | false＝緊急停用自動合併，任務停在「建置通過、待合併」 |

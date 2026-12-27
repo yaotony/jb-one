@@ -122,7 +122,7 @@ pg_dump 版本必須不低於資料庫。image 內建 PostgreSQL 18 client（`ap
 | 來源 | 規則 | 誰偵測 |
 |---|---|---|
 | Prometheus → Alertmanager → 平台 webhook | 服務不健康、API 5xx 比例、API P95、佇列積壓、慢查詢、連線數、磁碟、AI 成本異常；監控元件自己的 `JbOneMonitoringTargetDown` | Prometheus 依 ops-worker 產生的規則檔評估 |
-| 平台內部事件 | Agent 任務卡住（同一階段執行超過逾時 × 2）、同一個 Agent 連續失敗 3 次、AI Gateway 熔斷、備份失敗 | worker（runner 階段失敗後、ops-worker 每 60 秒掃描、備份服務） |
+| 平台內部事件 | Agent 任務卡住（同一階段執行超過逾時 × 2）、同一個 Agent 連續失敗 3 次、AI Gateway 熔斷、備份失敗、弱點資料庫更新失敗（P5-c #74） | worker（runner 階段失敗後、ops-worker 每 60 秒掃描、備份服務、弱點資料庫更新） |
 
 ### 運作方式
 
@@ -325,6 +325,84 @@ Prometheus 查不到（監控元件沒開或位址 `OPS_PROMETHEUS_URL` 不對�
 **PDF 的中文變成方塊**
 
 閱讀器缺少繁體中文系統字型；改用 Acrobat／Chrome，或設定 `OPS_REPORT_PDF_FONT_PATH` 內嵌字型。
+
+## 弱點資料庫（Trivy DB）
+
+程式碼服務的資安掃描閘門（P5-c #74）用 Trivy 掃服務 image。掃描容器沒有網路，弱點資料庫由 ops-worker 下載到 volume `trivy-db`（名稱固定 `jb-one-trivy-db`），sandbox-worker 與掃描容器都唯讀掛載。資料庫太舊時**所有程式碼服務的建置都會被擋下**，所以這裡要有人顧。
+
+### 運作方式
+
+- **更新排程**：ops-worker 的 beat 每 `SECURITY_DB_CHECK_INTERVAL_MINUTES`（預設 60）分鐘執行 `jb_one.security.db_refresh`；距離上次下載超過 `SECURITY_DB_REFRESH_HOURS`（預設 24）或資料庫不存在才真的下載（`trivy image --download-db-only --cache-dir /data/trivy-db`），所以平常等於每日更新一次，新安裝在第一個小時內就會有資料庫，下載失敗也會在下一個小時重試。
+- **下載時間**：成功後寫 `/data/trivy-db/jb-one-refresh.json`（`downloaded_at`、Trivy 版本、來源）。sandbox-worker 每次掃描前讀這個檔案。
+- **過期**：下載時間超過 `SECURITY_DB_MAX_AGE_HOURS`（預設 72）或資料庫不存在時，`trivy_image` 結果為 `error`，建置失敗、`error_code` 為 `SECURITY_DB_STALE`，訊息「弱點資料庫過期或不存在，請確認 ops-worker 的 security_db_refresh」。這是平台問題，AI 的自動修正不會接手；Gitea 狀態檢查也回報 error。
+- **失敗告警**：下載失敗寫 ops-worker 日誌（`security_db_refresh_failed`），並建立一筆 medium 異常（規則「弱點資料庫更新失敗」，目標 `trivy-db`，同一個小時內重複失敗合併成一次）。
+- **大小**：解壓後約 2 GB（2026-12 實測 `trivy.db` 1.9 GB），volume 所在磁碟要留空間；下載的壓縮檔暫存在 ops-worker 的 `/tmp`（tmpfs）。
+- **base image 也在掃描範圍**：服務 image 是從平台的 `jb-one/sandbox-python`／`sandbox-node` 建的，base image 有已修正的 High 弱點時，每一次建置都會被 `trivy_image` 擋下（Agent 改不了 base image）。看到多個應用同時被同一個 CVE 擋，先重建 base image（`make sandbox-images`，tag 加一並同步 `.env`）。上游還沒有修正版的弱點不判定（`--ignore-unfixed`）。
+
+### 設定值
+
+| 變數 | 預設 | 用在哪裡 | 說明 |
+|---|---|---|---|
+| `SECURITY_DB_REFRESH_ENABLED` | `true` | ops-worker | 是否自動更新 |
+| `SECURITY_DB_REFRESH_HOURS` | `24` | ops-worker | 距離上次下載超過幾小時就重新下載 |
+| `SECURITY_DB_CHECK_INTERVAL_MINUTES` | `60` | ops-worker | beat 檢查的間隔 |
+| `SECURITY_DB_REPOSITORY` | 空 | ops-worker | Trivy DB 的 OCI repository；空白＝Trivy 預設的公開來源，正式環境可改成內部鏡像 |
+| `SECURITY_DB_TIMEOUT_SECONDS` | `900` | ops-worker | 一次下載的時限 |
+| `SECURITY_DB_MAX_AGE_HOURS` | `72` | sandbox-worker | 超過幾小時沒更新就擋下建置 |
+| `SANDBOX_SECURITY_IMAGE` | `jb-one/sandbox-security:2026.12-1` | sandbox-worker | 掃描 image（`make sandbox-images` 一起建） |
+| `SANDBOX_SCAN_TIMEOUT_SECONDS` | `600` | sandbox-worker | 一個掃描容器的時限 |
+
+### 日常處理
+
+| 想做的事 | 做法 |
+|---|---|
+| 立刻更新資料庫 | `make security-db-refresh`（在 ops-worker 執行，一律下載；輸出 `refreshed：下載完成` 為成功） |
+| 看上次下載時間 | `docker compose exec ops-worker cat /data/trivy-db/jb-one-refresh.json` |
+| 看掃描結果 | 「設定 › 資安掃描 › 最近掃描」；建置明細的「安全掃描發現」表 |
+| 調整門檻、新增或撤銷例外 | 「設定 › 資安掃描」（需 `security.manage`：System Admin、IT Admin）；例外最長 90 天，到期後下一次建置會再擋 |
+| 改版掃描工具或規則 | 改 `infrastructure/docker/sandbox-security.Dockerfile` 或 `sandbox-security/` 底下的檔案、tag 加一、`make sandbox-images`，同步 `.env` 的 `SANDBOX_SECURITY_IMAGE` |
+
+### 常見問題
+
+**建置失敗，原因是 `SECURITY_DB_STALE`**
+
+1. `docker compose ps ops-worker`：ops-worker 有沒有在跑（beat 內嵌在這個服務）。
+2. `docker compose logs ops-worker | grep security_db`：看下載失敗的原因（多半是連不到來源、DNS 或代理）。異常紀錄裡也會有一筆「弱點資料庫（Trivy DB）更新失敗」。
+3. 修好之後 `make security-db-refresh`，再到建置頁重試建置（或讓 AI 任務重新執行）。
+4. 離線環境：設 `SECURITY_DB_REPOSITORY` 指向內部鏡像，或在有網路的主機下載後把 `db/` 目錄與 `jb-one-refresh.json` 複製進 volume（下載時間要是實際下載的時間）。
+
+**建置失敗，原因是 `SANDBOX_UNAVAILABLE`，訊息含「資安掃描無法執行」或「找不到資安掃描 image」**
+
+在主機執行 `make sandbox-images`（會建 `jb-one/sandbox-security`），確認 tag 與 `.env` 的 `SANDBOX_SECURITY_IMAGE` 一致。
+
+**合併後部署失敗，原因是 `SECURITY_GATE_BLOCKED`**
+
+合併後重建的正式 image 有達到門檻的弱點（模板沒有 lockfile，合併時可能裝到不同版本的套件），所以沒有推送也沒有部署。到該次合併建置（trigger＝merge）的建置明細看 findings：升級套件後重新執行任務；確認可以接受時由 `security.manage` 加例外（必填理由、最長 90 天）後重新執行。
+
+### 驗證指令（真 Docker＋真 Trivy DB；CI 不跑）
+
+CI 只用假實作驗證流程與容器參數。2026-12-27 已在開發機（Docker Desktop 29.9.3、arm64）實際建過 image 並以 `DockerSandboxRunner.scan` 跑完三項；上線前仍要在正式主機（Linux、經 sandbox-worker 與 ops-worker 容器）實際跑一次（`RESULT: NEEDS_VERIFY`，P5-c #74）：
+
+```bash
+# 1. 建 python、node 與 sandbox-security image（需要網路；arm64 主機會用 arm64 的 checksum）
+make sandbox-images
+# 2. ops-worker 下載 Trivy DB，預期輸出「refreshed：下載完成」
+make up && make security-db-refresh
+docker compose exec ops-worker cat /data/trivy-db/jb-one-refresh.json
+# 3. 唯讀快取＋無網路＋非 root 的掃描（與 sandbox-worker 啟動的掃描容器同樣的參數）：
+#    預期列出 python 基底 image 的弱點表，沒有任何資料庫或網路錯誤
+docker save python:3.13.18-slim-trixie -o /tmp/jb-one-scan-test.tar
+docker run --rm --network none --read-only --user 10001:10001 --tmpfs /tmp \
+  -v jb-one-trivy-db:/trivy-cache:ro -v /tmp/jb-one-scan-test.tar:/workspace/image.tar:ro \
+  jb-one/sandbox-security:2026.12-1 \
+  trivy image --input /workspace/image.tar --cache-dir /trivy-cache --cache-backend memory \
+  --skip-db-update --skip-java-db-update --offline-scan --skip-version-check \
+  --scanners vuln --severity CRITICAL,HIGH --format table
+rm /tmp/jb-one-scan-test.tar
+# 4. 平台流程：到任一程式碼服務按「手動建置」，建置明細的檢查應含 Semgrep、Trivy、gitleaks 三項，
+#    「安全掃描發現」表有資料；把 jb-one-refresh.json 的 downloaded_at 改成 4 天前再建置一次，
+#    預期失敗、error_code 為 SECURITY_DB_STALE（測完 make security-db-refresh 還原）
+```
 
 ## 效能測試
 
