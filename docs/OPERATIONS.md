@@ -258,6 +258,31 @@ IT Admin 階段不能是申請者，也不能是 owner 階段的核准者；只�
 - **呼叫紀錄沒有出現**：紀錄最多晚幾秒寫入；查不到的金鑰（打錯字）不會記錄。runtime 日誌出現 `api_call_log_write_failed`／`api_call_log_queue_full` 表示資料庫寫不進去。
 - **金鑰外洩**：立刻撤銷（下一個請求就 401），再用呼叫紀錄的來源 IP、路徑與時間追查影響範圍；有寫入權限碼時，從異動紀錄的 comment（「經由API 金鑰…」）找出被改過的資料。
 
+## 報表（P6-e #66）
+
+應用的報表（DSL `reports`，見 [APPLICATION_DSL.md](APPLICATION_DSL.md)「reports」）由 runtime 即時查詢應用 schema，沒有預先彙總的表；大的報表會直接壓在應用資料庫上，所以 runtime 對每次查詢加了三道限制：
+
+| 環境變數（runtime） | 預設 | 說明 |
+|---|---|---|
+| `RUNTIME_REPORT_STATEMENT_TIMEOUT_MS` | `10000` | 報表查詢在應用交易內先 `SET LOCAL statement_timeout`（毫秒，100～600000）。超過時 PostgreSQL 取消查詢，API 回 504 `REPORT_TIMEOUT`，runtime 日誌 `runtime_report_timeout`（應用、實體、門檻）。只影響報表，不影響列表、簽核等其他查詢 |
+| `RUNTIME_REPORT_MAX_ROWS` | `10000` | 報表最多幾列（1～100000）；實際上限是 `min(DSL 的 max_rows（預設 1000）, 這個值)`。超過的列不回傳，畫面與匯出檔都會註明 |
+| `RUNTIME_REPORT_EXPORT_MAX_BYTES` | `10485760`（10 MB） | Excel／PDF 匯出檔的大小上限（64 KB～100 MB），超過回 413 `REPORT_TOO_LARGE`；Email 附件也受 SMTP 伺服器的大小限制 |
+| `RUNTIME_REPORT_PDF_FONT_PATH` | 空 | PDF 要內嵌的中文字型（容器內的 TrueType `.ttf`／`.ttc` 路徑，例如掛載進 runtime 的 Noto Sans TC）。空白時用 PDF 內建的繁體中文 CID 字型 `MSung-Light`：**不內嵌**，Acrobat、Chrome、Edge、macOS 預覽程式都能顯示，但少數沒有 CJK 字型的閱讀器（例如部分 Linux 精簡環境）會顯示方框。Noto Sans CJK 的 `.otf`（CFF 外框）reportlab 不能用，要用 TrueType 版本 |
+
+**調整建議**：
+
+- 逾時常發生：先看是哪個應用、哪份報表（日誌 `runtime_report_timeout`、`runtime_report_queried`），請使用者縮小日期區間或選部門；資料量真的很大時，在 DSL 為報表的日期欄位與分組欄位加索引（`entities[].indexes`，部署時建立），再考慮調高門檻。門檻調高會讓單一查詢佔用連線更久（runtime 連線池 `RUNTIME_DATABASE_POOL_SIZE` 預設 10）。
+- 每次查詢與匯出都記在 runtime 日誌：`runtime_report_queried`（應用、環境、報表、使用者、列數）、`runtime_report_exported`（另含格式、大小、是否截斷）。排程寄送的匯出另外寫平台稽核 `report.exported`。
+- 匯出在 runtime 程序內產生（PDF 在背景執行緒），1 萬列的 PDF 約數秒；大量同時匯出會吃 CPU，必要時調低 `RUNTIME_REPORT_MAX_ROWS`。
+
+### 排程寄送報表
+
+示範流程與設定步驟見 `integrations/n8n/README.md`「示範流程：排程寄送報表給主管」。常見問題：
+
+- **主管沒收到信**：流程執行紀錄有沒有失敗；`notification_deliveries` 有沒有這位主管的紀錄（skipped 看 `error`，例如關閉了 Email 通知）。稽核 `report.exported` 的 `skipped: true` 表示這位主管看不到報表（不是應用角色、報表的 `roles` 不含他的角色，或他的角色對實體沒有 read）。
+- **附件不存在或已過期（404）**：匯出到寄送之間超過 `REPORT_ATTACHMENT_TTL_SECONDS`（api，預設 3600 秒）；重跑流程即可。附件存在 Redis（`{AUTOMATION_REDIS_KEY_PREFIX}:report-attachment:*`），Redis 重啟也會清掉。
+- **413**：報表太大，調小日期區間（流程的「日期區間」參數）或改用 Excel（PDF 通常比較大）；平台另有 `REPORT_ATTACHMENT_MAX_BYTES`（預設 10 MB）。
+
 ## 異常紀錄與告警
 
 每一個告警都變成一筆可以追蹤到關閉的「異常紀錄」（#48）。來源有兩種，最後都走同一個建立／合併邏輯：

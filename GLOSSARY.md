@@ -242,9 +242,19 @@ _避免使用_：簽核服務、workflow engine（指這個概念時）。
 
 ## 應用 Dashboard
 
-應用自己的統計頁：DSL `dashboards` 宣告 widget（`count`、`sum`、`group_by`），由 `dashboard` 類型的頁面引用，runtime 以 `GET /runtime/apps/{code}/dashboards/{dashboard}` 計算，數字套用使用者的資料列範圍。和平台首頁的 Dashboard（`GET /api/v1/dashboard/summary`，專案數、AI 任務、備份、異常等）是兩回事。見 `docs/APPLICATION_DSL.md`〈dashboards〉。
+應用自己的統計頁：DSL `dashboards` 宣告 widget（`count`、`sum`、`group_by`，以及引用一份[報表](#報表)的 `report`），由 `dashboard` 類型的頁面引用，runtime 以 `GET /runtime/apps/{code}/dashboards/{dashboard}` 計算，數字套用使用者的資料列範圍。和平台首頁的 Dashboard（`GET /api/v1/dashboard/summary`，專案數、AI 任務、備份、異常等）是兩回事。見 `docs/APPLICATION_DSL.md`〈dashboards〉。
 
-_避免使用_：報表（指這個概念時；進階報表是程式碼服務的事）。
+_避免使用_：報表（指 Dashboard 這個概念時；報表是 DSL 的 `reports`，見下一條）。
+
+## 報表
+
+DSL `reports` 宣告的一份資料彙整（P6-e #66）：資料來源實體、固定篩選、執行參數（日期區間、部門）、**統計報表**（`group_by` 分組＋`measures` 聚合：count、sum、avg、min、max）或**明細報表**（`columns` 欄位清單）、排序與圖表型別（表格、長條、折線、圓餅、數字卡）。由 `report` 類型的頁面顯示，或放進[應用 Dashboard](#應用-dashboard) 的 `report` widget；runtime 以 `GET /runtime/{prod｜test}/apps/{code}/reports/{report}` 查詢、`/export` 匯出 Excel／PDF，資料套用使用者的[資料列範圍](#資料列範圍)，查詢有 statement timeout 與筆數上限。DSL 做不到的進階報表（跨實體、自訂版型）仍是[程式碼服務](#程式碼服務)的事。見 `docs/APPLICATION_DSL.md`〈reports〉。
+
+_避免使用_：報告（`ops_reports` 是平台的營運報告，和應用的報表無關）、報表服務（指程式碼服務時說「程式碼服務」）。
+
+## 排程寄送報表
+
+一條排程（`schedule.tick`）觸發的[自動化流程](#自動化流程)：[收件人規則](#收件人規則)解析收件人（通常是應用的某個應用角色，例如主管）→「呼叫外部連線」節點的「匯出應用報表」**以每位收件人自己的身分**匯出報表（平台經 runtime 內部介面，資料是他自己資料列範圍內的）→「送 Email」以附件寄給他本人。附件暫存在 Redis、只能寄給匯出時的檢視者本人。示範流程 `integrations/n8n/workflows/jb-one-scheduled-report.json`，見 `integrations/n8n/README.md`。
 
 ## outbox
 
@@ -341,14 +351,14 @@ _避免使用_：Credential 管理（那是 n8n 自己的概念）、整合帳�
 ## 平台節點
 
 平台提供給 n8n 的 community node 套件 `n8n-nodes-jb-one`（`integrations/n8n/nodes/`）裡的六個節點：平台事件觸發、
-收件人解析、送 Email、送 Teams、呼叫外部連線、回報執行結果。節點只負責呼叫平台（內部簽章），收件人解析、版型、
+收件人解析、送 Email、送 Teams、呼叫外部連線（另有「匯出應用報表」操作，P6-e）、回報執行結果。節點只負責呼叫平台（內部簽章），收件人解析、版型、
 寄送與外部連線的憑證都在平台，不落 n8n。自動化流程的節點白名單以 `n8n-nodes-jb-one.<節點>` 表示。
 
 _避免使用_：自訂節點、外掛節點。
 
 ## 收件人規則
 
-自動化流程描述「通知誰」的方式：申請人、部門主管（目前解析成申請人部門的 Department Admin，沒有就往上層找；#136 會改成與簽核一致，用 `departments.manager_user_id`）、指定角色（`project:owner`、`project:member` 或平台角色代碼）、指定使用者，而不是寫死 Email；由「收件人解析」節點在執行時交給平台解析。「目前簽核人」由 P6-a2（#68）提供。每位收件人最後能收到哪些管道，還要依通知偏好與對 Project 的可見性過濾。
+自動化流程描述「通知誰」的方式：申請人、部門主管（目前解析成申請人部門的 Department Admin，沒有就往上層找；#136 會改成與簽核一致，用 `departments.manager_user_id`）、指定角色（`project:owner`、`project:member` 或平台角色代碼）、指定使用者，而不是寫死 Email；由「收件人解析」節點在執行時交給平台解析。「目前簽核人」由 P6-a2（#68）提供，「應用角色」（某個應用在某個環境擁有某個 DSL 角色的人，例如主管群）由 P6-e（#66）提供。每位收件人最後能收到哪些管道，還要依通知偏好與對 Project 的可見性過濾。
 
 ## 測試環境改寄
 

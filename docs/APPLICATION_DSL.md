@@ -1,6 +1,6 @@
 # Application DSL
 
-Application DSL 是描述一個 Metadata 應用的 JSON 文件，內容包括資料模型、頁面、選單、角色、權限、簽核與 Dashboard。Metadata Runtime 執行時讀取 DSL（ADR-0001），DSL 做不到的部分則交給程式碼服務（ADR-0002）。術語以 `GLOSSARY.md` 為準。
+Application DSL 是描述一個 Metadata 應用的 JSON 文件，內容包括資料模型、頁面、選單、角色、權限、簽核、Dashboard 與報表。Metadata Runtime 執行時讀取 DSL（ADR-0001），DSL 做不到的部分則交給程式碼服務（ADR-0002）。術語以 `GLOSSARY.md` 為準。
 
 本文件對應 `dsl_version` **1.0**。
 
@@ -63,12 +63,12 @@ TypeScript 型別只描述結構，驗證一律在後端做。
 | 欄位 | 內容 |
 |---|---|
 | `path` | 出錯值的 JSONPath，例如 `$.approvals[0].transitions[0].steps[1].condition`。缺少必填欄位時指到那個欄位本身，例如 `$.app.code` |
-| `code` | 錯誤類別。`version.*` 是版本問題，`schema.*` 是結構問題（例如 `schema.expression_not_allowed`、`schema.unknown_type`、`schema.required`、`schema.min_items`；其餘依 JSON Schema 關鍵字命名：`schema.type`、`schema.enum`、`schema.const`、`schema.pattern`、`schema.min_length`、`schema.max_length`、`schema.unique_items`、`schema.additional_properties`、`schema.one_of`，無法歸類的是 `schema.model`），`ref.*` 是引用問題（例如 `ref.unknown_field`、`ref.unknown_state`、`ref.unknown_role`、`ref.unknown_service`）。`check_service_references()` 另外回 `manifest.invalid` 與 `ref.service_*`（見「services」一節） |
+| `code` | 錯誤類別。`version.*` 是版本問題，`schema.*` 是結構問題（例如 `schema.expression_not_allowed`、`schema.unknown_type`、`schema.required`、`schema.min_items`、`schema.max_items`；其餘依 JSON Schema 關鍵字命名：`schema.type`、`schema.enum`、`schema.const`、`schema.pattern`、`schema.min_length`、`schema.max_length`、`schema.unique_items`、`schema.additional_properties`、`schema.one_of`，無法歸類的是 `schema.model`），`ref.*` 是引用問題（例如 `ref.unknown_field`、`ref.unknown_state`、`ref.unknown_role`、`ref.unknown_service`、`ref.unknown_report`）。`check_service_references()` 另外回 `manifest.invalid` 與 `ref.service_*`（見「services」一節） |
 | `message` | 中文說明，直接回饋給 Agent 重交，或顯示給使用者 |
 
 ## 頂層結構
 
-十個段落都必填，沒有內容時給空陣列。
+下表前十個段落都必填，沒有內容時給空陣列。`reports`（P6-e #66）是之後加的**選填**段落：省略等於空陣列，舊版本的 DSL 不用改也能照常驗證與載入（`to_json()` 也不會補上這一段）。
 
 | 段落 | 型別 | 說明 |
 |---|---|---|
@@ -80,7 +80,8 @@ TypeScript 型別只描述結構，驗證一律在後端做。
 | `menu` | 陣列 | 側欄選單 |
 | `permissions` | 陣列 | 角色 × 實體 × 動作 × 資料列範圍 |
 | `approvals` | 陣列 | 每個實體最多一個狀態機 |
-| `dashboards` | 陣列 | count／sum／group_by widget |
+| `dashboards` | 陣列 | count／sum／group_by／report widget |
+| `reports` | 陣列（選填） | 報表：統計（分組＋聚合）或明細，見「reports」 |
 | `services` | 陣列 | 程式碼服務目錄（Phase 4 起有內容，沒有程式碼服務時是空陣列） |
 
 **代碼**（`code`、欄位代碼、狀態代碼、選項值等）一律是小寫英文開頭、只含小寫英文、數字與底線，最多 48 字。代碼會直接當成資料表或欄位名稱。**名稱**（`name`、`title`、`label`）是給人看的文字，1～100 字。所有物件都不允許 Schema 沒列出的屬性。
@@ -203,6 +204,7 @@ runtime 會為每個實體自動建立下列欄位。自訂欄位不能用這些
 | `detail` | `entity`、`sections` | `show_history`、`show_approvals`（預設 true）、`actions` |
 | `dashboard` | `dashboard`（dashboards 的代碼） | — |
 | `service` | `service`（page 服務的代碼）、`path`（該服務宣告過的頁面路徑） | — |
+| `report` | `report`（reports 的代碼） | — |
 
 `sections` 是 `[{title?, fields: [欄位代碼]}]`。form 的欄位只能是自訂欄位，list 與 detail 也可以放系統欄位。頁面上能不能新增、修改，仍由 permissions 決定。
 
@@ -374,10 +376,61 @@ API 與回應格式見 [API_SPEC.md](API_SPEC.md)「簽核引擎、我的待簽�
 | `count` | `entity` | `condition` |
 | `sum` | `entity`、`field`（integer／decimal） | `condition` |
 | `group_by` | `entity`、`group_by`、`aggregate`（`count`／`sum`） | `field`（`aggregate` 為 sum 時必填）、`condition` |
+| `report` | `report`（reports 的代碼，P6-e） | — |
+
+`report` widget 依報表的圖表型別顯示一份報表（沒有 `entity`；資料列範圍、日期區間等都依報表的規則，見「reports」）。
 
 `group_by` 只能用 enum、boolean、user、department、reference 欄位或 `state`。數字一律套用目前使用者的資料列範圍。沒有資料時顯示 0。widget 引用不存在的實體或欄位、加總非數字欄位、依不可分組的欄位分組，都在 DSL 驗證時擋下（`ref.unknown_entity`、`ref.unknown_field`、`ref.invalid_field_type`）。
 
-執行時（runtime，#84）：只有看得到的 dashboard 頁引用的 Dashboard 可以查；使用者對 widget 的實體沒有 read 時數字是 0；enum、`state`、boolean 分組會列出全部選項（沒資料的是 0），user、department、reference 只列有資料的群；`within` 以 Asia/Taipei 的日曆計算，`this_week` 從週一開始。回應格式見 API_SPEC。
+執行時（runtime，#84）：只有看得到的 dashboard 頁引用的 Dashboard 可以查；`report` widget 只回引用，前端另外呼叫報表 API；使用者對 widget 的實體沒有 read 時數字是 0；enum、`state`、boolean 分組會列出全部選項（沒資料的是 0），user、department、reference 只列有資料的群；`within` 以 Asia/Taipei 的日曆計算，`this_week` 從週一開始。回應格式見 API_SPEC。
+
+## reports（報表，P6-e #66）
+
+一份報表＝資料來源實體＋固定篩選＋執行參數（日期區間、部門）＋**統計**（分組與聚合）或**明細**（欄位清單）＋排序＋圖表型別。用 `type: "report"` 的頁面顯示，或放進 Dashboard 的 `report` widget；排程寄送見 `integrations/n8n/README.md`。
+
+```json
+{
+  "code": "requests_by_department",
+  "name": "各部門需求統計",
+  "entity": "work_request",
+  "roles": ["manager", "it_staff"],
+  "condition": { "field": "state", "op": "ne", "value": "draft" },
+  "parameters": { "date_field": "created_at", "default_range": "this_month", "department_field": "created_department_id" },
+  "group_by": [{ "field": "created_department_id" }],
+  "measures": [
+    { "code": "total", "label": "件數", "aggregate": "count" },
+    { "code": "hours", "label": "預估工時合計", "aggregate": "sum", "field": "estimated_hours" }
+  ],
+  "sort": [{ "by": "total", "direction": "desc" }],
+  "max_rows": 1000,
+  "chart": { "type": "bar", "measure": "total" }
+}
+```
+
+| 屬性 | 說明 |
+|---|---|
+| `code`、`name`、`description?` | 代碼、名稱、說明 |
+| `entity` | 資料來源實體 |
+| `roles?` | 能看這份報表的應用角色；省略＝所有應用角色。報表頁的 `roles` 只決定頁面是否出現，能不能查詢看報表自己的 `roles` |
+| `condition?` | 固定篩選，條件語法同上 |
+| `parameters?` | 執行參數：`date_field`（date／datetime 欄位，日期區間套用在它上面）、`default_range`（沒帶日期參數時的預設區間，需要 `date_field`）、`department_field`（department 欄位，部門參數套用在它上面，**含下層部門**） |
+| `group_by?` | 統計報表的分組欄位（1～2 個）：`{field, period?}`。可以用 enum、boolean、user、department、reference、`state`，或 date／datetime 加 `period`（`day`／`week`／`month`／`year`，Asia/Taipei，週從週一開始；日期欄位分組時必填） |
+| `measures?` | 統計值（1～10 個）：`{code, label, aggregate, field?}`。`aggregate`：`count`（不帶 `field`）、`sum`／`avg`（integer、decimal）、`min`／`max`（數字或日期） |
+| `columns?` | 明細報表的欄位（1～30 個，可以用系統欄位）。和 `measures` **二選一** |
+| `sort?` | `[{by, direction}]`（1～3 個）：統計報表的 `by` 是 measure 代碼或分組欄位，明細報表是欄位代碼 |
+| `max_rows?` | 1～10000，預設 1000（runtime 另有上限 `RUNTIME_REPORT_MAX_ROWS`） |
+| `chart?` | `{type, measure?}`：`table`（預設，任何報表）、`bar`／`line`（統計報表、1～2 個分組，第二個分組是系列）、`pie`（統計報表、剛好 1 個分組）、`number`（統計報表、沒有分組）；`measure` 是圖表用的 measure，預設第一個 |
+
+日期區間關鍵字（`default_range`，執行時的 `range` 參數也用這一組）：`today`、`this_week`、`this_month`、`this_year`、`last_7_days`、`last_30_days`（同條件的 `within`），加上 `last_week`、`last_month`、`last_year`。
+
+引用檢查（錯誤代碼）：報表代碼重複、measure 代碼重複或和分組欄位同名、分組欄位重複（`ref.duplicate_code`）；實體、欄位、角色不存在（`ref.unknown_entity`、`ref.unknown_field`、`ref.unknown_role`）；欄位型別不能分組、聚合或當參數（`ref.invalid_field_type`）；日期分組沒有 `period`、非日期欄位寫了 `period`、`count` 帶了 `field`、其他聚合沒帶 `field`、`default_range` 沒有 `date_field`（`ref.invalid_value`）；排序或圖表引用了不存在的 measure（`ref.unknown_measure`）；`measures` 與 `columns` 都寫或都沒寫、明細報表有 `group_by`、圖表型別和報表形狀不合（`ref.invalid_report`）；報表頁、`report` widget 引用的報表不存在（`ref.unknown_report`）。
+
+**執行時**（runtime，P6-e #66；API 與回應格式見 [API_SPEC.md](API_SPEC.md)「報表」）：
+
+- **權限**：使用者要有應用角色，而且報表的 `roles` 與他的角色有交集；對報表實體沒有 `read` 時 403（不是回空結果）。資料列範圍和列表同一套（各角色讀取範圍的聯集），軟刪除的記錄不算。部門參數只會縮小範圍，不會放寬。
+- **逾時與筆數上限**：查詢在應用交易內 `SET LOCAL statement_timeout`（`RUNTIME_REPORT_STATEMENT_TIMEOUT_MS`，預設 10 秒），逾時 504 `REPORT_TIMEOUT`；最多 `min(max_rows, RUNTIME_REPORT_MAX_ROWS)` 列，超過的不回傳並標示 `truncated`。
+- **匯出**：Excel（openpyxl）與 PDF（reportlab），同樣的權限與參數、不分頁，檔案超過 `RUNTIME_REPORT_EXPORT_MAX_BYTES`（預設 10 MB）413 `REPORT_TOO_LARGE`。
+- **API 金鑰**不能查報表（金鑰沒有應用角色）。
 
 ## services（程式碼服務）
 
@@ -441,11 +494,12 @@ result = check_service_references(dsl_json, manifest_json)   # 同樣回傳 Vali
 
 - 各集合內的代碼不可重複：角色、實體、欄位、選項、頁面、Dashboard、widget、狀態、transition、步驟、服務、端點、服務頁面、同一頁的 actions（`ref.duplicate_code`）。
 - 自訂欄位不可使用系統欄位代碼（`ref.reserved_field`）。實體代碼不可使用 runtime 保留的表名（`ref.reserved_entity`）。頁面代碼不可是 `test`（`ref.reserved_page`）：web 的 `/apps/<應用代碼>/test` 是測試環境的入口（正式環境是 `/apps/<應用代碼>`），這個代碼會和它衝突。default 角色最多一個（`ref.multiple_default_roles`）。
-- 頁面、索引、條件、Dashboard、transition 引用的欄位必須存在於對應實體（`ref.unknown_field`）。form 與 transition 不可填寫系統欄位（`ref.system_field`）。
-- 頁面、權限、簽核、widget、reference 欄位引用的實體必須存在（`ref.unknown_entity`）。
+- 頁面、索引、條件、Dashboard、報表、transition 引用的欄位必須存在於對應實體（`ref.unknown_field`）。form 與 transition 不可填寫系統欄位（`ref.system_field`）。
+- 頁面、權限、簽核、widget、報表、reference 欄位引用的實體必須存在（`ref.unknown_entity`）。
 - `initial_state`、`from`、`to`、`reject_to`、步驟的 `state`、條件比對的狀態值都必須是已宣告的狀態（`ref.unknown_state`）。
-- 權限、transition、核准人、頁面、選單、嵌入頁、actions 引用的角色必須存在（`ref.unknown_role`）。
-- 選單、嵌入頁、actions 引用的服務必須在 `services` 裡（`ref.unknown_service`）。選單引用的頁面、服務頁面必須存在（`ref.unknown_page`）。dashboard 頁面引用的 Dashboard 必須存在（`ref.unknown_dashboard`）。
+- 權限、transition、核准人、頁面、選單、嵌入頁、actions、報表引用的角色必須存在（`ref.unknown_role`）。
+- 選單、嵌入頁、actions 引用的服務必須在 `services` 裡（`ref.unknown_service`）。選單引用的頁面、服務頁面必須存在（`ref.unknown_page`）。dashboard 頁面引用的 Dashboard 必須存在（`ref.unknown_dashboard`）。report 頁面與 `report` widget 引用的報表必須存在（`ref.unknown_report`）。
+- 報表：排序與圖表引用的 measure 必須存在（`ref.unknown_measure`）；統計／明細二選一、明細報表不能分組、圖表型別要符合報表形狀（`ref.invalid_report`）；其他見「reports」。
 - 程式碼服務：同一個服務不能同時有 endpoints 與 pages、`kind` 要和內容一致、嵌入頁只能引用 page 服務、actions 只能引用 api 服務（`ref.invalid_service_kind`）；嵌入頁的路徑、action 的 method＋path 必須是服務宣告過的（`ref.unknown_service_path`）；服務頁面與 actions 的路徑參數規則（`ref.invalid_service_path`）。
 - 有簽核步驟的 transition 必須有 `reject_to`（`ref.missing_reject_to`）。每個實體只能有一個簽核流程（`ref.duplicate_approval`）。同一角色對同一實體只能有一筆權限（`ref.duplicate_permission`）。
 - 欄位型別必須符合用途，例如 sum 只能用數字欄位、`department_manager` 的 `field` 必須是 department 欄位（`ref.invalid_field_type`）。運算子、值與欄位型別要相容（`ref.invalid_condition`）。預設值、`pattern`、`min`／`max` 要合法，user／department／reference 欄位不能寫死值（`ref.invalid_value`）。
@@ -464,6 +518,8 @@ AI 生成應用時，DSL 不是一次寫完，而是四個 Agent 各交一段**�
 | `app_release` | A11（平台邏輯，不呼叫模型） | — | 組裝、驗證、建版本、dry-run、部署（見下） |
 
 每一段片段存在子任務的 `result.dsl_fragment`；四段合起來才是整份 DSL。`services` 不由這四個階段產生，組裝時沿用上一版 DSL 的 `services`（沒有上一版是 `[]`）。
+
+**報表（P6-e #66）也還不由生成流程產生**（Agent 產生與修改報表留待 #72）：上一版 DSL 有 `reports` 時，組裝與 `ui`、`workflow` 階段的暫時 DSL 都沿用它（A04 修改模式可以保留引用它的報表頁與 `report` widget）；prompt 範例與測試樣本用 MVP 範例**去掉報表**的版本（`fragments.example_dsl()`），`read_dsl_schema` 的 `pages`、`dashboards` 也不列 `report` 型別，避免模型寫出引用不存在報表的頁面。已知限制：新版拿掉了報表引用的欄位或實體時，`app_release` 的完整驗證會回 `$.reports[...]` 的錯誤（`AI_DSL_INVALID`）。
 
 **每一階段的生成與驗證**（`core.py`、`fragments.py`）：
 
@@ -492,12 +548,13 @@ Metadata Runtime（`apps/runtime`，ADR-0001、0011、0016）目前對各段落�
 | `entities` | 部署時產生資料表與索引（只做加法，ADR-0015）；記錄的新增、修改、刪除、驗證與異動紀錄 |
 | `pages`、`menu` | 依 `roles` 過濾後放進 manifest；列表頁的 `columns`、`filters`、`search_fields`、`default_sort`、`page_size` 決定列表查詢的白名單與預設值。`service` 頁與頁面的 `actions` 原樣放在 manifest，runtime 不呼叫程式碼服務 |
 | `approvals` | 簽核引擎（transition、核准、退回、我的待簽、應用事件與逾期提醒），規則見「簽核引擎的執行規則」 |
-| `dashboards` | `count`、`sum`、`group_by` 三種 widget，套用使用者的資料列範圍 |
+| `dashboards` | `count`、`sum`、`group_by` 三種 widget，套用使用者的資料列範圍；`report` widget 由前端呼叫報表 API |
+| `reports` | 報表查詢與 Excel／PDF 匯出（資料列範圍、日期與部門參數、statement timeout、筆數與檔案大小上限），見「reports」 |
 | `services` | runtime 不解讀這一段；程式碼服務由平台的部署與代理處理（見 CODE_SERVICES.md） |
 
 DSL 與 runtime 目前**沒有**的能力（要用就需要新的 `dsl_version` 或 ADR）：
 
-- widget 只有 `count`、`sum`、`group_by`，沒有折線、表格或自訂圖表；`sum` 只能加總 integer、decimal 欄位。
+- widget 只有 `count`、`sum`、`group_by` 與引用報表的 `report`；表格、長條、折線、圓餅、數字卡由報表提供（P6-e），沒有自訂圖表或公式欄位；聚合只有 count、sum、avg、min、max，報表最多兩個分組欄位、不能跨實體 join。
 - 條件只能「欄位 op 固定值」，沒有欄位對欄位比較、跨實體條件或運算式。
 - 權限是「角色 × 實體 × 動作 × 資料列範圍」，沒有欄位層級權限。
 - 每個實體最多一個簽核流程；同一個 transition 的簽核步驟依序執行，沒有平行的步驟；核准人在送出當下解析一次。
@@ -559,7 +616,8 @@ DSL 與 runtime 目前**沒有**的能力（要用就需要新的 `dsl_version` 
 - **角色**：`applicant` 申請人（`default`，全員）、`it_staff` 資訊部人員、`manager` 主管。
 - **權限**：申請人 create／read／update、範圍 `own`；主管 read、範圍 `department`；資訊部 read、範圍 `all`。
 - **簽核**：`draft` →（送出）→ `pending_manager`（申請人部門主管核准）→ 預估工時大於 40 時多一關 `pending_it_review`（資訊部任一人評估）→ `pending_assignment` →（指派，必填處理人員）→ `assigned` →（開始處理）→ `in_progress` →（更新進度，可重複）→（結案，必填實際工時，自動寫入結案時間與進度 100）→ `closed`。任一關退回都回到 `returned`（可編輯），補件後可以再送出。
-- **Dashboard**：各狀態件數、各部門件數、本月結案數（`state = closed` 且 `closed_at within this_month`）。
+- **Dashboard**：各狀態件數、各部門件數、本月結案數（`state = closed` 且 `closed_at within this_month`）、每月需求趨勢（`report` widget）。
+- **報表**（P6-e）：各部門需求統計（依申請部門的件數、預估工時合計與平均，長條圖，預設本月）、每月需求趨勢（依提出月份分組，折線圖，預設今年）、結案明細（上個月結案的需求單明細）；主管與資訊部看得到，選單「報表」群組。
 
 送出這一步的完整寫法：
 
@@ -600,10 +658,12 @@ pnpm --filter @jb-one/shared-types test                   # 執行期對齊（�
 ```
 
 - `packages/application-dsl/tests/test_dsl_validation.py`：MVP 範例通過驗證，每一類違規各有失敗案例，並斷言錯誤路徑；`validate_sections()` 也在這裡。
+- `packages/application-dsl/tests/test_dsl_reports.py`：`reports` 段落的結構、引用檢查（每一類違規與路徑）、選填段落的相容性。
 - `packages/application-dsl/tests/test_dsl_service_references.py`：`check_service_references()` 對照 manifest（引用存在、不存在、種類不符、manifest 不合格）。
 - `packages/application-dsl/tests/test_dsl_alignment.py`：Pydantic 模型的欄位、必填與列舉值必須和 Schema 一致。
 - `apps/agent-engine/tests/test_engine_generation.py`、`apps/api/tests/test_generation_flow.py`：生成流程（片段驗證與重交、組裝、`app_release`、`continue`）。
 - `apps/runtime/tests/test_runtime_approvals_unit.py`、`apps/api/tests/test_runtime_approvals.py`：簽核引擎與條件求值。
+- `apps/runtime/tests/test_runtime_reports_unit.py`、`apps/api/tests/test_runtime_reports.py`、`apps/api/tests/test_scheduled_report_e2e.py`：報表的參數與匯出檔、查詢與資料列範圍、逾時與筆數上限、排程寄送（P6-e）。
 - `packages/shared-types/test/application-dsl.test.ts`：TypeScript 介面的鍵與必填（編譯期綁定型別）、列舉常數必須和 Schema 一致，同一份 MVP fixture 在 TypeScript 這一側也要能解析。
 
 修改 Schema 時，要同步修改 Python 模型、TypeScript 型別、本文件，必要時也修改範例。少改任何一邊，對齊測試都會失敗。

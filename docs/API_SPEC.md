@@ -31,7 +31,7 @@
 | 發布申請與核准、正式環境手動回復 | `/applications/{id}/releases*`、`/releases*`、`/applications/{id}/environments/production/rollback*` | 發布申請與核准（P5-e2 #77） |
 | QA 執行與測試案例、QA 中心 | `/applications/{id}/qa/runs`（GET、POST）、`/qa/runs`、`/qa/runs/{id}`（`/cancel`、`/logs`）、`/applications/{id}/test-cases` | QA 執行（P5-b1 #75） |
 | 程式碼服務代理 | `/apps/{app_code}/prod/svc/{service}/{path}`（正式）、`/apps/{app_code}/test/svc/{service}/{path}`（測試）、舊別名 `/apps/{app_code}/svc/{service}/{path}`（= 測試）（暫放在 api，不在 OpenAPI） | 程式碼服務代理 |
-| Metadata Runtime | `/runtime/health*`、`/runtime/prod/apps/{code}/…`（正式）、`/runtime/test/apps/{code}/…`（測試）、舊別名 `/runtime/apps/{code}/…`（= 測試，deprecated；以下為路由範例）`/runtime/apps/{code}/manifest`、`/runtime/apps/{code}/entities/{entity}/records*`（含 `history`、`transitions/{transition}`、`approval/{approve｜reject}`、`approvals`）、`/runtime/apps/{code}/inbox`、`/runtime/apps/{code}/dashboards/{dashboard}`、`/runtime/apps/{code}/directory/{users｜departments}`、`/runtime/internal/*`（`deployments`、`apps/{code}/test-data/reset`、`users/{id}/inbox`、`apps/{code}/health`、`apps/{code}/records/{entity}/{record_id}/current-approvers`、`qa/{code}/prepare`、`qa/{code}/execute`、`qa/{code}/teardown`；獨立服務，port 8001，不在 `/api/v1` 底下） | Metadata Runtime API |
+| Metadata Runtime | `/runtime/health*`、`/runtime/prod/apps/{code}/…`（正式）、`/runtime/test/apps/{code}/…`（測試）、舊別名 `/runtime/apps/{code}/…`（= 測試，deprecated；以下為路由範例）`/runtime/apps/{code}/manifest`、`/runtime/apps/{code}/entities/{entity}/records*`（含 `history`、`transitions/{transition}`、`approval/{approve｜reject}`、`approvals`）、`/runtime/apps/{code}/inbox`、`/runtime/apps/{code}/dashboards/{dashboard}`、`/runtime/apps/{code}/reports/{report}`（與 `/export`，P6-e #66）、`/runtime/apps/{code}/directory/{users｜departments}`、`/runtime/internal/*`（`deployments`、`apps/{code}/test-data/reset`、`users/{id}/inbox`、`apps/{code}/health`、`apps/{code}/records/{entity}/{record_id}/current-approvers`、`apps/{code}/reports/{report}/export`、`apps/{code}/roles/{role}/members`、`qa/{code}/prepare`、`qa/{code}/execute`、`qa/{code}/teardown`；獨立服務，port 8001，不在 `/api/v1` 底下） | Metadata Runtime API |
 | 資料庫備份 | `/ops/backups` | 資料庫備份 |
 | 異常紀錄與告警 | `/ops/alerts/webhook`、`/ops/incidents`、`/ops/events/ticket`、`/ops/alert-rules`、`/ops/silences`、`/ops/overview` | 異常紀錄與告警 |
 | Maintenance Agent 與白名單修復 | `/ops/incidents/{id}/diagnose`、`/ops/incidents/{id}/actions`、`/ops/settings` | 異常紀錄與告警 › Maintenance Agent |
@@ -721,7 +721,7 @@ body `{app_version_id}`。順序：可見性 404 → 管理權限（Project owne
 
 ### 用金鑰呼叫資料 API（runtime）
 
-`Authorization: Bearer jbk_…` 打 `/runtime/prod/apps/{code}/entities/{entity}/records…`（正式金鑰）或 `/runtime/test/apps/{code}/…`、舊別名 `/runtime/apps/{code}/…`（測試金鑰）。**只有 records 的六個端點**（列表、新增、明細、修改、刪除、異動紀錄）接受金鑰；manifest、簽核、待簽、Dashboard、名錄帶金鑰一律 401「API 金鑰只能呼叫資料 API」。QA 環境（內部介面的子請求）不接受金鑰。
+`Authorization: Bearer jbk_…` 打 `/runtime/prod/apps/{code}/entities/{entity}/records…`（正式金鑰）或 `/runtime/test/apps/{code}/…`、舊別名 `/runtime/apps/{code}/…`（測試金鑰）。**只有 records 的六個端點**（列表、新增、明細、修改、刪除、異動紀錄）接受金鑰；manifest、簽核、待簽、Dashboard、報表（P6-e #66）、名錄帶金鑰一律 401「API 金鑰只能呼叫資料 API」。QA 環境（內部介面的子請求）不接受金鑰。
 
 處理順序：金鑰格式不對或查不到 → 401「API 金鑰無效」→ 已撤銷 401「API 金鑰已撤銷」→ 已過期 401「API 金鑰已過期」→ 環境和前綴不同 401「這把 API 金鑰不能用在這個環境」→ 不屬於路徑上的應用 401「這把 API 金鑰不屬於這個應用」→ 速率限制 429 `RATE_LIMITED`（帶 `Retry-After` 秒數、`X-RateLimit-Limit`、`X-RateLimit-Remaining: 0`）→ 404 `APP_NOT_FOUND`／`APP_NOT_DEPLOYED` → 建立金鑰的使用者已停用或刪除 401 → 之後同「實體記錄與名錄」的錯誤順序，只是動作與範圍改由權限碼決定：
 
@@ -766,12 +766,16 @@ runtime（`apps/runtime/jb_one_runtime`）是另一個 FastAPI 程序，**不在
 | GET | `/runtime/apps/{code}/entities/{entity}/records/{id}/approvals` | 目前狀態、我可以做的動作、整條簽核鏈，200 `ApprovalView`（#84） | 401、403、404 |
 | GET | `/runtime/apps/{code}/inbox` | 這個應用等我處理的簽核（舊到新），200 `InboxItem[]`、`meta: {total}`（#84） | 401、404 |
 | GET | `/runtime/apps/{code}/dashboards/{dashboard}` | Dashboard 的 widget 結果，200 `DashboardData`（#84） | 401、403、404 |
+| GET | `/runtime/apps/{code}/reports/{report}?from=&to=&range=&department_id=&page=&page_size=` | 報表查詢，200 `ReportData`、`meta: {total, truncated, max_rows, page, page_size}`（P6-e #66，見下方「報表」） | 401、403 `APP_ACCESS_DENIED`／`FORBIDDEN`、404、422、504 `REPORT_TIMEOUT` |
+| GET | `/runtime/apps/{code}/reports/{report}/export?format=xlsx｜pdf&from=&to=&range=&department_id=` | 匯出 Excel／PDF（同樣的權限與參數、不分頁），200 檔案 | 401、403、404、413 `REPORT_TOO_LARGE`、422、504 `REPORT_TIMEOUT` |
 | GET | `/runtime/apps/{code}/directory/users?q=&department_id=&limit=` | 使用者名錄，200 `DirectoryUser[]` | 401、403 `APP_ACCESS_DENIED`、404、422 |
 | GET | `/runtime/apps/{code}/directory/departments` | 部門名錄（階層深度優先排序），200 `DirectoryDepartment[]` | 401、403 `APP_ACCESS_DENIED`、404 |
 | POST | `/runtime/internal/deployments` | **內部介面**：部署（worker 呼叫）。body `{application_id, app_version_id, environment?: "test"｜"production", dry_run?, deployment_id?}`，`environment` 預設 `test`；回應 `DeployResult` 多了 `environment`；dry-run 也支援 | 401、404、422 `DSL_INVALID`、500 |
 | GET | `/runtime/internal/apps/{code}/health?environment=` | **內部介面**：應用層健康（worker 的正式部署用）。回 `AppHealth`：`code`、`environment`、`status`（`ok`／`not_deployed`／`error`）、`version_id`（應用指標）、`schema_ready`、`schema_version_id`、`schema_version`、`dsl_version`、`query_ok`（以請求角色讀 `schema_meta` 成功）、`error`、`checked_at` | 401、404 `APP_NOT_FOUND`、422 |
 | POST | `/runtime/internal/apps/{code}/test-data/reset` | **內部介面**：重設測試資料（api 呼叫；只對測試環境） | 401、404 `APP_NOT_FOUND`、409 `APP_NOT_DEPLOYED` |
 | GET | `/runtime/internal/apps/{code}/records/{entity}/{record_id}/current-approvers?environment=` | **內部介面**（P6-a2 #68，api 的收件人解析 `current_approver` 呼叫）：這筆記錄進行中的單、目前這一關還在等（`pending`）的核准人。回 `{code, environment, entity, record_id, instance_id, approver_ids}`；沒有進行中的單時 `instance_id: null`、`approver_ids: []`（不分辨記錄是否存在）。只回 id，姓名與 email 由 api 查。`environment` 只能是 `test`／`production`（QA 不提供） | 401、404（應用代碼不存在或不合法 `APP_NOT_FOUND`、該環境沒部署 `APP_NOT_DEPLOYED`、實體代碼格式不合法 `NOT_FOUND`）、422 |
+| POST | `/runtime/internal/apps/{code}/reports/{report}/export` | **內部介面**（P6-e #66，api 的 `POST /api/v1/automation/reports/export` 呼叫）：body `{environment: "test"｜"production"（預設 production）, user_id, format: "xlsx"｜"pdf", from?, to?, range?, department_id?}`，**以 `user_id` 的身分**匯出（應用角色、報表的 `roles`、資料列範圍、逾時、大小上限都和使用者自己匯出相同），回應同對外的匯出 | 401、403（沒有應用角色 `APP_ACCESS_DENIED`、看不到報表或沒有實體 read `FORBIDDEN`）、404、413、422（使用者不存在或停用 `details[].code=user_inactive`、參數錯誤）、504 |
+| GET | `/runtime/internal/apps/{code}/roles/{role}/members?environment=` | **內部介面**（P6-e #66，收件人解析的 `app_role` 規則）：擁有這個應用角色的啟用中使用者，`{user_ids, truncated}`（最多 500 人）。指派規則同簽核的 `role` 核准人；`environment` 預設 `production` | 401、404（應用不存在或沒部署、角色不在該環境的 DSL `NOT_FOUND`）、422 |
 | POST | `/runtime/internal/qa/{code}/prepare` | **內部介面**（P5-b1 #75，worker 呼叫）：body `{run_id, version_id, fixtures}`。`DROP` 舊的 `app_<code>_qa` 與角色（`CASCADE`），重建（角色模型比照正式環境）並套用這一版 DSL（全新 schema，沒有 ADR-0015 的限制），在 Redis 登記這次的身分夾具（`QA_SESSION_TTL_SECONDS`）。`fixtures`：`departments: [{key, parent_key?, manager_user_key?, name?}]`、`users: [{key, department_key, app_roles: [...], name?, employee_no?, active?}]`（key 不可重複、引用要存在、部門樹不可有環；`app_roles` 必須是 DSL 宣告的角色）。回 `QaPrepareResult`：`code`、`schema_name`、`run_id`、`version_id`、`version`、`operations`、`departments`、`users`、`prepared_at` | 401、404（應用代碼不合法 `APP_NOT_FOUND`、版本不存在或不屬於這個應用 `NOT_FOUND`）、422（`DSL_INVALID`、夾具不合法 `VALIDATION_ERROR`）、500、503（Redis） |
 | POST | `/runtime/internal/qa/{code}/execute` | **內部介面**：body `{user_key, method, path, body?}`（`method` 是 `GET`／`POST`／`PATCH`／`DELETE`；`path` 是應用 API 在 `/runtime/{test,prod}/apps/{code}` 之後的部分，可帶 query，例如 `/entities/work_request/records?page_size=100`）。以夾具中的合成使用者（id＝`uuid5(run_id, key)`）走和一般請求**完全相同**的處理管線（同一組 router：路由、驗證、應用角色解析、資料列範圍、簽核），只是資料庫用 `app_<code>_qa`、身分來源是夾具（不讀平台的 `users`、`departments`、`app_role_assignments`）。回 `{status_code, body}`（應用 API 自己的狀態碼與回應本文，HTTP 一律 200） | 401、404、409 `QA_NOT_PREPARED`（沒有 prepare、已過期或已 teardown）、422（`user_key` 不在夾具、`path` 格式不合法） |
 | POST | `/runtime/internal/qa/{code}/teardown` | **內部介面**：刪除 QA schema、兩個角色與登記，回 `{code, dropped, kept}`。`QA_KEEP_SCHEMA=true` 時全部保留到下一次 prepare（`kept: true`，除錯用） | 401、404、500 |
@@ -967,6 +971,55 @@ runtime（`apps/runtime/jb_one_runtime`）是另一個 FastAPI 程序，**不在
 - `value`：count 與 integer 加總是數字，decimal 加總是字串（依 `scale` 補齊，同 Record）。
 - `groups`：enum、`state`、boolean 列出全部選項（沒資料的是 0，依 DSL 順序；boolean 是 `true`「是」、`false`「否」）；user、department、reference 只列有資料的群，依數值大到小，`key` 是 id、`label` 是名稱（user 是 username、department 是部門名稱、reference 是 `title_field`，不在讀取範圍內為 `null`）。值是 null 的群排最後，`key: null`、`label: "（未填）"`。
 - 條件的 `within` 以 Asia/Taipei 的日曆計算（`this_week` 從週一開始）。
+
+### 報表（P6-e #66）
+
+DSL 的 `reports`（語法見 [APPLICATION_DSL.md](APPLICATION_DSL.md)「reports」）。後端 `jb_one_runtime/api/reports.py`、`reports/`（`query`、`params`、`export`），型別 `packages/shared-types/src/runtime.ts` 的 `RuntimeReport*`。只接受使用者的 Bearer access token（**不接受 API 金鑰**：金鑰沒有應用角色，無法判斷報表的 `roles`）。
+
+**錯誤順序**：401 → 404 `APP_NOT_FOUND`／`APP_NOT_DEPLOYED` → 403 `APP_ACCESS_DENIED`（沒有任何應用角色）→ 404 `NOT_FOUND`「找不到這份報表」→ 403 `FORBIDDEN`「你沒有檢視這份報表的權限」（報表的 `roles` 與使用者角色沒有交集）→ 422 `VALIDATION_ERROR`（參數）→ 403 `FORBIDDEN`（對報表實體沒有 read；不回空結果，避免誤以為沒有資料）→ 504 `REPORT_TIMEOUT`（查詢超過 `RUNTIME_REPORT_STATEMENT_TIMEOUT_MS`）→ 匯出另有 413 `REPORT_TOO_LARGE`（檔案超過 `RUNTIME_REPORT_EXPORT_MAX_BYTES`）。
+
+**參數**（都選填；不合法一律 422，`details[].field` 是參數名稱）：
+
+| 參數 | 說明 |
+|---|---|
+| `from`、`to` | `YYYY-MM-DD`，**含頭含尾**，以 Asia/Taipei 的日曆解讀（datetime 欄位換成 `[from 00:00, to+1 00:00)` 的 UTC 區間）；只給一邊是開放區間；`from` 晚於 `to` 422 |
+| `range` | `today`、`this_week`（週一起）、`this_month`、`this_year`、`last_7_days`、`last_30_days`（含今天）、`last_week`、`last_month`、`last_year`，或 `all`（不限日期，用來覆蓋 DSL 的 `default_range`）；不能和 `from`／`to` 一起給 |
+| `department_id` | 部門 UUID，篩選 `parameters.department_field`，**包含所有下層部門**；部門不存在 422。只會縮小範圍，不會放寬資料列範圍 |
+| `page`、`page_size` | 只有查詢有（匯出不分頁）。`page_size` 1～1000，預設 100 |
+| `format` | 只有匯出有，`xlsx` 或 `pdf`，必填 |
+
+報表沒有 `date_field` 卻帶了 `from`／`to`／`range`、沒有 `department_field` 卻帶了 `department_id`：422 `unknown_field`。三個日期參數都沒帶時套 DSL 的 `default_range`。
+
+**筆數上限**：最多 `min(DSL max_rows（預設 1000）, RUNTIME_REPORT_MAX_ROWS)` 列（統計報表是分組數、明細報表是記錄數），超過的不回傳、`meta.truncated: true`、`meta.total` 等於上限；分頁只在上限之內分。匯出回應的 `X-Report-Rows`、`X-Report-Truncated` 是同樣的資訊，檔案開頭也會註明。
+
+**ReportData**（`GET /runtime/apps/{code}/reports/{report}`）：
+
+```json
+{"code": "requests_by_department", "name": "各部門需求統計", "description": "…",
+ "entity": {"code": "work_request", "name": "需求單"},
+ "kind": "aggregate",
+ "chart": {"type": "bar", "measure": "total", "category": "created_department_id", "series": null},
+ "parameters": {"date_field": "created_at", "department_field": "created_department_id",
+                "default_range": "this_month", "from": "2026-12-01", "to": "2026-12-31",
+                "range": "this_month", "department": null},
+ "columns": [
+   {"key": "created_department_id", "label": "建立部門", "kind": "group", "type": "department"},
+   {"key": "total", "label": "件數", "kind": "measure", "type": "integer", "aggregate": "count", "field": null},
+   {"key": "hours", "label": "預估工時合計", "kind": "measure", "type": "decimal", "aggregate": "sum",
+    "field": "estimated_hours", "scale": 1}
+ ],
+ "rows": [[{"value": "uuid", "label": "資訊部"}, {"value": 12, "label": null}, {"value": "80.5", "label": null}]],
+ "generated_at": "..."}
+```
+
+- `kind`：`aggregate`（`group_by`＋`measures`）或 `detail`（`columns`，`columns[].kind` 是 `field`）。`chart.measure` 預設第一個 measure；`category` 是第一個分組欄位，`series` 是第二個（只有 bar／line）。
+- `rows` 與 `columns` 依序對齊，每格 `{value, label}`：`value` 是和 Record 相同格式的 JSON 值（decimal 是依 `scale` 補齊的字串、datetime 是 UTC、日期分組是期間起日 `YYYY-MM-DD`）；`label` 是顯示文字——enum／state 是選項名稱、boolean「是／否」、user 是 username、department 是部門名稱、reference 是被參照記錄的 `title_field`（不在讀取範圍內為 `null`）、日期分組是期間（`2026`、`2026-12`、`2026-12-28 當週`、`2026-12-28`）、分組值是 null 的群是「（未填）」；其他型別是 `null`，由前端依 `type` 格式化。
+- 量值：count 是整數；sum 依欄位型別（decimal 是字串），沒有資料是 0；avg 是 decimal 字串（四捨五入到欄位的 `scale`，integer 欄位是 2 位）；min／max 同欄位型別，沒有資料是 `null`。
+- 排序：DSL 的 `sort`，再依分組欄位遞增（enum、state 依 DSL 的選項順序；null 排最後）；明細報表沒有 `sort` 時依 `created_at` 遞減，最後一律加 `id`。
+
+**匯出**：`Content-Type` 是 `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` 或 `application/pdf`；`Content-Disposition: attachment; filename="<報表代碼>_<YYYYMMDD>.xlsx"; filename*=UTF-8''<報表名稱>_<YYYYMMDD>.xlsx`（日期是 Asia/Taipei）；`Cache-Control: no-store`；CORS 會 expose `Content-Disposition`、`X-Report-Rows`、`X-Report-Truncated`。檔案開頭是報表名稱、日期區間、部門、產生時間與截斷提示，接著是表頭與資料。Excel 的數字是數值格、日期是日期格（datetime 換成 Asia/Taipei），其他一律是文字格（`=` 開頭的值不會變成公式）。PDF 只有表格（A4，超過 6 欄改橫式、表頭每頁重複），中文字型見 OPERATIONS「報表」。
+
+**Dashboard 的報表 widget**：`DashboardData.widgets` 裡 `type: "report"` 的項目只回 `{code, type, title, report}`，前端另外呼叫報表 API（各自套用報表的 `roles` 與上述限制）。**manifest** 多一個 `reports`：使用者能看的報表定義（報表的 `roles` 與使用者角色有交集或沒寫），DSL 原樣。
 
 **應用事件**（P6-a2 #68，ADR-0021）：資料 CRUD、transition 與簽核在**同一個應用交易**裡寫進平台的 `event_outbox`（runtime 在交易內暫時回到登入角色 `runtime` 寫入，權限只有這張表的 INSERT，見 `SECURITY.md`），由 event-dispatcher 以 HMAC 簽章送到 n8n（ADR-0019），訂閱的 active 自動化流程各有一筆副本。測試與正式環境都會送出（payload 帶 `environment`，流程自己決定要不要處理測試環境）；**QA 環境只寫 QA schema 自己的 `outbox` 表，不送出**。測試與正式 schema 的 `outbox` 表自 #68 起不再寫入（保留不 DROP）。同一個交易的多筆事件 `occurred_at` 依序各加 1 微秒，n8n 收到的順序與發生順序一致。
 
@@ -1339,6 +1392,7 @@ n8n 的平台節點（`integrations/n8n/nodes`）呼叫的內部端點，與使�
 | POST | `/notifications/render` | 產生 Email／Teams 內容（不寄出） | 通用內部簽章 |
 | POST | `/notifications/send` | 平台解出憑證後寄送，每封寫 `notification_deliveries` | 通用內部簽章 |
 | POST | `/integrations/connections/{id}/invoke` | 平台代呼叫 HTTP 外部連線 | 通用內部簽章 |
+| POST | `/automation/reports/export` | 以收件人的身分匯出應用報表，暫存成 Email 附件（排程寄送報表，P6-e #66） | 通用內部簽章 |
 
 偏好驗證（422 `VALIDATION_ERROR`）：`event_type` 只能是 `specification.confirmed`、`agent_task.completed`、`agent_task.failed`、
 `release.requested`、`release.approved`、`release.rejected`、`release.deployed`、`release.failed`、
@@ -1365,7 +1419,7 @@ resolve 端點的簽法維持 #61 的格式（見〈外部連線〉）。
 
 ### 收件人解析
 
-request：`{project_id, event: <事件 envelope>, rules: [{type, role_code?, user_ids?}]（1～20 條）, channels?: ["email","teams"]}`
+request：`{project_id, event: <事件 envelope>, rules: [{type, role_code?, user_ids?, application_code?, environment?}]（1～20 條）, channels?: ["email","teams"]}`
 
 | `type` | 解析 |
 |---|---|
@@ -1373,6 +1427,7 @@ request：`{project_id, event: <事件 envelope>, rules: [{type, role_code?, use
 | `department_manager` | 申請人部門的 `departments.manager_user_id`（ADR-0017）；沒有主管、主管已停用或主管就是申請人時沿上層部門往上找（同簽核）。整條都找不到才退回 Department Admin（同樣由下往上、排除申請人），並列在 `fallbacks` |
 | `role` | `role_code`＝`project:owner`（Project 的 owner 成員，含 `projects.owner_id`）、`project:member`（一般成員），或平台角色代碼（Project 成員中具該角色者；一個都沒有時退回全平台具該角色的人）；角色不存在 422 |
 | `users` | `user_ids`（≤200） |
+| `app_role` | P6-e #66：`application_code`（必須屬於 `project_id`，否則 422）、`role_code`（DSL 的角色代碼）、`environment`（`test`／`production`，預設 `production`）。經 runtime 內部介面 `GET /runtime/internal/apps/{code}/roles/{role}/members` 解析擁有這個應用角色的啟用中使用者（指派規則同簽核的 `role` 核准人，最多 500 人）；應用沒部署到該環境或沒有這個角色 422；可以用在任何事件（例如 `schedule.tick`）。runtime 錯誤同 `current_approver` |
 | `current_approver` | 只能用在應用事件（P6-a2 #68）：`data.application.code` 的應用必須屬於 `project_id`（否則 422），`data.entity.code`、`data.environment`（`test`／`production`）、`data.record_id` 格式不對 422。經 runtime 內部介面 `GET /runtime/internal/apps/{code}/records/{entity}/{record_id}/current-approvers` 查**呼叫當下**目前這一關還在等的核准人（事件 payload 的 `current_approver_ids` 是事件當下的快照）；沒有進行中的單是空的。api 沒設定 `RUNTIME_INTERNAL_SECRET` 503 `RUNTIME_NOT_CONFIGURED`，runtime 連不上或回錯誤 503 `RUNTIME_UNAVAILABLE` |
 
 只取 active 使用者、去重保留順序；`event.project_id` 與 `project_id` 不同 422、Project 不存在 404。
@@ -1394,7 +1449,9 @@ request：`{channel: "email"|"teams", event, recipient?: {user_id?, display_name
 
 ### 寄送
 
-request：`{channel, connection_id, project_id, event_id?, event_type?, flow_id?, recipients: [{user_id?, display_name?, email?}]（1～200）, rendered: {subject?, html?, text, card?}}`
+request：`{channel, connection_id, project_id, event_id?, event_type?, flow_id?, recipients: [{user_id?, display_name?, email?}]（1～200）, rendered: {subject?, html?, text, card?}, attachments?: [附件 ID]（≤5，P6-e #66）}`
+
+- **報表附件**（`attachments`，`POST /automation/reports/export` 回的 ID）：只能用在 `email`（否則 422）、只能有**一位有 `user_id` 的收件人**（否則 422）；每個附件必須是同一個 `project_id`、而且是**以這位收件人的身分匯出的**，否則 403 `FORBIDDEN`；過期或不存在 404 `NOT_FOUND`（重新匯出）。這些檢查在檢查連線之前。帶附件時收件地址**一律用平台帳號的 email**（不採用請求的 `email`），信件內文最後加「附件：檔名」。
 
 - 連線：不存在 404；`email` 要 `smtp`、`teams` 要 `teams_webhook`，不符 422 `INTEGRATION_TYPE_NOT_SUPPORTED`；
   Project 不在允許清單 403 `INTEGRATION_PROJECT_NOT_ALLOWED`；停用 409 `INTEGRATION_DISABLED`；解不開 503 `INTEGRATIONS_KEY_MISMATCH`。
@@ -1418,6 +1475,17 @@ request：`{project_id, method: "GET"|"POST"|"PUT"|"PATCH"|"DELETE", path, query
   回應超過 `INTEGRATIONS_INVOKE_MAX_RESPONSE_BYTES`（預設 256 KB）截斷並回字串；JSON 才解析。連不上、逾時
   （`INTEGRATIONS_INVOKE_TIMEOUT_SECONDS`）、目標不允許 → 502 `INTEGRATION_INVOKE_FAILED`。
 - 每次呼叫稽核 `integration.connection_invoked`（方法、路徑、狀態碼、Project、流程；不含 body 與憑證）。
+
+### 匯出應用報表（排程寄送，P6-e #66）
+
+`POST /automation/reports/export`，n8n「呼叫外部連線」節點的「匯出應用報表」操作呼叫（示範流程 `integrations/n8n/workflows/jb-one-scheduled-report.json`）。後端 `app/services/report_exports.py`。
+
+request：`{project_id, application_code, environment?: "test"｜"production"（預設 production）, report, format?: "xlsx"｜"pdf"（預設 xlsx）, user_id, range?, from?, to?, department_id?, flow_id?, event_id?}`
+
+- 應用不存在 404；應用不屬於 `project_id` 422。
+- 平台經 runtime 內部介面 `POST /runtime/internal/apps/{code}/reports/{report}/export` **以 `user_id` 的身分**匯出（主管群的每個人各自匯出，收到的是自己資料列範圍內的資料）。這位使用者沒有應用角色、看不到報表或沒有實體的 read → **200 `{skipped: true, reason: "no_access"}`**（不產生附件，節點不寄給他）。runtime 的 404（應用沒部署、報表不存在）、422（參數，`details` 沿用 runtime 的 `{field, code, message}`）、413 `REPORT_TOO_LARGE`、504 `REPORT_TIMEOUT` 原樣轉回；api 沒設定 `RUNTIME_INTERNAL_SECRET` 503 `RUNTIME_NOT_CONFIGURED`，runtime 連不上或其他錯誤 503 `RUNTIME_UNAVAILABLE`。
+- 成功：檔案暫存在 Redis（`{AUTOMATION_REDIS_KEY_PREFIX}:report-attachment:{id}`，`REPORT_ATTACHMENT_TTL_SECONDS`，預設 3600 秒；超過 `REPORT_ATTACHMENT_MAX_BYTES` 413），回 `{skipped: false, reason: null, attachment: {id, filename, content_type, size, expires_at}, rows, truncated}`。`id` 交給 `POST /notifications/send` 的 `attachments`。
+- 每次匯出（含 skipped）寫稽核 `report.exported`（`resource_type` 是 `application`；`details`：`project_id`、`application_code`、`environment`、`report`、`format`、`viewer_user_id`、`flow_id`、`event_id`、`skipped`、`size`、`rows`；不含資料內容）。
 
 ## 自動化流程（`/api/v1`，#62）
 
@@ -1521,6 +1589,8 @@ status: running|succeeded|failed, error?(≤4000，存前 2000 字), started_at?
 | 409 | `INVALID_TRANSITION` | runtime：目前狀態不能執行這個 transition、`condition` 不成立、已有進行中的簽核、沒有進行中的簽核、這一關已經簽過（#84） |
 | 409 | `APPROVER_INACTIVE` | runtime：`all` 會簽時其他群的核准人都已停用，這一關無法全部同意（#84） |
 | 422 | `APPROVER_UNRESOLVED` | runtime：送出時解析不到核准人（找不到部門主管、user 欄位沒有值或停用、角色沒有成員、員工編號不存在），`details: [{step, group, type, message}]`（#84） |
+| 504 | `REPORT_TIMEOUT` | runtime：報表查詢超過 `RUNTIME_REPORT_STATEMENT_TIMEOUT_MS`（`SET LOCAL statement_timeout`，P6-e #66）；縮小日期區間或加上篩選條件再試 |
+| 413 | `REPORT_TOO_LARGE` | runtime：報表匯出檔超過 `RUNTIME_REPORT_EXPORT_MAX_BYTES`（P6-e #66） |
 | 404／409 | `APP_NOT_DEPLOYED` | 還沒有部署到該環境（測試環境「還沒有部署到測試環境」、正式環境「還沒有發布到正式環境」）：runtime 的 manifest、記錄、名錄、簽核、Dashboard 是 404；`POST /applications/{id}/test-data/reset` 沒有測試版本是 409；`rollback_production` 還沒發布是 409 |
 | 409 | `DEPLOYMENT_IN_PROGRESS` | 這個應用有 `queued`／`running` 的部署：不能再部署、也不能重設測試資料（測試與正式環境各算各的；正式環境只有內部函式會碰到） |
 | 503 | `RUNTIME_NOT_CONFIGURED` | 重設測試資料、`GET /me/inbox`、申請發布與回復預覽（正式環境 dry-run，P5-e2）時 api 尚未設定 `RUNTIME_INTERNAL_SECRET` |
@@ -1680,7 +1750,9 @@ cron 格式錯誤、觸發型別不在白名單是 422 `VALIDATION_ERROR`；回�
 | HTTP | `code` | 情境 |
 |---|---|---|
 | 401 | `INTERNAL_SIGNATURE_INVALID` | 通用內部簽章無效、過期、重放，或只帶 Bearer |
-| 503 | `RUNTIME_NOT_CONFIGURED`／`RUNTIME_UNAVAILABLE` | 收件人規則 `current_approver` 要經 runtime 內部介面查目前簽核人（P6-a2 #68） |
+| 503 | `RUNTIME_NOT_CONFIGURED`／`RUNTIME_UNAVAILABLE` | 收件人規則 `current_approver` 要經 runtime 內部介面查目前簽核人（P6-a2 #68）；`app_role` 規則與匯出應用報表也要經 runtime（P6-e #66） |
+| 413 | `REPORT_TOO_LARGE` | 匯出應用報表：檔案超過 runtime 的 `RUNTIME_REPORT_EXPORT_MAX_BYTES` 或平台的 `REPORT_ATTACHMENT_MAX_BYTES`（P6-e #66） |
+| 504 | `REPORT_TIMEOUT` | 匯出應用報表：runtime 的查詢逾時（P6-e #66） |
 | 422 | `INTEGRATION_TYPE_NOT_SUPPORTED` | 寄送用錯連線類型；代呼叫非 `http` 連線 |
 | 502 | `INTEGRATION_INVOKE_FAILED` | 代呼叫時外部系統連不上、逾時或目標位址不允許 |
 
