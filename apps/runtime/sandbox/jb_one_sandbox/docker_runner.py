@@ -13,6 +13,12 @@
 - 需要資料庫的測試（api 服務有 migration 或 `tests/synthetic_data.py`）：建一個 `internal=True`
   的專用網路（沒有對外路由），臨時啟動 PostgreSQL（資料在 tmpfs、密碼每次隨機），
   測試容器只接這個網路；  先跑 migration，再跑 `tests/synthetic_data.py` 灌合成資料，最後跑 pytest。
+- 資安掃描（P5-c #74，`scan`）：`SANDBOX_SECURITY_IMAGE`（Semgrep、Trivy、gitleaks，鎖版本），
+  每組一個用過即丟的容器：`network_mode=none`、uid 10001、唯讀 rootfs（只有 /tmp tmpfs 與
+  放來源碼或 image tar 的匿名 volume `/workspace` 可寫）、`cap_drop=ALL`、`no-new-privileges`、
+  資源上限同檢查容器。`trivy_image` 先確認弱點資料庫（`SANDBOX_TRIVY_DB_DIR` 的下載時間）
+  沒有過期，再把 image `docker save` 成 tar 放進容器，並以唯讀方式掛 Trivy DB volume
+  （`SANDBOX_TRIVY_DB_VOLUME`）。
 - 清理：容器（連同匿名 volume，`v=True`）、網路在 `finally` 移除；
   `release` 移除 image 與暫存來源碼；
   每次建置前先清掉超過時限仍殘留、帶 `jb-one.sandbox` 標籤的容器與網路（worker 當掉時的遺留）。
@@ -29,7 +35,7 @@ import shutil
 import tarfile
 import time
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -37,14 +43,21 @@ from typing import Any
 import docker
 from docker.errors import APIError, DockerException, ImageNotFound, NotFound
 from docker.models.containers import Container
+from docker.types import Mount
 from requests.exceptions import RequestException
 
 from jb_one_git import GitClient
 from jb_one_sandbox.errors import SandboxBuildError, SandboxSourceError, SandboxUnavailableError
+from jb_one_sandbox.security import PARSERS, ScanOutputError, trivy_db_status
 from jb_one_sandbox.settings import SandboxSettings
 from jb_one_sandbox.source import fetch_service_source
 from jb_one_sandbox.static_checks import redact_secrets, static_checks
 from jb_one_sandbox.types import (
+    GITLEAKS,
+    SECURITY_CHECKS,
+    SECURITY_DB_STALE,
+    SEMGREP,
+    TRIVY_IMAGE,
     BuiltImage,
     CheckResult,
     LogSink,
@@ -154,16 +167,21 @@ def needs_database(service: ServiceSpec, files: Mapping[str, str]) -> bool:
     return has_migration or "tests/synthetic_data.py" in files
 
 
-def workspace_tar(files: Mapping[str, str]) -> bytes:
-    """來源碼打成 tar（放在 /workspace，擁有者 uid 10001）；給 `put_archive` 用。"""
+def workspace_tar(files: Mapping[str, str], root: str = "workspace") -> bytes:
+    """來源碼打成 tar（放在 /workspace，擁有者 uid 10001）；給 `put_archive` 用。
+
+    `root=""` 時不加最上層目錄（直接解到 `put_archive` 指定的目錄，例如掃描容器的
+    /workspace volume）。
+    """
     buffer = io.BytesIO()
     now = time.time()
+    prefix = f"{root}/" if root else ""
     with tarfile.open(fileobj=buffer, mode="w") as archive:
-        directories = {"workspace"}
+        directories = {root} if root else set()
         for path in files:
             parts = path.split("/")[:-1]
             for depth in range(1, len(parts) + 1):
-                directories.add("workspace/" + "/".join(parts[:depth]))
+                directories.add(prefix + "/".join(parts[:depth]))
         for directory in sorted(directories):
             info = tarfile.TarInfo(directory)
             info.type = tarfile.DIRTYPE
@@ -173,7 +191,7 @@ def workspace_tar(files: Mapping[str, str]) -> bytes:
             archive.addfile(info)
         for path, content in sorted(files.items()):
             data = content.encode("utf-8")
-            info = tarfile.TarInfo(f"workspace/{path}")
+            info = tarfile.TarInfo(f"{prefix}{path}")
             info.size = len(data)
             info.mode = 0o644
             info.uid = info.gid = SANDBOX_UID
@@ -228,6 +246,142 @@ def parse_check_output(
             hint = _EXIT_HINTS.get(code, f"結束代碼 {code}")
             results.append(CheckResult(name, "failed", f"未通過（{hint}）", detail))
     return results
+
+
+# ---- 資安掃描（P5-c #74）----
+
+SCAN_WORKSPACE = "/workspace"
+TRIVY_CACHE = "/trivy-cache"
+SEMGREP_RULES = "/opt/jb-one/semgrep-rules.yml"
+_JSON_BEGIN = re.compile(r"^::jb-one-json-begin::(?P<name>[a-z_]+)$")
+_JSON_END = re.compile(r"^::jb-one-json-end::(?P<name>[a-z_]+)$")
+# 工具結束代碼：semgrep 0（沒有 --error 時有 finding 也是 0）／1；gitleaks、trivy 用 --exit-code 0。
+# trivy 加 --ignore-unfixed（同 scripts/scan-images.sh 的政策）：上游還沒有修正版的弱點，
+# Agent 與平台都修不了，擋下只會讓自動修正白跑；有修正版的照常判定。
+_OK_CODES: dict[str, frozenset[int]] = {
+    SEMGREP: frozenset({0, 1}),
+    GITLEAKS: frozenset({0}),
+    TRIVY_IMAGE: frozenset({0}),
+}
+_SCAN = (
+    'scan() { name=$1; out=$2; shift 2; echo "::jb-one-begin::$name"; rm -f "$out"; '
+    '"$@" > "/tmp/$name.log" 2>&1; code=$?; tail -n 20 "/tmp/$name.log"; '
+    'echo "::jb-one-json-begin::$name"; if [ -f "$out" ]; then cat "$out"; echo; fi; '
+    'echo "::jb-one-json-end::$name"; echo "::jb-one-check::$name::$code"; }'
+)
+_SCAN_COMMANDS: dict[str, str] = {
+    SEMGREP: (
+        f"scan semgrep /tmp/semgrep.json semgrep scan --config {SEMGREP_RULES} --metrics=off "
+        f"--disable-version-check --json --output /tmp/semgrep.json --quiet {SCAN_WORKSPACE}"
+    ),
+    GITLEAKS: (
+        f"scan gitleaks /tmp/gitleaks.json gitleaks dir {SCAN_WORKSPACE} --no-banner --redact "
+        "--exit-code 0 --report-format json --report-path /tmp/gitleaks.json"
+    ),
+    TRIVY_IMAGE: (
+        f"scan trivy_image /tmp/trivy.json trivy image --input {SCAN_WORKSPACE}/image.tar "
+        f"--cache-dir {TRIVY_CACHE} --cache-backend memory --skip-db-update "
+        "--skip-java-db-update --offline-scan --skip-version-check --scanners vuln "
+        "--ignore-unfixed --format json --output /tmp/trivy.json --exit-code 0 "
+        "--quiet --no-progress"
+    ),
+}
+
+
+def scan_script(tools: Sequence[str]) -> str:
+    return "\n".join(("set -u", "cd /tmp", _SCAN, *(_SCAN_COMMANDS[tool] for tool in tools)))
+
+
+def scan_results_from_output(
+    output: str, tools: Sequence[str], *, timed_out: bool = False, duration_ms: int = 0
+) -> tuple[list[CheckResult], list[str]]:
+    """依標記把掃描容器的輸出切成每項的結果；回傳（結果, 要寫進日誌的非 JSON 行）。"""
+    logs: dict[str, list[str]] = {}
+    payloads: dict[str, list[str]] = {}
+    codes: dict[str, int] = {}
+    log_lines: list[str] = []
+    current: str | None = None
+    in_json: str | None = None
+    for line in output.splitlines():
+        if in_json is not None:
+            end = _JSON_END.match(line)
+            if end and end.group("name") == in_json:
+                in_json = None
+            else:
+                payloads.setdefault(in_json, []).append(line)
+            continue
+        begin = _BEGIN.match(line)
+        if begin:
+            current = begin.group("name")
+            logs[current] = []
+            continue
+        json_begin = _JSON_BEGIN.match(line)
+        if json_begin:
+            in_json = json_begin.group("name")
+            continue
+        end_check = _END.match(line)
+        if end_check:
+            codes[end_check.group("name")] = int(end_check.group("code"))
+            current = None
+            continue
+        log_lines.append(line)
+        if current is not None:
+            logs[current].append(line)
+    share = duration_ms // max(len(tools), 1)
+    results: list[CheckResult] = []
+    for tool in tools:
+        tail = tuple(logs.get(tool, []))[-MAX_DETAIL_LINES:]
+        code = codes.get(tool)
+        if code is None:
+            reason = "逾時，掃描沒有完成" if timed_out else "掃描沒有完成（容器提早結束）"
+            results.append(CheckResult(tool, "error", reason, tail, share))
+            continue
+        if code not in _OK_CODES[tool]:
+            results.append(
+                CheckResult(tool, "error", f"{tool} 執行失敗（結束代碼 {code}）", tail, share)
+            )
+            continue
+        try:
+            findings = PARSERS[tool]("\n".join(payloads.get(tool, [])))
+        except ScanOutputError as exc:
+            results.append(CheckResult(tool, "error", str(exc), tail, share))
+            continue
+        results.append(
+            CheckResult(
+                tool,
+                "passed",
+                f"掃描完成（{len(findings)} 項）",
+                (),
+                share,
+                findings=tuple(findings),
+            )
+        )
+    return results, log_lines
+
+
+def write_image_archive(chunks: Iterable[bytes], target: Path) -> int:
+    """把 `docker save` 的串流包成只有一個 image.tar 成員的 tar（`put_archive` 解到 /workspace）。
+
+    大小要等串流結束才知道，所以先寫一個空白標頭，寫完再回頭補上。回傳 image.tar 的大小。
+    """
+    size = 0
+    with target.open("w+b") as handle:
+        handle.write(b"\0" * tarfile.BLOCKSIZE)
+        for chunk in chunks:
+            handle.write(chunk)
+            size += len(chunk)
+        handle.write(b"\0" * ((-size) % tarfile.BLOCKSIZE) + b"\0" * (2 * tarfile.BLOCKSIZE))
+        info = tarfile.TarInfo("image.tar")
+        info.size = size
+        info.mode = 0o644
+        info.uid = info.gid = SANDBOX_UID
+        info.mtime = int(time.time())
+        header = info.tobuf(format=tarfile.GNU_FORMAT)
+        if len(header) != tarfile.BLOCKSIZE:  # 名稱固定很短，不會用到延伸標頭
+            raise SandboxUnavailableError("無法產生 image 封存檔")
+        handle.seek(0)
+        handle.write(header)
+    return size
 
 
 def _expose_port(files: Mapping[str, str], kind: str) -> int:
@@ -607,6 +761,160 @@ class DockerSandboxRunner:
                 client.networks.get(network).remove()
             except (NotFound, APIError):
                 self._log(f"移除網路 {network} 失敗，會在下次建置時清理")
+
+    # ---- 資安掃描（P5-c #74）----
+
+    async def scan(
+        self,
+        image: BuiltImage,
+        service: ServiceSpec,
+        *,
+        tools: Sequence[str] = SECURITY_CHECKS,
+    ) -> list[CheckResult]:
+        results = await asyncio.to_thread(self._scan, image, service, tuple(tools))
+        for result in results:
+            self._log(
+                f"{result.name}: {result.status}（{result.summary}；{len(result.findings)} 項）"
+            )
+        return results
+
+    def _scan(
+        self, image: BuiltImage, service: ServiceSpec, tools: tuple[str, ...]
+    ) -> list[CheckResult]:
+        source_tools = tuple(t for t in tools if t in (SEMGREP, GITLEAKS))
+        results: dict[str, CheckResult] = {}
+        if source_tools:
+            for result in self._scan_source(image, service, source_tools):
+                results[result.name] = result
+        if TRIVY_IMAGE in tools:
+            results[TRIVY_IMAGE] = self._scan_image(image, service)
+        return [results[tool] for tool in tools if tool in results]
+
+    def _security_image(self) -> str:
+        reference = self._settings.sandbox_security_image
+        try:
+            self._docker().images.get(reference)
+        except ImageNotFound:
+            raise SandboxUnavailableError(
+                f"找不到資安掃描 image {reference}；請先在主機執行 make sandbox-images"
+            ) from None
+        return reference
+
+    def _scan_container(
+        self,
+        service: ServiceSpec,
+        tools: tuple[str, ...],
+        archive: Any,
+        *,
+        mounts: list[Mount],
+    ) -> list[CheckResult]:
+        """啟動一個掃描容器（無網路、唯讀、非 root），放入 `archive`、跑完收結果、移除容器。"""
+        s = self._settings
+        client = self._docker()
+        reference = self._security_image()
+        options = self._container_options()
+        name = f"jb-one-scan-{uuid.uuid4().hex[:12]}"
+        try:
+            container = client.containers.create(
+                reference,
+                command=["sh", "-c", scan_script(tools)],
+                name=name,
+                user=f"{SANDBOX_UID}:{SANDBOX_UID}",
+                working_dir="/tmp",  # noqa: S108 - 容器內的 tmpfs
+                environment={
+                    "HOME": "/tmp",  # noqa: S108 - 容器內的 tmpfs
+                    "XDG_CACHE_HOME": "/tmp/.cache",  # noqa: S108
+                    "SEMGREP_SEND_METRICS": "off",
+                    "SEMGREP_ENABLE_VERSION_CHECK": "0",
+                    "TRIVY_NO_PROGRESS": "true",
+                },
+                labels=self._labels(service),
+                network_mode="none",
+                read_only=True,
+                mounts=[Mount(target=SCAN_WORKSPACE, source=None, type="volume"), *mounts],
+                **options,
+            )
+        except (APIError, DockerException, RequestException) as exc:
+            return [
+                CheckResult(tool, "error", f"無法建立掃描容器（{type(exc).__name__}）")
+                for tool in tools
+            ]
+        try:
+            container.put_archive(SCAN_WORKSPACE, archive)
+            self._log(f"執行資安掃描：{'、'.join(tools)}（網路：none）")
+            started = time.monotonic()
+            container.start()
+            timed_out = False
+            try:
+                container.wait(timeout=s.sandbox_scan_timeout_seconds)
+            except Exception:  # requests 的逾時例外
+                timed_out = True
+                with contextlib.suppress(NotFound, APIError):
+                    container.kill()
+            output = container.logs(stdout=True, stderr=True).decode("utf-8", errors="replace")
+            elapsed = int((time.monotonic() - started) * 1000)
+            results, lines = scan_results_from_output(
+                _ANSI.sub("", output), tools, timed_out=timed_out, duration_ms=elapsed
+            )
+            for line in lines:
+                self._log(line)
+            return results
+        except (APIError, DockerException, RequestException) as exc:
+            return [
+                CheckResult(tool, "error", f"掃描容器執行失敗（{type(exc).__name__}）")
+                for tool in tools
+            ]
+        finally:
+            with contextlib.suppress(NotFound, APIError):
+                container.remove(force=True, v=True)
+
+    def _scan_source(
+        self, image: BuiltImage, service: ServiceSpec, tools: tuple[str, ...]
+    ) -> list[CheckResult]:
+        return self._scan_container(service, tools, workspace_tar(image.files, root=""), mounts=[])
+
+    def _scan_image(self, image: BuiltImage, service: ServiceSpec) -> CheckResult:
+        s = self._settings
+        status = trivy_db_status(s.sandbox_trivy_db_dir, s.security_db_max_age_hours)
+        if not status.fresh:
+            self._log(status.message)
+            return CheckResult(
+                TRIVY_IMAGE,
+                "error",
+                status.message,
+                (status.message,),
+                error_code=SECURITY_DB_STALE,
+            )
+        workdir = Path(image.workdir or Path(s.sandbox_workdir) / f"scan-{uuid.uuid4().hex}")
+        archive_path = workdir / "image-scan.tar"
+        try:
+            workdir.mkdir(parents=True, exist_ok=True)
+            chunks = self._docker().images.get(image.reference).save(named=True)
+            size = write_image_archive(chunks, archive_path)
+            self._log(f"image 封存完成（{size // (1024 * 1024)} MB），交給 trivy 掃描")
+            with archive_path.open("rb") as handle:
+                (result,) = self._scan_container(
+                    service,
+                    (TRIVY_IMAGE,),
+                    handle,
+                    mounts=[
+                        Mount(
+                            target=TRIVY_CACHE,
+                            source=s.sandbox_trivy_db_volume,
+                            type="volume",
+                            read_only=True,
+                        )
+                    ],
+                )
+            return result
+        except (OSError, APIError, DockerException, RequestException) as exc:
+            return CheckResult(
+                TRIVY_IMAGE, "error", f"無法匯出 image 給 trivy（{type(exc).__name__}）"
+            )
+        finally:
+            archive_path.unlink(missing_ok=True)
+            if image.workdir is None:
+                shutil.rmtree(workdir, ignore_errors=True)
 
     # ---- preview ----
 

@@ -1,0 +1,184 @@
+# 程式碼服務（AI 寫的 api／page 服務）的 Semgrep 規則（P5-c #74）。
+# 規則放在 repo 內、打包進 jb-one/sandbox-security image，掃描時不從網路抓規則；改規則要把
+# SANDBOX_SECURITY_IMAGE 的 tag 加一重建。嚴重度對應：ERROR→high、WARNING→medium、INFO→low，
+# 門檻（預設 high）以上而且沒有被例外蓋掉的 finding 會擋下建置，交給 A06／A07 自動修正。
+# 平台自己的規則在 .semgrep/rules.yml（CI 用），這裡大部分沿用，另外加上服務常見的問題。
+rules:
+  # ---- Python（api 服務）----
+  - id: py-subprocess-shell-true
+    languages: [python]
+    severity: ERROR
+    message: subprocess 使用 shell=True 會把參數交給 shell 解析，可能被注入指令；改成 list 參數且不用 shell。
+    metadata: { category: security, cwe: "CWE-78" }
+    patterns:
+      - pattern-either:
+          - pattern: subprocess.$FUNC(..., shell=True, ...)
+          - pattern: asyncio.create_subprocess_shell(...)
+  - id: py-os-system
+    languages: [python]
+    severity: ERROR
+    message: os.system／os.popen 會經過 shell；服務不應該執行外部指令。
+    metadata: { category: security, cwe: "CWE-78" }
+    pattern-either:
+      - pattern: os.system(...)
+      - pattern: os.popen(...)
+  - id: py-eval-exec
+    languages: [python]
+    severity: ERROR
+    message: 不可對任何字串使用 eval／exec（規格書 12.2 禁止執行 AI 或使用者提供的程式碼）。
+    metadata: { category: security, cwe: "CWE-95" }
+    pattern-either:
+      - pattern: eval(...)
+      - pattern: exec(...)
+  - id: py-pickle-load
+    languages: [python]
+    severity: ERROR
+    message: pickle／marshal 反序列化不可信資料會執行任意程式碼；用 JSON 或 Pydantic。
+    metadata: { category: security, cwe: "CWE-502" }
+    pattern-either:
+      - pattern: pickle.load(...)
+      - pattern: pickle.loads(...)
+      - pattern: marshal.load(...)
+      - pattern: marshal.loads(...)
+  - id: py-yaml-unsafe-load
+    languages: [python]
+    severity: ERROR
+    message: yaml.load 沒有指定 SafeLoader 會建構任意 Python 物件；改用 yaml.safe_load。
+    metadata: { category: security, cwe: "CWE-502" }
+    patterns:
+      - pattern: yaml.load($DATA, ...)
+      - pattern-not: yaml.load($DATA, Loader=yaml.SafeLoader)
+      - pattern-not: yaml.load($DATA, yaml.SafeLoader)
+  - id: py-sql-string-formatting
+    languages: [python]
+    severity: ERROR
+    message: SQL 以 f-string／format／% 組字串會有 SQL injection；用 SQLAlchemy 參數綁定或 text() 的 bindparams。
+    metadata: { category: security, cwe: "CWE-89" }
+    pattern-either:
+      - pattern: sqlalchemy.text(f"...")
+      - pattern: text(f"...")
+      - pattern: text("..." % ...)
+      - pattern: text("...".format(...))
+      - pattern: $CONN.execute(f"...", ...)
+      - pattern: $CONN.execute("..." % ..., ...)
+      - pattern: $CONN.execute("...".format(...), ...)
+  - id: py-requests-verify-false
+    languages: [python]
+    severity: ERROR
+    message: 關閉 TLS 憑證驗證會讓連線被中間人攔截；不可使用 verify=False。
+    metadata: { category: security, cwe: "CWE-295" }
+    pattern-either:
+      - pattern: requests.$M(..., verify=False, ...)
+      - pattern: httpx.$M(..., verify=False, ...)
+      - pattern: httpx.AsyncClient(..., verify=False, ...)
+      - pattern: httpx.Client(..., verify=False, ...)
+  - id: py-weak-hash-for-secret
+    languages: [python]
+    severity: WARNING
+    message: md5／sha1 不可用來處理密碼或 token；改用 sha256 以上（只做檢查碼時加 usedforsecurity=False）。
+    metadata: { category: security, cwe: "CWE-328" }
+    patterns:
+      - pattern-either:
+          - pattern: hashlib.md5(...)
+          - pattern: hashlib.sha1(...)
+      - pattern-not: hashlib.$H(..., usedforsecurity=False, ...)
+  - id: py-tempfile-mktemp
+    languages: [python]
+    severity: WARNING
+    message: tempfile.mktemp 有 race condition；改用 NamedTemporaryFile 或 mkstemp。
+    metadata: { category: security, cwe: "CWE-377" }
+    pattern: tempfile.mktemp(...)
+  - id: py-hardcoded-secret-assignment
+    languages: [python]
+    severity: ERROR
+    message: 密碼、API key、token 不可寫死在程式碼裡；一律從應用憑證（環境變數）讀取。
+    metadata: { category: security, cwe: "CWE-798" }
+    patterns:
+      - pattern: $VAR = "$VAL"
+      - metavariable-regex:
+          metavariable: $VAR
+          regex: (?i)^(.*_)?(password|passwd|secret|api_key|apikey|token)$
+      - metavariable-regex:
+          metavariable: $VAL
+          regex: ^(?!(change-me|test-|fake-|dummy|placeholder|x{3,}|\*{3,}|<|\$\{))(?![A-Z0-9_]+$).{12,}$
+    paths:
+      exclude: ["**/tests/**", "**/test_*.py", "**/conftest.py"]
+  - id: py-fastapi-cors-wildcard-credentials
+    languages: [python]
+    severity: ERROR
+    message: CORS 同時允許任何來源與帶憑證，等於讓任何網站以使用者身分呼叫服務；服務只經平台代理，不需要開 CORS。
+    metadata: { category: security, cwe: "CWE-942" }
+    pattern: $APP.add_middleware(CORSMiddleware, ..., allow_origins=["*"], ..., allow_credentials=True, ...)
+  - id: py-jwt-verify-disabled
+    languages: [python]
+    severity: ERROR
+    message: 解 JWT 時關閉簽章驗證，任何人都能偽造身分；服務應驗證平台簽章（X-JB-One-* 標頭），不要自己解 token。
+    metadata: { category: security, cwe: "CWE-347" }
+    pattern-either:
+      - pattern: |
+          jwt.decode(..., options={..., "verify_signature": False, ...}, ...)
+      - pattern: jwt.decode(..., verify=False, ...)
+  - id: py-debug-enabled
+    languages: [python]
+    severity: WARNING
+    message: 正式執行不應開 debug（錯誤頁會洩漏程式碼與設定）。
+    metadata: { category: security, cwe: "CWE-489" }
+    pattern-either:
+      - pattern: FastAPI(..., debug=True, ...)
+      - pattern: uvicorn.run(..., reload=True, ...)
+
+  # ---- TypeScript／JavaScript（page 服務）----
+  - id: ts-dangerously-set-inner-html
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: dangerouslySetInnerHTML 會把字串當 HTML 渲染，AI 與使用者輸入可能夾帶 script；Markdown 用 react-markdown。
+    metadata: { category: security, cwe: "CWE-79" }
+    pattern: <$EL dangerouslySetInnerHTML={...} />
+  - id: ts-eval-new-function
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: 不可使用 eval／new Function 執行字串。
+    metadata: { category: security, cwe: "CWE-95" }
+    pattern-either:
+      - pattern: eval(...)
+      - pattern: new Function(...)
+  - id: ts-inner-html-assignment
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: 直接指定 innerHTML／outerHTML 或 document.write 會造成 XSS；用 textContent 或 React 渲染。
+    metadata: { category: security, cwe: "CWE-79" }
+    pattern-either:
+      - pattern: $X.innerHTML = $Y
+      - pattern: $X.outerHTML = $Y
+      - pattern: document.write(...)
+      - pattern: $X.insertAdjacentHTML(...)
+  - id: ts-target-blank-without-noopener
+    languages: [typescript, javascript]
+    severity: WARNING
+    message: target="_blank" 的連結要加 rel="noopener noreferrer"，否則開啟的頁面可以操作 window.opener。
+    metadata: { category: security, cwe: "CWE-1022" }
+    patterns:
+      - pattern: <a target="_blank" ... />
+      - pattern-not: <a target="_blank" rel="=~/noopener/" ... />
+  - id: ts-local-storage-token
+    languages: [typescript, javascript]
+    severity: WARNING
+    message: 不要把 token 存在 localStorage／sessionStorage（XSS 可以直接讀走）；頁面服務經平台代理，不需要自己保存 token。
+    metadata: { category: security, cwe: "CWE-922" }
+    patterns:
+      - pattern-either:
+          - pattern: localStorage.setItem($KEY, ...)
+          - pattern: sessionStorage.setItem($KEY, ...)
+      - metavariable-regex:
+          metavariable: $KEY
+          regex: (?i).*(token|secret|password|jwt).*
+  - id: ts-child-process
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: 頁面服務不應該執行外部指令（child_process）。
+    metadata: { category: security, cwe: "CWE-78" }
+    pattern-either:
+      - pattern: require("child_process")
+      - pattern: import $X from "child_process"
+      - pattern: import * as $X from "child_process"
+      - pattern: import { ... } from "child_process"
