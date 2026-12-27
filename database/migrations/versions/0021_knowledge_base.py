@@ -160,8 +160,11 @@ def upgrade() -> None:
         ),
         sa.PrimaryKeyConstraint("id", name=op.f("pk_knowledge_chunks")),
     )
-    # vector(N) 沒有 SQLAlchemy 內建型別，用 DDL 加欄位（維度由環境變數決定）
-    op.execute(f"ALTER TABLE knowledge_chunks ADD COLUMN embedding vector({dimensions}) NOT NULL")
+    # vector(N) 沒有 SQLAlchemy 內建型別，用 DDL 加欄位（維度由環境變數決定）。型別參數不能用
+    # bindparam；dimensions 已由 _dimensions() 驗證為 1～2000 的整數，不是外部字串，故標記例外。
+    op.execute(  # nosemgrep: py-sql-string-formatting
+        f"ALTER TABLE knowledge_chunks ADD COLUMN embedding vector({dimensions}) NOT NULL"
+    )
     op.create_index(
         "ix_knowledge_chunks_document_id", "knowledge_chunks", ["document_id"], unique=False
     )

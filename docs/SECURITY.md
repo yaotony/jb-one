@@ -45,7 +45,7 @@
 - 前端與 API 要同站（same-site），`/auth/refresh` 的 Strict refresh cookie 才帶得到。
 - 不自動建立帳號：先以 `<tid>:<oid>` 比對，再以 email（只看 `email` claim，不用 `preferred_username`）找啟用中且尚未綁定的帳號。
 
-### AI Gateway 與 Agent 的資料保護（Phase 2，ADR-0004、0005、0014、0015）
+### AI Gateway 與 Agent 的資料保護（Phase 2，ADR-0004、0005、0014、0018）
 
 **模型呼叫只有一個出口。** 所有對模型的呼叫都經 `integrations/llm` 的 `AIGateway`；Agent 程式碼（`apps/agent-engine`）只能透過 `AgentRuntime.complete()`／`stream_complete()` 發請求，沒有任何 HTTP 或 SDK 直連。對話的 `openai`、`local` Provider 只有骨架（OpenAI 只用於 embedding）（呼叫丟 `NotImplementedError`／回 501）。
 
