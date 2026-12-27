@@ -203,7 +203,10 @@ async def deploy_production(
     await supersede_waiting(session, application_id, PRODUCTION)
     blocked = services_with_own_migrations(version.services)
     now = datetime.now(UTC)
+    # commit 之後不再讀 ORM 屬性（呼叫端的 session 可能是 expire_on_commit=True）
+    deployment_id, version_number = uuid.uuid4(), version.version
     deployment = Deployment(
+        id=deployment_id,
         application_id=application_id,
         app_version_id=version.id,
         environment=PRODUCTION,
@@ -231,33 +234,28 @@ async def deploy_production(
             ),
         ]
     await _commit_new(session, deployment)
-    deployment_id = deployment.id
     if blocked:
-        await _audit_blocked(deployment, version.version, blocked)
+        async with open_deploy_resources() as resources:
+            await write_audit(
+                resources,
+                "application.production_deployed",
+                application_id,
+                actor_id,
+                {
+                    "deployment_id": deployment_id,
+                    "app_version_id": version_id,
+                    "version": version_number,
+                    "result": FAILED,
+                    "environment": PRODUCTION,
+                    "triggered_by": triggered_by,
+                    "release_request_id": release_request_id,
+                    "error_code": SERVICE_MIGRATION_UNSUPPORTED,
+                    "services": blocked,
+                },
+            )
         return await _reload(session, deployment_id)
     await _run(deployment_id)
     return await _reload(session, deployment_id)
-
-
-async def _audit_blocked(deployment: Deployment, version: int, blocked: list[str]) -> None:
-    async with open_deploy_resources() as resources:
-        await write_audit(
-            resources,
-            "application.production_deployed",
-            deployment.application_id,
-            deployment.deployed_by,
-            {
-                "deployment_id": deployment.id,
-                "app_version_id": deployment.app_version_id,
-                "version": version,
-                "result": FAILED,
-                "environment": PRODUCTION,
-                "triggered_by": deployment.triggered_by,
-                "release_request_id": deployment.release_request_id,
-                "error_code": SERVICE_MIGRATION_UNSUPPORTED,
-                "services": blocked,
-            },
-        )
 
 
 async def rollback_production(
@@ -301,7 +299,9 @@ async def rollback_production(
             f"v{version.version} 從來沒有在正式環境部署成功過，不能回復到它",
         )
     await supersede_waiting(session, application_id, PRODUCTION)
+    deployment_id = uuid.uuid4()
     deployment = Deployment(
+        id=deployment_id,
         application_id=application_id,
         app_version_id=version.id,
         environment=PRODUCTION,
@@ -313,7 +313,6 @@ async def rollback_production(
         log=[log_entry("info", "queued", f"正式環境回復到 v{version.version}：{reason.strip()}")],
     )
     await _commit_new(session, deployment)
-    deployment_id = deployment.id
     await _run(deployment_id)
     return await _reload(session, deployment_id)
 

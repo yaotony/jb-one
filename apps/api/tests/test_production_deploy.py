@@ -253,7 +253,7 @@ class World:
     ) -> Deployment:
         engine = create_async_engine(self.url)
         try:
-            async with AsyncSession(engine, expire_on_commit=False) as session:
+            async with AsyncSession(engine) as session:  # 預設 expire_on_commit=True 也要能用
                 with self.worker():
                     return await deploy_production(
                         session,
@@ -271,7 +271,7 @@ class World:
     ) -> Deployment:
         engine = create_async_engine(self.url)
         try:
-            async with AsyncSession(engine, expire_on_commit=False) as session:
+            async with AsyncSession(engine) as session:  # 預設 expire_on_commit=True 也要能用
                 with self.worker():
                     return await rollback_production(
                         session,
