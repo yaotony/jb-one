@@ -13,7 +13,8 @@ def _entry(code: str = "demo", version: int = 1) -> AppEntry:
         code=code,
         name="示範",
         description=None,
-        test_version_id=uuid.uuid4(),
+        environment="test",
+        version_id=uuid.uuid4(),
         version=version,
         dsl_version="1.0",
     )

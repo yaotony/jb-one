@@ -1,16 +1,21 @@
-"""執行部署：把某個應用版本的 DSL 套用到該應用的資料庫 schema（`app_<code>_test`）。
+"""執行部署：把某個應用版本的 DSL 套用到該應用某個環境的資料庫 schema。
 
-整個部署是 `runtime_admin` 的**一個交易**，用 advisory lock 讓同一個應用一次只有一個部署：
+環境（`DeployRequest.environment`，預設 `test`）決定 schema 與角色（`db.AppTarget`）：
+測試 `app_<code>_test`（ADR-0015、ADR-0016）；正式 `app_<code>`，擁有者 `app_<code>_owner`、
+請求角色 `app_<code>`（ADR-0020，規劃規則見 `planner`）。
+
+整個部署是 `runtime_admin` 的**一個交易**，用 advisory lock 讓同一個應用同一個環境一次只有一個部署：
 
 1. `runtime` 角色讀 `applications.code` 與 `app_versions`，`load_dsl` 驗證。
 2. 取鎖、設定 `statement_timeout`／`lock_timeout`。
-3. 讀目前狀態：schema 不存在＝首次部署；存在就 `SET LOCAL ROLE app_<code>_test`
-   讀 `schema_meta` 最新一列。
+3. 讀目前狀態：schema 不存在＝首次部署；存在就 `SET LOCAL ROLE <擁有者>` 讀 `schema_meta` 最新一列。
 4. 同版本重跑 → `noop`（什麼都不寫）。
-5. `planner.plan` 規劃（資料檢查在應用角色底下執行）；有破壞性變更 → `rejected`、整個 rollback；
+5. `planner.plan` 規劃（資料檢查在擁有者角色底下執行）；有破壞性變更 → `rejected`、整個 rollback；
    `dry_run` → `planned`、rollback。
-6. 套用：首次部署先建立角色與 schema（表的擁有者就是應用角色），再建固定表、執行所有操作、
-   寫一列 `schema_meta`，commit。操作的 SQL 全部記在 `schema_meta.ddl`。
+6. 套用：首次部署先以 runtime_admin 建立角色與 schema（schema 與表的擁有者是擁有者角色）；
+   正式環境另外以擁有者身分授權請求角色（schema USAGE、預設權限讓之後建的表自動有 DML）。
+   之後切換成擁有者建固定表、執行所有操作、寫一列 `schema_meta`，commit。
+   操作的 SQL 全部記在 `schema_meta.ddl`。
 
 資料庫錯誤一律整個 rollback 並回 500。
 """
@@ -30,14 +35,23 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from jb_one_dsl import ApplicationDsl, DslValidationError, load_dsl
 from jb_one_runtime.contracts import DeployOperation, DeployRequest, DeployResult
-from jb_one_runtime.db import app_role_name, set_local_role
+from jb_one_runtime.db import AppTarget, set_local_role
 from jb_one_runtime.ddl.fixed_tables import (
     RUNTIME_SCHEMA_VERSION,
     fixed_table_operations,
     upgrade_operations,
 )
 from jb_one_runtime.ddl.planner import PlanResult, plan
-from jb_one_runtime.ddl.sql import create_role_script, create_schema_sql, qualified, quote
+from jb_one_runtime.ddl.sql import (
+    create_owner_role_script,
+    create_request_role_script,
+    create_role_script,
+    create_schema_sql,
+    grant_request_privileges_sql,
+    qualified,
+    quote,
+    revoke_schema_meta_writes_sql,
+)
 from jb_one_runtime.ddl.types import Physical
 from jb_one_runtime.errors import ErrorCode, RuntimeAppError
 from jb_one_runtime.logging import get_logger
@@ -159,6 +173,7 @@ def _result(
 ) -> DeployResult:
     return DeployResult(
         status=status,
+        environment=request.environment,
         app_version_id=request.app_version_id,
         from_app_version_id=current.app_version_id,
         is_rollback=is_rollback,
@@ -209,7 +224,10 @@ async def deploy(
     request: DeployRequest,
 ) -> DeployResult:
     code, version, dsl = await _load_version(runtime_engine, request)
-    role = schema = app_role_name(code)
+    try:
+        target = AppTarget(code, request.environment)
+    except ValueError as exc:
+        raise RuntimeAppError(422, ErrorCode.VALIDATION_ERROR, str(exc)) from None
 
     try:
         async with admin_engine.connect() as conn:
@@ -219,8 +237,7 @@ async def deploy(
                     conn,
                     settings=settings,
                     request=request,
-                    schema=schema,
-                    role=role,
+                    target=target,
                     version=version,
                     dsl=dsl,
                 )
@@ -234,7 +251,9 @@ async def deploy(
             return result
     except (SQLAlchemyError, asyncpg.PostgresError):
         logger.exception(
-            "runtime_deploy_database_error", application_id=str(request.application_id)
+            "runtime_deploy_database_error",
+            application_id=str(request.application_id),
+            environment=request.environment,
         )
         raise RuntimeAppError(
             500, ErrorCode.INTERNAL_ERROR, "部署時資料庫發生錯誤，變更已全部取消"
@@ -246,11 +265,11 @@ async def _deploy_in_transaction(
     *,
     settings: RuntimeSettings,
     request: DeployRequest,
-    schema: str,
-    role: str,
+    target: AppTarget,
     version: int,
     dsl: ApplicationDsl,
 ) -> DeployResult:
+    schema, owner = target.schema, target.owner_role
     timeout = settings.runtime_deploy_statement_timeout_seconds
     await conn.execute(
         text("SELECT set_config('statement_timeout', :value, true)"), {"value": f"{timeout}s"}
@@ -258,7 +277,12 @@ async def _deploy_in_transaction(
     await conn.execute(text("SELECT set_config('lock_timeout', '10s', true)"))
     await conn.execute(
         text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
-        {"key": f"jb-one:deploy:{request.application_id}"},
+        # 測試環境沿用 P3 的 key；正式環境另一把鎖（兩個環境的 schema 互不相干，可以同時部署）
+        {
+            "key": f"jb-one:deploy:{request.application_id}:production"
+            if target.is_production
+            else f"jb-one:deploy:{request.application_id}"
+        },
     )
 
     first_deploy = not await conn.scalar(
@@ -267,7 +291,7 @@ async def _deploy_in_transaction(
     )
     current = _Current()
     if not first_deploy:
-        await set_local_role(conn, role)
+        await set_local_role(conn, owner, schema)
         current = await _read_current(conn, schema)
         await conn.execute(text("RESET ROLE"))
 
@@ -282,7 +306,7 @@ async def _deploy_in_transaction(
 
     is_rollback = current.version is not None and version < current.version
     if not first_deploy:
-        await set_local_role(conn, role)
+        await set_local_role(conn, owner, schema)
     plan_result = await plan(
         dsl,
         current.dsl,
@@ -290,19 +314,13 @@ async def _deploy_in_transaction(
         schema=schema,
         is_rollback=is_rollback,
         probe=SqlProbe(conn, schema),
+        production=target.is_production,
     )
     if not first_deploy:
         await conn.execute(text("RESET ROLE"))
     operations = [*upgrades, *plan_result.operations]
     if first_deploy:
-        operations = [
-            DeployOperation(kind="create_role", target=role, sql=create_role_script(role)),
-            DeployOperation(
-                kind="create_schema", target=schema, sql=create_schema_sql(schema, role)
-            ),
-            *fixed_table_operations(schema),
-            *operations,
-        ]
+        operations = [*_bootstrap_operations(target), *operations]
 
     if plan_result.destructive:
         return _result("rejected", request, current, is_rollback, plan_result, operations)
@@ -312,8 +330,7 @@ async def _deploy_in_transaction(
     await _apply(
         conn,
         request=request,
-        schema=schema,
-        role=role,
+        target=target,
         version=version,
         dsl=dsl,
         first_deploy=first_deploy,
@@ -331,12 +348,45 @@ async def _deploy_in_transaction(
     )
 
 
+def _bootstrap_operations(target: AppTarget) -> list[DeployOperation]:
+    """首次部署：角色、schema、（正式環境）請求角色的授權、固定表。"""
+    schema, owner = target.schema, target.owner_role
+    if not target.is_production:
+        return [
+            DeployOperation(kind="create_role", target=owner, sql=create_role_script(owner)),
+            DeployOperation(
+                kind="create_schema", target=schema, sql=create_schema_sql(schema, owner)
+            ),
+            *fixed_table_operations(schema),
+        ]
+    request_role = target.request_role
+    return [
+        DeployOperation(kind="create_role", target=owner, sql=create_owner_role_script(owner)),
+        DeployOperation(
+            kind="create_role",
+            target=request_role,
+            sql=create_request_role_script(request_role),
+        ),
+        DeployOperation(kind="create_schema", target=schema, sql=create_schema_sql(schema, owner)),
+        DeployOperation(
+            kind="grant_privileges",
+            target=request_role,
+            sql=grant_request_privileges_sql(schema, owner, request_role),
+        ),
+        *fixed_table_operations(schema),
+        DeployOperation(
+            kind="grant_privileges",
+            target=f"{schema}.schema_meta",
+            sql=revoke_schema_meta_writes_sql(schema, request_role),
+        ),
+    ]
+
+
 async def _apply(
     conn: AsyncConnection,
     *,
     request: DeployRequest,
-    schema: str,
-    role: str,
+    target: AppTarget,
     version: int,
     dsl: ApplicationDsl,
     first_deploy: bool,
@@ -344,18 +394,18 @@ async def _apply(
     operations: list[DeployOperation],
 ) -> None:
     if first_deploy:
-        # 以 runtime_admin 建立角色與 schema（schema 的擁有者是應用角色），之後才切換成應用角色
+        # 以 runtime_admin 建立角色與 schema（schema 的擁有者是擁有者角色），之後才切換成擁有者
         for operation in operations:
             if operation.kind in _BOOTSTRAP_KINDS:
                 await run_script(conn, operation.sql)
-    # 表的擁有者就是應用角色：之後的 DDL 與 schema_meta 都在應用角色底下執行
-    await set_local_role(conn, role)
+    # 之後的授權、DDL 與 schema_meta 都在擁有者角色底下執行（表的擁有者是它）
+    await set_local_role(conn, target.owner_role, target.schema)
     for operation in operations:
         if operation.kind not in _BOOTSTRAP_KINDS:
             await run_script(conn, operation.sql)
     await _insert_schema_meta(
         conn,
-        schema,
+        target.schema,
         request=request,
         version=version,
         dsl_json=dsl.to_json(),

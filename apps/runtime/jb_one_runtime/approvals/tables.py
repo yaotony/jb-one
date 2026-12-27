@@ -15,7 +15,7 @@ from __future__ import annotations
 import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql
 
-from jb_one_runtime.db import app_role_name
+from jb_one_runtime.db import AppTarget
 
 UUID_TYPE = postgresql.UUID(as_uuid=True)
 
@@ -29,7 +29,7 @@ SKIPPED = "skipped"
 CANCELLED = "cancelled"
 
 
-def instances_table(app_code: str) -> sa.TableClause:
+def instances_table(target: AppTarget) -> sa.TableClause:
     return sa.table(
         "approval_instances",
         sa.column("id", UUID_TYPE),
@@ -45,11 +45,11 @@ def instances_table(app_code: str) -> sa.TableClause:
         sa.column("from_state", sa.String),
         sa.column("target_state", sa.String),
         sa.column("reject_to", sa.String),
-        schema=app_role_name(app_code),
+        schema=target.schema,
     )
 
 
-def steps_table(app_code: str) -> sa.TableClause:
+def steps_table(target: AppTarget) -> sa.TableClause:
     return sa.table(
         "approval_steps",
         sa.column("id", UUID_TYPE),
@@ -67,11 +67,11 @@ def steps_table(app_code: str) -> sa.TableClause:
         sa.column("approver_group", sa.Integer),
         sa.column("approver_type", sa.String),
         sa.column("activated_at", sa.DateTime(timezone=True)),
-        schema=app_role_name(app_code),
+        schema=target.schema,
     )
 
 
-def outbox_table(app_code: str) -> sa.TableClause:
+def outbox_table(target: AppTarget) -> sa.TableClause:
     return sa.table(
         "outbox",
         sa.column("id", sa.BigInteger),
@@ -80,5 +80,5 @@ def outbox_table(app_code: str) -> sa.TableClause:
         sa.column("created_at", sa.DateTime(timezone=True)),
         sa.column("published_at", sa.DateTime(timezone=True)),
         sa.column("attempts", sa.Integer),
-        schema=app_role_name(app_code),
+        schema=target.schema,
     )

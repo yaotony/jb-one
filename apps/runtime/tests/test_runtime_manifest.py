@@ -23,6 +23,7 @@ def manifest_for(dsl_json: dict[str, Any], *roles: RoleRef) -> dict[str, Any]:
     return build_manifest(
         code="it_request",
         name="IT 工作需求管理系統",
+        environment="test",
         version_id=VERSION_ID,
         version=3,
         dsl_version="1.0",
@@ -65,6 +66,7 @@ def test_user_without_department_has_null_department() -> None:
     manifest = build_manifest(
         code="it_request",
         name="IT 工作需求管理系統",
+        environment="test",
         version_id=VERSION_ID,
         version=3,
         dsl_version="1.0",

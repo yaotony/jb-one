@@ -15,7 +15,7 @@ from sqlalchemy.dialects import postgresql
 
 from jb_one_dsl import ApplicationDsl
 from jb_one_dsl.v1_0 import models as m
-from jb_one_runtime.db import app_role_name
+from jb_one_runtime.db import AppTarget
 
 UUID_TYPE = postgresql.UUID(as_uuid=True)
 
@@ -93,12 +93,14 @@ class EntityTable:
         return self.approval is not None
 
 
-def build_entity_table(dsl: ApplicationDsl, app_code: str, entity_code: str) -> EntityTable | None:
-    """實體不存在回 None。"""
+def build_entity_table(
+    dsl: ApplicationDsl, target: AppTarget, entity_code: str
+) -> EntityTable | None:
+    """實體不存在回 None。`target` 決定 schema（測試 `app_<code>_test`、正式 `app_<code>`）。"""
     entity = next((e for e in dsl.entities if e.code == entity_code), None)
     if entity is None:
         return None
-    schema = app_role_name(app_code)
+    schema = target.schema
     fields = {f.code: FieldSpec(f.code, f.type, f) for f in entity.fields}
     system = {code: FieldSpec(code, kind) for code, kind in SYSTEM_COLUMNS.items()}
     columns = [sa.column(spec.code, _SA_TYPES[spec.type]) for spec in system.values()]
@@ -114,7 +116,7 @@ def build_entity_table(dsl: ApplicationDsl, app_code: str, entity_code: str) -> 
     )
 
 
-def history_table(app_code: str) -> sa.TableClause:
+def history_table(target: AppTarget) -> sa.TableClause:
     return sa.table(
         "record_history",
         sa.column("id", sa.BigInteger),
@@ -129,7 +131,7 @@ def history_table(app_code: str) -> sa.TableClause:
         sa.column("created_at", sa.DateTime(timezone=True)),
         sa.column("transition", sa.String),
         sa.column("step_code", sa.String),
-        schema=app_role_name(app_code),
+        schema=target.schema,
     )
 
 

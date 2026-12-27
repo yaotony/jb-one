@@ -11,6 +11,13 @@ planner 是純邏輯：資料檢查（列數、值是否使用中、是否有重
   只有型別或關聯實體不同時仍照往前部署的規則（空表重建、有資料就擋），因為欄位型別和舊版不相容。
 - 欄位不會被實際 DROP：往前部署時移除欄位在空表也只是保留，physical 裡仍留著該欄位。
 - 新 physical ＝ 舊 physical ＋ 目標所有欄位（覆蓋定義）；索引依建立與刪除更新。
+
+**正式環境**（`production=True`，ADR-0020）更嚴格，沒有「空表」與「重設資料」的例外：
+- 改型別或關聯實體、縮短長度、既有欄位改成必填或唯一、新唯一索引遇到重複資料：一律擋下
+  （表是空的也擋），建議改用新的欄位代碼。
+- DSL 拿掉的實體、欄位、列舉選項、簽核狀態：一律保留（不做 DDL，記在 `retained`），不看有沒有資料。
+- 切回舊版：同測試環境的規則（只有型別或關聯實體不同會擋，而且不論表是不是空的都擋）。
+- 索引：DSL 拿掉的索引照樣 `DROP INDEX`（索引不是資料，留著唯一索引反而會擋住新版允許的寫入）。
 """
 
 from __future__ import annotations
@@ -41,6 +48,9 @@ from jb_one_runtime.ddl.types import (
 )
 
 SUGGESTION = "改用新的欄位代碼，或在應用程式中心「重設測試資料」後再部署"
+PRODUCTION_SUGGESTION = (
+    "改用新的欄位代碼（正式環境沒有「重設資料」，欄位代碼一旦用過就不能改作他用；ADR-0020）"
+)
 
 
 class DataProbe(Protocol):
@@ -92,12 +102,14 @@ class _Planner:
         schema: str,
         is_rollback: bool,
         probe: DataProbe,
+        production: bool = False,
     ) -> None:
         self.target = target
         self.current = current
         self.schema = schema
         self.is_rollback = is_rollback
         self.probe = probe
+        self.production = production
         self.result = PlanResult(new_physical=physical.model_copy(deep=True))
         self._old_physical = physical
         self._rows: dict[str, int] = {}
@@ -135,7 +147,7 @@ class _Planner:
                     "field": field_code,
                     "code": code,
                     "message": message,
-                    "suggestion": SUGGESTION,
+                    "suggestion": PRODUCTION_SUGGESTION if self.production else SUGGESTION,
                 }
             )
         )
@@ -224,7 +236,14 @@ class _Planner:
             removed_states = {s.code for s in current_approval.states} - (
                 {s.code for s in target_approval.states} if target_approval else set()
             )
-            if removed_states and await self.probe.values_in_use(
+            if removed_states and self.production:
+                self._retain(
+                    entity.code,
+                    "state",
+                    f"實體 {entity.code} 的簽核狀態 {'、'.join(sorted(removed_states))} "
+                    "已不在這一版的 DSL，正式環境保留（資料照舊）",
+                )
+            elif removed_states and await self.probe.values_in_use(
                 entity.code, "state", sorted(removed_states)
             ):
                 self._block_or_retain(
@@ -290,6 +309,9 @@ class _Planner:
     async def _recreate_or_block(
         self, entity: str, field_code: str, new: PhysicalColumn, code: str, message: str
     ) -> None:
+        if self.production:
+            self._block(entity, field_code, code, f"{message}，正式環境不允許（表是空的也一樣）")
+            return
         if await self._row_count(entity) > 0:
             self._block(entity, field_code, code, f"{message}，但資料表已有資料")
             return
@@ -306,15 +328,30 @@ class _Planner:
     ) -> None:
         """兩邊都有的欄位：必填、唯一、列舉選項的變化。"""
         label = f"{entity}.{target.code}"
-        if not current.required and target.required and await self._row_count(entity) > 0:
-            self._block_or_retain(
-                entity, target.code, "required_added", f"欄位 {label} 改為必填，但資料表已有資料"
-            )
+        if not current.required and target.required:
+            if self.production:
+                self._block_or_retain(
+                    entity, target.code, "required_added", f"欄位 {label} 改為必填，正式環境不允許"
+                )
+            elif await self._row_count(entity) > 0:
+                self._block_or_retain(
+                    entity,
+                    target.code,
+                    "required_added",
+                    f"欄位 {label} 改為必填，但資料表已有資料",
+                )
         if not current.unique and target.unique:
             self._unique_added.add((entity, target.code))
         if isinstance(current, m.EnumField) and isinstance(target, m.EnumField):
             removed = {o.value for o in current.options} - {o.value for o in target.options}
-            if removed and await self.probe.values_in_use(entity, target.code, sorted(removed)):
+            if removed and self.production:
+                self._retain(
+                    entity,
+                    target.code,
+                    f"欄位 {label} 的選項 {'、'.join(sorted(removed))} 已不在這一版的 DSL，"
+                    "正式環境保留（資料照舊）",
+                )
+            elif removed and await self.probe.values_in_use(entity, target.code, sorted(removed)):
                 self._block_or_retain(
                     entity,
                     target.code,
@@ -341,7 +378,7 @@ class _Planner:
     async def _removed(self, entity: str, field_code: str | None) -> None:
         label = entity if field_code is None else f"{entity}.{field_code}"
         what = "實體" if field_code is None else "欄位"
-        if not self.is_rollback and await self._row_count(entity) > 0:
+        if not self.production and not self.is_rollback and await self._row_count(entity) > 0:
             self._block(
                 entity,
                 field_code,
@@ -388,6 +425,11 @@ class _Planner:
         entity, fields = index.entity, index.fields
         label = f"{entity}.{', '.join(fields)}"
         if len(fields) == 1 and (entity, fields[0]) in self._unique_added:
+            if self.production:
+                self._block_or_retain(
+                    entity, fields[0], "unique_added", f"欄位 {label} 改為唯一，正式環境不允許"
+                )
+                return False
             if await self._row_count(entity) > 0:
                 # 切回舊版時不建立唯一索引、只記成保留
                 self._block_or_retain(
@@ -414,6 +456,12 @@ async def plan(
     schema: str,
     is_rollback: bool,
     probe: DataProbe,
+    production: bool = False,
 ) -> PlanResult:
-    """規劃把 `current_dsl`（首次部署為 None、physical 為空）變成 `target` 需要的操作。"""
-    return await _Planner(target, current_dsl, physical, schema, is_rollback, probe).run()
+    """規劃把 `current_dsl`（首次部署為 None、physical 為空）變成 `target` 需要的操作。
+
+    `production=True` 套用正式環境的規則（見模組說明，ADR-0020）。
+    """
+    return await _Planner(
+        target, current_dsl, physical, schema, is_rollback, probe, production
+    ).run()
