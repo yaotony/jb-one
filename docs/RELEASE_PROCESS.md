@@ -102,7 +102,7 @@ stateDiagram-v2
 | 回復 | 觸發 | `deployments.triggered_by` | 申請 |
 |---|---|---|---|
 | 部署當下的自動回復（P5-e1） | 正式部署套用 schema 之後失敗（服務或健康檢查），自動切回上一個正式版本 | `auto_rollback`（帶同一個 `release_request_id`） | 這次的申請 `failed` |
-| 觀察期回復（P7-h #60） | 發布後觀察期內的告警，由維運流程呼叫 `rollback_production` | `maintenance` | 被回復版本的 `deployed` 申請 → `rolled_back` |
+| 觀察期回復（P7-h #60） | 正式發布成功後的觀察期（預設 10 分鐘）內，runtime 應用健康或程式碼服務健康連續失敗達門檻（預設 3 次），ops-worker 排的檢查（worker 執行）呼叫 `rollback_production` 回到發布前的版本；`rollback_reason` 以 `observation：` 開頭。版本 `rollback_safe=false`（申請時算出 `destructive`）或第一次發布**不回復**，只開 critical 異常 `app_observation_failed` 並通知 | `maintenance` | 被回復版本的 `deployed` 申請 → `rolled_back` |
 | 手動回復 | `POST /applications/{id}/environments/production/rollback`（`{to_version_id, reason}`） | `user` | 被回復版本的 `deployed` 申請 → `rolled_back` |
 
 手動回復：

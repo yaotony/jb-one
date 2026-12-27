@@ -19,6 +19,13 @@
 - `app_secrets`（P4-f #54）：程式碼服務 manifest 宣告的應用憑證，IT Admin 填寫、加密存放；
   部署時解密後注入服務 container 的環境變數。API 只回名稱與是否已設定。
   依環境（`test`／`production`，P5-e1 #139）分開存放：正式環境的憑證只注入正式 container。
+- `app_versions.rollback_safe`（P7-h #60）：觀察期健康檢查失敗時能不能自動回復到上一版（ADR-0008）。
+  發布申請算出 `destructive`（DSL 拿掉實體、欄位、選項，ADR-0020 保留不 DROP）時設成 false；
+  false 的版本觀察期失敗只開 critical 異常、不自動回復，由人判斷。
+- `deployment_observations`（P7-h #60）：正式發布成功後的觀察期，一筆對一筆部署。ops-worker 的
+  beat 每 `PROD_OBSERVATION_INTERVAL_SECONDS` 排一次檢查（agents worker 執行）：runtime 的應用健康＋
+  各程式碼服務的健康；連續失敗達 `failure_threshold` 次就呼叫 `rollback_production`（或只開異常）。
+  狀態機見 `jb_one_worker.observation`。同一個應用同時只能有一筆 `observing`（部分唯一索引）。
 """
 
 from __future__ import annotations
@@ -60,6 +67,17 @@ SECRET_ENVIRONMENTS = ("test", "production")
 # waiting_secrets（P4-f #54）：版本缺少應用憑證，停在這裡不啟動 container；
 # IT Admin 補齊後自動重新排入
 DEPLOYMENT_STATUSES = ("queued", "running", "succeeded", "failed", "waiting_secrets")
+# 觀察期（P7-h #60）：observing → passed（期滿）｜rolled_back（自動回復成功）｜rollback_failed
+# （回復失敗）｜alerted（rollback_safe=false 或沒有上一版：只開異常）｜superseded（期間內正式版本
+# 已被其他部署或回復改變）
+OBSERVATION_STATUSES = (
+    "observing",
+    "passed",
+    "rolled_back",
+    "rollback_failed",
+    "alerted",
+    "superseded",
+)
 SECRET_NAME_PATTERN = "^[A-Z][A-Z0-9_]{1,63}$"  # noqa: S105 - 名稱格式，不是密碼
 REPO_STATUSES = ("pending", "ready", "failed")
 APP_CODE_PATTERN = "^[a-z][a-z0-9_]{1,39}$"
@@ -139,6 +157,10 @@ class AppVersion(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     qa_status: Mapped[str] = mapped_column(String(20), nullable=False, server_default="not_run")
     # 最近一次發布申請算出的變更類型（P5-e2 #77）；還沒申請過是 NULL
     change_class: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    # 觀察期失敗時能不能自動回復（P7-h #60；destructive 為 false，見模組說明）
+    rollback_safe: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("true")
+    )
 
 
 class Deployment(UUIDPrimaryKeyMixin, TimestampMixin, Base):
@@ -189,6 +211,59 @@ class Deployment(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         nullable=True,
         index=True,
     )
+
+
+class DeploymentObservation(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """正式發布成功後的觀察期（P7-h #60）；狀態機在 `jb_one_worker.observation`。"""
+
+    __tablename__ = "deployment_observations"
+    __table_args__ = (
+        CheckConstraint(_in("status", OBSERVATION_STATUSES), name="status_valid"),
+        CheckConstraint("failure_threshold >= 1", name="threshold_positive"),
+        CheckConstraint("ends_at > started_at", name="window_order"),
+        Index(
+            "uq_deployment_observations_observing",
+            "application_id",
+            unique=True,
+            postgresql_where=text("status = 'observing'"),
+        ),
+    )
+
+    application_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("applications.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    deployment_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("deployments.id", ondelete="CASCADE"), nullable=False, unique=True
+    )
+    app_version_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("app_versions.id", ondelete="CASCADE"), nullable=False
+    )
+    # 發布前的正式版本（自動回復的目標）；第一次發布為 NULL
+    previous_version_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("app_versions.id", ondelete="SET NULL"), nullable=True
+    )
+    status: Mapped[str] = mapped_column(String(20), nullable=False, server_default="observing")
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    ends_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    failure_threshold: Mapped[int] = mapped_column(Integer, nullable=False)
+    checks: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
+    failures: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
+    consecutive_failures: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("0")
+    )
+    last_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # 最近一次檢查的摘要：{healthy, runtime: {...}, services: {名稱: {ok, detail}}, error}
+    last_check: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'{}'::jsonb")
+    )
+    rollback_deployment_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("deployments.id", ondelete="SET NULL"), nullable=True
+    )
+    incident_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("incidents.id", ondelete="SET NULL"), nullable=True
+    )
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class AppRoleAssignment(UUIDPrimaryKeyMixin, TimestampMixin, Base):

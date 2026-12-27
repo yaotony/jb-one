@@ -333,7 +333,11 @@ class ReadAllResult(BaseModel):
 RemediationStatus = Literal[
     "running", "succeeded", "verification_failed", "failed", "refused", "precheck_failed"
 ]
-RemediationTargetType = Literal["agent_task", "queue", "attachment_temp"]
+RemediationTargetType = Literal[
+    "agent_task", "queue", "attachment_temp", "code_service", "test_environment"
+]
+NotifySeverity = Literal["critical", "high", "medium", "low"]
+NotifyChannel = Literal["in_app", "teams", "email"]
 HOURLY_LIMIT_MIN = 1
 HOURLY_LIMIT_MAX = 20
 
@@ -402,6 +406,19 @@ class MaintenanceAgentInfo(BaseModel):
     implemented: bool
 
 
+class ObservationSettingData(BaseModel):
+    minutes: int = Field(description="正式發布成功後的觀察期（分鐘）；0＝不觀察")
+    failure_threshold: int = Field(description="健康檢查連續失敗幾次就自動回復（或開異常）")
+
+
+class NotificationRoutingData(BaseModel):
+    severities: dict[NotifySeverity, list[NotifyChannel]] = Field(
+        description="嚴重度 → 通知管道（in_app 平台內、teams、email）"
+    )
+    teams_connection_id: uuid.UUID | None = Field(description="Teams 用的 teams_webhook 連線")
+    email_connection_id: uuid.UUID | None = Field(description="Email 用的 smtp 連線")
+
+
 class OpsSettingsData(BaseModel):
     auto_remediation_enabled: bool = Field(description="false＝暫停自動修復：Agent 只診斷不動手")
     hourly_limit_default: int = Field(description="同一目標一小時內最多修復幾次的預設")
@@ -409,6 +426,10 @@ class OpsSettingsData(BaseModel):
         description="白名單動作（固定在程式碼，只能啟用／停用與調上限）"
     )
     maintenance_agent: MaintenanceAgentInfo
+    observation: ObservationSettingData = Field(description="正式發布後的觀察期（P7-h #60）")
+    notification_routing: NotificationRoutingData = Field(
+        description="異常嚴重度對應的通知管道（P7-h #60）"
+    )
     updated_at: datetime | None
     updated_by: uuid.UUID | None
 
@@ -420,6 +441,23 @@ class ActionSettingPatch(BaseModel):
     hourly_limit: int | None = Field(default=None, ge=HOURLY_LIMIT_MIN, le=HOURLY_LIMIT_MAX)
 
 
+class ObservationPatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    minutes: int | None = Field(default=None, ge=0, le=1440, description="0＝不觀察")
+    failure_threshold: int | None = Field(default=None, ge=1, le=20)
+
+
+class NotificationRoutingPatch(BaseModel):
+    """只改有給的鍵；連線 ID 給 null＝取消指定（那個管道不送）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    severities: dict[NotifySeverity, list[NotifyChannel]] | None = None
+    teams_connection_id: uuid.UUID | None = None
+    email_connection_id: uuid.UUID | None = None
+
+
 class OpsSettingsUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -428,6 +466,10 @@ class OpsSettingsUpdate(BaseModel):
     actions: dict[str, ActionSettingPatch] | None = Field(
         default=None, description="{代碼: {enabled, hourly_limit}}；不在白名單的代碼回 400"
     )
+    observation: ObservationPatch | None = Field(default=None, description="觀察期（P7-h #60）")
+    notification_routing: NotificationRoutingPatch | None = Field(
+        default=None, description="異常通知路由（P7-h #60）"
+    )
 
     @model_validator(mode="after")
     def _not_empty(self) -> OpsSettingsUpdate:
@@ -435,6 +477,8 @@ class OpsSettingsUpdate(BaseModel):
             self.auto_remediation_enabled is None
             and self.hourly_limit_default is None
             and not self.actions
+            and not (self.observation and self.observation.model_fields_set)
+            and not (self.notification_routing and self.notification_routing.model_fields_set)
         ):
             raise ValueError("至少要提供一個要改的設定")
         return self

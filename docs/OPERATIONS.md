@@ -1,6 +1,6 @@
 # 維運手冊
 
-平台上線後的日常維運：[備份與還原](#備份與還原)（含[應用正式環境的備份與還原](#應用正式環境的備份與還原)）、[應用的發布與回復](#應用的發布與回復)、[異常紀錄與告警](#異常紀錄與告警)、[Maintenance Agent 與自動修復](#maintenance-agent-與自動修復)、[維運報告](#維運報告)、[效能測試](#效能測試)、[Nginx 反向代理（正式環境）](#nginx-反向代理正式環境)、[正式上線前資安複檢清單](#正式上線前資安複檢清單)。之後的票會再補上 runbook 與災難復原手冊（母單 #43）。
+平台上線後的日常維運：[備份與還原](#備份與還原)（含[Gitea 的備份與還原演練](#gitea-的備份與還原演練)、[應用正式環境的備份與還原](#應用正式環境的備份與還原)）、[應用的發布與回復](#應用的發布與回復)（含[發布後的觀察期](#發布後的觀察期)）、[異常紀錄與告警](#異常紀錄與告警)（含[通知路由](#通知路由teamsemail)）、[Maintenance Agent 與自動修復](#maintenance-agent-與自動修復)、[維運報告](#維運報告)、[效能測試](#效能測試)、[Nginx 反向代理（正式環境）](#nginx-反向代理正式環境)、[正式上線前資安複檢清單](#正式上線前資安複檢清單)、[災難復原手冊](#災難復原手冊)、[內部試行兩週檢查清單](#內部試行兩週檢查清單)、[go／no-go 判斷表](#gono-go-判斷表)、[正式上線 runbook](#正式上線-runbook)。
 
 ## 備份與還原
 
@@ -46,7 +46,7 @@ flowchart LR
 
 ### 查看狀態
 
-- **Dashboard**：有 `ops.backups.read` 的人（System Admin、IT Admin、Auditor）在「最近一次備份」看到最後結束的那次備份的狀態、時間、大小；還沒有任何結束的備份時不顯示。
+- **Dashboard**：有 `ops.backups.read` 的人（System Admin、IT Admin、Auditor）在「最近一次備份」看到平台資料庫（`kind=postgres`，P7-h #60 起不含 Gitea）最後結束的那次備份的狀態、時間、大小；還沒有任何結束的備份時不顯示。
 - **API**：`GET /api/v1/ops/backups`（分頁，`status`、`kind` 篩選），欄位見 `docs/API_SPEC.md`〈資料庫備份〉。
 - **日誌**：`docker compose logs ops-worker`，事件 `backup_succeeded`、`backup_failed`、`backup_pruned`、`backup_marked_stale`。
 - **檔案**：`docker compose exec ops-worker ls -l /data/backups`。
@@ -75,6 +75,28 @@ COMPOSE="docker compose -f docker-compose.yml -f docker-compose.prod.yml" ./infr
 - **角色**：資料庫角色是 cluster 層級，不在備份檔裡；`--no-owner --no-privileges` 略過擁有者與 GRANT，但 Row Level Security 的 policy 仍以 `TO <角色>` 引用角色（migration 0028 的 `runtime_app_events ... TO runtime`）。演練在還原前先用 `pg_restore --schema-only -f -` 從**備份本身**列出所有 policy 引用的角色，目標沒有的建成 NOLOGIN（不給權限），所以之後新增 policy 或角色不用改腳本。
 - 建議每月（以及每次升級 PostgreSQL 或改備份設定後）跑一次，報告留存作為演練紀錄。
 - CI 的 `restore-drill` job 在每個 PR 以 seed 的最小資料集跑一次完整流程（build image → migrate → seed → 備份 → 還原演練）。
+
+### Gitea 的備份與還原演練
+
+P7-h（#60）起，Gitea（應用 repo 與它的 SQLite 資料庫、`app.ini`）也每天備份一次，跟在平台資料庫備份之後。
+
+- **誰做**：ops-worker 的每日備份任務做完平台資料庫後，建立 `<BACKUP_DIR>/gitea/`（擁有者 uid 10001、群組 10001、setgid `2770`），把 `jb_one.backup.gitea` 派到 `gitea-backup` 佇列。Gitea rootless 以 uid 1000 執行，`git/`、`custom/`、`app.ini`、`jwt/private.pem` 等只有擁有者讀得到，ops-worker（uid 10001）讀不了，所以由 compose 服務 **`gitea-backup-worker`** 執行：api image、以 uid 1000 執行並加入群組 10001、**唯讀**掛載 `gitea-data`、`gitea-config`，只寫 `backups` 的 `gitea/` 子目錄。它是只有一個佇列、併發 1 的 Celery worker，平常閒置。
+- **內容**：`<BACKUP_DIR>/gitea/jb-one-gitea-<UTC 時間>.tar.gz`（先寫 `.partial`，成功才改名）＋`<檔名>.manifest.json`（repo 清單與數量、SQLite `repository` 筆數、檔案數）。SQLite 用唯讀連線的線上備份 API 取一致的快照，不直接複製正在寫入的檔案；repo（bare git）直接打包，備份期間有人 push 時最壞是少了那次 push（下一次備份會有）。不打包會重建的 `data/tmp`、`data/queues`、`data/sessions`、`log`。
+- **紀錄與保留**：每次一筆 `backup_runs`（`kind=gitea`，`details` 有 `repositories`、`db_repositories`、`files`）；失敗寫稽核 `ops.backup.failed` 並建立異常 `backup_failed`（目標 `gitea`）。保留天數與平台備份相同（`BACKUP_RETENTION_DAYS`），成功後清除更舊的 Gitea 備份。
+- **關閉**：`.env` 設 `GITEA_BACKUP_ENABLED=false`（ops-worker 不再派工）。
+- **檔案含什麼**：所有應用的程式碼、`app.ini`（Gitea 自己的內部金鑰）與使用者資料庫，沒有另外加密，保護等級與平台資料庫備份相同（見 [SECURITY.md](SECURITY.md)〈資料庫備份〉）。
+
+手動與演練：
+
+| 想做的事 | 指令 | 說明 |
+|---|---|---|
+| 立即打包一次 | `make backup-gitea-now` | 先在 ops-worker 建好目錄（`gitea-prepare`），再在 `gitea-backup-worker` 同步執行（寫 `backup_runs`，trigger=manual）；結束碼 0 成功、1 失敗、3 已有備份在跑 |
+| 還原演練 | `make restore-gitea-drill`（＝`./infrastructure/deployment/restore-gitea-drill.sh [--file <檔名>]`） | 用 profile `restore-drill` 建兩個臨時 volume（擁有者 uid 1000）、把最近一次 Gitea 備份解進去，比對 repo 數與 SQLite `repository` 筆數（基準是 manifest）與 `PRAGMA integrity_check`，再用這兩個 volume 啟一個臨時 Gitea（`restore-gitea`，不對主機開 port）確認開得起來、讀得到使用者；結束時刪除臨時 Gitea 與 volume。報告在 `restore-drill-reports/restore-gitea-drill-*.md` |
+
+- 演練的解壓縮拒絕絕對路徑、`..`、連結與裝置檔，目標目錄不是空的就拒絕（不會蓋掉真的 Gitea）。結束碼：`0` 通過；`1` repo 數或筆數不一致、或臨時 Gitea 起不來；`2` 無法執行（找不到備份、沒有 manifest）。
+- 正式環境：`COMPOSE="docker compose -f docker-compose.yml -f docker-compose.prod.yml" ./infrastructure/deployment/restore-gitea-drill.sh`。
+- 真的要把 Gitea 救回來（不是演練）見〈災難復原手冊〉的「只還原 Gitea」。
+- **本機實測**（2026-12-28，P7-h #60，`gitea/gitea:28.5.0-rootless`）：對**執行中**的 Gitea（1 位使用者、2 個 repo）以 uid 1000 唯讀打包，0.8 秒、66 KB、80 個檔案，manifest 的 repo 數與 SQLite 筆數都是 2；解到兩個新的 volume 後 `integrity_check` 為 `ok`，臨時 Gitea 2 秒內通過 `/api/healthz`，用原帳號經 API 列出 2 個 repo、讀得到 `README.md`。當時用的是本機既有的 api image 掛上新的 `gitea.py` 逐步執行；`restore-gitea-drill.sh` 整支腳本與 `gitea-backup-worker` 服務要等新版 image 建好後在正式主機跑一次（`NEEDS_VERIFY`）。
 
 ### 正式還原（災難發生時）
 
@@ -207,10 +229,34 @@ P5-e2（#77，ADR-0008）起，把應用版本放上正式環境一律走「發�
 3. 填寫回復原因（必填）並確認。回復是非同步的（202）：worker 先備份、再 dry-run、再切換版本指標與服務，完成後原本 `deployed` 的申請變成 `rolled_back`，Project owner 與 IT Admin 收到通知。結果看應用「發布」分頁的部署紀錄（`triggered_by` 是 `user`、有回復原因）。
 4. 回復**不還原資料**：資料被誤刪或寫壞要依〈應用正式環境的備份與還原〉人工還原。
 
+### 發布後的觀察期
+
+P7-h（#60，ADR-0008）起，正式發布（不是回復）成功後進入觀察期：平台定期檢查這個應用的健康，連續失敗就**自動回復到發布前的版本**，不用等人。
+
+- **檢查什麼**：Metadata Runtime 的應用健康（`GET /runtime/internal/apps/<code>/health?environment=production`：`status=ok`、以請求角色查詢成功、schema 是觀察中的版本），加上每個程式碼服務的 `health_path`（由 sandbox-worker 從 code-services 網路探測）。
+- **多久**：預設觀察 10 分鐘、每 60 秒一輪、連續 3 次失敗就處理。分鐘數與門檻在「維運中心 › 維運設定」的「發布觀察期」改（`ops_settings.observation`；分鐘數設 0＝不觀察），新的值從下一次發布開始生效。
+- **處理方式**：
+
+  | 情況 | 結果 |
+  |---|---|
+  | 期滿都沒有連續失敗達門檻 | `passed` |
+  | 連續失敗達門檻，版本 `rollback_safe=true`、有上一版 | 呼叫 `rollback_production` 回到上一版：部署紀錄 `triggered_by=maintenance`、`rollback_reason` 以 `observation：` 開頭；原本 `deployed` 的申請改 `rolled_back`；Project owner 與 IT Admin 收到「正式環境觀察期自動回復完成」通知 → `rolled_back` |
+  | 回復本身失敗 | `rollback_failed`，另開 critical 異常 `app_observation_failed` 並通知 |
+  | 版本 `rollback_safe=false`（申請時算出 `destructive`，DSL 拿掉了實體、欄位或選項）或第一次發布（沒有上一版） | **不回復**，開 critical 異常 `app_observation_failed`，通知 Project owner 與 IT Admin，由人判斷要手動回復還是修正後再發布 → `alerted` |
+  | 觀察期間正式版本被其他發布或手動回復改變，或準備回復時已有其他正式部署進行中 | `superseded`（新的發布會開始自己的觀察期） |
+  | 期滿時一次有效的檢查都沒有（全部「不明」） | 延長一個觀察期長度再等；仍然沒有 → `alerted`＋critical 異常（無法確認新版本健康） |
+
+- **不算失敗的情況**：連不上 runtime 本身（平台層故障，`service_unhealthy` 告警會處理）、sandbox-worker 忙於建置而沒回某個服務的探測結果（其他元件也沒有失敗時），這一輪算「不明」：只記錄、不累計，也不算一次有效的檢查，避免平台重啟或建置佔滿 sandbox 時把正常的發布回復掉。應用有正式部署進行中時該輪略過。
+- **看結果**：應用「發布」分頁的部署紀錄（`triggered_by`、`rollback_reason`）；稽核 `application.observation_started`、`application.observation_finished`（結果、檢查與失敗次數、回復部署、異常）；資料表 `deployment_observations`（`last_check` 是最近一次檢查的摘要）；worker 日誌 `observation_tick`、`observation_finished`。
+- **觀察期以外**：同一輪也檢查其他已發布的應用。同一個元件連續失敗達規則門檻（預設 3 次，規則頁可調）時建立異常：runtime 失敗 `app_unhealthy`（目標 `production/<應用代碼>`）、程式碼服務失敗 `code_service_unhealthy`（目標 `production/<應用代碼>/<服務>`）；恢復時時間軸標「來源已恢復」。A12 啟用時，`code_service_unhealthy` 會被診斷並可用白名單動作 `restart_code_service` 重啟服務（見〈Maintenance Agent 與自動修復〉）。指標 `jb_one_app_health{app, component}`（worker 的指標 server）。
+- **誰執行**：ops-worker 的 beat 每 `PROD_OBSERVATION_INTERVAL_SECONDS` 秒排一次 `jb_one.observe_production` 到 `agents` 佇列，由一般 worker 執行（它有 runtime 內部介面與正式部署的設定，ops-worker 刻意沒有）；worker 很忙時過期的一輪會被丟掉（`expires`＝間隔）。同一時間只有一輪（Redis 鎖 `jb-one:observation:lock`）。
+
 ### 設定
 
 | 變數 | 預設 | 說明 |
 |---|---|---|
+| `PROD_OBSERVATION_MINUTES`、`PROD_OBSERVATION_FAILURE_THRESHOLD` | `10`、`3` | 觀察期分鐘數（0＝不觀察）與連續失敗門檻的預設值；維運設定頁改過就以資料庫為準（P7-h #60） |
+| `PROD_OBSERVATION_INTERVAL_SECONDS` | `60` | 觀察期與應用健康檢查的間隔（10～3600 秒）；beat 讀，改了要重啟 ops-worker |
 | `RELEASE_REQUIRE_QA_PASSED` | `true` | `true` 時，版本的 `qa_status` 必須是 `passed` 才能申請與最後核准（P5-b1 #75 起預設開啟）。QA 沒過或環境錯誤時，在應用的「測試」分頁看失敗的案例與日誌、修正後「重新執行 QA」。只有緊急情況才改成 `false`（QA 不擋發布），改完要重啟 api（申請與核准都在 api 檢查） |
 
 ### 常見問題
@@ -290,14 +336,14 @@ IT Admin 階段不能是申請者，也不能是 owner 階段的核准者；只�
 | 來源 | 規則 | 誰偵測 |
 |---|---|---|
 | Prometheus → Alertmanager → 平台 webhook | 服務不健康、API 5xx 比例、API P95、佇列積壓、慢查詢、連線數、磁碟、AI 成本異常；監控元件自己的 `JbOneMonitoringTargetDown` | Prometheus 依 ops-worker 產生的規則檔評估 |
-| 平台內部事件 | Agent 任務卡住（同一階段執行超過逾時 × 2）、同一個 Agent 連續失敗 3 次、AI Gateway 熔斷、備份失敗、弱點資料庫更新失敗（P5-c #74） | worker（runner 階段失敗後、ops-worker 每 60 秒掃描、備份服務、弱點資料庫更新） |
+| 平台內部事件 | Agent 任務卡住（同一階段執行超過逾時 × 2）、同一個 Agent 連續失敗 3 次、AI Gateway 熔斷、備份失敗、弱點資料庫更新失敗（P5-c #74）；已發布應用的健康檢查失敗（`app_unhealthy`）、程式碼服務不健康（`code_service_unhealthy`）、發布觀察期失敗（`app_observation_failed`，P7-h #60） | worker（runner 階段失敗後、ops-worker 每 60 秒掃描、備份服務、弱點資料庫更新、觀察期與應用健康檢查每 60 秒） |
 
 ### 運作方式
 
 - **合併**：同一條規則、同一個目標（例如同一個佇列、同一個掛載點、同一個 Agent）在異常還沒關閉前再次觸發，合併到同一筆並把「次數」加一；Alertmanager 對同一次觸發的重複通知只更新「最近一次」時間。異常關閉（已解決或誤報）後再觸發，開新的一筆。
 - **恢復不等於關閉**：Alertmanager 回報告警恢復時，平台只標記「來源已恢復」並寫進時間軸，**異常紀錄要人確認後關閉**。
 - **狀態**：`open`（新）→ `acknowledged`（已確認，自動指派給確認的人）→ `waiting_human`（人工處理中）→ `resolved`（已解決）。`diagnosing`（Maintenance Agent 診斷中）、`auto_fixing`（白名單動作執行中）見下方〈Maintenance Agent 與自動修復〉。任何狀態都可以標成 `false_positive`（誤報）。不合法的轉換 API 回 409。
-- **通知**：critical、high 的異常**建立**時，平台內通知寄給所有 System Admin、IT Admin（有 `ops.incidents.manage` 的人），`GET /api/v1/notifications` 讀取。Teams、Email 在 Phase 6。medium、low 只記錄。
+- **通知**：異常**建立**時（與轉「待人工處置」時），依〈通知路由〉寄給所有 System Admin、IT Admin（有 `ops.incidents.manage` 的人）。預設 critical、high 送平台內通知＋Teams＋Email，medium、low 只送平台內通知（`GET /api/v1/notifications` 讀取）。合併不再通知。
 - **時間軸**：建立、合併、恢復、狀態轉換、指派、備註、通知或靜音都寫一筆事件（`GET /api/v1/ops/incidents/{id}/events`），並即時推到 SSE（`GET /api/v1/ops/incidents/events`）。
 
 ### 日常處理
@@ -320,6 +366,19 @@ IT Admin 階段不能是申請者，也不能是 owner 階段的核准者；只�
 - **啟用／停用**：`POST /api/v1/ops/alert-rules/{code}/enable`、`/disable`。停用後 Prometheus 不再評估、內部事件不再建立異常（已有的異常不受影響）。
 - **生效方式**：Prometheus 規則改了之後，API 立刻交給 ops-worker 重新產生規則檔（volume `prometheus-rules`，Prometheus 讀 `/etc/prometheus-generated/jb-one-alert-rules.yml`）並呼叫 Prometheus reload。佇列不可用或 Prometheus 沒開時，ops-worker 每 `OPS_RULES_SYNC_INTERVAL_SECONDS` 的定期同步會補上（reload 失敗會一直重試到成功）。內部事件規則（任務卡住、Agent 連續失敗、熔斷、備份失敗）下一次偵測就用新值。
 - **靜音時段**（排程維護）：`POST /api/v1/ops/silences`，`{"rule_code": "service_unhealthy", "starts_at": "...", "ends_at": "...", "reason": "系統維護"}`。每個時段屬於一條規則、最長 31 天；期間內異常照常記錄（時間軸標「靜音中」），但不建立通知。維護涉及多條規則時各建一筆。提前結束用 `DELETE /api/v1/ops/silences/{id}`。
+
+### 通知路由（Teams／Email）
+
+P7-h（#60）起，異常依嚴重度決定送哪些管道，在「維運中心 › 維運設定」的「異常通知路由」設定（`PUT /api/v1/ops/settings` 的 `notification_routing`，需 `ops.settings.manage`）：
+
+1. 先在「自動化中心 › API 整合」建立外部連線：Teams 用 `teams_webhook`（Incoming Webhook，選只有維運人員的頻道）、Email 用 `smtp`。
+2. 在維運設定頁勾每個嚴重度要送的管道（平台內通知／Teams／Email），並選 Teams 與 Email 用的連線；勾了但沒選連線時那個管道不會送（畫面會提示）。連線類型不對或不存在時 API 回 422。
+3. 存檔後新的異常就照新的路由。
+
+- **寄送方式**：Teams／Email 不在建立異常的交易裡寄。平台先寫一筆 `incident_notifications`（pending），ops-worker 每次掃描（`OPS_MONITOR_INTERVAL_SECONDS`，預設 60 秒）用 P6-c 的寄送邏輯寄出：Email 每位收件人一封、Teams 一則卡片（含「開啟」連結 `<WEB_BASE_URL 或 FRONTEND_URL>/ops/incidents/<id>`）。失敗（連線停用、Webhook 回錯、SMTP 錯誤）下一輪重試，第 3 次仍失敗標 `failed`；連線被刪除標 `skipped`；沒有設定 `INTEGRATIONS_ENCRYPTION_KEY` 時直接 `failed`。每一封照常寫 `notification_deliveries`，失敗寫稽核 `notification.delivery_failed`。
+- **這是系統告警**：收件人固定是有 `ops.incidents.manage` 的人，不看個人的通知偏好、不受連線的「允許 Project」清單限制；測試環境的改寄（`NOTIFICATIONS_REDIRECT_TO`／`NOTIFICATIONS_ALLOWLIST`）照樣套用。
+- **靜音時段**內不通知（任何管道）。
+- **查寄送結果**：`incident_notifications` 的 `status`、`attempts`、`last_error`；`notification_deliveries`；ops-worker 日誌 `incident_notifications_delivered`、`incident_notification_failed`。
 
 ### 設定值
 
@@ -380,6 +439,7 @@ A12 Maintenance Agent（#57）在 medium 以上的異常建立後自動接手診
 ```
 
 - **觸發時機**：Alertmanager 告警建立異常後立刻排；平台內部事件（任務卡住等）由 ops-worker 每 `OPS_MONITOR_INTERVAL_SECONDS` 秒掃描時補排。只排建立不超過 `OPS_AUTO_DIAGNOSE_WINDOW_SECONDS`（預設 1 小時）、還是 `open` 的異常；人先按了「確認」的就不會自動診斷（可以手動按「重新診斷」）。A12 自己的異常（A12 連續失敗、診斷任務卡住）不自動診斷。
+- **白名單動作**（程式碼固定，見 `docs/AGENTS_CATALOG.md`）：`rerun_task`（任務卡住）、`purge_expired_queue`、`release_temp_attachments`，P7-h（#60）加 `restart_code_service`（`code_service_unhealthy` 的服務 container 經 sandbox-worker 重啟並驗證健康）與 `restore_test_environment`（測試環境最近一次部署失敗時，重新部署最後一次成功的版本）。人工在異常詳情按「執行建議的修復」也可以指定目標，例如 `{"action_code": "restart_code_service", "target": "production/crm/report_api"}`；動作要等結果（最多 120 秒）才回應。
 - **診斷任務**沿用 AI 任務的機制：與 AI 生成共用同時執行上限（`AI_MAX_CONCURRENT_TASKS`），沒有名額時留在佇列，ops-worker 下一次掃描會重新排入；取消用任務管理頁的「取消」（只有 `ai.tasks.manage`）。
 
 ### 日常處理
@@ -857,3 +917,422 @@ make security-recheck
 | 日期 | 版本（git tag／commit） | 自動檢查結果（附 `--report` 檔） | 人工項目 | 簽核人 |
 |---|---|---|---|---|
 | | | | | |
+
+## 災難復原手冊
+
+P7-h（#60）。這份手冊給「平台或它的資料壞了、要從備份救回來」的情況；單純的服務重啟、應用發布失敗、版本回復不在範圍內（見〈異常紀錄與告警〉〈Maintenance Agent 與自動修復〉〈應用的發布與回復〉）。**目前沒有任何一次實際的災難復原演練紀錄**：下面的步驟由既有的備份與還原演練（`make restore-drill`、`make restore-gitea-drill`）與各步驟的說明組成，整條流程在正式主機上的實際耗時與問題要靠第一次演練取得（見〈演練紀錄表〉）。
+
+### 目的與範圍
+
+| 情境 | 影響 | 要用的備份 | 對應步驟 |
+|---|---|---|---|
+| 主機全毀（硬碟、整台機器遺失） | 全部服務停擺；volume 內的資料都在那顆磁碟上 | 異地的平台資料庫備份、Gitea 備份、`.env`、（有的話）registry 備份 | 見下方〈主機全毀的完整復原順序〉 |
+| 平台資料庫損毀或被誤刪（主機還在） | 平台功能全部不可用或資料錯誤；應用的正式資料也在同一個資料庫（各應用的 `app_<code>` schema） | 平台資料庫備份 `jb-one-platform-<UTC 時間>.dump` | 〈備份與還原 › 正式還原（災難發生時）〉（[連結](#正式還原災難發生時)） |
+| 單一應用的正式資料損毀（誤刪、被錯誤程式寫壞） | 只有該應用 | 該應用每次正式部署前的備份 `<BACKUP_DIR>/apps/<code>/<部署 id>.dump` | 〈應用正式環境的備份與還原 › 人工還原步驟〉（[連結](#人工還原步驟單一應用的正式-schema)） |
+| Gitea 資料損毀（repo 遺失、SQLite 壞掉） | 新的 Project 建不出應用 repo、程式碼階段與合併建置失敗；已部署的服務不受影響 | Gitea 備份 `<BACKUP_DIR>/gitea/jb-one-gitea-<UTC 時間>.tar.gz` 與 `.manifest.json` | 下方〈只還原 Gitea〉 |
+| 備份 volume `backups` 遺失（磁碟壞掉、誤刪 volume） | 平台與 Gitea 都沒有可用的備份，下一次災難無法復原 | 無；先確認是否有異地副本 | 立刻 `make backup-now`、`make backup-gitea-now` 重新產生一份，並修正備份位置（見〈正式上線 runbook〉第 12 步） |
+
+#### 只還原 Gitea
+
+Gitea 的資料在 volume `gitea-data`（repo 與 SQLite）與 `gitea-config`（`app.ini`）。`gitea-drill` 只會解到**空目錄**，所以還原到正式 volume 要先把現有的兩個 volume 清空（或改用全新的 volume）：
+
+```bash
+COMPOSE="docker compose -f docker-compose.yml -f docker-compose.prod.yml"
+# 1. 停 Gitea 與依賴它的服務，先確認要用的備份（備份 volume 內的檔名）
+$COMPOSE stop gitea gitea-backup-worker api worker sandbox-worker
+$COMPOSE exec ops-worker ls -lt /data/backups/gitea
+# 2. 把壞掉的 volume 改名保留或刪除後重建（volume 名稱以 docker volume ls 為準，專案名稱 jb-one 時為 jb-one_gitea-data、jb-one_gitea-config）
+docker volume rm jb-one_gitea-data jb-one_gitea-config
+$COMPOSE run --rm --no-deps --entrypoint true gitea      # 以 Gitea 的 image 重建 volume，擁有者是 uid 1000
+# 3. 解回兩個空 volume（步驟與參數同〈主機全毀的完整復原順序〉第 6 步）
+# 4. 啟動並驗證
+$COMPOSE up -d gitea gitea-backup-worker api worker sandbox-worker
+```
+
+驗證與記錄同第 6 步之後的檢查。`NEEDS_VERIFY`：還原到**正式** volume 的步驟（不是演練用的臨時 volume）要在第一次演練時由 owner 在正式主機實際跑過。
+
+### RPO 與 RTO
+
+| 名詞 | 定義 | 目標 | 依據 |
+|---|---|---|---|
+| RPO（Recovery Point Objective） | 災難發生時，可以接受遺失多久的資料 | 平台資料庫與 Gitea：**≤ 24 小時**；應用正式 schema：**到最近一次正式部署前**（每次部署前另有備份）。每天備份一次（預設 `BACKUP_SCHEDULE=02:30`），最壞情況是備份後一分鐘發生災難，遺失近 24 小時 | 每日備份的頻率 |
+| RTO（Recovery Time Objective） | 從宣告災難到服務恢復的時間 | **建議 4 小時**（建議值，**待 owner 核定**） | 尚無實測資料；第一次演練後依實測調整 |
+
+- 兩者都是**目標**，不是保證。RPO 最大的洞是「平台資料庫與 Gitea 的備份在同一台主機的 volume `backups`」：沒有異地副本時，主機全毀等於沒有備份，所以〈正式上線 runbook〉第 12 步要求把備份移到另一顆磁碟或異地同步。
+- `BACKUP_SCHEDULE` 只有一個時間點，目前沒有一天多次備份的設定；RPO 要低於 24 小時需要另開票。
+- 備份只涵蓋 PostgreSQL（平台資料庫與各應用 schema）與 Gitea。**沒有備份的東西**：registry 的程式碼服務 image（`registry-data`）、`.env` 與 TLS 憑證（主機上的檔案）、Redis（佇列與快取，可重建）、Loki／Prometheus 的歷史資料、n8n 的 `n8n-data`（設定目錄；流程資料在 PostgreSQL，隨平台資料庫備份）、`attachments` 與 `knowledge` volume（上傳的附件與知識庫檔案）、`build-logs`、`qa-logs`。主機全毀後這些要接受遺失或另行備份。
+
+### 量測方式
+
+| 指標 | 怎麼量 | 起點與終點 |
+|---|---|---|
+| RPO 實測 | 災難發生時間 − 使用的備份的 manifest `created_at` | 平台備份看 `<備份檔>.manifest.json`（及還原演練報告的「備份時間」）；Gitea 看 `gitea/jb-one-gitea-….tar.gz.manifest.json`。兩份各算一次，取較大者 |
+| RTO 實測 | 宣告災難的時間 → 恢復的時間 | 恢復＝主機上 `curl -fsS http://127.0.0.1:8000/health/ready` 回 200、可以用管理員帳號登入、Dashboard 數字合理 |
+| 各步驟耗時 | 每一步開始與結束各記一次時間（`date -u`） | 停服務、取回備份、還原平台資料庫、還原 Gitea、migrate、啟動服務、重建程式碼服務 image、驗證 |
+
+還原演練報告已有「還原耗時」（平台資料庫：`restore-drill-reports/restore-drill-*.md`；Gitea：`restore-gitea-drill-*.md`），可當作單項步驟的下限；整體 RTO 還包含取回備份、建新主機、等待人工操作的時間，**必須在演練時以牆上時間量**。
+
+### 主機全毀的完整復原順序
+
+在新主機從零復原。以下指令都在 repo 根目錄、正式組合（`COMPOSE="docker compose -f docker-compose.yml -f docker-compose.prod.yml"`）。
+
+1. **新主機**：安裝 Docker Engine 與 Compose plugin（版本與舊主機相同或更新），依〈正式上線 runbook〉第 1 步開防火牆與 DNS（DNS 指向新位址需要時間，要提早處理）。
+2. **取回 repo 與 `.env`**：`git clone` 取得與災難前**相同版本**的 repo（git tag／commit 記在〈簽核〉表）。`.env` 不在 git 裡，必須從**另外安全保存**的副本取回（密碼管理器或加密的異地保管）。這些值遺失就無法復原：
+
+   | 變數 | 遺失的後果 |
+   |---|---|
+   | `SECRETS_ENCRYPTION_KEY` | 應用 repo 的 Agent token 與應用憑證解不開；要對每個應用重跑 `POST /api/v1/applications/{id}/repo/provision`、重新填寫憑證 |
+   | `INTEGRATIONS_ENCRYPTION_KEY`（含 `INTEGRATIONS_ENCRYPTION_KEY_PREVIOUS`） | 外部連線（SMTP、Teams webhook 等）的憑證解不開，要重新建立連線，通知與 n8n 流程都受影響 |
+   | `SERVICE_SIGNING_SECRET` | 換新值後所有程式碼服務都要重新部署才拿得到新的衍生金鑰 |
+   | `N8N_ENCRYPTION_KEY` | n8n 已存的 credential 解不開 |
+   | `JWT_SECRET` | 所有登入階段失效，使用者重新登入即可；不會遺失資料 |
+   | `RUNTIME_INTERNAL_SECRET`、`OPS_ALERT_WEBHOOK_TOKEN`、`METRICS_TOKEN`、`N8N_WEBHOOK_SECRET`、`INTERNAL_SERVICE_SECRET` | 可以重新產生，同步改相關服務即可 |
+   | `POSTGRES_PASSWORD`、`RUNTIME_DB_PASSWORD`、`RUNTIME_ADMIN_DB_PASSWORD` | 新叢集可以設新值；但 `runtime`、`runtime_admin` 與應用角色的密碼要與新 `.env` 一致 |
+   | `GITEA_ADMIN_TOKEN` | Gitea 的 SQLite 還原後 token 預期仍有效；不是的話 `make gitea-admin-token` 重新產生 |
+   | TLS 憑證與私鑰（`NGINX_TLS_CERT_FILE`、`NGINX_TLS_KEY_FILE` 指的檔案） | 重新申請 |
+
+   `.env` 的其他變數照〈正式上線 runbook〉第 3 步核對。
+3. **取回異地的備份**：找最近一份平台資料庫備份（`.dump`＋`.manifest.json`）、最近一份 Gitea 備份（`.tar.gz`＋`.manifest.json`），以及需要還原單一應用時的 `apps/<code>/` 備份。放進新主機的 volume `backups`（volume 由 compose 建立，名稱以 `docker volume ls` 為準，專案名稱 `jb-one` 時為 `jb-one_backups`），並讓 ops-worker（uid 10001）讀寫得到：
+
+   ```bash
+   $COMPOSE up --no-start ops-worker        # 先讓 compose 建出 volume
+   docker run --rm --user 0:0 --entrypoint sh \
+     -v jb-one_backups:/data/backups -v /path/to/offsite:/src:ro \
+     "$API_IMAGE:$API_IMAGE_TAG" \
+     -c 'mkdir -p /data/backups/gitea &&
+         cp /src/jb-one-platform-*.dump* /data/backups/ &&
+         cp /src/jb-one-gitea-*.tar.gz* /data/backups/gitea/ &&
+         chown -R 10001:10001 /data/backups && chown -R 1000:10001 /data/backups/gitea &&
+         chmod 2770 /data/backups/gitea'
+   ```
+
+   Gitea 備份放在 `gitea/` 子目錄（擁有者 uid 1000、群組 10001、setgid 2770），與每日排程產生的權限相同（見〈Gitea 的備份與還原演練〉）。
+
+   `NEEDS_VERIFY`：`API_IMAGE`、`API_IMAGE_TAG` 要先在 shell 設成 `.env` 的值，且 image 已能在新主機取得（拉取或載入）。
+4. **起 PostgreSQL 與 Redis、建 runtime 角色**：`$COMPOSE up -d postgres redis`，等到 healthy。新叢集只有一個空的 `POSTGRES_DB`；`runtime`、`runtime_admin` 角色要依 migration 0010 建立（屬性與密碼見該 migration 與 `RUNTIME_DB_PASSWORD`、`RUNTIME_ADMIN_DB_PASSWORD`），這是〈正式還原（災難發生時）〉第 5 步已經寫明的前置作業。應用角色（`app_<code>_owner`、`app_<code>`）也在叢集層級、不在備份檔裡；新叢集要照 ADR-0020 的定義建立（見〈人工還原步驟〉第 5 步最後一段）。
+5. **還原平台資料庫**：照〈正式還原（災難發生時）〉第 4～6 步。新主機的資料庫是空的，第 4 步「重建資料庫」可以略過；`pg_restore` 之後要補回 `--no-privileges` 沒還原的 GRANT（第 5 步已列出 migration 與內容）。這一步先不要啟動 web、api、worker。
+6. **還原 Gitea**：把兩個空 volume 準備好（擁有者必須是 Gitea rootless 的 uid 1000），再用 api image 解回。`gitea-drill` 會**拒絕非空的目錄**，所以只能還原到空 volume：
+
+   ```bash
+   # 1) 用 gitea 服務建 gitea-data、gitea-config（擁有者 uid 1000），不啟動 Gitea
+   $COMPOSE run --rm --no-deps --entrypoint true gitea
+   # 2) 以 uid 1000 執行 gitea-drill，直接解到這兩個 volume（--file 省略時用最新的一份）
+   docker run --rm --user 1000:1000 --group-add 10001 \
+     -v jb-one_backups:/data/backups:ro \
+     -v jb-one_gitea-data:/restore/gitea-data \
+     -v jb-one_gitea-config:/restore/gitea-config \
+     "$API_IMAGE:$API_IMAGE_TAG" \
+     python -m jb_one_worker.backups gitea-drill \
+       --file jb-one-gitea-<UTC 時間>.tar.gz \
+       --data-dir /restore/gitea-data --config-dir /restore/gitea-config
+   ```
+
+   `--file` 是 `/data/backups/gitea/` 裡的檔名；`--group-add 10001` 才讀得到這個目錄。報告輸出 repo 數與 SQLite `repository` 筆數與 manifest 比對，結束碼 `0` 才算通過（`1` 不一致、`2` 無法執行）。備份檔含 Gitea 的 `app.ini`（內有 Gitea 內部金鑰）與所有程式碼，保管與傳輸要比照 `.env`。`NEEDS_VERIFY`：還原到正式 volume 的這組指令是照演練腳本（`infrastructure/deployment/restore-gitea-drill.sh`）的做法整理的，尚未在正式主機跑過。
+7. **registry 的程式碼服務 image（目前的缺口）**：volume `registry-data` **沒有備份**。程式碼服務的正式 image 以 digest 鎖定（`repository@sha256:…`，見 `docs/CODE_SERVICES.md`），registry 遺失後這些 digest 不存在，重新建置出來的 image digest 不同，**不能直接補回**。復原後的現況是：有程式碼服務的應用，正式與測試環境的服務 container 起不來（找不到 image），只有純 DSL 的應用不受影響。可行的做法：
+   - 對每個有程式碼服務的應用重新走「合併建置 → 產生新版本 → 部署測試 → 申請發布」（耗時與應用數成正比，RTO 估算要把它算進去）。
+   - 預防：定期把 `registry-data` 與備份一併保存到異地（做法與備份 volume 相同，例如 `docker run --rm -v jb-one_registry-data:/src:ro -v "$PWD":/out <任一含 tar 的 image> tar czf /out/registry-data-$(date -u +%Y%m%dT%H%M%SZ).tar.gz -C /src .`；`NEEDS_VERIFY`：未在本票驗證）；或另開票把 registry 納入每日備份。
+8. **啟動**：`$COMPOSE up -d`。若 image 比備份新，先 `COMPOSE="$COMPOSE" make migrate`（`make migrate` 預設只用開發組合，所以要傳 `COMPOSE`）。Nginx 需要 TLS 憑證與私鑰在主機上（第 2 步）。
+9. **驗證**：
+   - `docker compose -f docker-compose.yml -f docker-compose.prod.yml ps` 全部 healthy；`curl -fsS http://127.0.0.1:8000/health/ready` 回 200。
+   - 管理員可以登入、Dashboard 數字合理、〈備份與還原 › 查看狀態〉看得到歷史備份紀錄。
+   - Gitea：`make restore-gitea-drill` 的演練對象是備份檔而不是正式服務，驗證正式 Gitea 要看 `$COMPOSE exec gitea gitea admin user list`、建一個測試 Project 看應用 repo 能建立。
+   - 應用：抽查兩個應用的正式環境能開啟（`GET /runtime/internal/apps/<code>/health?environment=production` 的 `status` 為 `ok`）。
+   - 立即 `make backup-now`、`make backup-gitea-now` 產生復原後的第一份備份。
+10. **記錄**：填〈演練紀錄表〉（真的災難也要填）、寫維運紀錄，並針對遺失的東西（備份後的資料、registry）通知受影響的使用者。
+
+### 演練紀錄表
+
+| 日期 | 情境 | 使用的備份檔 | 備份時間 | 災難宣告時間 | 恢復時間 | RPO 實測 | RTO 實測 | 各步驟耗時 | 問題與改進 | 執行人 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| | | | | | | | | 停服務：／還原 DB：／還原 Gitea：／migrate：／啟動：／驗證： | | |
+
+`NEEDS_VERIFY`：第一次實際演練由 owner 在正式主機執行後填入。
+
+### 演練頻率
+
+- 每季至少演練一次（建議在正式主機以外的測試主機做完整的「主機全毀」情境；在正式主機只做不影響服務的 `make restore-drill`、`make restore-gitea-drill`）。
+- 每次升級 PostgreSQL 或 Gitea 大版本之後也要演練（PostgreSQL 大版本也要同步改 `apps/api/Dockerfile` 的 `PG_CLIENT_MAJOR`，見〈備份與還原 › 常見問題〉）。
+- 每次演練的耗時與問題寫進上面的表，改進項目要有人負責與期限。
+
+## 內部試行兩週檢查清單
+
+內部試行是正式上線前的最後一道驗證：用真實的使用者與應用，連續兩週觀察平台的穩定度與維運機制是否真的有用。結果是〈go／no-go 判斷表〉的主要證據之一。
+
+### 目的、範圍與角色
+
+- **目的**：在小範圍的真實使用下，確認功能驗收、備份、通知、觀察期自動回復、Maintenance Agent 與值班流程在日常運作中成立，並找出壓測與驗收測不到的問題。
+- **範圍**：挑 1～2 個部門、2～3 個真實應用（含至少一個有程式碼服務的應用、至少一個有簽核流程的應用）；試行期間不開放其他部門。
+- **角色**：
+
+| 角色 | 職責 |
+|---|---|
+| 試行負責人 | 統籌每日檢查、收集使用者回報、每週與試行結束時彙整紀錄、提出結案或延長 |
+| IT Admin 值班 | 處理異常紀錄（critical／high 要有人確認與處理）、備份與觀察期異常、核准程式碼類發布；至少兩位（發布核准需要另一位 IT Admin，見〈應用的發布與回復 › 核准發布〉） |
+| Project Owner | 各試行應用的負責人：核准發布、回報使用者問題、確認自動回復後的狀態 |
+
+### 開始前檢查（Day 0）
+
+| 項目 | 怎麼確認 | 完成 |
+|---|---|---|
+| 正式上線 runbook 全部步驟完成 | 〈正式上線 runbook〉每一步的「預期結果」 | |
+| 備份與兩個還原演練通過 | `make backup-now`、`make backup-gitea-now`、`make restore-drill`、`make restore-gitea-drill` 的報告（`restore-drill-reports/`） | |
+| 通知路由已設定且收到測試通知 | 「維運中心 › 維運設定」設定各嚴重度送平台內／Teams／Email，並指定 Teams（`teams_webhook`）與 Email（`smtp`）外部連線；實際寄出一則測試並在 Teams 與信箱確認收到 | |
+| A12 Maintenance Agent 狀態已決定 | 啟用或停用已記錄；啟用時確認「暫停自動修復」總開關與每小時上限（見〈Maintenance Agent 與自動修復 › 啟用〉）。建議試行第一週先暫停自動修復只診斷，確認建議合理再打開 | |
+| 觀察期設定 | 預設 10 分鐘（`PROD_OBSERVATION_MINUTES`，維運設定頁可改）、每 60 秒檢查（`PROD_OBSERVATION_INTERVAL_SECONDS`）、連續失敗 3 次回復（`PROD_OBSERVATION_FAILURE_THRESHOLD`）；確認值已核定 | |
+| 資安複檢已簽核 | 〈正式上線前資安複檢清單 › 簽核〉 | |
+| 值班表與聯絡窗口 | 試行兩週每天誰值班、critical 異常下班時間怎麼找到人 | |
+| 試行使用者已通知 | 範圍、已知限制、回報問題的窗口 | |
+
+### 每日檢查
+
+| 項目 | 怎麼看 | 正常標準 |
+|---|---|---|
+| 未關閉異常數 | 「維運中心 › 異常紀錄」；`GET /api/v1/ops/incidents?open_only=true` | critical、high 都已有人「確認」且有處理中的負責人；沒有超過 1 天未處理的 critical／high |
+| 前一天備份：平台資料庫 | Dashboard「最近一次備份」；`GET /api/v1/ops/backups` | 最近一次 `succeeded`（kind=postgres），時間在 24 小時內 |
+| 前一天備份：Gitea | 同上（`backup_runs.kind=gitea`） | 最近一次 `succeeded`，repo 數與 manifest 的 `repository_count` 合理（不會無故減少） |
+| Trivy 弱點資料庫新鮮度 | `docker compose -f docker-compose.yml -f docker-compose.prod.yml exec ops-worker cat /data/trivy-db/jb-one-refresh.json` 看 `downloaded_at` | 距今不超過 `SECURITY_DB_REFRESH_HOURS`（24 小時）加一個檢查間隔；沒有 `SECURITY_DB_STALE` 的建置失敗 |
+| AI 成本與預算 | 「維運中心 › 系統監控」的 AI Gateway 區塊；`GET /api/v1/ops/overview`；週報的「Token 與成本」 | 本月累計在 `AI_MONTHLY_BUDGET_TWD`（核定值）內，沒有「AI 成本異常」異常 |
+| 佇列積壓 | 系統監控頁的佇列；Grafana 的平台總覽 | 沒有「佇列積壓」異常；任務在合理時間內結束 |
+| 觀察期結果 | 各應用「發布」分頁的部署紀錄：當天有沒有 `triggered_by=maintenance`、`rollback_reason` 以 `observation：` 開頭的回復；異常紀錄有沒有 `app_observation_failed`、`app_unhealthy`、`code_service_unhealthy` | 有回復的每一次都已和 Project Owner 確認原因；沒有未處理的 `app_observation_failed` |
+| 使用者回報的問題 | 試行負責人收集（表單、信件或群組） | 每一件都有紀錄、負責人與處理狀態；沒有重複出現的未修問題 |
+
+### 每週檢查
+
+| 項目 | 怎麼看 | 正常標準 |
+|---|---|---|
+| 維運週報 | 「維運中心 › 維運報告」（每週一產生上週的報告，見〈維運報告〉） | 週報有產生；可用性、異常數、MTTR 已檢視並寫入下方紀錄 |
+| 自動修復成功率 | 週報的「自動修復與誤報」 | 有執行的修復中驗證通過的比例不低於試行負責人與 IT 主管事先約定的值（建議 80%，**待核定**）；失敗的每一筆都有人看過原因 |
+| 誤報率 | 同上 | 誤報多的規則已調整閾值或停用（〈異常紀錄與告警 › 調整告警規則與靜音〉） |
+| 壓測是否需重跑 | 這兩週是否改過影響效能的設定、資料量是否明顯增加（週報「容量趨勢」） | 沒有大改動就不用重跑；有的話依〈效能測試〉重跑並與 go／no-go 門檻比對 |
+| 備份還原 | 每週至少一次 `make restore-drill`、`make restore-gitea-drill`（在正式主機，不影響服務） | 兩份報告都是「通過」 |
+
+### 兩週紀錄表
+
+每天一列。`NEEDS_VERIFY`：試行由 owner 安排，實際數字試行時填。
+
+| 日期 | 異常數（critical／high／medium／low） | 自動修復次數與成功 | 觀察期回復次數 | 備份結果（postgres／gitea） | 使用者回報 | 值班人 | 備註 |
+|---|---|---|---|---|---|---|---|
+| Day 1 | | | | | | | |
+| Day 2 | | | | | | | |
+| Day 3 | | | | | | | |
+| Day 4 | | | | | | | |
+| Day 5 | | | | | | | |
+| Day 6 | | | | | | | |
+| Day 7 | | | | | | | |
+| Day 8 | | | | | | | |
+| Day 9 | | | | | | | |
+| Day 10 | | | | | | | |
+| Day 11 | | | | | | | |
+| Day 12 | | | | | | | |
+| Day 13 | | | | | | | |
+| Day 14 | | | | | | | |
+
+### 結案條件
+
+試行同時滿足下列才可以結案、進入〈go／no-go 判斷表〉：
+
+- 連續 14 天都有填紀錄表，沒有跳過的日子。
+- 沒有未解決的 critical 異常；high 異常都有處理結論。
+- 每日備份（平台資料庫與 Gitea）連續成功，沒有中斷超過 24 小時。
+- 觀察期回復的每一次都有原因與處置，且沒有同一個原因重複發生。
+- 使用者回報的問題都有結論（修好、接受風險或列入後續待辦並有期限）。
+- 試行負責人填寫結案摘要（可用性、異常總數與 MTTR、自動修復成功率、使用者滿意度或意見）並附在 go／no-go 表的證據欄。
+
+未達成時延長試行（不超過兩週）或判定 no-go，不可只調整標準讓它過關。
+
+## go／no-go 判斷表
+
+正式上線前由 IT 主管與 Project Owner 逐項判定。**判定結果與證據連結要填實際值**；下表的「門檻」是這份文件建議的值，標示「建議」的需要 owner 核定。
+
+### 判斷表
+
+| 類別 | 條件 | 怎麼量 | 門檻 | 必要 | 結果（通過／不通過／例外核准） | 證據連結 |
+|---|---|---|---|---|---|---|
+| 功能驗收 | MVP 驗收流程全部通過 | 依 [MVP_ACCEPTANCE.md](MVP_ACCEPTANCE.md) 的 14 個步驟，在正式環境或同等環境執行並填結果回報範本 | 每一步 PASS（FAIL 要有結論） | 是 | | |
+| 資安 | 資安複檢簽核 | 〈正式上線前資安複檢清單〉自動檢查 `--strict` 全通過、人工項目逐項簽核；`SECURITY.md` 的已知風險有接受或處理的紀錄 | 沒有「失敗」或「略過」；人工項目全部簽名 | 是 | | |
+| 備份 | 平台資料庫與 Gitea 每日備份連續成功 | `backup_runs`（kind=postgres、gitea）連續 14 天 `succeeded` | 無缺漏 | 是 | | |
+| 備份 | 兩個還原演練通過 | `make restore-drill`、`make restore-gitea-drill` 在正式主機的報告 | 結束碼 `0` | 是 | | |
+| 備份 | 備份存在於另一顆磁碟或異地 | 備份 volume 的實際位置與異地副本的最近一份 | 與主機資料磁碟分離 | 是 | | |
+| 災難復原 | 災難復原演練的 RTO、RPO 達標 | 〈演練紀錄表〉的實測值 | RPO ≤ 24 小時；RTO ≤ 4 小時（建議值，待 owner 核定） | 是 | | |
+| 故障演練 | 停掉程式碼服務，平台自動處理 | 在 MVP 應用上停掉程式碼服務 container，看異常紀錄時間軸：偵測（`code_service_unhealthy`）→ Maintenance Agent 診斷 → `restart_code_service` → 驗證 | 服務自動恢復，過程在異常紀錄看得見 | 是 | | |
+| 故障演練 | 發布一個健康檢查必失敗的版本，觀察期自動回復 | 發布健康檢查必失敗的版本，觀察期內連續失敗 3 次 | 自動回復上一版（`triggered_by=maintenance`、`rollback_reason` 以 `observation：` 開頭）、Project Owner 收到通知、寫稽核 | 是 | | |
+| 故障演練 | 讓任務卡住，平台自動處理 | 讓一個 Agent 任務在同一階段超過逾時 × 2，看異常與 `rerun_task` | 異常建立、Maintenance Agent 重跑並驗證，或在拒絕時轉人工並通知 | 是 | | |
+| 效能 | 壓測 P95 達標 | 依〈效能測試〉的「判定與報告」跑一次，報告整體「通過」 | 100 同時使用者、10 同時 AI 任務、API P95 < 500 ms、頁面 P95 < 3 秒、錯誤率 < 1%、SSE 100% 保持 | 是 | | |
+| 試行 | 兩週內沒有未解決的 critical | 〈兩週紀錄表〉與異常紀錄 | 0 筆未解決 critical；high 都有結論 | 是 | | |
+| 可用性 | 試行期間可用性 | 週報的可用性（依 `service_unhealthy` 異常估算，見〈維運報告〉） | ≥ 99%（建議值；規格書的長期目標為 99.5%，核定值由 owner 決定） | 是 | | |
+| 通知 | 通知管道實測 | 維運設定頁設定的 Teams 與 Email 各實際收到一則 critical 測試通知 | 兩個管道都收到 | 是 | | |
+| 上線前置 | #142 的 sandbox base image 與 Trivy DB 驗證完成 | `gh issue view 142` 的四項驗收：新 base image 通過 `trivy_image`、amd64 sandbox-security 建置成功、Trivy DB 更新成功且無 `SECURITY_DB_STALE`、真建置三項掃描結果可見 | #142 驗收條件全部勾選 | 是 | | |
+| 上線前置 | n8n owner 驗證完成 | [integrations/n8n/README.md](../integrations/n8n/README.md) 的「owner 驗證」兩節（平台節點 8 項與真 compose） | 全部通過或例外有紀錄 | 是 | | |
+| 營運 | 值班與聯絡窗口確定 | 值班表、critical 異常的升級流程與聯絡人 | 上線後第一週有人 24 小時可聯絡 | 是 | | |
+| 營運 | 回退計畫確認 | 〈正式上線 runbook〉第 15 步 | 有負責人、有演練或書面確認 | 是 | | |
+
+### 判斷規則
+
+- **任何「必要」項目不通過就 no-go**，不因為其他項目表現好而抵銷。
+- 「不通過」的項目修正後重新量測並更新證據；不可只改結果欄而沒有新的證據。
+- **例外核准**：必要項目暫時無法達成時，要由 **IT 主管與 Project Owner 一起簽核**，並在證據欄記錄：不通過的原因、風險、補償措施、處理期限與負責人。例外有期限，到期要重新判定。
+- 判定 no-go 時，記錄原因與重新評估的日期；判定 go 時，同時確定上線日期與〈正式上線 runbook〉的負責人。
+
+### 簽核表
+
+| 日期 | 版本（git tag／commit、`API_IMAGE_TAG`、`WEB_IMAGE_TAG`） | 決定（go／no-go） | 例外核准（項目、期限） | 簽核人（IT 主管、Project Owner） |
+|---|---|---|---|---|
+| | | | | |
+
+## 正式上線 runbook
+
+照順序執行，每一步的「預期結果」都確認後才做下一步。正式環境的指令都用 `docker compose -f docker-compose.yml -f docker-compose.prod.yml`（以下簡寫成 `$COMPOSE`，先 `COMPOSE="docker compose -f docker-compose.yml -f docker-compose.prod.yml"`）；`make` 目標預設用開發組合，要對正式組合執行時傳 `COMPOSE="…"`。需要 owner 在真環境執行、本票無法驗證的步驟標 `NEEDS_VERIFY`。
+
+### 1. 主機與網路
+
+| 項目 | 內容 |
+|---|---|
+| 指令或動作 | 準備 Linux 主機與 Docker；防火牆只對外開 443（80 只做轉址到 https）；DNS 把網域指向主機；PostgreSQL、Redis、Prometheus、Alertmanager、Loki 不對外（prod 組合只有 nginx 發布 80／443） |
+| 預期結果 | 從外部網段 port scan 只看到 80、443；`dig <網域>` 指到主機 |
+| 出錯怎麼辦 | 看到其他 port：檢查防火牆與 `docker compose ps` 的 port 發布；DNS 還沒生效先在 hosts 暫時指定做後續步驟 |
+
+### 2. 取得 image
+
+| 項目 | 內容 |
+|---|---|
+| 指令或動作 | api 與 web image 由 CI 建置並以版本 tag 發布，照 `docker-compose.prod.yml` 檔頭：`.env` 設 `API_IMAGE`、`API_IMAGE_TAG`、`WEB_IMAGE`、`WEB_IMAGE_TAG`（固定版本，不可用 latest）。api image 建置時帶 `--build-arg ENGINE_VERSION=<git commit>`；web image 建置時帶 `--build-arg NEXT_PUBLIC_API_URL=<對外 https origin>`、`--build-arg NEXT_PUBLIC_RUNTIME_URL=<同一個 origin>`，要開 SSO 另帶 `--build-arg NEXT_PUBLIC_SSO_ENABLED=true`。`NEXT_PUBLIC_*` 在建置時寫進前端，之後改環境變數無效 |
+| 預期結果 | 兩個 image 能在主機取得（`docker image inspect <image>:<tag>` 或拉取成功） |
+| 出錯怎麼辦 | 前端連到錯的 API 位址：web image 要重建重發，不是改 `.env`；CI 因帳單停擺時 Actions 不啟動 runner，改在本機驗證後以相同流程建置（`NEEDS_VERIFY`：正式 image 的建置與推送由 owner 執行） |
+
+### 3. `.env`
+
+| 項目 | 內容 |
+|---|---|
+| 指令或動作 | `cp .env.example .env`，把所有範例值（`change-me…`、`dev-only…`）換成正式值；缺少必填變數時 `$COMPOSE config` 會在這一步失敗 |
+| 預期結果 | `$COMPOSE config --quiet` 沒有錯誤 |
+| 出錯怎麼辦 | 錯誤訊息會指出缺哪個變數；不要用範例值湊數（後端不會拒絕 `change-me` 開頭的密碼，見〈正式上線前資安複檢清單〉） |
+
+prod 必填變數（`docker-compose.prod.yml` 與基底 compose 的 `:?`，缺任何一個 `config` 都會失敗）：
+
+| 類別 | 變數 | 備註 |
+|---|---|---|
+| image | `API_IMAGE`、`API_IMAGE_TAG`、`WEB_IMAGE`、`WEB_IMAGE_TAG` | 固定版本 |
+| 資料庫與快取 | `POSTGRES_DB`、`POSTGRES_USER`、`POSTGRES_PASSWORD`、`REDIS_PASSWORD` | |
+| runtime 資料庫角色 | `RUNTIME_DB_PASSWORD`、`RUNTIME_ADMIN_DB_PASSWORD` | 至少 16 字元英數與 `-_`；`make migrate` 與 runtime 用 |
+| 登入與網址 | `JWT_SECRET`（≥ 32 字元）、`CORS_ORIGINS`、`FRONTEND_URL` | 後兩者是對外 https origin |
+| 加密與簽章 | `SECRETS_ENCRYPTION_KEY`、`SERVICE_SIGNING_SECRET`（皆 ≥ 32 字元）、`INTEGRATIONS_ENCRYPTION_KEY`（base64 32 bytes） | **另外安全保存，遺失無法復原**（見〈災難復原手冊〉） |
+| 內部介面 | `RUNTIME_INTERNAL_SECRET`（≥ 32 字元，api、worker、runtime 同一個值） | `INTERNAL_SERVICE_SECRET` 不強制，沒設定時 n8n 平台節點呼叫的內部端點回 503，**要用 n8n 平台節點就要設** |
+| 監控與告警 | `METRICS_TOKEN`、`OPS_ALERT_WEBHOOK_TOKEN`（皆 ≥ 16 字元）、`GRAFANA_ADMIN_PASSWORD` | |
+| Gitea | `GITEA_ROOT_URL`（對外網址，結尾加 `/`） | `GITEA_ADMIN_TOKEN` 首次啟動後再填（第 8 步） |
+| n8n | `N8N_ENCRYPTION_KEY`（≥ 32 字元，**遺失無法復原**）、`N8N_WEBHOOK_SECRET`（≥ 32 字元）、`N8N_DB_PASSWORD`、`N8N_EDITOR_BASE_URL`（API 對外網址＋`/api/v1/automation/n8n/`） | |
+| Nginx | `NGINX_TLS_CERT_FILE`、`NGINX_TLS_KEY_FILE`（主機檔案路徑） | |
+| 程式碼服務 | `DOCKER_SOCKET_GID`、`SANDBOX_PYTHON_IMAGE`、`SANDBOX_NODE_IMAGE`、`SANDBOX_POSTGRES_IMAGE`、`SANDBOX_SECURITY_IMAGE` | base image 的 tag 一律固定 |
+
+另外要確認（不是 `:?` 必填，但上線需要）：`SEED_ADMIN_EMAIL`、`SEED_ADMIN_PASSWORD`、`SEED_ADMIN_EMPLOYEE_NO`、`SEED_ADMIN_USERNAME`（第 7 步建初始管理員，建完改密碼或清除）、`AI_MONTHLY_BUDGET_TWD`（核定值）、AI 供應商的 API Key、`NGINX_EDGE_IP` 與 `EDGE_SUBNET`（要改兩個一起改）、`GITEA_BACKUP_ENABLED`（預設 `true`）。**`.env` 本身要另外安全保存**（不進 git、不放在備份 volume 裡），並限制讀取權限。
+
+### 4. Nginx 與 TLS 憑證
+
+| 項目 | 內容 |
+|---|---|
+| 指令或動作 | 依〈Nginx 反向代理（正式環境）〉與 [infrastructure/nginx/README.md](../infrastructure/nginx/README.md)：把憑證鏈與私鑰放在主機上只有 root 讀得到的位置，`.env` 設 `NGINX_TLS_CERT_FILE`、`NGINX_TLS_KEY_FILE`；container 以 uid 101 執行，兩個檔案要讓它讀得到（例如 `chmod 0644 fullchain.pem`、`chown 101 privkey.pem && chmod 0400 privkey.pem`）；`CORS_ORIGINS`、`FRONTEND_URL` 與 web image 的 `NEXT_PUBLIC_*` 都用同一個對外 origin |
+| 預期結果 | 第 7～10 步啟動服務後，`curl -I http://<網域>` 回 301 到 https、`curl -I https://<網域>` 回 200；`./scripts/security-recheck.sh --nginx-conf infrastructure/nginx` 通過 |
+| 出錯怎麼辦 | nginx 起不來：看 `$COMPOSE logs nginx`，多半是憑證路徑或權限。更新憑證後 `$COMPOSE restart nginx`。憑證 30 天內到期要先換 |
+
+### 5. sandbox base image（#142）
+
+| 項目 | 內容 |
+|---|---|
+| 指令或動作 | 在 sandbox-worker 連的那個 Docker 上：改 `.env` 的 `SANDBOX_PYTHON_IMAGE`、`SANDBOX_NODE_IMAGE`、`SANDBOX_SECURITY_IMAGE` 的 tag（各加一，例如 `…-1` 改 `…-2`），再 `make sandbox-images`（Makefile 的預設值與 `.env` 要一致，必要時以 `make sandbox-images SANDBOX_PYTHON_IMAGE=… SANDBOX_NODE_IMAGE=… SANDBOX_SECURITY_IMAGE=…` 傳入）。接著用 Trivy 對新 base image 檢查 `--ignore-unfixed` 下沒有 ≥ high 的 finding，並在 **amd64** 主機確認 `jb-one/sandbox-security` 建置成功（checksum 通過）。驗證指令照〈弱點資料庫（Trivy DB） › 驗證指令〉與 `gh issue view 142`。設定 `DOCKER_SOCKET_GID`＝`stat -c %g /var/run/docker.sock` |
+| 預期結果 | 三個 image 建置成功；Trivy 對新 base image 無 ≥ high；唯讀快取＋無網路＋非 root 的掃描列出弱點表而沒有資料庫或網路錯誤；#142 的四項驗收勾選 |
+| 出錯怎麼辦 | 新 base image 仍有 ≥ high：決定是否把判定改成只看服務自己加的套件（需另開票，見 #142）；`SANDBOX_UNAVAILABLE`：確認 tag 與 `.env` 一致；多個應用同時被同一個 CVE 擋：重建 base image |
+
+`NEEDS_VERIFY`：整步由 owner 在正式主機（Linux、amd64）執行，結果貼回 #142。
+
+### 6. Trivy 弱點資料庫
+
+| 項目 | 內容 |
+|---|---|
+| 指令或動作 | `$COMPOSE up -d` 起來之後（ops-worker 在跑）：`COMPOSE="$COMPOSE" make security-db-refresh`；再 `$COMPOSE exec ops-worker cat /data/trivy-db/jb-one-refresh.json` |
+| 預期結果 | 輸出 `refreshed：下載完成`；`downloaded_at` 是剛剛的時間；建置不再出現 `SECURITY_DB_STALE` |
+| 出錯怎麼辦 | 照〈弱點資料庫（Trivy DB） › 常見問題〉：看 `$COMPOSE logs ops-worker \| grep security_db`；離線環境設 `SECURITY_DB_REPOSITORY` 或手動複製資料庫到 volume `jb-one-trivy-db` |
+
+### 7. 資料庫
+
+| 項目 | 內容 |
+|---|---|
+| 指令或動作 | `COMPOSE="$COMPOSE" make migrate`（正式組合要傳 `COMPOSE`，否則用到開發組合；migrate 服務需要 `RUNTIME_DB_PASSWORD`、`RUNTIME_ADMIN_DB_PASSWORD`）；`COMPOSE="$COMPOSE" make seed`（冪等；有設定 `SEED_ADMIN_*` 時建立初始 System Admin）；用該帳號登入後改密碼，並清除 `.env` 的 `SEED_ADMIN_PASSWORD` |
+| 預期結果 | `$COMPOSE run --rm api alembic -c /srv/database/alembic.ini current` 為最新版本；管理員可以登入 |
+| 出錯怎麼辦 | migrate 失敗不要硬繼續：看錯誤訊息，必要時依〈正式還原（災難發生時）〉從備份還原再重試；應用啟動不會自動 migrate |
+
+### 8. Gitea
+
+| 項目 | 內容 |
+|---|---|
+| 指令或動作 | `$COMPOSE up -d gitea` 後，照 `docs/DEVELOPMENT.md`「Gitea 首次設定」：`COMPOSE="$COMPOSE" make gitea-admin-token`（預設管理員帳號 `jb-one-admin`，已存在則略過）印出管理 token，填進 `.env` 的 `GITEA_ADMIN_TOKEN`，再 `$COMPOSE up -d` 讓 api 與 worker 重新讀取 |
+| 預期結果 | 建立一個 Project，應用 repo 建立成功（不是 `GIT_NOT_CONFIGURED`） |
+| 出錯怎麼辦 | repo 記為待重試：確認 `GITEA_ADMIN_TOKEN` 與 `GITEA_URL`（compose 內預設 `http://gitea:3000`）；`$COMPOSE logs gitea` |
+
+### 9. n8n
+
+| 項目 | 內容 |
+|---|---|
+| 指令或動作 | 照 [integrations/n8n/README.md](../integrations/n8n/README.md)：`N8N_ENCRYPTION_KEY`、`N8N_DB_PASSWORD`、`N8N_WEBHOOK_SECRET`、`N8N_EDITOR_BASE_URL`（及要用平台節點時的 `INTERNAL_SERVICE_SECRET`）已設定；`$COMPOSE up -d` 後依「owner 驗證（真 compose）」確認 `n8n`、`event-dispatcher` healthy、`n8n-db-init` 與 `n8n-import` exited (0)、無簽章的 webhook 回 401，再依「owner 驗證（真 n8n／SMTP／Teams）」的 8 項逐項確認 |
+| 預期結果 | 確認一份文件後 `event-dispatcher` 有 `automation_event_delivered`、n8n 的 Executions 有成功的執行；停 n8n 時事件留在 pending，恢復後補投 |
+| 出錯怎麼辦 | 依 README 的疑點與「回應與重試」；`n8n-import` 失敗時用 README 的手動匯入方式 |
+
+`NEEDS_VERIFY`：README 列出的真 n8n、SMTP、Teams 驗證都要 owner 在真環境完成，go／no-go 表有對應項目。
+
+### 10. 監控
+
+| 項目 | 內容 |
+|---|---|
+| 指令或動作 | `.env` 的 `COMPOSE_PROFILES=monitoring`（或 `$COMPOSE --profile monitoring up -d`）；確認 `METRICS_TOKEN`、`OPS_ALERT_WEBHOOK_TOKEN`、`GRAFANA_ADMIN_PASSWORD` 已設定（不是範例值）；Grafana 只綁 `127.0.0.1`，要對外時經反向代理加 HTTPS |
+| 預期結果 | `make monitoring-check` 通過；Prometheus 的目標都是 up；平台的「維運中心 › 系統監控」有數字；人為讓一條規則觸發能在異常紀錄看到（Alertmanager → 平台 webhook） |
+| 出錯怎麼辦 | 告警沒變成異常紀錄：照〈異常紀錄與告警 › 常見問題〉（密鑰不一致最常見）；Grafana 密碼只在第一次建立 volume 時生效，之後用 `grafana cli admin reset-admin-password` |
+
+### 11. 維運設定
+
+| 項目 | 內容 |
+|---|---|
+| 指令或動作 | 在「維運中心 › 維運設定」：決定 A12 是否啟用（Agent 管理頁；見〈Maintenance Agent 與自動修復 › 啟用〉）與「暫停自動修復」總開關、每小時上限；確認發布觀察期（預設 10 分鐘、60 秒檢查一次、連續失敗 3 次回復）；設定各嚴重度的通知路由（預設 critical／high 送平台內、Teams、Email，medium／low 只送平台內），並建立 `teams_webhook` 與 `smtp` 外部連線供通知使用。**實際寄一則測試**到 Teams 與 Email |
+| 預期結果 | Teams 頻道與信箱都收到測試通知；ops-worker 每分鐘寄出、失敗重試 3 次，沒有積壓在待寄狀態 |
+| 出錯怎麼辦 | 沒收到：確認外部連線已指定（沒有指定就不會送外部管道）、SMTP 或 webhook 位址可從主機連到、`$COMPOSE logs ops-worker`；外部連線的憑證依賴 `INTEGRATIONS_ENCRYPTION_KEY` |
+
+`NEEDS_VERIFY`：Teams 與 Email 的真實寄送由 owner 在真環境確認。
+
+### 12. 備份驗證
+
+| 項目 | 內容 |
+|---|---|
+| 指令或動作 | 依序：`COMPOSE="$COMPOSE" make backup-now`、`COMPOSE="$COMPOSE" make backup-gitea-now`、`COMPOSE="$COMPOSE" ./infrastructure/deployment/restore-drill.sh`（即 `make restore-drill` 的正式組合）、`COMPOSE="$COMPOSE" ./infrastructure/deployment/restore-gitea-drill.sh`（即 `make restore-gitea-drill`）。volume `backups` 改到另一顆磁碟，或把備份檔同步到異地，並確認異地副本能被取回 |
+| 預期結果 | 四個指令都成功；兩份報告在 `restore-drill-reports/`，結束碼 `0`；`GET /api/v1/ops/backups` 有 `postgres` 與 `gitea` 兩種紀錄；異地有最近一份備份 |
+| 出錯怎麼辦 | 照〈備份與還原 › 常見問題〉與報告內的原因；演練「不通過」就是 no-go 項目，不可帶著上線 |
+
+`NEEDS_VERIFY`：正式主機上的實際結果與異地同步由 owner 驗證。
+
+### 13. 資安複檢
+
+| 項目 | 內容 |
+|---|---|
+| 指令或動作 | `./scripts/security-recheck.sh --base-url https://<網域> --nginx-conf infrastructure/nginx --strict --report recheck.md`（權限矩陣測試需要全新、可丟棄的資料庫，環境準備見〈正式上線前資安複檢清單 › 自動檢查〉）；人工項目逐項簽核 |
+| 預期結果 | 沒有 `[失敗]` 或 `[略過]`；〈簽核〉表填妥並附 `recheck.md` |
+| 出錯怎麼辦 | 照〈正式上線前資安複檢清單〉的失敗代表欄處理；已知會失敗的項目（例如 Python 相依弱點）要先升級或記錄例外 |
+
+### 14. 煙霧測試
+
+| 項目 | 內容 |
+|---|---|
+| 指令或動作 | 以真實帳號依序：登入 → 建立 Project → AI 生成一個小應用並部署到測試環境 → 申請發布 → 核准（程式碼類要兩位 IT Admin）→ 正式環境可以開啟使用 → 觀察期（預設 10 分鐘）通過；再手動回復一次演練（〈應用的發布與回復 › 手動回復正式環境〉）。完整的功能驗收依 [MVP_ACCEPTANCE.md](MVP_ACCEPTANCE.md) |
+| 預期結果 | 每一步成功；正式環境的畫面可登入操作；觀察期結束沒有異常；手動回復後回到前一版 |
+| 出錯怎麼辦 | 發布失敗：照〈應用的發布與回復 › 常見問題〉；觀察期自動回復了：看部署紀錄的 `rollback_reason` 與異常紀錄，確認原因後再發布 |
+
+### 15. 宣告上線與回退計畫
+
+| 項目 | 內容 |
+|---|---|
+| 指令或動作 | 填〈go／no-go 判斷表〉的簽核表後宣告上線並通知使用者。上線後**第一週加強值班**：每天檢查〈內部試行兩週檢查清單 › 每日檢查〉的項目，critical／high 異常當天處理 |
+| 預期結果 | 第一週沒有未處理的 critical；每日備份成功；使用者問題有窗口 |
+| 出錯怎麼辦 | 見下方回退計畫 |
+
+**整個平台要回退時**：
+
+1. 通知使用者停機，`$COMPOSE stop web api worker ops-worker`（保留 PostgreSQL）。
+2. 先 `COMPOSE="$COMPOSE" make backup-now` 留一份回退前的備份。
+3. 把 `.env` 的 `API_IMAGE_TAG`、`WEB_IMAGE_TAG` 改回前一個版本，`$COMPOSE up -d`。
+4. 前一個版本的程式如果相容目前的資料庫結構，到此為止；**migration 不一定可逆**（沒有 `downgrade`，或 downgrade 會遺失資料）時不要用 `alembic downgrade` 硬退，改依〈正式還原（災難發生時）〉從上線前（第 12 步產生）的備份還原平台資料庫，並接受備份之後的資料遺失，通知受影響的使用者。
+5. 還原後依〈正式還原（災難發生時）〉第 6～8 步驗證、恢復服務與記錄。應用正式資料損毀時另依〈應用正式環境的備份與還原 › 人工還原步驟〉。

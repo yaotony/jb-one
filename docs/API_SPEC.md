@@ -368,7 +368,7 @@ SSE 事件的 wire 格式：`id: <task_events.id>`、`event: <event_type>`、`da
 | `incident.updated` | `merged`（同指紋再次觸發）、`recovered`（來源已恢復）、`status_change`、`assigned` |
 | `incident.action` | `note`、`notified`、`silenced`；P7-d 起另有診斷、修復動作、驗證 |
 
-一筆告警從建立到關閉：`incident.created` → `incident.action`（notified 或 silenced，只有 critical／high）→ `incident.updated`（status_change open→acknowledged）→ `incident.updated`（assigned）→ … → `incident.updated`（status_change → resolved）。
+一筆告警從建立到關閉：`incident.created` → `incident.action`（notified 或 silenced，依嚴重度的通知路由；路由沒有任何管道的嚴重度沒有這一筆）→ `incident.updated`（status_change open→acknowledged）→ `incident.updated`（assigned）→ … → `incident.updated`（status_change → resolved）。
 
 ### AI 任務規則
 
@@ -604,14 +604,16 @@ body `{app_version_id}`。順序：可見性 404 → 管理權限（Project owne
 | `application.pr_merged` | `service`、`pr_number`、`merge_commit`、`task_id`、`gate`（Phase 4 固定 `checks_passed`）；由 worker 寫，`user_id` 為 null |
 | `application.deployed` | 同 #82，`result` 多了 `waiting_secrets`（另帶 `missing_secrets`）；**只有測試環境部署**寫這一筆 |
 | `application.production_deployed` | 正式環境部署（P5-e1）：同 `application.deployed` 的 details，另有 `environment`（`production`）、`triggered_by`、`backup_path`、`rollback_reason`、`release_request_id`；`user_id` 是觸發者（`actor_id`，內部觸發可為 null） |
-| `application.production_rolled_back` | 正式環境的回復（`rollback_from` 非 NULL，含部署當下的自動回復，P5-e1）：details 同上 |
+| `application.production_rolled_back` | 正式環境的回復（`rollback_from` 非 NULL，含部署當下的自動回復，P5-e1；發布觀察期的自動回復 `triggered_by=maintenance`，P7-h #60）：details 同上 |
+| `application.observation_started` | 正式發布成功後開始觀察期（P7-h #60）：`observation_id`、`deployment_id`、`app_version_id`、`previous_version_id`、`minutes`、`failure_threshold`、`superseded`（被取代的舊觀察期）；`user_id` 為 null |
+| `application.observation_finished` | 觀察期結束（P7-h #60）：`observation_id`、`deployment_id`、`app_version_id`、`previous_version_id`、`result`（`passed`／`rolled_back`／`rollback_failed`／`alerted`／`superseded`）、`reason`、`checks`、`failures`、`consecutive_failures`、`rollback_deployment_id`、`incident_id`；`user_id` 為 null |
 | `application.rollback_requested` | `deployment_id`、`to_app_version_id`、`from_app_version_id`、`automatic=false` |
 | `application.rolled_back` | 自動退回：`automatic=true`、`failed_deployment_id`、`deployment_id`、`from_app_version_id`、`to_app_version_id`、`result`、`error_code` |
 | `application.secrets_updated` | `environment`、`set`、`removed`（名稱）、`requeued_deployments`、`resumed_tasks` |
 
 ### 部署到正式環境（內部函式，沒有公開端點，P5-e1 #139、ADR-0020）
 
-**沒有任何 HTTP 端點能直接建立或執行正式部署**（AI 不能部署正式環境，ADR-0008；OpenAPI 測試斷言沒有建立 `environment=production` 部署的路由）。正式部署只由發布申請核准後的 worker 任務 `jb_one.run_release` 觸發；正式環境的手動回復端點（〈發布申請與核准〉）只建立一筆 `queued` 的回復部署，交給 worker 任務 `jb_one.run_production_rollback`。底層只有 worker 的 `jb_one_worker.production.deploy_production(session, application_id, version_id, *, triggered_by, release_request_id=None, actor_id=None)` 與 `rollback_production(session, application_id, target_version_id, *, triggered_by, reason, actor_id)` 能建立；發布核准（P5-e2 #77）與手動回復呼叫它們，P7-h 的觀察期回復之後也呼叫 `rollback_production`。結果看 `GET /deployments/{id}`、`GET /applications/{id}/deployments`（`environment: production`）。
+**沒有任何 HTTP 端點能直接建立或執行正式部署**（AI 不能部署正式環境，ADR-0008；OpenAPI 測試斷言沒有建立 `environment=production` 部署的路由）。正式部署只由發布申請核准後的 worker 任務 `jb_one.run_release` 觸發；正式環境的手動回復端點（〈發布申請與核准〉）只建立一筆 `queued` 的回復部署，交給 worker 任務 `jb_one.run_production_rollback`。底層只有 worker 的 `jb_one_worker.production.deploy_production(session, application_id, version_id, *, triggered_by, release_request_id=None, actor_id=None)` 與 `rollback_production(session, application_id, target_version_id, *, triggered_by, reason, actor_id)` 能建立；發布核准（P5-e2 #77）與手動回復呼叫它們，P7-h（#60）的發布觀察期在健康檢查連續失敗時呼叫 `rollback_production(triggered_by="maintenance")`（見 `docs/OPERATIONS.md`〈發布後的觀察期〉）。結果看 `GET /deployments/{id}`、`GET /applications/{id}/deployments`（`environment: production`）。
 
 步驟與失敗碼（`deployments.log[].error_code`，見〈錯誤碼〉）：
 
@@ -1200,7 +1202,7 @@ waiting_human → diagnosing（重新診斷）／auto_fixing（執行建議的�
   `diagnosing` 由自動診斷（open → diagnosing）與 `POST /ops/incidents/{id}/diagnose` 進入，`auto_fixing` 由白名單動作（Agent 或 `POST /ops/incidents/{id}/actions`）進入（#57）。`acknowledged → waiting_human` 讓 Agent 停用時人也能把異常處理到關閉。
 
 - **時間軸事件**：`{id, incident_id, event_type, type, actor, actor_user_id, task_id, payload, created_at}`。`type`：alert／diagnosis／action／verification／note／status_change；`actor`：system／agent／user。`payload.kind`：`created`（建立，含 `source`、`rule_code`、`target`、`severity`、`occurrence_key`、`details`：告警的 labels／annotations 或內部事件的細節）、`merged`（`occurrence_count`，嚴重度升高時另帶 `severity_from`／`severity_to`）、`recovered`、`status_change`（`from`、`to`、`note`）、`assigned`（`from`、`to`、`note`）、`note`、`notified`（`channels`、`recipients`）、`silenced`（`silence_id`、`silence_ends_at`、`reason`）；#57 加上 `diagnosis_requested`（`trigger`：auto／user、`note`）、`diagnosis_completed`（`category`、`summary`、`root_cause`、`confidence`、`decision`、`needs_data_reason`、`auto_remediation`）、`diagnosis_incomplete`（`reason`）、`precheck_passed`／`precheck_failed`（type verification、`phase: before`）、`action_started`／`action_executed`／`action_failed`／`action_refused`（type action）、`verification_passed`／`verification_failed`（type verification、`phase: after`）；動作類事件都帶 `remediation_id`、`action_code`、`action_name`、`target`、`triggered_by`、`summary`。
-- **通知**：critical／high 的異常**建立**時，寄平台內通知給所有有 `ops.incidents.manage` 的啟用中使用者（時間軸記 `notified`）；在該規則的靜音時段內只記錄不通知（時間軸記 `silenced`）。合併、medium／low 不通知。Teams／Email 在 Phase 6。
+- **通知**（P7-h #60 起依嚴重度路由）：異常**建立**時，依維運設定 `notification_routing` 對該嚴重度的管道通知所有有 `ops.incidents.manage` 的啟用中使用者（時間軸記 `notified`，`channels` 是實際送出或排入的管道）；預設 critical／high＝平台內＋Teams＋Email、medium／low＝只有平台內。Teams／Email 要指定外部連線才會送，先寫 `incident_notifications`（pending），ops-worker 每次掃描用 P6-c 的寄送邏輯寄出（不看使用者的通知偏好、不受連線的允許 Project 限制，失敗重試到 3 次），每一封寫 `notification_deliveries`。轉「待人工處置」的通知（#57）同樣依該異常的嚴重度路由。在該規則的靜音時段內只記錄不通知（時間軸記 `silenced`）。合併不通知。
 - **稽核**：`ops.incident.acknowledged`、`.escalated`、`.resolved`、`.false_positive`（`details`：`from`、`to`、`note`、`rule_code`）、`ops.incident.assigned`（`from`、`to`、`note`）；`resource_type` 為 `incident`。webhook 與內部事件不寫稽核（時間軸就是紀錄）。
 
 ### Maintenance Agent 與白名單修復（#57）
@@ -1210,8 +1212,8 @@ waiting_human → diagnosing（重新診斷）／auto_fixing（執行建議的�
 | POST | `/ops/incidents/{id}/diagnose` | 重新診斷。body 可省略或 `{note}`（≤2000 字，交給 Agent 當補充資訊）。建立 A12 診斷任務（Phase 2 任務機制，沒有專案）、異常轉 diagnosing，交給 Celery；回 **202** `{task_id, incident}` | 401、403、404、409（A12 沒啟用、已有進行中的診斷、已關閉、狀態不允許）、422、503（佇列不可用：任務 failed，異常寫「診斷未完成」轉 waiting_human） |
 | POST | `/ops/incidents/{id}/actions` | 執行白名單動作 `{action_code, target?, note?}`（`target` 省略時由異常推導，例如 `task_stuck` 的父任務 id）。與 Agent 同一條路徑：動作停用或同目標一小時內達上限 → refused；前置檢查沒過 → precheck_failed；執行並驗證 → succeeded（異常 resolved）／verification_failed、failed（waiting_human 並通知）。總開關只管 Agent，人工不受影響。回 200 `{action, incident}`，結果看 `action.status` | 400 `REMEDIATION_ACTION_UNKNOWN`（不在白名單，不留紀錄）、401、403、404、409（已關閉或狀態不能執行）、422 |
 | GET | `/ops/incidents/{id}/actions` | 這筆異常的修復紀錄（新到舊） | 401、403、404 |
-| GET | `/ops/settings` | `{auto_remediation_enabled, hourly_limit_default, actions: [{code, name, description, target_type, enabled, hourly_limit, effective_hourly_limit}], maintenance_agent: {code, status, implemented}, updated_at, updated_by}` | 401、403 |
-| PUT | `/ops/settings` | 只改有給的欄位：`{auto_remediation_enabled?, hourly_limit_default?（1～20）, actions?: {代碼: {enabled?, hourly_limit?（1～20，null＝沿用預設）}}}`；至少一個欄位 | 400 `REMEDIATION_ACTION_UNKNOWN`（白名單不能新增）、401、403、422 |
+| GET | `/ops/settings` | `{auto_remediation_enabled, hourly_limit_default, actions: [{code, name, description, target_type（agent_task／queue／attachment_temp／code_service／test_environment）, enabled, hourly_limit, effective_hourly_limit}], maintenance_agent: {code, status, implemented}, observation: {minutes, failure_threshold}, notification_routing: {severities: {critical, high, medium, low: [in_app／teams／email]}, teams_connection_id, email_connection_id}, updated_at, updated_by}`（`observation`、`notification_routing` 是 P7-h #60） | 401、403 |
+| PUT | `/ops/settings` | 只改有給的欄位：`{auto_remediation_enabled?, hourly_limit_default?（1～20）, actions?: {代碼: {enabled?, hourly_limit?（1～20，null＝沿用預設）}}, observation?: {minutes?（0～1440，0＝不觀察）, failure_threshold?（1～20）}, notification_routing?: {severities?: {嚴重度: [管道]}, teams_connection_id?（teams_webhook 連線或 null）, email_connection_id?（smtp 連線或 null）}}`；至少一個欄位。連線不存在或類型不對 422（`details[].loc` 指到欄位） | 400 `REMEDIATION_ACTION_UNKNOWN`（白名單不能新增）、401、403、422 |
 
 - **修復紀錄**（`remediation_actions`）：`id`、`incident_id`、`action_code`、`action_name`、`target`、`status`（running／succeeded／verification_failed／failed／refused／precheck_failed）、`triggered_by`（agent／user）、`triggered_by_user_id`、`task_id`（Agent 執行時的診斷任務）、`reason`、`precheck`（動作前驗證 `{ok, summary, details}`）、`result`（執行摘要）、`verification`（動作後驗證 `{passed, summary, details}`）、`error`、`started_at`、`finished_at`、`audit_log_id`。
 - **診斷報告**（`incidents.diagnosis`）：`version`、`status`（completed／incomplete）、`task_id`、`updated_at`、`diagnosis`（`category`：platform／application／data／external、`root_cause`、`evidence[]`（`{source: logs／metrics／tasks／deployments／incident, detail}`）、`impact`、`confidence`（0～1）、`summary`）、`decision`（remediate／manual／needs_data）、`needs_data_reason`、`recommended_actions[]`（`{action_code, target, reason, manual_steps[]}`）、`executed_actions[]`（`{remediation_id, action_code, target, status, triggered_by, summary, finished_at}`）、`auto_remediation`（executed／paused／not_applicable）、`incomplete_reason`。前端型別 `IncidentDiagnosis`。
@@ -1232,7 +1234,7 @@ waiting_human → diagnosing（重新診斷）／auto_fixing（執行建議的�
 
 | Method | Path | 說明 | 失敗 |
 |---|---|---|---|
-| GET | `/ops/alert-rules` | 13 條預設規則（P5-c #74 加 `security_db_refresh_failed`）：`code`、`name`、`description`、`source`（prometheus／internal）、`severity`、`enabled`、`thresholds`（生效值，含預設值）、`threshold_specs`（`key`、`label`、`unit`、`default`、`minimum`、`maximum`、`integer`）、`silences`（尚未結束的靜音時段）、`updated_by`、`updated_at` | 401、403 |
+| GET | `/ops/alert-rules` | 16 條預設規則（P5-c #74 加 `security_db_refresh_failed`；P7-h #60 加 `app_unhealthy`、`code_service_unhealthy`、`app_observation_failed`）：`code`、`name`、`description`、`source`（prometheus／internal）、`severity`、`enabled`、`thresholds`（生效值，含預設值）、`threshold_specs`（`key`、`label`、`unit`、`default`、`minimum`、`maximum`、`integer`）、`silences`（尚未結束的靜音時段）、`updated_by`、`updated_at` | 401、403 |
 | PATCH | `/ops/alert-rules/{code}` | `{thresholds?, severity?}`（至少一個；`thresholds` 只給要改的鍵）。沒有這個閾值、不是數字、超出範圍、該是整數卻有小數回 422 | 401、403、404、422 |
 | POST | `/ops/alert-rules/{code}/enable`、`/disable` | 啟用／停用；停用後 Prometheus 規則從規則檔移除、內部事件不再建立異常（已有的異常不受影響） | 401、403、404 |
 

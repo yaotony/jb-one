@@ -158,12 +158,28 @@ services:
       AI_FAKE_PROVIDER: "false"
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
 
+  # Gitea 每日備份（P7-h #60）：與 api 同一個固定版本 image
+  gitea-backup-worker:
+    image: ${API_IMAGE:?請設定 API_IMAGE}:${API_IMAGE_TAG:?請設定 API_IMAGE_TAG（固定版本，不可用 latest）}
+    pull_policy: missing
+    environment:
+      APP_ENV: production
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+
   restore-db:
     image: pgvector/pgvector:0.8.7-pg18-trixie
 
   restore-drill:
     image: ${API_IMAGE:?請設定 API_IMAGE}:${API_IMAGE_TAG:?請設定 API_IMAGE_TAG（固定版本，不可用 latest）}
     pull_policy: missing
+
+  # Gitea 還原演練（P7-h #60，profile restore-drill）
+  restore-gitea-drill:
+    image: ${API_IMAGE:?請設定 API_IMAGE}:${API_IMAGE_TAG:?請設定 API_IMAGE_TAG（固定版本，不可用 latest）}
+    pull_policy: missing
+
+  restore-gitea:
+    image: gitea/gitea:28.5.0-rootless
 
   event-dispatcher:
     # 事件投遞程序（#69），與 api 同一個固定版本 image

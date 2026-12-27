@@ -56,10 +56,17 @@ async def stale_runs(
 
 
 async def latest_finished_run(session: AsyncSession) -> BackupRun | None:
-    """Dashboard「最近一次備份」：最後結束（成功或失敗）的一筆。"""
+    """Dashboard「最近一次備份」：平台資料庫（`kind=postgres`）最後結束（成功或失敗）的一筆。
+
+    Gitea 的備份（P7-h #60）排在平台資料庫之後，不算進來，免得蓋過平台資料庫的失敗。
+    """
     run: BackupRun | None = await session.scalar(
         select(BackupRun)
-        .where(BackupRun.status.in_(FINISHED_STATUSES), BackupRun.finished_at.is_not(None))
+        .where(
+            BackupRun.kind == "postgres",
+            BackupRun.status.in_(FINISHED_STATUSES),
+            BackupRun.finished_at.is_not(None),
+        )
         .order_by(BackupRun.finished_at.desc(), BackupRun.created_at.desc())
         .limit(1)
     )

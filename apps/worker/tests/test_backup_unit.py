@@ -75,7 +75,11 @@ def test_beat_schedule_from_config() -> None:
     assert entry["schedule"] == crontab(hour=3, minute=15)
     assert entry["options"] == {"queue": OPS_QUEUE}
     assert settings["timezone"] == "UTC"
-    assert settings["task_routes"] == {"jb_one.backup.*": {"queue": OPS_QUEUE}}
+    assert settings["task_routes"] == {
+        # Gitea 的打包（P7-h #60）只給 gitea-backup-worker；完全相符的名稱優先於萬用字元
+        "jb_one.backup.gitea": {"queue": "gitea-backup"},
+        "jb_one.backup.*": {"queue": OPS_QUEUE},
+    }
 
 
 def test_disabled_backup_has_no_beat_entry() -> None:
@@ -90,6 +94,12 @@ def test_celery_app_routes_backups_to_ops_queue(monkeypatch: pytest.MonkeyPatch)
     app = create_celery_app()
     assert app.conf.beat_schedule[BEAT_ENTRY]["schedule"] == crontab(hour=4, minute=5)
     assert str(app.conf.timezone) == "Asia/Tokyo"
+    # 觀察期與應用健康檢查（P7-h #60）：beat 在 ops-worker，任務排到 agents 佇列
+    observe = app.conf.beat_schedule["app-observation"]
+    assert observe["task"] == "jb_one.observe_production"
+    assert observe["options"]["queue"] == "agents"
+    assert app.amqp.router.route({}, "jb_one.backup.gitea")["queue"].name == "gitea-backup"
+    assert app.amqp.router.route({}, "jb_one.backup.run")["queue"].name == OPS_QUEUE
     # 異常紀錄（#48）的 jb_one.ops.* 也走同一個佇列，兩邊的路由合併；
     # 程式碼服務建置（P4-c #51）與啟動、清理服務 container（P4-f #54）
     # 固定走 sandbox 佇列的路由也要保留
@@ -97,6 +107,10 @@ def test_celery_app_routes_backups_to_ops_queue(monkeypatch: pytest.MonkeyPatch)
         "jb_one.run_code_service_build": {"queue": "sandbox"},
         "jb_one.run_service_deploy": {"queue": "sandbox"},
         "jb_one.run_service_cleanup": {"queue": "sandbox"},
+        # 重啟服務（白名單動作）與觀察期的服務探測（P7-h #60）
+        "jb_one.run_service_restart": {"queue": "sandbox"},
+        "jb_one.run_service_probe": {"queue": "sandbox"},
+        "jb_one.backup.gitea": {"queue": "gitea-backup"},
         "jb_one.backup.*": {"queue": OPS_QUEUE},
         "jb_one.ops.*": {"queue": OPS_QUEUE},
         # 弱點資料庫更新（P5-c #74）

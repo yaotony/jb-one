@@ -90,7 +90,7 @@ def _assert_written(path: Path) -> None:
     assert [p.name for p in path.parent.iterdir()] == ["rules.yml"]  # 沒有殘留暫存檔
 
 
-def test_catalog_has_thirteen_default_rules() -> None:
+def test_catalog_has_sixteen_default_rules() -> None:
     assert [rule.code for rule in RULES] == [
         "service_unhealthy",
         "api_5xx_ratio",
@@ -105,6 +105,9 @@ def test_catalog_has_thirteen_default_rules() -> None:
         "gateway_circuit_open",
         "cost_anomaly",
         "security_db_refresh_failed",  # P5-c #74
+        "app_unhealthy",  # P7-h #60
+        "code_service_unhealthy",
+        "app_observation_failed",
     ]
     internal = {rule.code for rule in RULES if rule.source == "internal"}
     assert internal == {
@@ -113,7 +116,12 @@ def test_catalog_has_thirteen_default_rules() -> None:
         "backup_failed",
         "gateway_circuit_open",
         "security_db_refresh_failed",
+        "app_unhealthy",
+        "code_service_unhealthy",
+        "app_observation_failed",
     }
+    assert RULES_BY_CODE["code_service_unhealthy"].default_thresholds() == {"count": 3}
+    assert RULES_BY_CODE["app_observation_failed"].severity == "critical"
     assert RULES_BY_CODE["agent_consecutive_failures"].default_thresholds() == {"count": 3}
     assert RULES_BY_CODE["task_stuck"].default_thresholds() == {"timeout_multiplier": 2}
     assert RULES_BY_CODE["disk_usage"].default_thresholds()["usage_percent"] == 85

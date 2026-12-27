@@ -12,6 +12,7 @@ import uuid
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import asyncpg
@@ -74,7 +75,12 @@ async def db(migrated_database: str) -> AsyncIterator[str]:
 
 
 def _settings(database_url: str, **overrides: Any) -> BackupSettings:
-    values: dict[str, Any] = {"database_url": database_url, "backup_dir": BACKUP_DIR}
+    # Gitea 的每日備份（P7-h #60）只在 Gitea 的測試打開
+    values: dict[str, Any] = {
+        "database_url": database_url,
+        "backup_dir": BACKUP_DIR,
+        "gitea_backup_enabled": False,
+    }
     values.update(overrides)
     return BackupSettings(**values)
 
@@ -107,6 +113,17 @@ def _eager_backups(fake: FakeBackupCommands, database_url: str, **settings: Any)
     try:
         with override_backups(commands=fake, settings=_settings(database_url, **settings)):
             yield
+    finally:
+        celery_app.conf.task_always_eager = previous
+
+
+@contextmanager
+def _eager() -> Iterator[None]:
+    """每日備份派出的 Gitea 打包（P7-h #60）在同一個程序裡跑完。"""
+    previous = celery_app.conf.task_always_eager
+    celery_app.conf.task_always_eager = True
+    try:
+        yield
     finally:
         celery_app.conf.task_always_eager = previous
 
@@ -187,6 +204,69 @@ async def test_scheduled_backup_failure_records_error_and_audit(db: str) -> None
     assert audit.details["trigger"] == "scheduled"
     # 失敗時不清除舊備份（避免連續失敗把僅存的好備份刪光）
     assert fake.deleted == []
+
+
+async def test_scheduled_backup_also_packs_gitea(db: str, tmp_path: Path) -> None:
+    """P7-h #60：平台資料庫之後派 jb_one.backup.gitea（eager 時同步跑完），另建一筆 kind=gitea。"""
+    import sqlite3
+
+    data, config = tmp_path / "gitea-data", tmp_path / "gitea-config"
+    (data / "git/repositories/jbone/crm.git/refs").mkdir(parents=True)
+    (data / "data").mkdir()
+    conn = sqlite3.connect(data / "data/gitea.db")
+    conn.execute("CREATE TABLE repository (id INTEGER PRIMARY KEY)")
+    conn.execute("INSERT INTO repository DEFAULT VALUES")
+    conn.commit()
+    conn.close()
+    config.mkdir()
+    (config / "app.ini").write_text("[server]\n")
+    settings = _settings(
+        db,
+        backup_dir=str(tmp_path / "backups"),
+        gitea_backup_enabled=True,
+        gitea_data_dir=str(data),
+        gitea_config_dir=str(config),
+    )
+    with _eager(), override_backups(commands=FakeBackupCommands(), settings=settings):
+        assert run_scheduled_backup.apply().get() == "succeeded"
+    postgres, gitea_run = await _runs(db)
+    assert (postgres.kind, postgres.status) == ("postgres", "succeeded")
+    assert (gitea_run.kind, gitea_run.status, gitea_run.trigger) == (
+        "gitea",
+        "succeeded",
+        "scheduled",
+    )
+    assert gitea_run.location is not None and gitea_run.location.endswith(".tar.gz")
+    assert gitea_run.location.startswith(str(tmp_path / "backups" / "gitea") + "/")
+    assert gitea_run.details["repositories"] == 1 and gitea_run.details["db_repositories"] == 1
+    assert (tmp_path / "backups" / "gitea" / Path(gitea_run.location).name).exists()
+
+
+async def test_gitea_backup_failure_records_error_and_incident(db: str, tmp_path: Path) -> None:
+    from app.models import Incident
+
+    settings = _settings(
+        db,
+        backup_dir=str(tmp_path / "backups"),
+        gitea_backup_enabled=True,
+        gitea_data_dir=str(tmp_path / "missing"),
+    )
+    with _eager(), override_backups(commands=FakeBackupCommands(), settings=settings):
+        run_scheduled_backup.apply().get()
+    gitea_run = (await _runs(db))[-1]
+    assert (gitea_run.kind, gitea_run.status) == ("gitea", "failed")
+    assert gitea_run.error is not None and "找不到 Gitea 資料目錄" in gitea_run.error
+    [audit] = await _audits(db, gitea_run.id)
+    assert audit.action == "ops.backup.failed" and audit.details["kind"] == "gitea"
+    incidents = await _orm(
+        db,
+        select(Incident).where(
+            Incident.rule_code == "backup_failed",
+            Incident.target == "gitea",
+            Incident.status != "resolved",
+        ),
+    )
+    assert incidents and incidents[-1].title == "Gitea備份失敗"
 
 
 async def test_unexpected_error_is_recorded_as_failure(db: str) -> None:

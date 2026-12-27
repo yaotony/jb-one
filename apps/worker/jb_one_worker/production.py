@@ -31,6 +31,9 @@ worker 任務呼叫（`production_release.run_release`，P5-e2 #77），`rollbac
    部署並立即執行（上一版的容器還在跑就沿用）；第一次發布沒有上一版時只標失敗並移除這次啟動的
    正式容器。這是**部署當下**的回復；發布後觀察期的回復由 P7-h 呼叫 `rollback_production`。
 
+發布後的觀察期（P7-h #60，`jb_one_worker.observation`）在健康檢查連續失敗時呼叫
+`rollback_production(..., triggered_by="maintenance")`；它與部署的健康檢查共用 `fetch_app_health`。
+
 `rollback_production`＝`create_production_rollback`（檢查並建立 queued 的回復部署）＋在這個程序內
 執行：目標必須曾經在正式環境部署成功過、不能是目前的正式版本；同樣先備份、再 dry-run、再套用與
 切換。稽核：`application.production_deployed`／
@@ -568,6 +571,42 @@ class RuntimeDryRunStep:
         ctx.log.append(log_entry("info", "dry_run_passed", "dry-run 確認這次回復不會被擋下"))
 
 
+RUNTIME_UNAVAILABLE = "RUNTIME_UNAVAILABLE"
+
+
+async def fetch_app_health(
+    resources: DeployResources,
+    code: str,
+    *,
+    timeout_seconds: float,
+    environment: str = PRODUCTION,
+) -> AppHealth:
+    """runtime 的應用健康（`GET /runtime/internal/apps/{code}/health`）；部署的健康檢查與
+    觀察期（P7-h #60）共用。連不上 runtime 丟 `RuntimeCallError(RUNTIME_UNAVAILABLE)`，
+    HTTP 錯誤、格式錯誤也丟 `RuntimeCallError`。"""
+    path = APP_HEALTH_PATH_TEMPLATE.format(code=code)
+    try:
+        async with resources.client_factory() as client:
+            response = await client.get(
+                path,
+                params={"environment": environment},
+                headers=runtime_headers(resources),
+                timeout=timeout_seconds,
+            )
+    except httpx.HTTPError as exc:
+        raise RuntimeCallError(
+            RUNTIME_UNAVAILABLE, f"連不上 runtime（{type(exc).__name__}）"
+        ) from None
+    if response.status_code != 200:
+        raise RuntimeCallError(
+            f"HTTP_{response.status_code}", f"runtime 回 HTTP {response.status_code}"
+        )
+    try:
+        return AppHealth.model_validate(response.json()["data"])
+    except (ValueError, KeyError, TypeError, ValidationError):
+        raise RuntimeCallError("RUNTIME_INVALID_RESPONSE", "runtime 回應的格式不正確") from None
+
+
 class ProductionHealthStep:
     """runtime 的應用健康（schema 就緒、是目標版本、請求角色能查詢），重試 `PROD_HEALTH_CHECK_*`。
 
@@ -584,27 +623,7 @@ class ProductionHealthStep:
         self.timeout_seconds = resources.settings.prod_health_check_timeout_seconds
 
     async def _fetch(self, code: str) -> AppHealth:
-        path = APP_HEALTH_PATH_TEMPLATE.format(code=code)
-        try:
-            async with self._res.client_factory() as client:
-                response = await client.get(
-                    path,
-                    params={"environment": PRODUCTION},
-                    headers=runtime_headers(self._res),
-                    timeout=self.timeout_seconds,
-                )
-        except httpx.HTTPError as exc:
-            raise RuntimeCallError(
-                "RUNTIME_UNAVAILABLE", f"連不上 runtime（{type(exc).__name__}）"
-            ) from None
-        if response.status_code != 200:
-            raise RuntimeCallError(
-                f"HTTP_{response.status_code}", f"runtime 回 HTTP {response.status_code}"
-            )
-        try:
-            return AppHealth.model_validate(response.json()["data"])
-        except (ValueError, KeyError, TypeError, ValidationError):
-            raise RuntimeCallError("RUNTIME_INVALID_RESPONSE", "runtime 回應的格式不正確") from None
+        return await fetch_app_health(self._res, code, timeout_seconds=self.timeout_seconds)
 
     async def __call__(self, ctx: DeployContext) -> None:
         code = await _app_code(self._res, ctx.application_id)

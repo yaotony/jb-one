@@ -3,8 +3,8 @@
 - `acks_late`＋`prefetch 1`：長任務一次只拿一個，worker 中途死掉時訊息會重新派送
   （runner 只接手 queued 的任務，不會重複執行已在跑的任務）。
 - `CELERY_TASK_ALWAYS_EAGER=1`：在呼叫端同步執行（測試用）。
-- 佇列：`agents`（Agent 任務、應用部署 #82、QA 執行 P5-b1 #75，一般 worker；沒指定佇列的任務
-  走預設的 `agents`）、
+- 佇列：`agents`（Agent 任務、應用部署 #82、QA 執行 P5-b1 #75、觀察期與應用健康檢查 P7-h #60，
+  一般 worker；沒指定佇列的任務走預設的 `agents`）、
   `sandbox`（程式碼服務建置，只有 sandbox-worker 聽；P4-c #51；P4-f #54 的「啟動服務 container」
   也在這裡）、
   `ops`（備份、異常偵測、維運報告、弱點資料庫更新 P5-c #74，ops-worker 聽）。
@@ -27,6 +27,9 @@ TASK_ROUTES = {
     # 啟動程式碼服務的測試環境 container（P4-f #54）：要 Docker socket，只能在 sandbox-worker
     "jb_one.run_service_deploy": {"queue": SANDBOX_QUEUE},
     "jb_one.run_service_cleanup": {"queue": SANDBOX_QUEUE},
+    # 重啟服務 container（白名單動作）與觀察期的服務健康探測（P7-h #60）
+    "jb_one.run_service_restart": {"queue": SANDBOX_QUEUE},
+    "jb_one.run_service_probe": {"queue": SANDBOX_QUEUE},
 }
 
 
@@ -55,6 +58,7 @@ def create_celery_app() -> Celery:
             "jb_one_worker.build_tasks",
             "jb_one_worker.deploy_tasks",
             "jb_one_worker.release_tasks",
+            "jb_one_worker.observation_tasks",
             "jb_one_worker.qa_tasks",
             "jb_one_worker.service_deploy_tasks",
             "jb_one_worker.backups.tasks",

@@ -83,6 +83,7 @@ from app.services.release_events import (
     load_effects,
 )
 from app.services.release_gates import (
+    DESTRUCTIVE,
     DSL_ONLY,
     compute_change_class,
     dry_run_summary,
@@ -446,6 +447,8 @@ async def create_release(
         await session.rollback()
         raise AppError(409, ErrorCode.RELEASE_IN_PROGRESS, _IN_PROGRESS) from None
     evaluation.version.change_class = change_class
+    # 觀察期失敗時能不能自動回復（P7-h #60，ADR-0008）：破壞性變更交給人判斷
+    evaluation.version.rollback_safe = change_class != DESTRUCTIVE
 
     effects = ReleaseEffects(
         session,

@@ -285,6 +285,8 @@ worker 沒有 hot reload；改了 `apps/worker` 或 `apps/agent-engine` 要重�
 | `APPROVAL_OVERDUE_HOURS`、`APPROVAL_OVERDUE_SCAN_INTERVAL_SECONDS` | 24、300 | runtime | 簽核的某一關等待超過幾小時發 `approval.overdue`（同一關只提醒一次，換關重新計時；0＝不提醒、不啟動背景任務）；背景任務多久掃一次（秒，10～86400）。只掃測試與正式環境（P6-a2 #68） |
 | `RUNTIME_REPORT_STATEMENT_TIMEOUT_MS`、`RUNTIME_REPORT_MAX_ROWS`、`RUNTIME_REPORT_EXPORT_MAX_BYTES`、`RUNTIME_REPORT_PDF_FONT_PATH` | 10000、10000、10485760、空 | runtime | 報表（P6-e #66）：查詢的 `SET LOCAL statement_timeout`（毫秒）、最多幾列、匯出檔大小上限、PDF 內嵌字型（空白＝內建 CID 字型 MSung-Light），見 [OPERATIONS.md](OPERATIONS.md)「報表」 |
 | `QA_KEEP_SCHEMA`、`QA_SESSION_TTL_SECONDS` | false、7200 | runtime | true＝QA 結束時不刪 `app_<code>_qa` 與角色（保留到下一次 prepare，除錯用）；`prepare` 登記的身分夾具在 Redis 保留的秒數（過期後 `execute` 回 409 `QA_NOT_PREPARED`） |
+| `PROD_OBSERVATION_MINUTES`、`PROD_OBSERVATION_FAILURE_THRESHOLD`、`PROD_OBSERVATION_INTERVAL_SECONDS` | 10、3、60 | api、worker、ops-worker | 正式發布後的觀察期（P7-h #60）：觀察幾分鐘（0＝不觀察）、健康檢查連續失敗幾次就自動回復；這兩個是預設值，維運設定頁改過就以資料庫 `ops_settings.observation` 為準。間隔是 ops-worker beat 排 `jb_one.observe_production`（agents worker 執行）的秒數，改了要重啟 ops-worker。見 [OPERATIONS.md](OPERATIONS.md)「發布後的觀察期」 |
+| `GITEA_BACKUP_ENABLED`、`GITEA_DATA_DIR`、`GITEA_CONFIG_DIR` | true、`/data/gitea`、`/data/gitea-config` | ops-worker | 每日排程是否也打包 Gitea（P7-h #60）；兩個目錄是 ops-worker 唯讀掛載 volume `gitea-data`、`gitea-config` 的位置（compose 固定，不從 `.env` 讀）。見 [OPERATIONS.md](OPERATIONS.md)「Gitea 的備份與還原演練」 |
 | `APP_BACKUP_KEEP`、`APP_BACKUP_TIMEOUT_SECONDS` | 10、1800 | worker | 正式部署前的應用 schema 備份：每個應用保留最近幾份、worker 等 ops-worker 備份完成的上限（秒）；備份目錄沿用 ops-worker 的 `BACKUP_DIR`，檔案在 `<BACKUP_DIR>/apps/<應用代碼>/`，見 [OPERATIONS.md](OPERATIONS.md)「應用正式環境的備份與還原」 |
 | `NGINX_TLS_CERT_FILE`、`NGINX_TLS_KEY_FILE`、`NGINX_HTTP_PORT`、`NGINX_HTTPS_PORT`、`NGINX_EDGE_IP`、`EDGE_SUBNET` | 見 `.env.example`（憑證路徑必填） | compose（nginx 服務） | **只在 `docker-compose.prod.yml`**，開發環境沒有 Nginx；TLS 憑證主機路徑、對外 port、nginx 在 `edge` 網路的固定位址與子網（api、runtime 的 `FORWARDED_ALLOW_IPS` 只信任它），說明見 [`infrastructure/nginx/README.md`](../infrastructure/nginx/README.md) |
 | `CODE_SERVICE_REGISTRY`、`CODE_SERVICE_REPOSITORY_PREFIX`、`CODE_SERVICE_NETWORK` | `127.0.0.1:5001`、`jb-one-apps`、`jb-one-code-services` | sandbox-worker、compose | 正式 image 推去哪裡；服務 container 唯一連接的 internal 網路 |
@@ -596,10 +598,10 @@ JB_ONE_PHASE5_SMOKE=1 JB_ONE_PHASE5_PLATFORM=1 JB_ONE_PHASE5_WORKER_EXEC=1 \
 ```bash
 cd apps/api
 DATABASE_URL=postgresql+asyncpg://... uv run alembic -c ../../database/alembic.ini \
-  revision --autogenerate --rev-id 0030 -m "說明"
+  revision --autogenerate --rev-id 0032 -m "說明"
 ```
 
-目前最新是 `0030`（鏈為 `0001`～`0007` → `0009` → `0011`～`0016` → `0010` → `0017` → `0018` → `0019` → `0020` → `0021` → `0022` → `0023` → `0024` → `0025` → `0026` → `0027` → `0028` → `0029` → `0030`；`0010` 沿用先前保留的編號；`0008` 未使用（原本保留給 #69，#69 的 event_outbox 最後接在 main 之後編為 `0019`）；Phase 7 的四個 migration 整合時重編為 `0013`～`0016`；`0020` 是外部連線 #61、`0021` 是知識庫 #70、`0022` 是自動化流程 #62、`0023` 是通知 #63、`0024` 是資安掃描閘門 #74、`0025` 是應用正式環境 #139、`0026` 是發布申請 #77、`0027` 是 QA 執行 #75、`0028` 是 runtime 寫事件 outbox 的權限與 RLS #68、`0029` 是應用 API 金鑰與呼叫紀錄 #67、`0030` 是 Workflow Agent 的流程草稿欄位 #72），下一個用 `0031`，`down_revision` 接 `0030`。檢查產出的內容、把檔名改成英文 slug，更新 `docs/ERD.md`。應用啟動不會執行 migration。
+目前最新是 `0031`（鏈為 `0001`～`0007` → `0009` → `0011`～`0016` → `0010` → `0017` → `0018` → `0019` → `0020` → `0021` → `0022` → `0023` → `0024` → `0025` → `0026` → `0027` → `0028` → `0029` → `0030` → `0031`；`0010` 沿用先前保留的編號；`0008` 未使用（原本保留給 #69，#69 的 event_outbox 最後接在 main 之後編為 `0019`）；Phase 7 的四個 migration 整合時重編為 `0013`～`0016`；`0020` 是外部連線 #61、`0021` 是知識庫 #70、`0022` 是自動化流程 #62、`0023` 是通知 #63、`0024` 是資安掃描閘門 #74、`0025` 是應用正式環境 #139、`0026` 是發布申請 #77、`0027` 是 QA 執行 #75、`0028` 是 runtime 寫事件 outbox 的權限與 RLS #68、`0029` 是應用 API 金鑰與呼叫紀錄 #67、`0030` 是 Workflow Agent 的流程草稿欄位 #72、`0031` 是發布觀察期與異常通知待寄清單 #60），下一個用 `0032`，`down_revision` 接 `0031`。檢查產出的內容、把檔名改成英文 slug，更新 `docs/ERD.md`。應用啟動不會執行 migration。
 
 ## 外部連線本機設定與 rekey 指令（#61）
 

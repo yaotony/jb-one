@@ -6,6 +6,11 @@
   白名單本身固定在程式碼（`app.services.remediation.registry`），這裡**不能新增動作**——
   `update_settings` 遇到不認得的代碼丟 `UnknownActionError`（API 400）。
 - `hourly_limit` 為 null 表示沿用 `hourly_limit_default`（動作模組也可以宣告自己的預設）。
+- `observation`（P7-h #60）：正式發布後的觀察期 `{minutes, failure_threshold}`；沒有那一列時用
+  `PROD_OBSERVATION_MINUTES`（預設 10，0＝不觀察）、`PROD_OBSERVATION_FAILURE_THRESHOLD`（預設 3）。
+- `notification_routing`（P7-h #60）：異常嚴重度對應的通知管道與 Teams／Email 用的外部連線，
+  格式與預設見 `app.services.notification_routing`。指定的連線必須存在且類型正確（否則
+  `InvalidSettingError`，API 422）。
 """
 
 from __future__ import annotations
@@ -21,20 +26,48 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.ops_config import OpsConfig
-from app.models import OpsSetting
+from app.models import ExternalConnection, OpsSetting
+from app.services.notification_routing import (
+    CONNECTION_TYPES,
+    ROUTING_KEY,
+    NotificationRouting,
+    merge_routing,
+    parse_routing,
+)
 from app.services.remediation.registry import ACTIONS
 
 AUTO_REMEDIATION_KEY = "auto_remediation_enabled"
 HOURLY_LIMIT_KEY = "hourly_limit_default"
 ACTIONS_KEY = "actions"
+OBSERVATION_KEY = "observation"
 HOURLY_LIMIT_MIN = 1
 HOURLY_LIMIT_MAX = 20
+OBSERVATION_MINUTES_MAX = 1440
+OBSERVATION_THRESHOLD_MIN = 1
+OBSERVATION_THRESHOLD_MAX = 20
 
 
 class UnknownActionError(Exception):
     def __init__(self, codes: list[str]) -> None:
         super().__init__(f"不在白名單裡的動作：{', '.join(codes)}")
         self.codes = codes
+
+
+class InvalidSettingError(Exception):
+    """設定值不合法（例如通知路由指定的連線不存在或類型不對）；API 回 422。"""
+
+    def __init__(self, field: str, message: str) -> None:
+        super().__init__(message)
+        self.field = field
+        self.message = message
+
+
+@dataclass(frozen=True)
+class ObservationSettings:
+    """正式發布後的觀察期（P7-h #60）。`minutes` 為 0 表示不觀察。"""
+
+    minutes: int
+    failure_threshold: int
 
 
 @dataclass(frozen=True)
@@ -50,6 +83,10 @@ class RemediationSettings:
     actions: dict[str, ActionSetting] = field(default_factory=dict)
     updated_at: datetime | None = None
     updated_by: uuid.UUID | None = None
+    observation: ObservationSettings = field(
+        default_factory=lambda: ObservationSettings(minutes=10, failure_threshold=3)
+    )
+    notification_routing: NotificationRouting = field(default_factory=NotificationRouting)
 
     def action(self, code: str) -> ActionSetting:
         return self.actions.get(code, ActionSetting())
@@ -78,6 +115,31 @@ def _limit(value: Any) -> int | None:
     return None
 
 
+def _int_in(value: Any, low: int, high: int) -> int | None:
+    if isinstance(value, int) and not isinstance(value, bool):
+        return min(max(value, low), high)
+    return None
+
+
+def _observation(value: Any, config: OpsConfig) -> ObservationSettings:
+    data = value if isinstance(value, dict) else {}
+    minutes = _int_in(data.get("minutes"), 0, OBSERVATION_MINUTES_MAX)
+    threshold = _int_in(
+        data.get("failure_threshold"), OBSERVATION_THRESHOLD_MIN, OBSERVATION_THRESHOLD_MAX
+    )
+    return ObservationSettings(
+        minutes=config.prod_observation_minutes if minutes is None else minutes,
+        failure_threshold=config.prod_observation_failure_threshold
+        if threshold is None
+        else threshold,
+    )
+
+
+async def load_observation(session: AsyncSession, config: OpsConfig) -> ObservationSettings:
+    row = await session.get(OpsSetting, OBSERVATION_KEY)
+    return _observation(None if row is None else row.value, config)
+
+
 async def load_settings(session: AsyncSession, config: OpsConfig) -> RemediationSettings:
     rows = {row.key: row for row in await session.scalars(select(OpsSetting))}
     auto = rows.get(AUTO_REMEDIATION_KEY)
@@ -101,6 +163,12 @@ async def load_settings(session: AsyncSession, config: OpsConfig) -> Remediation
         actions=actions,
         updated_at=None if latest is None else latest.updated_at,
         updated_by=None if latest is None else latest.updated_by,
+        observation=_observation(
+            rows[OBSERVATION_KEY].value if OBSERVATION_KEY in rows else None, config
+        ),
+        notification_routing=parse_routing(
+            rows[ROUTING_KEY].value if ROUTING_KEY in rows else None
+        ),
     )
 
 
@@ -109,6 +177,24 @@ class SettingsPatch:
     auto_remediation_enabled: bool | None = None
     hourly_limit_default: int | None = None
     actions: Mapping[str, Mapping[str, Any]] | None = None
+    observation: Mapping[str, int] | None = None
+    notification_routing: Mapping[str, Any] | None = None
+
+
+async def _check_connection(
+    session: AsyncSession, channel: str, connection_id: uuid.UUID | None
+) -> None:
+    if connection_id is None:
+        return
+    row = await session.get(ExternalConnection, connection_id)
+    field_name = f"notification_routing.{channel}_connection_id"
+    if row is None:
+        raise InvalidSettingError(field_name, "找不到這條外部連線")
+    expected = CONNECTION_TYPES[channel]
+    if row.type != expected:
+        raise InvalidSettingError(
+            field_name, f"{channel} 通知需要 {expected} 類型的連線（這條是 {row.type}）"
+        )
 
 
 async def _upsert(session: AsyncSession, key: str, value: Any, user_id: uuid.UUID | None) -> None:
@@ -179,6 +265,49 @@ async def update_settings(
                     changes.append({"field": f"actions.{code}.{key}", "from": before, "to": after})
         if any(c["field"].startswith(f"{ACTIONS_KEY}.") for c in changes):
             await _upsert(session, ACTIONS_KEY, merged, user_id)
+    if patch.observation:
+        before_obs = {
+            "minutes": current.observation.minutes,
+            "failure_threshold": current.observation.failure_threshold,
+        }
+        after_obs = {**before_obs, **dict(patch.observation)}
+        for key in ("minutes", "failure_threshold"):
+            if before_obs[key] != after_obs[key]:
+                changes.append(
+                    {
+                        "field": f"{OBSERVATION_KEY}.{key}",
+                        "from": before_obs[key],
+                        "to": after_obs[key],
+                    }
+                )
+        if after_obs != before_obs:
+            await _upsert(session, OBSERVATION_KEY, after_obs, user_id)
+    if patch.notification_routing:
+        routing = merge_routing(current.notification_routing, patch.notification_routing)
+        await _check_connection(session, "teams", routing.teams_connection_id)
+        await _check_connection(session, "email", routing.email_connection_id)
+        before_value = current.notification_routing.as_value()
+        after_value = routing.as_value()
+        for severity, channels in after_value["severities"].items():
+            if before_value["severities"][severity] != channels:
+                changes.append(
+                    {
+                        "field": f"{ROUTING_KEY}.severities.{severity}",
+                        "from": before_value["severities"][severity],
+                        "to": channels,
+                    }
+                )
+        for key in ("teams_connection_id", "email_connection_id"):
+            if before_value[key] != after_value[key]:
+                changes.append(
+                    {
+                        "field": f"{ROUTING_KEY}.{key}",
+                        "from": before_value[key],
+                        "to": after_value[key],
+                    }
+                )
+        if after_value != before_value:
+            await _upsert(session, ROUTING_KEY, after_value, user_id)
     await session.flush()
     session.expire_all()
     return await load_settings(session, config), changes

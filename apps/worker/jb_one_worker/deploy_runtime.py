@@ -22,6 +22,10 @@ event loop 裡呼叫（`_async.run_sync` 在測試中會開新執行緒與新 lo
   volume），結果從 Redis 讀（`APP_BACKUP_*`）；
 - `PROD_HEALTH_CHECK_RETRIES`、`PROD_HEALTH_CHECK_TIMEOUT_SECONDS`：正式部署的健康檢查
   （runtime 的應用健康＋各服務的 health_path）。
+
+觀察期與應用健康檢查（P7-h #60，`jb_one_worker.observation`）另外用
+`dispatch_service_probe(job)`：把一輪服務健康探測派到 sandbox 佇列（一般 worker 連不到
+code-services 網路）。
 """
 
 from __future__ import annotations
@@ -43,6 +47,7 @@ ClientFactory = Callable[[], AbstractAsyncContextManager[httpx.AsyncClient]]
 DispatchServiceDeploy = Callable[[dict[str, Any]], None]
 DispatchServiceCleanup = Callable[[dict[str, Any]], None]
 DispatchAppBackup = Callable[[dict[str, Any]], None]
+DispatchServiceProbe = Callable[[dict[str, Any]], None]
 
 
 class DeployWorkerSettings(DatabaseSettings):
@@ -155,6 +160,12 @@ def default_dispatch_app_backup(job: dict[str, Any]) -> None:
     enqueue_app_backup(job)
 
 
+def default_dispatch_service_probe(job: dict[str, Any]) -> None:
+    from jb_one_worker.service_deploy_tasks import enqueue_service_probe
+
+    enqueue_service_probe(job)
+
+
 @dataclass
 class _Overrides:
     settings: DeployWorkerSettings | None = None
@@ -162,6 +173,7 @@ class _Overrides:
     dispatch_service_deploy: DispatchServiceDeploy | None = None
     dispatch_service_cleanup: DispatchServiceCleanup | None = None
     dispatch_app_backup: DispatchAppBackup | None = None
+    dispatch_service_probe: DispatchServiceProbe | None = None
 
 
 _overrides = _Overrides()
@@ -175,6 +187,7 @@ def override_deploy_runtime(
     dispatch_service_deploy: DispatchServiceDeploy | None = None,
     dispatch_service_cleanup: DispatchServiceCleanup | None = None,
     dispatch_app_backup: DispatchAppBackup | None = None,
+    dispatch_service_probe: DispatchServiceProbe | None = None,
 ) -> Iterator[None]:
     """測試用：在 with 區塊內換掉設定、runtime 的 HTTP client、服務 container 與應用備份的派送。"""
     previous = _Overrides(
@@ -183,12 +196,14 @@ def override_deploy_runtime(
         _overrides.dispatch_service_deploy,
         _overrides.dispatch_service_cleanup,
         _overrides.dispatch_app_backup,
+        _overrides.dispatch_service_probe,
     )
     _overrides.settings = settings
     _overrides.client_factory = client_factory
     _overrides.dispatch_service_deploy = dispatch_service_deploy
     _overrides.dispatch_service_cleanup = dispatch_service_cleanup
     _overrides.dispatch_app_backup = dispatch_app_backup
+    _overrides.dispatch_service_probe = dispatch_service_probe
     try:
         yield
     finally:
@@ -197,6 +212,7 @@ def override_deploy_runtime(
         _overrides.dispatch_service_deploy = previous.dispatch_service_deploy
         _overrides.dispatch_service_cleanup = previous.dispatch_service_cleanup
         _overrides.dispatch_app_backup = previous.dispatch_app_backup
+        _overrides.dispatch_service_probe = previous.dispatch_service_probe
 
 
 @dataclass
@@ -209,6 +225,7 @@ class DeployResources:
     dispatch_service_deploy: DispatchServiceDeploy = default_dispatch_service_deploy
     dispatch_service_cleanup: DispatchServiceCleanup = default_dispatch_service_cleanup
     dispatch_app_backup: DispatchAppBackup = default_dispatch_app_backup
+    dispatch_service_probe: DispatchServiceProbe = default_dispatch_service_probe
 
 
 @asynccontextmanager
@@ -230,6 +247,9 @@ async def open_deploy_resources() -> AsyncIterator[DeployResources]:
                 _overrides.dispatch_service_cleanup or default_dispatch_service_cleanup
             ),
             dispatch_app_backup=_overrides.dispatch_app_backup or default_dispatch_app_backup,
+            dispatch_service_probe=(
+                _overrides.dispatch_service_probe or default_dispatch_service_probe
+            ),
         )
     finally:
         await redis.aclose()

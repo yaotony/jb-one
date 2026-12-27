@@ -31,6 +31,9 @@ from jb_one_worker.service_deploys import (
     ServiceDeployJob,
     ServiceDeployResources,
     ServiceDeploySettings,
+    ServiceProbeJob,
+    ServiceProbeTarget,
+    ServiceRestartJob,
     generation_key,
 )
 
@@ -319,3 +322,141 @@ async def test_production_health_check_retries() -> None:
     result = await deployer.deploy(job)
     assert result["status"] == "succeeded" and runtime.attempts == 3
     assert all(call.endswith(":7") for call in runtime.calls if call.startswith("health:"))
+
+
+# ---- 重啟與探測（P7-h #60）----
+
+PROD = "jb-one-svc-prod-111111111111111111"
+
+
+async def _seed_prod(runtime: FakeContainerRuntime, name: str = PROD) -> None:
+    await runtime.start(
+        ContainerSpec(
+            name=name,
+            image="img",
+            port=8000,
+            network="svc-net",
+            environment={},
+            labels={
+                LABEL_CODE_SERVICE: "1",
+                LABEL_APP: CODE,
+                LABEL_SERVICE: "report_api",
+                LABEL_ENVIRONMENT: "production",
+            },
+        )
+    )
+    runtime.started.clear()
+    runtime.calls.clear()
+
+
+def _restart_job(**overrides: Any) -> ServiceRestartJob:
+    values: dict[str, Any] = {
+        "job_id": "restart-job",
+        "app_code": CODE,
+        "environment": "production",
+        "service": "report_api",
+        "container_name": PROD,
+        "port": 8000,
+        "health_path": "/healthz",
+        "deadline": time.time() + 60,
+        "health_retries": 2,
+        "health_timeout_seconds": 1,
+    }
+    values.update(overrides)
+    return ServiceRestartJob.model_validate(values)
+
+
+async def test_restart_restarts_matching_container_and_checks_health() -> None:
+    runtime = FakeContainerRuntime(unhealthy={"report_api": "HTTP 503"})
+    await _seed_prod(runtime)
+    runtime.stop(PROD)
+    result = await ServiceDeployer(_resources(runtime)).restart(_restart_job())
+    assert result["status"] == "succeeded", result
+    assert runtime.calls == [f"restart:{PROD}", f"health:http://{PROD}:8000/healthz"]
+    assert runtime.containers[PROD].running and runtime.restarted == [PROD]
+    assert result["services"]["report_api"]["status"] == "healthy"
+
+
+async def test_restart_refuses_container_with_other_labels() -> None:
+    runtime = FakeContainerRuntime()
+    await _seed_prod(runtime)
+    deployer = ServiceDeployer(_resources(runtime))
+    # 環境不同（測試環境的工作不能重啟正式 container）
+    result = await deployer.restart(_restart_job(environment="test"))
+    assert result["status"] == "failed" and result["error_code"] == "SERVICE_CONTAINER_NOT_FOUND"
+    # 服務名稱不同
+    result = await deployer.restart(_restart_job(service="other_api"))
+    assert result["error_code"] == "SERVICE_CONTAINER_NOT_FOUND"
+    # 名稱不同（不在這個應用）
+    result = await deployer.restart(
+        _restart_job(container_name="jb-one-svc-prod-222222222222222222")
+    )
+    assert result["error_code"] == "SERVICE_CONTAINER_NOT_FOUND"
+    assert runtime.restarted == []
+
+
+async def test_restart_reports_failures_and_expired_jobs() -> None:
+    runtime = FakeContainerRuntime(restart_errors={"report_api": "daemon error"})
+    await _seed_prod(runtime)
+    deployer = ServiceDeployer(_resources(runtime))
+    result = await deployer.restart(_restart_job())
+    assert result["error_code"] == "SERVICE_START_FAILED" and "daemon error" in result["message"]
+
+    runtime.restart_errors.clear()
+    result = await deployer.restart(_restart_job(deadline=time.time() - 1))
+    assert result["error_code"] == "SERVICE_DEPLOY_EXPIRED" and runtime.restarted == []
+
+    class AlwaysBad(FakeContainerRuntime):
+        async def check_health(self, url: str, timeout_seconds: float) -> HealthResult:
+            await super().check_health(url, timeout_seconds)
+            return HealthResult(False, "HTTP 500")
+
+    still_bad = AlwaysBad()
+    await _seed_prod(still_bad)
+    result = await ServiceDeployer(_resources(still_bad)).restart(_restart_job())
+    assert result["error_code"] == "SERVICE_HEALTH_CHECK_FAILED"
+    assert result["services"]["report_api"]["status"] == "unhealthy"
+
+
+def test_restart_job_rejects_foreign_container_names() -> None:
+    with pytest.raises(ValidationError):
+        _restart_job(container_name="postgres")
+    with pytest.raises(ValidationError):
+        _restart_job(health_path="http://evil/")
+
+
+async def test_probe_checks_each_target_once_without_touching_containers() -> None:
+    runtime = FakeContainerRuntime()
+    await _seed_prod(runtime)
+    await _seed_prod(runtime, "jb-one-svc-prod-333333333333333333")
+    runtime.stop("jb-one-svc-prod-333333333333333333")
+    job = ServiceProbeJob(
+        job_id="probe",
+        deadline=time.time() + 30,
+        timeout_seconds=1,
+        targets=[
+            ServiceProbeTarget(
+                app_code=CODE,
+                service="report_api",
+                container_name=PROD,
+                port=8000,
+                health_path="/healthz",
+            ),
+            ServiceProbeTarget(
+                app_code="other_app",
+                service="page",
+                container_name="jb-one-svc-prod-333333333333333333",
+                port=3000,
+                health_path="/",
+            ),
+        ],
+    )
+    result = await ServiceDeployer(_resources(runtime)).probe(job)
+    assert result["status"] == "succeeded"
+    assert result["results"][f"{CODE}/report_api"] == {"ok": True, "detail": "HTTP 200"}
+    assert result["results"]["other_app/page"]["ok"] is False
+    assert all(call.startswith("health:") for call in runtime.calls)
+    expired = await ServiceDeployer(_resources(runtime)).probe(
+        job.model_copy(update={"deadline": time.time() - 1})
+    )
+    assert expired == {"status": "expired", "results": {}}

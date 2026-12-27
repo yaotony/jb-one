@@ -122,7 +122,7 @@ _避免使用_：發布單、上線申請。
 
 ## 回復
 
-把環境退回先前的版本。測試環境：手動切回任一舊的 `app_versions`（`POST /applications/{id}/environments/test/rollback`），以及部署健康檢查失敗時的「自動退回」。正式環境：內部函式 `rollback_production` 把 `current_version_id` 切回曾在正式環境成功過的版本，三種來源——正式部署當下失敗的「自動退回」（P5-e1）、觀察期內告警的回復（P7-h）、Project owner 或 IT Admin 在畫面或 `POST /applications/{id}/environments/production/rollback` 做的手動回復（P5-e2，原因必填）；**只切版本指標與程式碼服務的 image，不還原資料**（ADR-0020）。
+把環境退回先前的版本。測試環境：手動切回任一舊的 `app_versions`（`POST /applications/{id}/environments/test/rollback`），以及部署健康檢查失敗時的「自動退回」。正式環境：內部函式 `rollback_production` 把 `current_version_id` 切回曾在正式環境成功過的版本，三種來源——正式部署當下失敗的「自動退回」（P5-e1）、發布觀察期內健康檢查連續失敗的自動回復（P7-h #60，`triggered_by=maintenance`；`rollback_safe=false` 的版本只開異常不回復）、Project owner 或 IT Admin 在畫面或 `POST /applications/{id}/environments/production/rollback` 做的手動回復（P5-e2，原因必填）；**只切版本指標與程式碼服務的 image，不還原資料**（ADR-0020）。
 
 _避免使用_：Rollback（中文文件裡統一用「回復」，API 路徑維持 `/rollback`）。
 
@@ -441,3 +441,13 @@ _避免使用_：事件單、工單、ticket（ticket 是 SSE 的一次性憑證
 ## 靜音時段
 
 某條告警規則的一段時間（例如排程維護），期間內異常照常記錄，但不通知。
+
+## 觀察期
+
+正式發布（不是回復）成功後的一段時間（預設 10 分鐘，維運設定可改，0＝不觀察），平台每分鐘檢查 Metadata Runtime 的應用健康與各程式碼服務的健康；連續失敗達門檻（預設 3 次）就自動[回復](#回復)到發布前的版本（`triggered_by=maintenance`）。版本 `rollback_safe=false`（含破壞性變更）或第一次發布只開 critical 異常、通知 Project owner 與 IT Admin，不回復（ADR-0008、P7-h #60；資料表 `deployment_observations`）。
+
+_避免使用_：灰度期、試用期。
+
+## 通知路由
+
+異常嚴重度對應的通知管道（平台內通知、Teams、Email），IT Admin 在維運設定頁設定；預設 critical／high 三個都送、medium／low 只送平台內。Teams／Email 由 ops-worker 寄出（P7-h #60）。

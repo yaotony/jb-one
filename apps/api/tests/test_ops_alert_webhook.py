@@ -236,15 +236,18 @@ async def test_batch_processes_each_alert(db: str, make_auth_client: ClientFacto
 # ---- 通知與靜音 ----
 
 
-async def test_critical_and_high_notify_managers_medium_does_not(
+async def test_notifications_follow_severity_routing(
     db: str, make_auth_client: ClientFactory
 ) -> None:
+    """P7-h #60：預設路由 critical／high 平台內＋Teams＋Email、medium／low 只有平台內
+    （#48 時 medium 不通知；沒有指定 Teams／Email 連線時只送平台內）。"""
     admin = await create_user(db, roles=(IT_ADMIN,))
     async with make_auth_client(configure=ops_configure()) as client:
         await post_alerts(client, alert("service_unhealthy", target=unique_target()))
         await post_alerts(client, alert("queue_backlog", target=unique_target()))  # medium
     notes = await notifications_of(db, admin.id)
-    assert len(notes) == 1
+    assert sorted(n.severity or "" for n in notes) == ["critical", "medium"]
+    notes = [n for n in notes if n.severity == "critical"]
     assert notes[0].severity == "critical"
     assert notes[0].category == "incident"
     assert notes[0].title.startswith("［嚴重］")

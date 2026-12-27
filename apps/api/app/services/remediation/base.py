@@ -5,15 +5,18 @@
 | 屬性／方法 | 意義 |
 |---|---|
 | `code`、`name`、`description` | 代碼與人話說明（API、前端、給 Agent 的清單都用它） |
-| `target_type`、`target_hint` | 目標類型（agent_task／queue／attachment_temp）與 target 該填什麼 |
+| `target_type`、`target_hint` | 目標類型（見 `TargetType`）與 target 該填什麼 |
 | `default_hourly_limit` | 每小時上限預設（None＝沿用 `ops_settings.hourly_limit_default`） |
 | `suggest_target(incident)` | 從異常紀錄推導建議的 target（沒有就 None） |
 | `precheck(ctx)` | 動作前驗證（不能做或不需要做就回 ok=False，**不會執行**） |
 | `execute(ctx)` | 執行；要在 commit 之後才能做的事（例如排入 Celery）放 `after_commit` |
 | `verify(ctx)` | 動作後驗證（通過才把異常轉 resolved） |
 
-動作只能透過既有的服務（`task_controls`、Redis、附件儲存）做事，**不直接呼叫 Docker API、
-不查正式資料**；註冊表（`registry.ACTIONS`）固定在程式碼，API 只能啟用／停用與調上限。
+動作只能透過既有的服務（`task_controls`、Redis、附件儲存、P4-f／P5 的部署服務）做事，
+**不直接呼叫 Docker API、不查正式資料**：重啟程式碼服務是派工作給 sandbox-worker 的
+`ServiceDeployer.restart`（`dispatch_service_restart`），回復測試環境是用部署服務的
+`prepare_test_deployment` 建部署再交給部署任務（`enqueue_deployment`）；註冊表
+（`registry.ACTIONS`）固定在程式碼，API 只能啟用／停用與調上限。
 執行流程（白名單、總開關、上限、時間軸、稽核）在 `service.run_action`，人工與 Agent 共用。
 """
 
@@ -32,7 +35,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import Incident
 
-TargetType = Literal["agent_task", "queue", "attachment_temp"]
+TargetType = Literal["agent_task", "queue", "attachment_temp", "code_service", "test_environment"]
+DEFAULT_SERVICE_DEPLOY_PREFIX = "jb-one:service-deploys"
 
 
 def _now() -> datetime:
@@ -50,6 +54,13 @@ class RemediationDeps:
     task_key_prefix: str
     enqueue_agent_task: Callable[[uuid.UUID], None]
     now: Callable[[], datetime] = _now
+    # P7-h #60：重啟程式碼服務（派到 sandbox 佇列）與回復測試環境（交給部署任務）
+    dispatch_service_restart: Callable[[dict[str, Any]], None] | None = None
+    enqueue_deployment: Callable[[uuid.UUID], None] | None = None
+    service_deploy_key_prefix: str = DEFAULT_SERVICE_DEPLOY_PREFIX
+    # 動作後驗證最多等多久（秒）、輪詢間隔（重啟的健康檢查、回復部署的結果）
+    action_wait_seconds: float = 120.0
+    action_poll_seconds: float = 2.0
 
 
 @dataclass

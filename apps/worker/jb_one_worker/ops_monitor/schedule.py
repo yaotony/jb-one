@@ -6,6 +6,9 @@
   沒變且上次 reload 成功就不動作）；IT Admin 改規則時 API 也會立刻排一次。
 - `jb_one.ops.purge_api_calls`：每小時刪除超過 `API_CALL_RETENTION_DAYS` 天的應用 API 金鑰呼叫紀錄
   （P6-d2 #67）。
+- `jb_one.observe_production`（P7-h #60）：每 `PROD_OBSERVATION_INTERVAL_SECONDS` 秒一輪觀察期與應用
+  健康檢查。**排到 `agents` 佇列**（一般 worker 執行；它有 runtime 內部介面與正式回復的設定），
+  beat 仍在 ops-worker；`expires` 等於間隔，worker 忙不過來時舊的一輪直接丟掉。
 """
 
 from __future__ import annotations
@@ -23,6 +26,9 @@ SYNC_ENTRY = "ops-sync-alert-rules"
 PURGE_API_CALLS = "jb_one.ops.purge_api_calls"
 PURGE_API_CALLS_ENTRY = "ops-purge-api-calls"
 PURGE_API_CALLS_INTERVAL_SECONDS = 3600
+OBSERVE_PRODUCTION = "jb_one.observe_production"
+OBSERVE_ENTRY = "app-observation"
+AGENTS_QUEUE = "agents"
 
 
 def ops_monitor_celery_settings(config: OpsConfig) -> dict[str, Any]:
@@ -43,6 +49,14 @@ def ops_monitor_celery_settings(config: OpsConfig) -> dict[str, Any]:
                 "task": PURGE_API_CALLS,
                 "schedule": timedelta(seconds=PURGE_API_CALLS_INTERVAL_SECONDS),
                 "options": {"queue": OPS_QUEUE, "expires": PURGE_API_CALLS_INTERVAL_SECONDS},
+            },
+            OBSERVE_ENTRY: {
+                "task": OBSERVE_PRODUCTION,
+                "schedule": timedelta(seconds=config.prod_observation_interval_seconds),
+                "options": {
+                    "queue": AGENTS_QUEUE,
+                    "expires": config.prod_observation_interval_seconds,
+                },
             },
         },
     }

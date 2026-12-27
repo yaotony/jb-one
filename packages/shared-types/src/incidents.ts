@@ -391,7 +391,12 @@ export interface PlatformNotification {
 
 // ---- 維運設定（GET／PUT /ops/settings，#57） ----
 
-export type RemediationTargetType = "agent_task" | "queue" | "attachment_temp";
+export type RemediationTargetType =
+  | "agent_task"
+  | "queue"
+  | "attachment_temp"
+  | "code_service"
+  | "test_environment";
 
 export interface RemediationActionSetting {
   code: string;
@@ -404,6 +409,25 @@ export interface RemediationActionSetting {
   effective_hourly_limit: number;
 }
 
+export type NotifyChannel = "in_app" | "teams" | "email";
+export type NotifySeverity = "critical" | "high" | "medium" | "low";
+
+export interface ObservationSetting {
+  /** 正式發布成功後的觀察期分鐘數；0＝不觀察（0～1440） */
+  minutes: number;
+  /** 健康檢查連續失敗幾次就自動回復（或開異常）（1～20） */
+  failure_threshold: number;
+}
+
+export interface NotificationRouting {
+  /** 每個嚴重度要送的管道 */
+  severities: Record<NotifySeverity, NotifyChannel[]>;
+  /** 必須是 `teams_webhook` 連線；null＝不送 Teams */
+  teams_connection_id: string | null;
+  /** 必須是 `smtp` 連線；null＝不送 Email */
+  email_connection_id: string | null;
+}
+
 export interface OpsSettings {
   /** false＝「暫停自動修復」：Agent 只診斷不動手（人工按仍可執行） */
   auto_remediation_enabled: boolean;
@@ -411,6 +435,8 @@ export interface OpsSettings {
   hourly_limit_default: number;
   /** 白名單固定在程式碼，只能啟用／停用與調上限，不能新增 */
   actions: RemediationActionSetting[];
+  observation: ObservationSetting;
+  notification_routing: NotificationRouting;
   maintenance_agent: { code: "A12"; status: "enabled" | "disabled"; implemented: boolean };
   updated_at: string | null;
   updated_by: string | null;
@@ -420,4 +446,8 @@ export interface OpsSettingsUpdate {
   auto_remediation_enabled?: boolean;
   hourly_limit_default?: number;
   actions?: Record<string, { enabled?: boolean; hourly_limit?: number | null }>;
+  observation?: Partial<ObservationSetting>;
+  notification_routing?: Partial<Omit<NotificationRouting, "severities">> & {
+    severities?: Partial<Record<NotifySeverity, NotifyChannel[]>>;
+  };
 }

@@ -239,6 +239,17 @@ export const opsSettings = (over: Partial<OpsSettings> = {}): OpsSettings => ({
       effective_hourly_limit: 3,
     },
   ],
+  observation: { minutes: 10, failure_threshold: 3 },
+  notification_routing: {
+    severities: {
+      critical: ["in_app", "teams", "email"],
+      high: ["in_app", "teams", "email"],
+      medium: ["in_app"],
+      low: ["in_app"],
+    },
+    teams_connection_id: null,
+    email_connection_id: null,
+  },
   maintenance_agent: { code: "A12", status: "enabled", implemented: true },
   updated_at: "2026-12-24T00:00:00Z",
   updated_by: null,

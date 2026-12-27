@@ -13,7 +13,13 @@
 | `task_stuck` | 父任務 id | 卡住的那次執行（agent_executions.id）；之後每次掃描只更新 last_seen |
 | `agent_consecutive_failures` | agent_code | 最新一次失敗的執行；之後每多失敗一次 +1 |
 | `gateway_circuit_open` | provider | 呼叫端給（worker 以 Redis 鎖確保同一次熔斷只回報一次） |
-| `backup_failed` | 備份種類（postgres） | 備份紀錄 id |
+| `backup_failed` | 備份種類（postgres、gitea） | 備份紀錄 id |
+| `app_unhealthy`（P7-h #60） | `production/<應用代碼>` | 這一段連續失敗的開始時間 |
+| `code_service_unhealthy`（P7-h #60） | `production/<應用代碼>/<服務>` | 同上 |
+| `app_observation_failed`（P7-h #60） | `production/<應用代碼>` | 觀察期紀錄 id |
+
+應用層的三條由 `jb_one_worker.observation` 每一輪檢查呼叫（`report_app_health`）；恢復時呼叫
+`recover_app_health`（只標「來源已恢復」，不關閉異常，與 Alertmanager 的恢復相同）。
 """
 
 from __future__ import annotations
@@ -35,7 +41,13 @@ from app.services.alert_rule_catalog import (
     TASK_STUCK,
 )
 from app.services.alert_rules import effective_thresholds, load_rule
-from app.services.incidents import IncidentSignal, PendingEvent, ReportOutcome, report_incident
+from app.services.incidents import (
+    IncidentSignal,
+    PendingEvent,
+    ReportOutcome,
+    mark_recovered,
+    report_incident,
+)
 
 logger = get_logger(__name__)
 
@@ -237,3 +249,61 @@ async def report_circuit_open(
         ),
     )
     return _events(outcome)
+
+
+# ---- 應用層健康（P7-h #60）----
+
+
+async def rule_enabled(session: AsyncSession, code: str) -> bool:
+    return await _thresholds(session, code) is not None
+
+
+async def failure_threshold(session: AsyncSession, code: str) -> int | None:
+    """`app_unhealthy`／`code_service_unhealthy` 的連續失敗門檻；規則停用回 None。"""
+    thresholds = await _thresholds(session, code)
+    if thresholds is None:
+        return None
+    return max(1, int(thresholds.get("count", 3)))
+
+
+async def report_app_health(
+    session: AsyncSession,
+    *,
+    rule_code: str,
+    target: str,
+    application_id: uuid.UUID,
+    title: str,
+    summary: str,
+    occurrence_key: str,
+    details: dict[str, object],
+) -> ReportOutcome | None:
+    """應用層的三條規則共用；規則停用時略過（回 None）。"""
+    if not await rule_enabled(session, rule_code):
+        return None
+    definition = RULES_BY_CODE[rule_code]
+    return await report_safely(
+        session,
+        IncidentSignal(
+            rule_code=rule_code,
+            target=target,
+            title=title,
+            summary=summary,
+            service=definition.service,
+            application_id=application_id,
+            occurrence_key=occurrence_key,
+            details=details,
+        ),
+    )
+
+
+async def recover_app_health(
+    session: AsyncSession, rule_code: str, target: str
+) -> list[PendingEvent]:
+    """健康檢查恢復：未關閉的異常標「來源已恢復」（不關閉）。"""
+    try:
+        async with session.begin_nested():
+            event = await mark_recovered(session, rule_code, target)
+    except Exception:
+        logger.exception("internal_incident_recover_failed", rule_code=rule_code)
+        return []
+    return [] if event is None else [event]

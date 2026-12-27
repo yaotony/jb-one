@@ -32,6 +32,16 @@ container（沒有環境標籤的舊 container 視為 test）。正式環境的�
   就放棄，只移除自己新建的 container，不碰其他的。
 - 工作另有期限（`deadline`＝部署步驟的等待上限），排隊太久過了期限就直接放棄。
 - 同一個應用的啟動與清理以 Redis 鎖（`<prefix>:lock:<應用代碼>`）排成一列。
+
+**重啟與探測**（P7-h #60）：
+
+- `ServiceDeployer.restart(ServiceRestartJob)`：Maintenance Agent 的白名單動作「重啟不健康的程式碼
+  服務」（`restart_code_service`）派來的工作。同一把應用鎖；只重啟**標籤相符**（同應用、同環境、
+  同服務、名稱相同）的既有 container，重啟後照部署的規則做健康檢查；結果寫 Redis，動作的驗證步驟
+  輪詢它。不建立、不移除、不換 image。
+- `ServiceDeployer.probe(ServiceProbeJob)`：觀察期與應用健康檢查（`jb_one_worker.observation`）
+  每一輪派一份，對各應用目前版本的服務各打一次 health_path（不上鎖、不改任何 container），
+  結果寫 Redis。排隊超過期限就放棄（呼叫端把沒有結果的服務當成「不明」，不算失敗）。
 """
 
 from __future__ import annotations
@@ -87,6 +97,9 @@ SUPERSEDED = "SERVICE_DEPLOY_SUPERSEDED"
 EXPIRED = "SERVICE_DEPLOY_EXPIRED"
 IMAGE_REJECTED = "SERVICE_IMAGE_REJECTED"
 INTERNAL_ERROR = "INTERNAL_ERROR"
+CONTAINER_NOT_FOUND = "SERVICE_CONTAINER_NOT_FOUND"
+PROBE_CONCURRENCY = 8
+PROBE_RESULT_TTL_SECONDS = 600
 
 _IMAGE_RE = re.compile(r"^(?P<repo>[a-z0-9][a-z0-9.:/_-]*)@(?P<digest>sha256:[0-9a-f]{64})$")
 
@@ -144,6 +157,48 @@ class ServiceDeployJob(BaseModel):
         le=1800,
         description="每次健康檢查的時限；None 用 CODE_SERVICE_HEALTH_TIMEOUT_SECONDS",
     )
+
+
+class ServiceRestartJob(BaseModel):
+    """重啟一個服務 container（P7-h #60）；名稱與標籤都要符合才會動手。"""
+
+    job_id: str
+    app_code: str = Field(pattern=r"^[a-z][a-z0-9_]{1,39}$")
+    environment: ServiceEnvironment = "production"
+    service: str = Field(min_length=1, max_length=100)
+    container_name: str = Field(pattern=CONTAINER_NAME_PATTERN)
+    port: int = Field(ge=1, le=65535)
+    health_path: str = Field(pattern=r"^/[A-Za-z0-9/_.-]*$")
+    deadline: float = Field(description="epoch 秒；過了就放棄（動作的驗證已經不等了）")
+    health_retries: int = Field(default=3, ge=1, le=20)
+    health_timeout_seconds: float | None = Field(default=None, gt=0, le=1800)
+
+
+class ServiceProbeTarget(BaseModel):
+    app_code: str = Field(pattern=r"^[a-z][a-z0-9_]{1,39}$")
+    environment: ServiceEnvironment = "production"
+    service: str = Field(min_length=1, max_length=100)
+    container_name: str = Field(pattern=CONTAINER_NAME_PATTERN)
+    port: int = Field(ge=1, le=65535)
+    health_path: str = Field(pattern=r"^/[A-Za-z0-9/_.-]*$")
+
+    @property
+    def key(self) -> str:
+        return probe_key(self.app_code, self.service)
+
+
+class ServiceProbeJob(BaseModel):
+    """一輪健康探測（P7-h #60）：每個目標打一次 health_path。"""
+
+    job_id: str
+    deadline: float = Field(description="epoch 秒；過了就放棄")
+    timeout_seconds: float = Field(default=5.0, gt=0, le=60)
+    targets: list[ServiceProbeTarget] = Field(max_length=500)
+
+
+def probe_key(app_code: str, service: str) -> str:
+    """探測結果的鍵（`<應用代碼>/<服務>`）。"""
+    return f"{app_code}/{service}"
 
 
 class ServiceCleanupJob(BaseModel):
@@ -406,7 +461,11 @@ class ServiceDeployer:
                     services[item.name] = _entry(item, base_url, "start_failed", detail)
                     continue
                 created.append(name)
-            health = await self._check_health(job, f"{base_url}{item.health_path}")
+            health = await self._check_health(
+                f"{base_url}{item.health_path}",
+                retries=job.health_retries,
+                timeout_seconds=job.health_timeout_seconds,
+            )
             detail = redact_secrets(health.detail)
             if not health.ok:
                 failure = (HEALTH_FAILED, f"{item.name} 健康檢查失敗：{detail}")
@@ -417,18 +476,85 @@ class ServiceDeployer:
             return _failed(failure[0], failure[1], services)
         return {"status": "succeeded", "error_code": None, "message": None, "services": services}
 
-    async def _check_health(self, job: ServiceDeployJob, url: str) -> HealthResult:
-        """健康檢查：最多 `job.health_retries` 次，任一次成功就算通過。"""
-        timeout = (
-            job.health_timeout_seconds or self._res.settings.code_service_health_timeout_seconds
-        )
+    async def _check_health(
+        self, url: str, *, retries: int, timeout_seconds: float | None
+    ) -> HealthResult:
+        """健康檢查：最多 `retries` 次，任一次成功就算通過。"""
+        timeout = timeout_seconds or self._res.settings.code_service_health_timeout_seconds
         health = await self._res.runtime.check_health(url, timeout)
-        for _ in range(job.health_retries - 1):
+        for _ in range(retries - 1):
             if health.ok:
                 break
             await asyncio.sleep(self.health_retry_interval_seconds)
             health = await self._res.runtime.check_health(url, timeout)
         return health
+
+    async def restart(self, job: ServiceRestartJob) -> dict[str, Any]:
+        """重啟標籤相符的既有 container 並做健康檢查（P7-h #60）。"""
+        async with self._app_lock(job.app_code):
+            if time.time() > job.deadline:
+                return _failed(EXPIRED, "排隊超過動作的等待上限，沒有重啟")
+            match = None
+            for container in await self._res.runtime.list_containers(
+                {LABEL_CODE_SERVICE: "1", LABEL_APP: job.app_code}
+            ):
+                labels = container.labels
+                if (
+                    container.name == job.container_name
+                    and labels.get(LABEL_SERVICE) == job.service
+                    and labels.get(LABEL_ENVIRONMENT, "test") == job.environment
+                ):
+                    match = container
+                    break
+            if match is None:
+                return _failed(
+                    CONTAINER_NOT_FOUND,
+                    f"找不到 {job.service} 目前版本的 container（可能已被移除），沒有重啟",
+                )
+            try:
+                await self._res.runtime.restart(match.name)
+            except ContainerStartError as exc:
+                return _failed(
+                    START_FAILED, f"{job.service} 重啟失敗：{redact_secrets(exc.message)}"
+                )
+            base_url = service_base_url(match.name, job.port)
+            health = await self._check_health(
+                f"{base_url}{job.health_path}",
+                retries=job.health_retries,
+                timeout_seconds=job.health_timeout_seconds,
+            )
+            detail = redact_secrets(health.detail)
+            entry = {"container": match.name, "status": "healthy" if health.ok else "unhealthy"}
+            if not health.ok:
+                return _failed(
+                    HEALTH_FAILED,
+                    f"{job.service} 已重啟但健康檢查沒通過：{detail}",
+                    {job.service: {**entry, "detail": detail}},
+                )
+            return {
+                "status": "succeeded",
+                "error_code": None,
+                "message": f"{job.service} 已重啟，健康檢查通過",
+                "services": {job.service: {**entry, "detail": detail}},
+            }
+
+    async def probe(self, job: ServiceProbeJob) -> dict[str, Any]:
+        """對每個目標打一次 health_path；不上鎖、不改任何 container（P7-h #60）。"""
+        if time.time() > job.deadline:
+            return {"status": "expired", "results": {}}
+        limit = asyncio.Semaphore(PROBE_CONCURRENCY)
+
+        async def one(target: ServiceProbeTarget) -> tuple[str, dict[str, Any]]:
+            url = f"{service_base_url(target.container_name, target.port)}{target.health_path}"
+            async with limit:
+                try:
+                    health = await self._res.runtime.check_health(url, job.timeout_seconds)
+                except Exception as exc:
+                    return target.key, {"ok": False, "detail": f"探測失敗（{type(exc).__name__}）"}
+            return target.key, {"ok": health.ok, "detail": redact_secrets(health.detail)}
+
+        pairs = await asyncio.gather(*(one(target) for target in job.targets))
+        return {"status": "succeeded", "results": dict(pairs)}
 
     async def cleanup(self, job: ServiceCleanupJob) -> list[str]:
         """移除同應用、同環境不在 `keep` 裡的服務 container；部署已經不是最新的就什麼都不做。"""
@@ -484,3 +610,51 @@ async def run_service_cleanup(payload: dict[str, Any]) -> list[str]:
             "service_cleanup_finished", deployment_id=job.deployment_id, removed=len(removed)
         )
         return removed
+
+
+async def _store(
+    resources: ServiceDeployResources,
+    job_id: str,
+    result: dict[str, Any],
+    ttl: int = RESULT_TTL_SECONDS,
+) -> None:
+    assert resources.redis is not None  # noqa: S101 - 正式資源一定有 Redis
+    key = result_key(resources.settings.service_deploy_redis_key_prefix, job_id)
+    await resources.redis.set(key, json.dumps(result, ensure_ascii=False), ex=ttl)
+
+
+async def run_service_restart(payload: dict[str, Any]) -> str:
+    """sandbox 佇列的入口：重啟一個服務 container（白名單動作，P7-h #60）並把結果寫進 Redis。"""
+    job = ServiceRestartJob.model_validate(payload)
+    async with open_service_deploy_resources() as resources:
+        try:
+            result = await ServiceDeployer(resources).restart(job)
+        except SandboxUnavailableError as exc:
+            result = _failed(exc.code, exc.message)
+        except Exception as exc:
+            logger.exception("service_restart_unexpected_error", app_code=job.app_code)
+            result = _failed(INTERNAL_ERROR, f"重啟服務時發生未預期的錯誤（{type(exc).__name__}）")
+        await _store(resources, job.job_id, result)
+        logger.info(
+            "service_restart_finished",
+            app_code=job.app_code,
+            service=job.service,
+            environment=job.environment,
+            status=result["status"],
+            error_code=result.get("error_code"),
+        )
+        return str(result["status"])
+
+
+async def run_service_probe(payload: dict[str, Any]) -> str:
+    """sandbox 佇列的入口：一輪服務健康探測（觀察期與應用健康檢查，P7-h #60）。"""
+    job = ServiceProbeJob.model_validate(payload)
+    async with open_service_deploy_resources() as resources:
+        try:
+            result = await ServiceDeployer(resources).probe(job)
+        except Exception as exc:
+            logger.exception("service_probe_unexpected_error")
+            result = {"status": "failed", "error": type(exc).__name__, "results": {}}
+        # 每分鐘一份，只有這一輪用得到：短 TTL，不在 Redis 累積
+        await _store(resources, job.job_id, result, ttl=PROBE_RESULT_TTL_SECONDS)
+        return str(result["status"])

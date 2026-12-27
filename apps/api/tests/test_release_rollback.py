@@ -192,11 +192,17 @@ async def test_release_endpoints_only_accept_user_tokens(rw: ReleaseWorld) -> No
 
 
 def test_maintenance_agent_whitelist_cannot_publish_or_roll_back() -> None:
-    """A12 的白名單修復動作（唯一會自動動手的 Agent）沒有任何發布、核准或正式回復的動作。"""
+    """A12 的白名單修復動作（唯一會自動動手的 Agent）沒有任何發布、核准或正式回復的動作。
+
+    P7-h #60 的 `restore_test_environment` 只部署回**測試環境**曾成功的版本（ADR-0008 允許 AI
+    自主部署測試環境），`restart_code_service` 只重啟既有 container、不換版本。
+    """
     for code in ACTIONS:
         assert not any(
             word in code for word in ("publish", "approve", "rollback", "production", "deploy")
         ), code
+    restore = ACTIONS["restore_test_environment"]
+    assert restore.target_type == "test_environment"
 
 
 async def test_worker_tasks_only_run_approved_releases_and_user_rollbacks(

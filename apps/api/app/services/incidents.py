@@ -18,7 +18,8 @@ acknowledged → auto_fixing（人工直接執行白名單動作）
 
 **建立與合併**（`report_incident`）：Alertmanager webhook 與 worker 的內部事件都走這裡。
 指紋＝規則代碼＋目標；以 advisory lock 串行化同指紋，找未關閉的那一筆：
-- 沒有 → 建新的一筆（open），critical／high 且不在靜音時段時建立平台內通知。
+- 沒有 → 建新的一筆（open），不在靜音時段時依嚴重度的通知路由通知（P7-h #60，
+  `notification_routing`：預設 critical／high 平台內＋Teams＋Email、medium／low 只有平台內）。
 - 有，且 `occurrence_key` 與上一次觸發相同（Alertmanager 的重複通知、worker 每分鐘掃到同一個
   卡住的任務）→ 只更新 `last_seen`，不寫事件（`repeated`）。
 - 有，是新的一次觸發 → `occurrence_count + 1`、更新 `last_seen`，清掉「來源已恢復」（`merged`）。
@@ -57,6 +58,7 @@ from app.models.incidents import CLOSED_INCIDENT_STATUSES, INCIDENT_STATUSES
 from app.services import notifications
 from app.services.alert_rule_catalog import RULES_BY_CODE
 from app.services.alert_rules import active_silence, load_rule
+from app.services.notification_routing import load_routing
 
 logger = get_logger(__name__)
 
@@ -74,7 +76,6 @@ TRANSITIONS: dict[str, frozenset[str]] = {
     "false_positive": frozenset(),
 }
 SEVERITY_RANK = {"low": 0, "medium": 1, "high": 2, "critical": 3}
-NOTIFY_SEVERITIES = frozenset({"critical", "high"})
 
 STREAM_CREATED = "incident.created"
 STREAM_UPDATED = "incident.updated"
@@ -362,7 +363,8 @@ async def report_incident(session: AsyncSession, signal: IncidentSignal) -> Repo
         details=signal.details,
     )
     outcome = ReportOutcome("created", incident, [created])
-    if severity in NOTIFY_SEVERITIES:
+    routing = await load_routing(session)
+    if routing.channels_for(severity):
         silence = active_silence(rule, moment)
         if silence is not None:
             outcome.silenced = True
@@ -378,7 +380,7 @@ async def report_incident(session: AsyncSession, signal: IncidentSignal) -> Repo
                 )
             )
         else:
-            delivery = await notifications.notify_incident(session, incident)
+            delivery = await notifications.notify_incident(session, incident, routing)
             outcome.notified = delivery.recipients
             outcome.events.append(
                 await record_event(

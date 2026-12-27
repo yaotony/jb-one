@@ -2,7 +2,7 @@
 
 企業內用自然語言提出需求、由 AI Agent 團隊完成開發與部署的平台。產品定位見 `PRODUCT.md`，術語見 `GLOSSARY.md`，架構決策見 `docs/adr/`（與規格書衝突時以 ADR 為準）。
 
-目前進度：Phase 0～5 與 Phase 7 已完成（**Phase 5 完成，P5-b2〔QA Agent 呼叫模型、Playwright E2E、QA 失敗自動修正迴圈，#140〕hold**，見下方「Phase 5」與 [PHASE_5_REPORT.md](PHASE_5_REPORT.md)），**Phase 6 企業自動化整合**不依賴 Phase 3 的部分也已完成（見下方「Phase 6」）。
+目前進度：Phase 0～5 與 Phase 7 已完成（**Phase 5 完成，P5-b2〔QA Agent 呼叫模型、Playwright E2E、QA 失敗自動修正迴圈，#140〕hold**，見下方「Phase 5」與 [PHASE_5_REPORT.md](PHASE_5_REPORT.md)），**Phase 6 企業自動化整合**不依賴 Phase 3 的部分也已完成（見下方「Phase 6」）。**Phase 7 自主維運及正式上線**的程式與文件已完成（P7-h #60：發布觀察期與自動回復、應用健康檢查、異常的 Teams／Email 通知路由、Gitea 每日備份、災難復原手冊、試行清單、go／no-go 判斷表、上線 runbook），故障演練、災難復原演練與兩週試行的實際數字待 owner 在真環境執行，見 [PHASE_7_REPORT.md](PHASE_7_REPORT.md)。
 
 最新一段是 **Phase 3 Metadata 生成引擎與 MVP**（程式與文件已完成，MVP 的真環境驗收劇本待 owner 實跑；完成項目、測試結果與尚未驗證的部分見 [PHASE_3_REPORT.md](PHASE_3_REPORT.md)）。員工在 Project 的 AI 工作區用一句話描述需求，Requirement Agent 產出需求文件，**Project Owner 確認文件後**，Architect、Database、UI、Workflow 四個 Agent 各產一段 Application DSL，平台組裝、驗證並**自動部署到測試環境**；Metadata Runtime 直接讀 DSL 執行，提供動態表單、列表、CRUD、依部門的資料列範圍、簽核流程（含「我的待簽」）與應用 Dashboard，不產生程式碼（ADR-0001、0011、0012）。MVP「IT 工作需求管理系統」的完整驗收步驟在 [docs/MVP_ACCEPTANCE.md](docs/MVP_ACCEPTANCE.md)。
 

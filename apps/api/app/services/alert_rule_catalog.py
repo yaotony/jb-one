@@ -8,7 +8,8 @@
   （`app/services/alert_rules.py` 的 `render_prometheus_rules`）並呼叫 reload；告警經 Alertmanager
   webhook 進平台。`expr` 用 `string.Template` 的 `${閾值名稱}` 代入閾值。
 - `source="internal"`：平台內部事件，不經 Prometheus；worker 偵測到時直接呼叫
-  `app.services.incidents.report_incident`（任務卡住、Agent 連續失敗、Gateway 熔斷、備份失敗）。
+  `app.services.incidents.report_incident`（任務卡住、Agent 連續失敗、Gateway 熔斷、備份失敗；
+  P7-h #60 的應用健康、程式碼服務健康、觀察期失敗）。
 
 每條規則的 `target` 是指紋的一部分（指紋＝規則代碼＋目標）：同一條規則、同一個目標在未關閉前
 合併成一筆異常。Prometheus 規則以 label 樣板（`{{ $labels.x }}`）在告警上帶出 `target`。
@@ -35,6 +36,10 @@ BACKUP_FAILED = "backup_failed"
 GATEWAY_CIRCUIT_OPEN = "gateway_circuit_open"
 COST_ANOMALY = "cost_anomaly"
 SECURITY_DB_REFRESH_FAILED = "security_db_refresh_failed"  # P5-c #74
+# 應用層健康（P7-h #60）：正式環境的 runtime 應用健康、程式碼服務健康、觀察期失敗
+APP_UNHEALTHY = "app_unhealthy"
+CODE_SERVICE_UNHEALTHY = "code_service_unhealthy"
+APP_OBSERVATION_FAILED = "app_observation_failed"
 
 
 @dataclass(frozen=True)
@@ -285,6 +290,41 @@ RULES: tuple[RuleDefinition, ...] = (
         severity="medium",
         source="internal",
         service="ops-worker",
+    ),
+    RuleDefinition(
+        code=APP_UNHEALTHY,
+        name="應用健康檢查失敗",
+        description=(
+            "已發布應用的正式環境健康檢查（Metadata Runtime 回報的 schema、DSL 版本與資料庫查詢）"
+            "連續失敗達門檻次數（P7-h #60；觀察期內的失敗由觀察期處理）"
+        ),
+        severity="high",
+        source="internal",
+        service="runtime",
+        thresholds=(ThresholdSpec("count", "連續失敗次數", "次", 3, 1, 50, integer=True),),
+    ),
+    RuleDefinition(
+        code=CODE_SERVICE_UNHEALTHY,
+        name="程式碼服務不健康",
+        description=(
+            "已發布應用的正式環境程式碼服務 health_path 連續失敗達門檻次數；目標是"
+            "「production/應用代碼/服務」，白名單動作 restart_code_service 可以重啟它（P7-h #60）"
+        ),
+        severity="high",
+        source="internal",
+        service="code-service",
+        thresholds=(ThresholdSpec("count", "連續失敗次數", "次", 3, 1, 50, integer=True),),
+    ),
+    RuleDefinition(
+        code=APP_OBSERVATION_FAILED,
+        name="發布觀察期失敗",
+        description=(
+            "正式發布後的觀察期內健康檢查連續失敗，但沒有自動回復（版本 rollback_safe=false、"
+            "沒有上一版、或回復本身失敗），需要人判斷（P7-h #60，ADR-0008）"
+        ),
+        severity="critical",
+        source="internal",
+        service="runtime",
     ),
 )
 

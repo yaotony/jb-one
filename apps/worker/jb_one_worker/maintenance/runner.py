@@ -64,14 +64,30 @@ def remediation_deps(resources: WorkerResources, config: OpsConfig) -> Remediati
         from jb_one_worker.tasks import enqueue_agent_task
 
         enqueue = enqueue_agent_task
-    return RemediationDeps(
+    restart = overrides.current.dispatch_service_restart
+    if restart is None:
+        from jb_one_worker.service_deploy_tasks import enqueue_service_restart
+
+        restart = enqueue_service_restart
+    deploy = overrides.current.enqueue_deployment
+    if deploy is None:
+        from jb_one_worker.deploy_tasks import enqueue_deployment
+
+        deploy = enqueue_deployment
+    deps = RemediationDeps(
         redis=resources.redis,
         attachment_root=Path(resources.settings.attachment_root),
         allowed_queues=config.remediation_queues,
         temp_attachment_max_age=timedelta(hours=config.ops_temp_attachment_max_age_hours),
         task_key_prefix=resources.settings.task_redis_key_prefix,
         enqueue_agent_task=enqueue,
+        dispatch_service_restart=restart,
+        enqueue_deployment=deploy,
     )
+    if overrides.current.action_wait_seconds is not None:
+        deps.action_wait_seconds = overrides.current.action_wait_seconds
+        deps.action_poll_seconds = min(deps.action_poll_seconds, 0.05)
+    return deps
 
 
 class DiagnosisRunner:
