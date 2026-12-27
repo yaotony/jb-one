@@ -40,7 +40,10 @@ pytestmark = pytest.mark.integration
 async def _summary(actor: Actor) -> dict[str, Any]:
     response = await actor.get(SUMMARY)
     assert response.status_code == 200, response.text
-    data: dict[str, Any] = response.json()["data"]
+    body = response.json()
+    # 前端 api-client 以 `success === true` 判斷格式；exclude_unset 不能把它剔掉
+    assert body["success"] is True and "meta" in body, body
+    data: dict[str, Any] = body["data"]
     return data
 
 
