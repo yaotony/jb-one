@@ -197,6 +197,7 @@ class DbAppReleaseRuntime(DbAgentRuntime):
                     version,
                     deployed_by=parent.created_by,
                     message="由生成流程排入部署",
+                    triggered_by="agent",
                 )
             except AppError as exc:
                 await session.rollback()

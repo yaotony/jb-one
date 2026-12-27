@@ -17,6 +17,12 @@
 
 部署任務（`jb_one.run_app_deployment`）、`deploys.run_deployment` 與 AI 任務的「測試環境部署」
 階段都走這裡。
+
+**正式環境**（P5-e1 #139）：部署紀錄是 `environment=production` 時，步驟換成
+`jb_one_worker.production.production_steps`（前置：備份、回復前的 dry-run；之後：服務、健康檢查），
+等待憑證看正式環境的 `app_secrets`；schema 套用之後任何一步失敗都自動回復上一個正式版本
+（`production.auto_rollback`），沒有上一版（第一次發布）就只標失敗。SSE 的 `deploy.*` payload
+帶 `environment`。
 """
 
 from __future__ import annotations
@@ -92,7 +98,14 @@ async def execute_deployment(
     waiting = await _hold_for_secrets(resources, deployment_id)
     if waiting is not None:
         return waiting
-    runner = DeploymentRunner(resources, steps=[ServicesDeployStep(resources)])
+    environment, is_rollback = await _environment_of(resources, deployment_id)
+    if environment == "production":
+        from jb_one_worker.production import production_steps
+
+        pre_steps, steps = production_steps(resources, rollback=is_rollback)
+        runner = DeploymentRunner(resources, steps=steps, pre_steps=pre_steps)
+    else:
+        runner = DeploymentRunner(resources, steps=[ServicesDeployStep(resources)])
     status = await runner.run(deployment_id)
     deployment, version, application = await _load(resources, deployment_id)
     if deployment is None or version is None or application is None:
@@ -100,7 +113,7 @@ async def execute_deployment(
     if status == SUCCEEDED:
         _dispatch_cleanup(resources, application, deployment)
         if emit_completed:
-            await _emit(
+            await emit_event(
                 resources,
                 application,
                 task_id,
@@ -108,6 +121,7 @@ async def execute_deployment(
                 {
                     "deployment_id": deployment.id,
                     "application_id": application.id,
+                    "environment": deployment.environment,
                     "app_version_id": version.id,
                     "version": version.version,
                     "rollback_from": deployment.rollback_from,
@@ -123,6 +137,13 @@ async def execute_deployment(
     failed = DeployOutcome(
         FAILED, deployment.id, version.id, version.version, message, error_code or None
     )
+    if environment == "production":
+        # schema 已套用（runtime 之後的步驟失敗）才需要回復；備份或 dry-run 失敗時什麼都沒動
+        if auto_rollback and str(last.get("event") or "").startswith("step_failed:"):
+            from jb_one_worker.production import auto_rollback as production_auto_rollback
+
+            return await production_auto_rollback(resources, deployment, version, failed)
+        return failed
     if (
         auto_rollback
         and last.get("event") == f"step_failed:{STEP_NAME}"
@@ -130,6 +151,21 @@ async def execute_deployment(
     ):
         return await _auto_rollback(resources, deployment, version, application, failed, task_id)
     return failed
+
+
+async def _environment_of(resources: DeployResources, deployment_id: uuid.UUID) -> tuple[str, bool]:
+    """部署的環境，與它是不是回復（`rollback_from` 非 NULL）。"""
+    async with resources.session_factory() as session:
+        row = (
+            await session.execute(
+                select(Deployment.environment, Deployment.rollback_from).where(
+                    Deployment.id == deployment_id
+                )
+            )
+        ).first()
+    if row is None:
+        return "test", False
+    return str(row.environment), row.rollback_from is not None
 
 
 def _dispatch_cleanup(
@@ -148,7 +184,12 @@ def _dispatch_cleanup(
         for entry in services.values()
         if isinstance(entry, dict) and (host := urlsplit(str(entry.get("base_url") or "")).hostname)
     )
-    job = {"deployment_id": str(deployment.id), "app_code": application.code, "keep": keep}
+    job = {
+        "deployment_id": str(deployment.id),
+        "app_code": application.code,
+        "keep": keep,
+        "environment": deployment.environment,
+    }
     try:
         resources.dispatch_service_cleanup(job)
     except Exception:
@@ -189,14 +230,16 @@ async def _hold_for_secrets(
             return None
         version = await session.get(AppVersion, deployment.app_version_id)
         services = version.services if version is not None else {}
-        missing = await missing_secrets(session, deployment.application_id, services)
+        environment = deployment.environment
+        missing = await missing_secrets(session, deployment.application_id, services, environment)
         if not missing:
             await session.rollback()
             return None
+        where = "正式環境" if environment == "production" else "測試環境"
         message = (
-            "等待應用憑證："
+            f"等待{where}的應用憑證："
             + "、".join(missing)
-            + "；IT Admin 在應用的「憑證設定」填入後會自動重新部署"
+            + f"；IT Admin 在應用的「憑證設定」填入{where}的值後會自動重新部署"
         )
         deployment.status = WAITING_SECRETS
         deployment.log = [
@@ -207,7 +250,7 @@ async def _hold_for_secrets(
         version_id = deployment.app_version_id
         version_number = version.version if version is not None else None
         await session.commit()
-    await _audit(
+    await write_audit(
         resources,
         "application.deployed",
         application_id,
@@ -218,6 +261,7 @@ async def _hold_for_secrets(
             "version": version_number,
             "result": WAITING_SECRETS,
             "missing_secrets": missing,
+            "environment": environment,
         },
     )
     return DeployOutcome(
@@ -255,6 +299,7 @@ async def _auto_rollback(
             select(Deployment.id)
             .where(
                 Deployment.application_id == application.id,
+                Deployment.environment == "test",
                 Deployment.status.in_(("queued", "running")),
             )
             .limit(1)
@@ -281,8 +326,10 @@ async def _auto_rollback(
             app_version_id=previous_id,
             environment="test",
             status="queued",
+            triggered_by="auto_rollback",
             deployed_by=deployment.deployed_by,
             rollback_from=version.id,
+            rollback_reason=rollback_reason(failed),
             log=[
                 _entry(
                     "warning",
@@ -299,13 +346,14 @@ async def _auto_rollback(
     result = await execute_deployment(
         resources, rollback_id, task_id=task_id, auto_rollback=False, emit_completed=False
     )
-    await _emit(
+    await emit_event(
         resources,
         application,
         task_id,
         "deploy.rolled_back",
         {
             "application_id": application.id,
+            "environment": "test",
             "failed_deployment_id": deployment.id,
             "deployment_id": rollback_id,
             "from_version": version.version,
@@ -316,7 +364,7 @@ async def _auto_rollback(
             "error_code": failed.error_code,
         },
     )
-    await _audit(
+    await write_audit(
         resources,
         "application.rolled_back",
         application.id,
@@ -344,10 +392,15 @@ async def _auto_rollback(
     )
 
 
+def rollback_reason(failed: DeployOutcome) -> str:
+    """`deployments.rollback_reason`：失敗碼與摘要（最多 1000 字）。"""
+    return f"{failed.error_code or 'DEPLOY_FAILED'}：{failed.message or '部署失敗'}"[:1000]
+
+
 # ---- SSE 與稽核 ----
 
 
-async def _emit(
+async def emit_event(
     resources: DeployResources,
     application: Application,
     task_id: uuid.UUID | None,
@@ -370,7 +423,7 @@ async def _emit(
         logger.warning("deploy_event_failed", event_type=event_type, exc_info=True)
 
 
-async def _audit(
+async def write_audit(
     resources: DeployResources,
     action: str,
     application_id: uuid.UUID,

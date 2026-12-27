@@ -167,3 +167,12 @@ def test_derived_keys_differ_per_app_and_are_stable() -> None:
     )
     assert len(first) == 64
     assert derive_app_signing_key("platform-secret-0123456789abcdef0123456789", APP) == DERIVED
+
+
+def test_production_key_differs_and_test_key_is_unchanged() -> None:
+    """P5-e1 #139：正式環境的衍生金鑰不同；測試環境沿用 P4-b 的衍生方式。"""
+    secret = "platform-secret-0123456789abcdef0123456789"
+    test_key = derive_app_signing_key(secret, APP)
+    assert test_key == DERIVED == derive_app_signing_key(secret, APP, "test")
+    production = derive_app_signing_key(secret, APP, "production")
+    assert production != test_key and len(production) == 64

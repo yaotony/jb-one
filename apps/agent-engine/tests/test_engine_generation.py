@@ -590,10 +590,10 @@ def test_artifacts_summarize_fragments_without_the_model() -> None:
         "x" * 600,
         version=2,
         stage_summaries=[("應用架構", "a")],
-        link="/apps/demo_app",
+        link="/apps/demo_app/test",
     )
     assert version["kind"] == "app_version" and version["counts"] == {"version": 2}
-    assert version["link"] == "/apps/demo_app" and len(version["summary"]) == 500
+    assert version["link"] == "/apps/demo_app/test" and len(version["summary"]) == 500
     assert version["items"] == [{"label": "應用架構", "detail": "a"}]
 
 
@@ -625,10 +625,11 @@ async def test_release_assembles_versions_dry_runs_deploys_and_reports() -> None
     assert result.summary == "已部署 v1 到測試環境"
     data = result.data
     assert data["app_version"] == 1 and data["app_version_id"] == str(version["id"])
-    assert data["app_code"] == "demo_app" and data["app_url"] == "/apps/demo_app"
+    assert data["app_code"] == "demo_app" and data["app_url"] == "/apps/demo_app/test"
     assert uuid.UUID(data["deployment_id"])
     assert (
-        data["artifact"]["kind"] == "app_version" and data["artifact"]["link"] == "/apps/demo_app"
+        data["artifact"]["kind"] == "app_version"
+        and data["artifact"]["link"] == "/apps/demo_app/test"
     )
     assert len(data["artifact"]["items"]) == 4
 
@@ -636,7 +637,7 @@ async def test_release_assembles_versions_dry_runs_deploys_and_reports() -> None
     assert message.startswith(
         "應用「IT 工作需求管理系統」v1 已部署到測試環境。\n這一版：\n- 應用架構："
     )
-    assert "- 流程：" in message and message.endswith("開啟測試環境：/apps/demo_app")
+    assert "- 流程：" in message and message.endswith("開啟測試環境：/apps/demo_app/test")
     steps = [(e["step"], e["status"]) for e in runtime.logs if e["type"] == "step"]
     assert steps == [
         ("assemble", "started"),

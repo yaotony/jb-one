@@ -113,10 +113,14 @@ def _rejected_message(outcome: DryRunOutcome) -> str:
 
 
 def release_message(name: str, version: int, code: str, lines: list[tuple[str, str]]) -> str:
-    """對話裡的 Agent 訊息（含測試環境連結 `/apps/<code>`）。"""
+    """對話裡的 Agent 訊息，含測試環境連結 `/apps/<code>/test`。
+
+    P5-e1 #139 起 `/apps/<code>` 是正式環境。
+    """
     body = "\n".join(f"- {label}：{text}" for label, text in lines)
     return (
-        f"應用「{name}」v{version} 已部署到測試環境。\n這一版：\n{body}\n開啟測試環境：/apps/{code}"
+        f"應用「{name}」v{version} 已部署到測試環境。\n這一版：\n{body}\n"
+        f"開啟測試環境：/apps/{code}/test"
     )
 
 
@@ -169,7 +173,7 @@ async def run_app_release(runtime: AppReleaseRuntime) -> AgentResult:
         )
     await _step(rt, "deploy", "completed", deployment_id=str(deployed.deployment_id))
 
-    url = f"/apps/{inputs.app_code}"
+    url = f"/apps/{inputs.app_code}/test"
     await rt.post_message(release_message(app_name, version, inputs.app_code, lines))
     summary = f"已部署 v{version} 到測試環境"
     artifact = build_artifact(

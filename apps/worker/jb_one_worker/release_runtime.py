@@ -324,9 +324,39 @@ class DbReleaseRuntime(DbCodeRuntime):
 
     # ---- 版本 ----
 
+    async def _service_migration_flags(self, commit: str) -> dict[str, bool] | None:
+        """main commit 上每個服務是否有自己的 migration（`<服務>/migrations/versions/*.py`）。
+
+        正式部署（P5-e1 #139）在服務 migration 機制完成前擋下有 migration 的服務；讀不到 repo 樹時
+        回 None（版本的服務不帶 `migrations`，正式部署會當成「無法確認」而擋下）。
+        """
+        _, repo, _ = await self._repo()
+        git = await self.git_client()
+        try:
+            tree = await git.get_tree(repo, commit)
+        except GitError:
+            logger.warning("release_service_tree_unavailable", commit=commit[:12])
+            return None
+        flags: dict[str, bool] = {}
+        for entry in tree:
+            service, _, rest = entry.path.partition("/")
+            if (
+                entry.type == "blob"
+                and rest.startswith("migrations/versions/")
+                and (rest.endswith(".py"))
+            ):
+                flags[service] = True
+        return flags
+
     async def create_release_version(
         self, *, services: dict[str, dict[str, Any]], commit: str, summary: str
     ) -> ReleaseVersion:
+        flags = await self._service_migration_flags(commit)
+        if flags is not None:
+            services = {
+                name: {**entry, "migrations": bool(flags.get(name, False))}
+                for name, entry in services.items()
+            }
         async with self._res.session_factory() as session:
             application = await self._application(session)
             base: AppVersion | None = None
@@ -383,6 +413,7 @@ class DbReleaseRuntime(DbCodeRuntime):
                     version,
                     deployed_by=self._task.created_by,
                     message="AI 任務合併 PR 後部署到測試環境",
+                    triggered_by="agent",
                 )
             except AppError as exc:
                 await session.rollback()

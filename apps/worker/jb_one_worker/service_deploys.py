@@ -1,4 +1,4 @@
-"""在 sandbox-worker 啟動與清理程式碼服務的測試環境 container（P4-f #54）。
+"""在 sandbox-worker 啟動與清理程式碼服務的 container（P4-f #54；正式環境 P5-e1 #139）。
 
 部署任務（一般 worker，沒有 Docker socket）的 `ServicesDeployStep` 把一份工作（`ServiceDeployJob`）
 派到 `sandbox` 佇列，這裡執行後把結果寫進 Redis（`<prefix>:result:<job_id>`，保留 1 天），
@@ -20,6 +20,11 @@
 **清理**（`ServiceDeployer.cleanup`）：部署成功、`test_version_id` 已經切到新版之後，部署流程才派
 一份清理工作，移除同應用不在新版名單上的 container（舊版在測試環境切換之後才停）。
 
+**環境**（P5-e1 #139）：工作帶 `environment`（預設 `test`）。正式環境的 container 名稱與標籤
+（`jb-one.environment`）和測試環境分開，世代 key 也分開；清理只移除**同一個環境**不在名單上的
+container（沒有環境標籤的舊 container 視為 test）。正式環境的工作另外帶健康檢查的重試次數與逾時
+（`PROD_HEALTH_CHECK_RETRIES`／`PROD_HEALTH_CHECK_TIMEOUT_SECONDS`，由部署任務決定）。
+
 **同一個應用的工作不會互相踩到**：
 
 - 部署步驟派工時把 `<prefix>:latest:<應用代碼>` 設成這次的部署 id（世代）。工作開始時、回報成功前、
@@ -39,7 +44,7 @@ import uuid
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 from jb_one_sandbox import (
     ContainerRuntime,
@@ -47,6 +52,7 @@ from jb_one_sandbox import (
     ContainerSpec,
     ContainerStartError,
     DockerContainerRuntime,
+    HealthResult,
     SandboxUnavailableError,
     redact_secrets,
     service_base_url,
@@ -56,6 +62,7 @@ from jb_one_sandbox.containers import (
     LABEL_APP,
     LABEL_CODE_SERVICE,
     LABEL_DIGEST,
+    LABEL_ENVIRONMENT,
     LABEL_SERVICE,
     LABEL_VERSION,
 )
@@ -83,13 +90,20 @@ INTERNAL_ERROR = "INTERNAL_ERROR"
 
 _IMAGE_RE = re.compile(r"^(?P<repo>[a-z0-9][a-z0-9.:/_-]*)@(?P<digest>sha256:[0-9a-f]{64})$")
 
+ServiceEnvironment = Literal["test", "production"]
+
 
 def result_key(prefix: str, job_id: str) -> str:
     return f"{prefix}:result:{job_id}"
 
 
-def generation_key(prefix: str, app_code: str) -> str:
-    """這個應用最近一次派出服務工作的部署 id（比它舊的工作一律放棄）。"""
+def generation_key(prefix: str, app_code: str, environment: str = "test") -> str:
+    """這個應用這個環境最近一次派出服務工作的部署 id（比它舊的工作一律放棄）。
+
+    測試環境沿用 P4-f 的 key；正式環境另一把，兩個環境的部署不會互相取代。
+    """
+    if environment == "production":
+        return f"{prefix}:latest:{app_code}:production"
     return f"{prefix}:latest:{app_code}"
 
 
@@ -122,12 +136,21 @@ class ServiceDeployJob(BaseModel):
     app_version_id: str
     deadline: float = Field(description="epoch 秒；過了就放棄（部署步驟已經不等了）")
     services: list[ServiceDeployItem]
+    environment: ServiceEnvironment = "test"
+    health_retries: int = Field(default=1, ge=1, le=20, description="每個服務的健康檢查次數")
+    health_timeout_seconds: float | None = Field(
+        default=None,
+        gt=0,
+        le=1800,
+        description="每次健康檢查的時限；None 用 CODE_SERVICE_HEALTH_TIMEOUT_SECONDS",
+    )
 
 
 class ServiceCleanupJob(BaseModel):
     deployment_id: str
     app_code: str
-    keep: list[str] = Field(description="要保留的容器名稱（測試環境目前版本的服務）")
+    keep: list[str] = Field(description="要保留的容器名稱（這個環境目前版本的服務）")
+    environment: ServiceEnvironment = "test"
 
 
 class ServiceDeploySettings(BaseSettings):
@@ -241,6 +264,9 @@ def _failed(code: str, message: str, services: dict[str, Any] | None = None) -> 
 
 
 class ServiceDeployer:
+    # 正式環境健康檢查重試之間的間隔（秒；測試可改小）
+    health_retry_interval_seconds = 1.0
+
     def __init__(self, resources: ServiceDeployResources) -> None:
         self._res = resources
 
@@ -248,10 +274,12 @@ class ServiceDeployer:
     def _prefix(self) -> str:
         return self._res.settings.service_deploy_redis_key_prefix
 
-    async def _superseded(self, app_code: str, deployment_id: str) -> bool:
+    async def _superseded(
+        self, app_code: str, deployment_id: str, environment: str = "test"
+    ) -> bool:
         if self._res.redis is None:
             return False
-        current = await self._res.redis.get(generation_key(self._prefix, app_code))
+        current = await self._res.redis.get(generation_key(self._prefix, app_code, environment))
         return current is not None and str(current) != deployment_id
 
     @asynccontextmanager
@@ -297,6 +325,7 @@ class ServiceDeployer:
                 LABEL_SERVICE: item.name,
                 LABEL_VERSION: job.app_version_id,
                 LABEL_DIGEST: item.image_digest,
+                LABEL_ENVIRONMENT: job.environment,
             },
             memory_bytes=s.code_service_memory_mb * 1024 * 1024,
             nano_cpus=int(s.code_service_cpus * 1_000_000_000),
@@ -310,14 +339,14 @@ class ServiceDeployer:
         async with self._app_lock(job.app_code):
             if time.time() > job.deadline:
                 return _failed(EXPIRED, "排隊超過部署的等待上限，沒有啟動任何服務")
-            if await self._superseded(job.app_code, job.deployment_id):
+            if await self._superseded(job.app_code, job.deployment_id, job.environment):
                 return _failed(SUPERSEDED, "這個應用已經有更新的部署，這次沒有啟動任何服務")
             created: list[str] = []
             try:
                 result = await self._start_all(job, created)
                 if result["status"] == "succeeded" and (
                     time.time() > job.deadline
-                    or await self._superseded(job.app_code, job.deployment_id)
+                    or await self._superseded(job.app_code, job.deployment_id, job.environment)
                 ):
                     result = _failed(
                         SUPERSEDED, "服務啟動完成時部署已經不再等待（逾時或有更新的部署）"
@@ -377,10 +406,7 @@ class ServiceDeployer:
                     services[item.name] = _entry(item, base_url, "start_failed", detail)
                     continue
                 created.append(name)
-            health = await runtime.check_health(
-                f"{base_url}{item.health_path}",
-                self._res.settings.code_service_health_timeout_seconds,
-            )
+            health = await self._check_health(job, f"{base_url}{item.health_path}")
             detail = redact_secrets(health.detail)
             if not health.ok:
                 failure = (HEALTH_FAILED, f"{item.name} 健康檢查失敗：{detail}")
@@ -391,16 +417,32 @@ class ServiceDeployer:
             return _failed(failure[0], failure[1], services)
         return {"status": "succeeded", "error_code": None, "message": None, "services": services}
 
+    async def _check_health(self, job: ServiceDeployJob, url: str) -> HealthResult:
+        """健康檢查：最多 `job.health_retries` 次，任一次成功就算通過。"""
+        timeout = (
+            job.health_timeout_seconds or self._res.settings.code_service_health_timeout_seconds
+        )
+        health = await self._res.runtime.check_health(url, timeout)
+        for _ in range(job.health_retries - 1):
+            if health.ok:
+                break
+            await asyncio.sleep(self.health_retry_interval_seconds)
+            health = await self._res.runtime.check_health(url, timeout)
+        return health
+
     async def cleanup(self, job: ServiceCleanupJob) -> list[str]:
-        """移除同應用不在 `keep` 裡的服務 container；部署已經不是最新的就什麼都不做。"""
+        """移除同應用、同環境不在 `keep` 裡的服務 container；部署已經不是最新的就什麼都不做。"""
         async with self._app_lock(job.app_code):
-            if await self._superseded(job.app_code, job.deployment_id):
+            if await self._superseded(job.app_code, job.deployment_id, job.environment):
                 return []
             keep = set(job.keep)
             removed: list[str] = []
             for container in await self._res.runtime.list_containers(
                 {LABEL_CODE_SERVICE: "1", LABEL_APP: job.app_code}
             ):
+                # 沒有環境標籤的是 P5-e1 之前建立的測試環境 container
+                if container.labels.get(LABEL_ENVIRONMENT, "test") != job.environment:
+                    continue
                 if container.name not in keep:
                     await self._res.runtime.remove(container.name)
                     removed.append(container.name)

@@ -9,7 +9,7 @@
 | `data_model` | data_model | entities、fields、permissions | 每個實體 |
 | `pages` | ui | list、form、detail、dashboard、dashboards | 每個頁面 |
 | `approvals` | workflow | approvals、states、transitions | 每個實體的流程 |
-| `app_version` | app_release | version | 四階段摘要各一行（link＝`/apps/<code>`） |
+| `app_version` | app_release | version | 四階段摘要各一行（link＝`/apps/<code>/test`） |
 """
 
 from __future__ import annotations

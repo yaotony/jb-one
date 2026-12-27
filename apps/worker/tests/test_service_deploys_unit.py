@@ -14,7 +14,12 @@ from typing import Any
 
 import pytest
 from jb_one_sandbox import ContainerSpec, HealthResult, service_container_name, service_fingerprint
-from jb_one_sandbox.containers import LABEL_APP, LABEL_CODE_SERVICE, LABEL_SERVICE
+from jb_one_sandbox.containers import (
+    LABEL_APP,
+    LABEL_CODE_SERVICE,
+    LABEL_ENVIRONMENT,
+    LABEL_SERVICE,
+)
 from jb_one_sandbox.testing import FakeContainerRuntime
 from pydantic import SecretStr, ValidationError
 
@@ -217,3 +222,100 @@ async def test_stale_jobs_do_nothing_when_superseded_or_expired() -> None:
     fresh = await deployer.deploy(_job(_item("report_api", {"A": "1"}), deployment="newer"))
     assert fresh["status"] == "succeeded"
     assert not [k for k in redis.data if ":lock:" in k]
+
+
+# ---- 正式環境（P5-e1 #139）----
+
+
+async def _seed_env(runtime: FakeContainerRuntime, name: str, environment: str | None) -> None:
+    labels = {LABEL_CODE_SERVICE: "1", LABEL_APP: CODE, LABEL_SERVICE: "report_api"}
+    if environment is not None:
+        labels[LABEL_ENVIRONMENT] = environment
+    await runtime.start(
+        ContainerSpec(
+            name=name, image="old", port=8000, network="svc-net", environment={}, labels=labels
+        )
+    )
+    runtime.started.clear()
+    runtime.calls.clear()
+
+
+def test_container_names_differ_by_environment_and_test_names_are_unchanged() -> None:
+    fingerprint = service_fingerprint("sha256:" + "a" * 64, {"PORT": "8000"})
+    test_name = service_container_name(CODE, "report_api", fingerprint)
+    assert test_name == service_container_name(CODE, "report_api", fingerprint, "test")
+    prod_name = service_container_name(CODE, "report_api", fingerprint, "production")
+    assert prod_name.startswith("jb-one-svc-prod-") and test_name.startswith("jb-one-svc-")
+    assert prod_name != test_name and not test_name.startswith("jb-one-svc-prod-")
+    # 兩種名稱都通過工作模型的格式檢查
+    ServiceDeployItem.model_validate({**_item("x", {}).model_dump(), "container_name": prod_name})
+
+
+async def test_production_job_labels_environment_and_cleanup_only_touches_same_environment() -> (
+    None
+):
+    runtime = FakeContainerRuntime()
+    await _seed_env(runtime, "jb-one-svc-111111111111111111", "test")
+    await _seed_env(runtime, "jb-one-svc-222222222222222222", None)  # P5-e1 之前的測試環境
+    await _seed_env(runtime, "jb-one-svc-prod-333333333333333333", "production")
+    deployer = ServiceDeployer(_resources(runtime))
+    job = _job(_item("report_api", {"PORT": "8000"})).model_copy(
+        update={"environment": "production"}
+    )
+    result = await deployer.deploy(job)
+    assert result["status"] == "succeeded"
+    [spec] = runtime.started
+    assert spec.labels[LABEL_ENVIRONMENT] == "production"
+
+    removed = await deployer.cleanup(
+        ServiceCleanupJob(
+            deployment_id="dep", app_code=CODE, keep=[spec.name], environment="production"
+        )
+    )
+    # 只移除舊的正式容器；測試環境（含沒有標籤的舊容器）不動
+    assert removed == ["jb-one-svc-prod-333333333333333333"]
+    assert {
+        "jb-one-svc-111111111111111111",
+        "jb-one-svc-222222222222222222",
+        spec.name,
+    } == set(runtime.containers)
+    removed = await deployer.cleanup(ServiceCleanupJob(deployment_id="dep", app_code=CODE, keep=[]))
+    assert removed == ["jb-one-svc-111111111111111111", "jb-one-svc-222222222222222222"]
+    assert set(runtime.containers) == {spec.name}
+
+
+async def test_generation_keys_are_separate_per_environment() -> None:
+    assert generation_key(PREFIX, CODE) == f"{PREFIX}:latest:{CODE}"
+    assert generation_key(PREFIX, CODE, "production") == f"{PREFIX}:latest:{CODE}:production"
+    redis = MemoryRedis()
+    # 測試環境有更新的部署，不影響正式環境的工作
+    redis.data[generation_key(PREFIX, CODE)] = "newer-test"
+    redis.data[generation_key(PREFIX, CODE, "production")] = "dep"
+    runtime = FakeContainerRuntime()
+    job = _job(_item("report_api", {"PORT": "8000"})).model_copy(
+        update={"environment": "production"}
+    )
+    result = await ServiceDeployer(_resources(runtime, redis)).deploy(job)
+    assert result["status"] == "succeeded"
+
+
+async def test_production_health_check_retries() -> None:
+    class Flaky(FakeContainerRuntime):
+        attempts: int = 0
+
+        async def check_health(self, url: str, timeout_seconds: float) -> HealthResult:
+            self.attempts += 1
+            self.calls.append(f"health:{url}:{timeout_seconds:g}")
+            return HealthResult(
+                self.attempts >= 3, "HTTP 200" if self.attempts >= 3 else "HTTP 503"
+            )
+
+    runtime = Flaky()
+    deployer = ServiceDeployer(_resources(runtime))
+    deployer.health_retry_interval_seconds = 0
+    job = _job(_item("report_api", {"PORT": "8000"})).model_copy(
+        update={"environment": "production", "health_retries": 3, "health_timeout_seconds": 7}
+    )
+    result = await deployer.deploy(job)
+    assert result["status"] == "succeeded" and runtime.attempts == 3
+    assert all(call.endswith(":7") for call in runtime.calls if call.startswith("health:"))
