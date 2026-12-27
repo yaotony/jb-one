@@ -1344,8 +1344,9 @@ services:
     restart: unless-stopped
 
   migrate:
-    # `make migrate` 專用：alembic upgrade head。runtime／runtime_admin 資料庫角色的密碼只給這個服務
-    # （api、worker 拿不到）。不隨 `up` 啟動（profile tools），用 `docker compose run --rm migrate`。
+    # `make migrate`（alembic upgrade head）與 `make seed` 用的一次性服務。runtime／runtime_admin 資料庫角色的
+    # 密碼與初始管理員的 SEED_ADMIN_* 只給這個服務（api、worker 等常駐服務拿不到）。
+    # 不隨 `up` 啟動（profile tools），用 `docker compose run --rm migrate`。
     image: ${API_IMAGE:-jb-one-api}:${API_IMAGE_TAG:-dev}
     profiles: ["tools"]
     command: ["alembic", "-c", "/srv/database/alembic.ini", "upgrade", "head"]
@@ -1357,6 +1358,13 @@ services:
       RUNTIME_ADMIN_DB_PASSWORD: ${RUNTIME_ADMIN_DB_PASSWORD:-}
       # migration 0021 建立 knowledge_chunks.embedding vector(N) 的維度（#70；須與 api、worker 一致）
       AI_EMBEDDING_DIMENSIONS: ${AI_EMBEDDING_DIMENSIONS:-1024}
+      # ---- 只有 `make seed` 使用（#163）：compose 從 .env（或目前 shell）帶入；都留空就不建管理員／示範流程 ----
+      SEED_ADMIN_EMAIL: ${SEED_ADMIN_EMAIL:-}
+      SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD:-}
+      SEED_ADMIN_EMPLOYEE_NO: ${SEED_ADMIN_EMPLOYEE_NO:-}
+      SEED_ADMIN_USERNAME: ${SEED_ADMIN_USERNAME:-}
+      SEED_DEMO_FLOW_PROJECT_ID: ${SEED_DEMO_FLOW_PROJECT_ID:-}
+      SEED_DEMO_FLOW_SMTP_CONNECTION_ID: ${SEED_DEMO_FLOW_SMTP_CONNECTION_ID:-}
     depends_on:
       postgres:
         condition: service_healthy

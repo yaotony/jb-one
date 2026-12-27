@@ -412,7 +412,9 @@ QA 不跑在 Project Owner 試用的 `app_<code>_test`，而是跑在**每次重
   執行、`cap_drop: ALL`、`no-new-privileges`、不掛 Docker socket；關閉遙測、版本通知與範本庫。
   資料在平台 PostgreSQL 的 `n8n` schema，n8n 以受限 Role（`N8N_DB_USER`）連線：只擁有 `n8n` schema、
   在 public 沒有任何權限、不能建 Role 或資料庫（由一次性服務 `n8n-db-init` 建立，平台的超級使用者帳密
-  只在那個容器裡）。Code 節點不能讀環境變數（`N8N_BLOCK_ENV_ACCESS_IN_NODE=true`）。
+  只在那個容器裡）。另有資料庫層級的 `CREATE`（n8n 啟動時的 `CREATE SCHEMA IF NOT EXISTS` 需要，#163）：
+  這讓它能建新的 schema 與 trusted extension，但仍讀不到平台的資料表。初始管理員的 `SEED_ADMIN_*` 只傳給
+  一次性的 `migrate` 服務，不進常駐服務。Code 節點不能讀環境變數（`N8N_BLOCK_ENV_ACCESS_IN_NODE=true`）。
 - **編輯器存取**：只有 `automation.manage`（System Admin、IT Admin）能經 `/api/v1/automation/n8n/*`
   開啟；入口是 60 秒、一次性的 ticket（Redis GETDEL），換成 httpOnly、SameSite=Strict、只送到代理路徑的
   session cookie（JWT，預設 1 小時）；每個請求都從資料庫重查權限。轉發時去掉平台的 `Authorization`、

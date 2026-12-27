@@ -35,8 +35,8 @@ config: ## 驗證三份 compose 檔（開發與正式組合）
 migrate: ## 用 migrate 服務執行 alembic upgrade head（只有它拿得到 runtime 資料庫角色密碼；應用啟動不會自動 migrate）
 	$(COMPOSE) run --rm migrate
 
-seed: ## 在 api container 執行冪等 seed（可重複執行）
-	$(COMPOSE) run --rm api python /srv/database/seeds/seed.py
+seed: ## 用 migrate 服務執行冪等 seed（可重複執行；.env 的 SEED_ADMIN_* 只傳給它）
+	$(COMPOSE) run --rm migrate python /srv/database/seeds/seed.py
 
 import-example-dsl: ## 把 MVP 範例 DSL 匯入成某個 Project 的應用版本（PROJECT_ID=<uuid>）
 	$(COMPOSE) run --rm api python /srv/database/seeds/import_example_dsl.py --project-id $(PROJECT_ID)

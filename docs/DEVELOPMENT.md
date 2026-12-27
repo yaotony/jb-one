@@ -21,8 +21,18 @@
 cp .env.example .env   # 改密碼：POSTGRES_PASSWORD、REDIS_PASSWORD（DATABASE_URL、REDIS_URL 裡同一組）、RUNTIME_DB_PASSWORD、RUNTIME_ADMIN_DB_PASSWORD
 make up                # docker compose up -d --build：postgres、redis、api、runtime、worker、sandbox-worker、ops-worker、event-dispatcher、n8n（含一次性的 n8n-db-init、n8n-nodes-build、n8n-import）、web、gitea、registry（COMPOSE_PROFILES=monitoring 時連監控元件）
 make migrate           # alembic upgrade head（用 migrate 服務；設定 runtime、runtime_admin 角色的密碼；之後 `docker compose restart runtime`）
-make seed              # 冪等 seed（含 12 個 Agent；有設定 SEED_ADMIN_* 時建立初始 System Admin）
+make seed              # 冪等 seed（含 12 個 Agent；.env 或目前 shell 有設定 SEED_ADMIN_* 時建立初始 System Admin）
 curl -s http://127.0.0.1:8000/health/ready
+```
+
+`make seed` 用一次性的 `migrate` 服務執行，只有它拿得到 `SEED_ADMIN_*` 與 `SEED_DEMO_FLOW_*`（api、worker 等常駐服務沒有）。
+`.env` 的值含 `$` 時要用單引號包起來，否則 compose 會當成變數代換。
+
+知識文件原檔的 volume `knowledge` 由 api image 內的目錄決定擁有者（uid 10001），全新的 volume 不需要任何手動步驟。
+舊環境上傳知識文件回 500，且重新 build image、重建容器後仍然如此時（volume 不是空的、擁有者仍是 root），執行一次：
+
+```bash
+docker compose run --rm --no-deps --user root --cap-add CHOWN api chown -R 10001:10001 /data/knowledge
 ```
 
 | 服務 | 主機位址 | 說明 |
@@ -49,6 +59,8 @@ curl -s http://127.0.0.1:8000/health/ready
 `.env` 另外要設 `N8N_ENCRYPTION_KEY`、`N8N_WEBHOOK_SECRET`（各至少 32 字元）與 `N8N_DB_PASSWORD`，
 compose 缺值拒絕啟動。啟動順序：`n8n-db-init`（建 n8n 的受限 DB Role 與 schema）→ `n8n-nodes-build`
 （build 平台節點套件並裝進 n8n，需要連 npm registry，#63）→ `n8n-import`（匯入驗章範例流程）→ `n8n`；`event-dispatcher` 負責把事件送到 n8n（outbox 表要先 `make migrate`）。
+`n8n-db-init` 給 n8n 角色資料庫層級的 `CONNECT`、`CREATE`（n8n 啟動時要 `CREATE SCHEMA IF NOT EXISTS`），public 的平台資料表仍沒有任何權限；
+`n8n-nodes-build` 以 `npm ci --include=dev` 安裝（n8n image 是 `NODE_ENV=production`，build 需要 devDependencies 的 `tsc`）。
 
 `event-dispatcher` 與 `worker` 一樣沒有對外 port，healthcheck 看心跳檔。`n8n` 的編輯器要用平台反向代理開，需要 `automation.manage`，第一次開啟會出現 n8n 的 owner 設定畫面，完成後到 Settings › n8n API 建立 API key 填進 `.env` 的 `N8N_API_KEY`，自動化中心才能「啟用」流程。
 

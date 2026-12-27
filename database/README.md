@@ -15,7 +15,7 @@
 
 ```bash
 make migrate     # docker compose run --rm migrate（alembic upgrade head；只有這個服務拿得到 RUNTIME_DB_PASSWORD、RUNTIME_ADMIN_DB_PASSWORD）
-make seed        # docker compose run --rm api python /srv/database/seeds/seed.py
+make seed        # docker compose run --rm migrate python /srv/database/seeds/seed.py
 
 # 不用 docker（需要 DATABASE_URL=postgresql+asyncpg://...）
 make migrate-local
@@ -36,11 +36,8 @@ seed 只有在設定下列環境變數時才建立第一個 System Admin，缺�
 | `SEED_ADMIN_USERNAME` | 否 | 預設 `admin` |
 
 帳號已存在（email、員工編號或 username 任一相同）時不覆寫密碼，只補上 System Admin 角色，可重複執行。
-api container 預設不帶這些變數，用 docker 時要另外傳入：
-
-```bash
-docker compose run --rm -e SEED_ADMIN_EMAIL -e SEED_ADMIN_PASSWORD api python /srv/database/seeds/seed.py
-```
+用 docker 時寫在 `.env`（含 `$` 的值要用單引號）或先在 shell 匯出，再執行 `make seed`：compose 只把它們帶進
+一次性的 `migrate` 服務，api、worker 等常駐服務拿不到。建好管理員後清除 `.env` 的 `SEED_ADMIN_PASSWORD`。
 
 角色權限只新增、不刪除：之後在介面上調整的權限，重跑 seed 不會被蓋掉。
 
