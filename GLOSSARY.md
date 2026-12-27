@@ -112,7 +112,7 @@ _避免使用_：發布單、上線申請。
 
 ## 發布閘門
 
-建立[發布申請](#發布申請)與最後一段核准時都要通過的檢查：Project 未封存、版本不是目前的正式版本、版本是目前的測試版本且最近一次測試環境部署成功、資安掃描 `passed` 或 `not_applicable`、（`RELEASE_REQUIRE_QA_PASSED=true` 時）QA 通過、沒有自帶 migration 的程式碼服務、正式環境憑證齊全。不通過回 409 並列出是哪一項。核准後、部署前 worker 還會再確認正式版本仍是申請時的那一版（否則 `RELEASE_BASE_CHANGED`）。
+建立[發布申請](#發布申請)與最後一段核准時都要通過的檢查：Project 未封存、版本不是目前的正式版本、版本是目前的測試版本且最近一次測試環境部署成功、資安掃描 `passed` 或 `not_applicable`、QA 通過（`RELEASE_REQUIRE_QA_PASSED`，預設 true；見 [QA 執行](#qa-執行)）、沒有自帶 migration 的程式碼服務、正式環境憑證齊全。不通過回 409 並列出是哪一項。核准後、部署前 worker 還會再確認正式版本仍是申請時的那一版（否則 `RELEASE_BASE_CHANGED`）。
 
 ## 兩段核准
 
@@ -142,7 +142,7 @@ DSL `permissions` 的 `scope`，決定使用者對某個實體「哪幾筆記錄
 
 ## 應用 schema
 
-Metadata Runtime 為每個應用、每個環境建立的 PostgreSQL schema（測試環境叫 `app_<code>_test`，正式環境叫 `app_<code>`），裡面放實體資料表、簽核紀錄、異動紀錄與 outbox。只有該應用專屬的 DB Role 能存取（測試環境一個角色，正式環境拆成擁有者角色與請求角色）。由 runtime 依 DSL 管理，不屬於 Alembic migration。見 ADR-0001、ADR-0016。
+Metadata Runtime 為每個應用、每個環境建立的 PostgreSQL schema（測試環境叫 `app_<code>_test`，正式環境叫 `app_<code>`；另有只在 QA 執行期間存在的 [QA 環境](#qa-環境) `app_<code>_qa`），裡面放實體資料表、簽核紀錄、異動紀錄與 outbox。只有該應用專屬的 DB Role 能存取（測試環境一個角色，正式環境拆成擁有者角色與請求角色）。由 runtime 依 DSL 管理，不屬於 Alembic migration。見 ADR-0001、ADR-0016。
 
 ## 實體登錄表（physical）
 
@@ -150,7 +150,23 @@ Metadata Runtime 為每個應用、每個環境建立的 PostgreSQL schema（測
 
 ## 內部介面
 
-Metadata Runtime 的 `/runtime/internal/*` 端點（部署、重設測試資料、使用者待簽彙總、應用健康），只給平台後端（worker、api）在內部網路用共享密鑰 `RUNTIME_INTERNAL_SECRET` 呼叫，使用者的登入 token 不能用。正式環境的 Nginx 擋下它。和給瀏覽器用的 `/runtime/prod/apps/*`、`/runtime/test/apps/*` 是兩回事。見 ADR-0016、`docs/SECURITY.md`。
+Metadata Runtime 的 `/runtime/internal/*` 端點（部署、重設測試資料、使用者待簽彙總、應用健康、[QA 環境](#qa-環境)的 prepare／execute／teardown），只給平台後端（worker、api）在內部網路用共享密鑰 `RUNTIME_INTERNAL_SECRET` 呼叫，使用者的登入 token 不能用。正式環境的 Nginx 擋下它。和給瀏覽器用的 `/runtime/prod/apps/*`、`/runtime/test/apps/*` 是兩回事。見 ADR-0016、`docs/SECURITY.md`。
+
+## QA 執行
+
+對某個應用版本跑一次平台自動測試（`qa_runs` 的一筆）：平台依 [Application DSL](#application-dsl) 自動產生 API、權限（含[資料列範圍](#資料列範圍)）、流程測試（不呼叫模型），加上程式碼服務最近一次通過的建置的 pytest／vitest 結果，在 [QA 環境](#qa-環境)以[合成身分](#合成身分)執行。結果是 `passed`、`failed`（有案例沒過）或 `error`（平台問題，例如 runtime 不可用），寫進版本的 `qa_status`，擋[發布申請](#發布申請)，不擋測試環境部署。由任務樹的「測試」階段自動觸發，也可以在應用的「測試」分頁手動重跑。見 `docs/APPLICATION_DSL.md`「平台自動測試」。
+
+_避免使用_：跑測試（不清楚是建置檢查還是 QA）、QA 單。
+
+## QA 環境
+
+QA 執行專用的應用 schema `app_<code>_qa`：每次 [QA 執行](#qa-執行)前重建（刪除再套用該版 DSL）、結束時刪除，角色比照正式環境拆成擁有者與只有 DML 的請求角色。和讓專案成員試用的[測試環境](#測試環境)（`app_<code>_test`）是兩回事：QA 不會動到試用資料，也碰不到正式資料。只經 runtime 的[內部介面](#內部介面)使用，沒有對外網址。
+
+## 合成身分
+
+[QA 執行](#qa-執行)用的假使用者與假部門：由平台依 DSL 的角色產生的「身分夾具」（部門樹、部門主管、每個角色在每個部門的使用者），id 是 `uuid5(QA 執行 id, key)`，不在平台的 `users`、`departments` 裡。QA 模式下 runtime 只從夾具解析使用者、部門與應用角色，不讀平台的身分資料。
+
+_避免使用_：測試帳號（容易以為是平台上真的帳號）。
 
 ## 測試環境
 

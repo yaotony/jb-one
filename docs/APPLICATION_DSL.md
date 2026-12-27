@@ -503,6 +503,23 @@ DSL 與 runtime 目前**沒有**的能力（要用就需要新的 `dsl_version` 
 - outbox 事件只寫入資料表，發送程序（轉給 n8n）尚未實作。
 - `validate()` 目前只支援 `dsl_version` `"1.0"`。
 
+## 平台自動測試（P5-b1 #75）
+
+每個版本部署到測試環境之後，平台依 DSL **自動產生**測試（`jb_one_agents/agents/qa/`，純函式、不呼叫模型），在每次重建的 QA schema `app_<code>_qa` 以合成身分執行（見 [ARCHITECTURE.md](ARCHITECTURE.md)「QA 執行環境」）。**預期結果依本文件的規格推導**，不是讀 runtime 的實作；同一份 DSL 一定產生相同的案例（`fingerprint`＝類型＋目標＋情境的 SHA-256）。
+
+**身分夾具**：四個部門 `hq` →（`sales` → `sales_team`）、`it`；每個 DSL 角色在每個部門一位使用者（`sales` 多一位，測「同部門的其他人」），每個部門一位主管（`departments.manager_user_id`），一位沒有角色的 `qa_assignee`（user 欄位的值），DSL 有 `user` 型別的核准人時每個員工編號一位使用者。使用者的有效角色＝指派的角色＋所有 `default` 角色。
+
+| 類型 | 涵蓋的規則 | 預期結果怎麼推導 |
+|---|---|---|
+| `api` | 每個實體以權限最完整的角色做新增、列表、明細、修改、刪除；必填沒填；格式不對 | 新增 201、回應的欄位值與送出的一致、`created_by` 是建立者、有簽核流程時 `state` 是 `initial_state`；列表與明細看得到；修改、刪除依該角色的動作與初始狀態是否 `editable`（沒有動作 403、不可編輯 409、刪除後明細 404）。必填：`POST {}` 回 422，每個沒有預設值的必填欄位都有 `required`。格式：每個欄位一個不合法的值（超過長度 `too_long`、型別不對 `invalid_type`、不是選項 `invalid_option`、不存在的使用者 `user_inactive`、部門 `department_not_found`、參照 `reference_not_found`）加一個沒宣告的欄位（`unknown_field`），422 的 `details` 逐一列出 |
+| `permission` | 每個實體 × 每個角色的新增、讀取、修改、刪除；每個有讀取權限的角色的資料列範圍 | 動作：沒有 `create`／`read` 403；記錄不在讀取範圍 404；在讀取範圍但不在 update／delete 範圍 403；狀態不可編輯 409（順序同「資料列範圍的精確語意」）。範圍：自己、同部門其他人、下層部門、上層部門、平行部門各建一筆，依 `own`／`department`／`department_tree`／`all` 的聯集判斷看得到（200）或看不到（404） |
+| `workflow` | 每個 transition 由允許的角色執行、不允許的角色執行；簽核關卡落到正確的核准人；核准、退回後的狀態 | 從 `initial_state` 依序執行 transition（含所有簽核步驟的核准）走到 transition 的 `from`；允許的角色（而且記錄在「這些角色」的讀取範圍內）執行成功，狀態是第一個要簽的步驟或 `to`；每一關由規則決定的核准人（`department_manager`＝記錄部門的主管、往上找；`role`＝有該角色的人；`record_user_field`＝欄位上的使用者；`user`＝員工編號）看得到核准動作、其他人看不到，核准後到下一關或 `to`；退回回到 `reject_to`；不允許的角色 403（記錄不在他的讀取範圍時 404）。有條件的步驟在一般資料下被跳過時，另外用讓條件成立的資料測一次 |
+| `unit` | 程式碼服務（版本的 `services`）各一筆 | 引用該服務最近一次通過的建置（優先用版本記錄的 `build_id`）的 pytest（api）或 vitest（page）結果，**不重跑**；沒有通過的建置是 failed。只改 DSL、沒有程式碼服務的版本沒有 `unit` |
+
+**產生不出來的案例會標成 skipped 並附原因**，不會讓 QA 失敗，也不會默默消失：例如必填欄位的 `pattern` 產生不出符合的值、建立記錄需要參照的實體但角色不能新增它、transition 或簽核步驟的條件用到產生測試時無法預測的值（`within`、`now` 帶入的時間）。unique 欄位與唯一索引的值會依序號變化（含 `pattern`），同一次執行建立的記錄不會撞值。
+
+平台自動測試**不涵蓋**：Dashboard 的數字、列表的篩選與排序參數、異動紀錄內容、程式碼服務的 API 與頁面（只引用建置時的單元測試）、E2E 畫面測試（P5-b2 #140）。
+
 ## 版本與相容性
 
 - `validate()`／`load_dsl()` 依 `dsl_version` 分派到該版本的 Schema、模型與引用檢查（`jb_one_dsl/validation.py` 的 `_VERSIONS`）。
