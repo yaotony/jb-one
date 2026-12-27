@@ -11,6 +11,10 @@
 |---|---|---|---|
 | test | `app_<code>_test` | `app_<code>_test` | `app_<code>_test`（同一個角色） |
 | production | `app_<code>` | `app_<code>`（只有 DML） | `app_<code>_owner` |
+| qa | `app_<code>_qa` | `app_<code>_qa`（只有 DML） | `app_<code>_qa_owner` |
+
+QA 環境（P5-b1 #75）只經內部介面使用：每次 QA 執行前重建，角色比照正式環境拆分，權限測試反映的
+是正式環境的行為。
 """
 
 from __future__ import annotations
@@ -25,15 +29,16 @@ from sqlalchemy import event, text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
 from sqlalchemy.pool import ConnectionPoolEntry
 
-from jb_one_runtime.contracts import Environment
+from jb_one_runtime.contracts import TargetEnvironment
 from jb_one_runtime.logging import get_logger
 
 logger = get_logger(__name__)
 
 APP_CODE_RE = re.compile(r"^[a-z][a-z0-9_]{1,39}$")
-# 正式環境的 schema 是 `app_<code>`：代碼以這些結尾會和別的應用的測試 schema 或擁有者角色撞名
+# 正式環境的 schema 是 `app_<code>`：代碼以這些結尾會和別的應用的測試、QA schema 或擁有者角色撞名
 # （平台配發的代碼一律以 Project id 的 hex 結尾，實務上不會發生；這裡是最後防線）
-_PRODUCTION_RESERVED_SUFFIXES = ("_test", "_owner")
+_PRODUCTION_RESERVED_SUFFIXES = ("_test", "_owner", "_qa")
+_SCHEMA_SUFFIX: dict[TargetEnvironment, str] = {"test": "_test", "production": "", "qa": "_qa"}
 
 
 @dataclass(frozen=True)
@@ -41,31 +46,42 @@ class AppTarget:
     """一個應用在某個環境的資料庫位置；代碼格式不合法時丟 ValueError。"""
 
     code: str
-    environment: Environment = "test"
+    environment: TargetEnvironment = "test"
 
     def __post_init__(self) -> None:
         if not APP_CODE_RE.fullmatch(self.code):
             raise ValueError("應用代碼格式不合法")
+        if self.environment not in _SCHEMA_SUFFIX:
+            raise ValueError("環境不合法")
         if self.environment == "production" and self.code.endswith(_PRODUCTION_RESERVED_SUFFIXES):
-            raise ValueError("以 _test 或 _owner 結尾的應用代碼不能用於正式環境")
+            raise ValueError("以 _test、_owner 或 _qa 結尾的應用代碼不能用於正式環境")
 
     @property
     def is_production(self) -> bool:
         return self.environment == "production"
 
     @property
+    def is_qa(self) -> bool:
+        return self.environment == "qa"
+
+    @property
+    def splits_roles(self) -> bool:
+        """擁有者與請求角色分開（正式、QA）；測試環境是同一個角色（ADR-0016）。"""
+        return self.environment != "test"
+
+    @property
     def schema(self) -> str:
-        return f"app_{self.code}" if self.is_production else f"app_{self.code}_test"
+        return f"app_{self.code}{_SCHEMA_SUFFIX[self.environment]}"
 
     @property
     def request_role(self) -> str:
-        """處理請求時 `SET LOCAL ROLE` 的角色（正式環境只有 DML 權限）。"""
+        """處理請求時 `SET LOCAL ROLE` 的角色（正式與 QA 環境只有 DML 權限）。"""
         return self.schema
 
     @property
     def owner_role(self) -> str:
         """擁有 schema 與資料表、部署時做 DDL 的角色（測試環境與請求角色是同一個）。"""
-        return f"app_{self.code}_owner" if self.is_production else self.schema
+        return f"{self.schema}_owner" if self.splits_roles else self.schema
 
 
 def app_role_name(code: str) -> str:

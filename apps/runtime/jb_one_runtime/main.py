@@ -7,6 +7,7 @@ engine 與 Redis client 在 `create_app` 建立（不連線），測試可以不
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -20,6 +21,8 @@ from jb_one_runtime.cache import AppCache, DslCache, InvalidationSubscriber
 from jb_one_runtime.db import create_admin_engine, create_runtime_engine
 from jb_one_runtime.errors import register_exception_handlers
 from jb_one_runtime.logging import configure_logging, get_logger
+from jb_one_runtime.qa.dispatch import QA_PREFIX
+from jb_one_runtime.qa.state import qa_environment
 from jb_one_runtime.request_context import REQUEST_ID_HEADER, RequestContextMiddleware
 from jb_one_runtime.settings import RuntimeSettings, load_runtime_settings
 
@@ -108,4 +111,20 @@ def create_app(settings: RuntimeSettings | None = None) -> FastAPI:
                 deprecated=deprecated or None,
             )
     app.include_router(internal.router)
+    app.state.qa_app = _create_qa_app(app)
+    app.state.qa_identities = OrderedDict()
     return app
+
+
+def _create_qa_app(app: FastAPI) -> FastAPI:
+    """內部的 QA 子應用（P5-b1 #75）：和對外 API 同一組 router，**不掛在任何 HTTP 路徑上**。
+
+    只由 `POST /runtime/internal/qa/{code}/execute` 以 ASGI 子請求呼叫（`qa.dispatch`），
+    共用主應用的 state（engine、Redis、快取）。每個路由都要求 scope 裡有 QA 狀態，否則 404。
+    """
+    qa_app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None)
+    qa_app.state = app.state
+    register_exception_handlers(qa_app)
+    for router in (apps.router, records.router, approvals.router, directory.router):
+        qa_app.include_router(router, prefix=QA_PREFIX, dependencies=[Depends(qa_environment)])
+    return qa_app

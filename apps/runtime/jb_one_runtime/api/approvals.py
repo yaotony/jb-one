@@ -97,8 +97,8 @@ async def get_inbox(code: str, request: Request) -> SuccessResponse[list[dict[st
     ctx = await load_request_context(request, code, allow_no_roles=True)
     async with app_role_connection(ctx.engine, ctx.target) as conn:
         raw = await inbox.collect(conn, ctx.target, ctx.dsl, ctx.user_id)
-    async with ctx.engine.connect() as conn:
-        items = await inbox.render(conn, [(None, ctx.dsl, item) for item in raw])
+    async with ctx.identity.session() as ident:
+        items = await inbox.render(ident, [(None, ctx.dsl, item) for item in raw])
     return SuccessResponse(data=items, meta={"total": len(items)})
 
 

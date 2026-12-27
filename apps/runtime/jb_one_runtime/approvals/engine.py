@@ -53,7 +53,6 @@ from jb_one_runtime.approvals.view import (
 )
 from jb_one_runtime.db import app_role_connection
 from jb_one_runtime.errors import ErrorCode, RuntimeAppError
-from jb_one_runtime.records import directory
 from jb_one_runtime.records.access import action_scopes, record_allows
 from jb_one_runtime.records.conditions import evaluate
 from jb_one_runtime.records.context import RequestContext, app_access_denied
@@ -241,14 +240,14 @@ async def _resolve_steps(
     field_names = {f.code: f.name for f in et.entity.fields} | _SYSTEM_FIELD_NAMES
     resolved: list[_ResolvedStep] = []
     problems: list[resolver.ApproverProblem] = []
-    async with ctx.engine.connect() as platform:
+    async with ctx.identity.session() as ident:
         for seq, step in enumerate(transition.steps):
             if not evaluate(et, step.condition, merged, now):
                 continue
             groups: list[tuple[str, list[uuid.UUID]]] = []
             for index, approver in enumerate(step.approvers):
                 users, problem = await resolver.resolve_group(
-                    platform,
+                    ident,
                     dsl=ctx.dsl,
                     application_id=ctx.entry.application_id,
                     approver=approver,
@@ -709,8 +708,8 @@ async def _ensure_groups_reachable(
         for index in waiting
     }
     everyone = {user for users in members.values() for user in users}
-    async with ctx.engine.connect() as conn:
-        briefs = await directory.user_briefs(conn, everyone)
+    async with ctx.identity.session() as ident:
+        briefs = await ident.user_briefs(everyone)
     blocked = [
         index
         for index, users in members.items()

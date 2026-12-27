@@ -27,7 +27,6 @@ from jb_one_runtime.approvals.access import is_approver
 from jb_one_runtime.db import app_role_connection
 from jb_one_runtime.ddl.sql import index_name
 from jb_one_runtime.errors import ErrorCode, RuntimeAppError
-from jb_one_runtime.records import directory
 from jb_one_runtime.records.access import action_scopes, record_allows, scope_condition
 from jb_one_runtime.records.context import RequestContext, app_access_denied
 from jb_one_runtime.records.query import ListQuery, parse_list_query
@@ -255,10 +254,10 @@ async def _load_names(
                 department_ids.add(value)
     if not user_ids and not department_ids:
         return _Names({}, {})
-    async with ctx.engine.connect() as conn:
+    async with ctx.identity.session() as ident:
         return _Names(
-            await directory.user_names(conn, user_ids),
-            await directory.department_names(conn, department_ids),
+            await ident.user_names(user_ids),
+            await ident.department_names(department_ids),
         )
 
 
@@ -348,9 +347,9 @@ async def platform_checks(
             departments[code] = value
     if not users and not departments:
         return []
-    async with ctx.engine.connect() as conn:
-        active = await directory.active_user_ids(conn, set(users.values()))
-        existing = await directory.existing_department_ids(conn, set(departments.values()))
+    async with ctx.identity.session() as ident:
+        active = await ident.active_user_ids(set(users.values()))
+        existing = await ident.existing_department_ids(set(departments.values()))
     errors = [
         FieldError(code, "user_inactive", "找不到這位使用者，或已停用")
         for code, user_id in users.items()
@@ -712,9 +711,9 @@ async def record_history(
                 continue
             bucket = user_ids if spec.type == "user" else department_ids
             bucket.update(p for p in map(_as_uuid, (change.get("from"), change.get("to"))) if p)
-    async with ctx.engine.connect() as conn:
-        user_map = await directory.user_names(conn, user_ids)
-        department_map = await directory.department_names(conn, department_ids)
+    async with ctx.identity.session() as ident:
+        user_map = await ident.user_names(user_ids)
+        department_map = await ident.department_names(department_ids)
 
     def lookup(code: str, value: Any) -> str | None:
         spec = et.fields.get(code)

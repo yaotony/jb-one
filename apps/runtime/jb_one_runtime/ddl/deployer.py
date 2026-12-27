@@ -188,7 +188,8 @@ async def _insert_schema_meta(
     conn: AsyncConnection,
     schema: str,
     *,
-    request: DeployRequest,
+    app_version_id: uuid.UUID,
+    deployment_id: uuid.UUID | None,
     version: int,
     dsl_json: dict[str, Any],
     dsl_version: str,
@@ -204,14 +205,14 @@ async def _insert_schema_meta(
             "CAST(:ddl AS jsonb), :rsv, :did)"
         ),
         {
-            "vid": request.app_version_id,
+            "vid": app_version_id,
             "version": version,
             "dsl_version": dsl_version,
             "dsl": json.dumps(dsl_json, ensure_ascii=False),
             "physical": json.dumps(physical.model_dump(mode="json"), ensure_ascii=False),
             "ddl": json.dumps([op.sql for op in operations], ensure_ascii=False),
             "rsv": RUNTIME_SCHEMA_VERSION,
-            "did": request.deployment_id,
+            "did": deployment_id,
         },
     )
 
@@ -320,16 +321,17 @@ async def _deploy_in_transaction(
         await conn.execute(text("RESET ROLE"))
     operations = [*upgrades, *plan_result.operations]
     if first_deploy:
-        operations = [*_bootstrap_operations(target), *operations]
+        operations = [*bootstrap_operations(target), *operations]
 
     if plan_result.destructive:
         return _result("rejected", request, current, is_rollback, plan_result, operations)
     if request.dry_run:
         return _result("planned", request, current, is_rollback, plan_result, operations)
 
-    await _apply(
+    await apply_operations(
         conn,
-        request=request,
+        app_version_id=request.app_version_id,
+        deployment_id=request.deployment_id,
         target=target,
         version=version,
         dsl=dsl,
@@ -348,10 +350,10 @@ async def _deploy_in_transaction(
     )
 
 
-def _bootstrap_operations(target: AppTarget) -> list[DeployOperation]:
-    """首次部署：角色、schema、（正式環境）請求角色的授權、固定表。"""
+def bootstrap_operations(target: AppTarget) -> list[DeployOperation]:
+    """首次部署：角色、schema、（正式與 QA 環境）請求角色的授權、固定表。"""
     schema, owner = target.schema, target.owner_role
-    if not target.is_production:
+    if not target.splits_roles:
         return [
             DeployOperation(kind="create_role", target=owner, sql=create_role_script(owner)),
             DeployOperation(
@@ -382,10 +384,11 @@ def _bootstrap_operations(target: AppTarget) -> list[DeployOperation]:
     ]
 
 
-async def _apply(
+async def apply_operations(
     conn: AsyncConnection,
     *,
-    request: DeployRequest,
+    app_version_id: uuid.UUID,
+    deployment_id: uuid.UUID | None,
     target: AppTarget,
     version: int,
     dsl: ApplicationDsl,
@@ -406,7 +409,8 @@ async def _apply(
     await _insert_schema_meta(
         conn,
         target.schema,
-        request=request,
+        app_version_id=app_version_id,
+        deployment_id=deployment_id,
         version=version,
         dsl_json=dsl.to_json(),
         dsl_version=dsl.dsl_version,

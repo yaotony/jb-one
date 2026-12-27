@@ -311,8 +311,8 @@ def _transition_view(et: EntityTable, transition: m.Transition) -> dict[str, Any
 async def render_approvals(
     ctx: RequestContext, et: EntityTable, data: ApprovalData
 ) -> dict[str, Any]:
-    async with ctx.engine.connect() as conn:
-        users = await directory.user_briefs(conn, data.user_ids)
+    async with ctx.identity.session() as ident:
+        users = await ident.user_briefs(data.user_ids)
     steps_by_instance: dict[uuid.UUID, list[dict[str, Any]]] = {}
     for step in data.steps:
         steps_by_instance.setdefault(step["instance_id"], []).append(step)

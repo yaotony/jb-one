@@ -62,10 +62,8 @@ async def search_users(
             raise _invalid("department_id", "必須是 UUID") from None
     if not 1 <= limit <= directory.MAX_USER_LIMIT:
         raise _invalid("limit", f"必須是 1 到 {directory.MAX_USER_LIMIT} 的整數")
-    async with ctx.engine.connect() as conn:
-        users = await directory.search_users(
-            conn, q=keyword or None, department_id=department, limit=limit
-        )
+    async with ctx.identity.session() as ident:
+        users = await ident.search_users(q=keyword or None, department_id=department, limit=limit)
     return SuccessResponse(data=users)
 
 
@@ -76,6 +74,6 @@ async def search_users(
 )
 async def list_departments(code: str, request: Request) -> SuccessResponse[list[dict[str, Any]]]:
     ctx = await load_request_context(request, code)
-    async with ctx.engine.connect() as conn:
-        departments = await directory.list_departments(conn)
+    async with ctx.identity.session() as ident:
+        departments = await ident.list_departments()
     return SuccessResponse(data=departments)

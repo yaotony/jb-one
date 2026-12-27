@@ -71,6 +71,18 @@ class RuntimeSettings(BaseSettings):
     runtime_app_cache_ttl_seconds: int = Field(default=300, ge=1, le=3600)
     runtime_deploy_statement_timeout_seconds: int = Field(default=60, ge=1, le=3600)
 
+    # ---- QA 執行環境（P5-b1 #75）----
+    qa_keep_schema: bool = Field(
+        default=False,
+        description="true 時 teardown 不刪 QA schema 與角色（保留到下一次 prepare，方便除錯）",
+    )
+    qa_session_ttl_seconds: int = Field(
+        default=7200,
+        ge=60,
+        le=86400,
+        description="prepare 登記的身分夾具在 Redis 保留多久（秒）；過期後 execute 回 409",
+    )
+
     @field_validator("runtime_database_url", "runtime_admin_database_url")
     @classmethod
     def _require_asyncpg(cls, value: str) -> str:
