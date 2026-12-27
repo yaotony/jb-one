@@ -28,4 +28,4 @@ ADR-0015 決定測試環境只做加法變更，並把正式環境留到 Phase 5
 - 正式部署多一次 `pg_dump`，大應用的部署時間會變長（上限 `APP_BACKUP_TIMEOUT_SECONDS`）；備份檔佔用備份 volume，保留份數依空間調整。
 - 回復到很舊的版本時，期間新增的欄位資料仍在資料表裡但舊版畫面看不到；再往前部署時會回來。
 - 服務 migration 機制（服務專用的資料庫角色、平台執行的 migration 步驟）完成前，帶資料表的程式碼服務無法上正式環境；機制完成時要改寫第 7 點。
-- 發布申請與核准（P5-e2）、發布後觀察期的回復（P7-h）都呼叫同一組內部函式（`jb_one_worker.production.deploy_production`／`rollback_production`），沒有任何公開 API 能直接建立正式部署（ADR-0008）。
+- 發布申請與核准（P5-e2）、發布後觀察期的回復（P7-h）都呼叫同一組內部函式（`jb_one_worker.production.deploy_production`／`rollback_production`），沒有任何公開 API 能直接建立「新版本」的正式部署（ADR-0008）；唯一的公開入口是手動回復 `POST /applications/{id}/environments/production/rollback`，它只能把正式環境切回曾經部署成功的舊版本，由 `releases.approve.admin` 操作並寫稽核（見 docs/RELEASE_PROCESS.md）。
