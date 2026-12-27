@@ -1,0 +1,2 @@
+# 資安掃描 image 的 Semgrep 版本（與 .github/workflows/ci.yml 的 SEMGREP_VERSION 一致）
+semgrep==1.146.0

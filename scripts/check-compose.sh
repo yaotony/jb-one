@@ -17,6 +17,8 @@
 #      （RUNTIME_DB_PASSWORD、RUNTIME_ADMIN_DB_PASSWORD、RUNTIME_DATABASE_URL、RUNTIME_ADMIN_DATABASE_URL）
 #  10. code-services 網路（P4-f #54，程式碼服務 container 唯一連接的網路）：internal（沒有對外路由），
 #      而且只有 api（代理）、postgres（應用資料庫）、sandbox-worker（健康檢查）接在上面
+#  11. 弱點資料庫 volume `trivy-db`（P5-c #74）：名稱固定 jb-one-trivy-db；只有 ops-worker 可寫，
+#      sandbox-worker 一定要以唯讀掛載，其他服務都不能掛
 # 需要：docker compose v2、jq、repo 根目錄的 .env（CI 由 .env.example 複製）
 set -euo pipefail
 
@@ -136,3 +138,17 @@ for label in dev prod; do
     || fail "$label 組合接上 code-services 網路的服務應該只有 api、postgres、sandbox-worker，實際是：$members"
 done
 echo "code-services 網路是 internal，只有 api、postgres、sandbox-worker 接在上面"
+
+# 弱點資料庫（Trivy DB）：ops-worker 每日下載、是唯一可寫的服務；sandbox-worker 唯讀（掃描容器也是唯讀掛載）
+for label in dev prod; do
+  json_var="${label}_json"
+  jq -e '.volumes["trivy-db"].name == "jb-one-trivy-db"' <<<"${!json_var}" > /dev/null \
+    || fail "$label 組合的 trivy-db volume 名稱必須固定為 jb-one-trivy-db（sandbox-worker 以這個名稱掛進掃描容器）"
+  writers="$(jq -r '[.services | to_entries[] | select([(.value.volumes // [])[] | select(.source == "trivy-db") | select((.read_only // false) | not)] | length > 0) | .key] | sort | join(",")' <<<"${!json_var}")"
+  [[ "$writers" == "ops-worker" ]] \
+    || fail "$label 組合可寫 trivy-db 的服務應該只有 ops-worker，實際是：${writers:-（沒有）}"
+  readers="$(jq -r '[.services | to_entries[] | select([(.value.volumes // [])[] | select(.source == "trivy-db") | select(.read_only == true)] | length > 0) | .key] | sort | join(",")' <<<"${!json_var}")"
+  [[ "$readers" == "sandbox-worker" ]] \
+    || fail "$label 組合唯讀掛載 trivy-db 的服務應該只有 sandbox-worker，實際是：${readers:-（沒有）}"
+done
+echo "trivy-db 只有 ops-worker 可寫，sandbox-worker 唯讀掛載"

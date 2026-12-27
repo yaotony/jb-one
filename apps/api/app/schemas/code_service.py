@@ -17,14 +17,16 @@ CodeServiceKind = Literal["api", "page"]
 CodeServiceStatus = Literal["active", "archived"]
 BuildTrigger = Literal["agent", "manual", "merge"]
 BuildStatus = Literal["queued", "building", "checking", "passed", "failed"]
-CheckStatus = Literal["passed", "failed", "skipped"]
+# error：工具本身無法執行（例如弱點資料庫過期，P5-c #74），與 failed 一樣擋下建置
+CheckStatus = Literal["passed", "failed", "skipped", "error"]
 
 _BRANCH_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$"
 
 
 class BuildCheckData(BaseModel):
     name: str = Field(
-        description="檢查代碼：build、secret_scan、dockerfile_user、ruff、mypy、pytest…"
+        description="檢查代碼：build、secret_scan、dockerfile_user、ruff、mypy、pytest…；"
+        "資安掃描 semgrep、trivy_image、gitleaks（P5-c #74）"
     )
     label: str = Field(description="給人看的名稱")
     status: CheckStatus

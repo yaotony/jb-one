@@ -8,7 +8,11 @@
 3. `queued → building`（`build.started`），Gitea 狀態檢查設 pending。
 4. 解密該應用 repo 的 Agent token、建只限這個 repo 的 Git client，交給 Sandbox runner：
    `build` 失敗 → `failed`（checks 只有 build 一項）。
-5. `building → checking`，`run_checks` 的每一項各推一個 `build.check`。
+5. `building → checking`，`run_checks` 的每一項各推一個 `build.check`；接著跑資安掃描
+   （P5-c #74，`runner.scan`：semgrep、trivy_image、gitleaks），依門檻與例外判定
+   （`app.services.security_gate`），finding 寫進 `security_findings`。掃描沒過＝建置沒過，
+   A06／A07 的自動修正迴圈照其他檢查失敗一樣接手；弱點資料庫過期（`SECURITY_DB_STALE`）或
+   掃描工具無法執行（`SANDBOX_UNAVAILABLE`）是平台問題，不交給 Agent 修。
 6. 全部通過 → `passed`（`build.completed`、Gitea success）；
    否則 `failed`（`build.failed`、Gitea failure；Sandbox 本身不可用時 Gitea 設 error）。
 7. 不論結果：`runner.release`（清掉 image 與暫存來源碼）、釋放名額，
@@ -18,8 +22,12 @@
 
 合併後的正式 image（`trigger=merge`，P4-f #54）：PR 合併後以 main commit 建置，**不再跑品質檢查**
 （同一份服務目錄已在 feature branch 的 head 通過檢查，合併閘門也確認過），改成把 image 推到內部
-registry：checks 是 `build`、`push` 兩項，`push` 的 `details[0]` 是以 digest 鎖定的完整參照
-（`repository@sha256:...`），`image_digest` 是 registry 的 digest。推送失敗＝平台問題（error）。
+registry：checks 是 `build`、`trivy_image`、`push` 三項，`push` 的 `details[0]` 是以 digest 鎖定的
+完整參照（`repository@sha256:...`），`image_digest` 是 registry 的 digest。
+推送失敗＝平台問題（error）。
+`push` **之前**先跑 `trivy_image`（P5-c #74）：模板沒有 lockfile，合併後重建可能裝到不同版本的
+套件，不能只信 feature branch 的結果；沒過就不推送，`error_code=SECURITY_GATE_BLOCKED`
+（部署階段以同一個代碼失敗），弱點資料庫過期是 `SECURITY_DB_STALE`。
 """
 
 from __future__ import annotations
@@ -33,6 +41,8 @@ from typing import IO, Any
 from jb_one_git import GitClient, GitError, StatusState
 from jb_one_sandbox import (
     BUILD,
+    SECURITY_CHECKS,
+    TRIVY_IMAGE,
     BuiltImage,
     CheckResult,
     SandboxError,
@@ -45,6 +55,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.logging import get_logger
 from app.models import Application, CodeService, CodeServiceBuild, TaskEvent
+from app.schemas.common import ErrorCode
 from app.services.applications import load_repo_token
 from app.services.code_service_builds import (
     BUILD_CHECK_CONTEXT_DESCRIPTIONS,
@@ -53,6 +64,12 @@ from app.services.code_service_builds import (
     log_relative_path,
     resolve_log_path,
     transition,
+)
+from app.services.security_gate import (
+    GateOutcome,
+    evaluate_for_application,
+    exception_audit,
+    record_findings,
 )
 from app.services.task_events import EventType, publish_events
 from jb_one_worker.build_runtime import BuildResources, open_build_resources
@@ -63,6 +80,7 @@ logger = get_logger(__name__)
 INTERNAL_ERROR = "INTERNAL_ERROR"
 PUSH = "push"  # 合併後的正式 image 推到 registry（P4-f #54）
 REPO_NOT_READY = "REPO_NOT_READY"
+SANDBOX_UNAVAILABLE = "SANDBOX_UNAVAILABLE"
 
 
 async def run_build(build_id: uuid.UUID) -> str:
@@ -311,8 +329,8 @@ class BuildRunner:
             events = [await self._record_check(session, build, service, application, built)]
             await self._commit(session, events)
             if build.trigger == "merge":
-                return await self._push_release(
-                    session, build, service, application, log, git, runner, image, started
+                return await self._scan_and_push(
+                    session, build, service, application, log, git, runner, image, spec, started
                 )
             try:
                 results = await runner.run_checks(image, spec)
@@ -329,8 +347,21 @@ class BuildRunner:
                     checks=[CheckResult("checks", "failed", exc.message, exc.details)],
                     state="error" if isinstance(exc, SandboxUnavailableError) else "failure",
                 )
+            gate = await self._security_scan(
+                session, build, service, application, log, runner, image, spec, SECURITY_CHECKS
+            )
+            platform = self._scan_platform_error(gate)
             return await self._finish(
-                session, build, service, application, log, git, started, checks=results
+                session,
+                build,
+                service,
+                application,
+                log,
+                git,
+                started,
+                checks=[*results, *gate.results],
+                error=platform,
+                state="error" if platform is not None else None,
             )
         finally:
             if image is not None:
@@ -338,6 +369,96 @@ class BuildRunner:
                     await runner.release(image)
                 except Exception:
                     logger.warning("build_release_failed", build_id=str(build.id), exc_info=True)
+
+    # ---- 資安掃描（P5-c #74）----
+
+    async def _security_scan(
+        self,
+        session: AsyncSession,
+        build: CodeServiceBuild,
+        service: CodeService,
+        application: Application,
+        log: BuildLog,
+        runner: SandboxRunner,
+        image: BuiltImage,
+        spec: ServiceSpec,
+        tools: tuple[str, ...],
+    ) -> GateOutcome:
+        """跑掃描、依門檻與例外判定，finding 與「例外放行」稽核加進 session（`_finish` commit）。"""
+        try:
+            raw = await runner.scan(image, spec, tools=tools)
+        except SandboxError as exc:
+            log.write(f"資安掃描無法執行：{exc.message}")
+            raw = [CheckResult(tool, "error", exc.message, exc.details) for tool in tools]
+        gate = await evaluate_for_application(session, application.id, raw)
+        stored = record_findings(session, build.id, gate)
+        audit = exception_audit(build, service, application, gate)
+        if audit is not None:
+            session.add(audit)
+        log.write(
+            f"資安掃描：門檻 {gate.threshold}，{stored} 項發現，{gate.blocking_count} 項擋下，"
+            f"{len(gate.applied_exceptions)} 筆例外放行"
+        )
+        return gate
+
+    @staticmethod
+    def _scan_platform_error(gate: GateOutcome) -> tuple[str, str] | None:
+        """掃描本身無法執行（平台問題，修程式碼沒用）時的失敗原因；掃描有跑完回 None。"""
+        stale = gate.db_stale
+        if stale is not None:
+            return ErrorCode.SECURITY_DB_STALE, stale.summary
+        errors = gate.errors
+        if errors:
+            names = "、".join(f"{r.name}（{r.summary}）" for r in errors)
+            return SANDBOX_UNAVAILABLE, f"資安掃描無法執行：{names}"
+        return None
+
+    async def _scan_and_push(
+        self,
+        session: AsyncSession,
+        build: CodeServiceBuild,
+        service: CodeService,
+        application: Application,
+        log: BuildLog,
+        git: GitClient,
+        runner: SandboxRunner,
+        image: BuiltImage,
+        spec: ServiceSpec,
+        started: float,
+    ) -> str:
+        """合併後的正式 image：push **之前**先跑 trivy_image，沒過就不推送。"""
+        gate = await self._security_scan(
+            session, build, service, application, log, runner, image, spec, (TRIVY_IMAGE,)
+        )
+        platform = self._scan_platform_error(gate)
+        if platform is not None or gate.blocked:
+            error = platform or (
+                ErrorCode.SECURITY_GATE_BLOCKED,
+                f"正式 image 的弱點掃描未通過（{gate.blocking_count} 項達到門檻 "
+                f"{gate.threshold.upper()} 以上），沒有推送到 registry",
+            )
+            return await self._finish(
+                session,
+                build,
+                service,
+                application,
+                log,
+                git,
+                started,
+                checks=gate.results,
+                error=error,
+                state="error" if platform is not None else "failure",
+            )
+        events = [
+            await self._record_check(session, build, service, application, result)
+            for result in gate.results
+        ]
+        for result in gate.results:
+            log.write(f"檢查 {result.name}：{result.status}（{result.summary}）")
+        await self._commit(session, events)
+        return await self._push_release(
+            session, build, service, application, log, git, runner, image, started
+        )
 
     async def _push_release(
         self,

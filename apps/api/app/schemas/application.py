@@ -17,6 +17,7 @@ from jb_one_codegen.contract import is_reserved_secret
 
 ApplicationStatus = Literal["draft", "testing"]
 AppVersionStatus = Literal["validated", "deployed", "superseded", "rejected"]
+AppVersionScanStatus = Literal["not_run", "passed", "failed", "not_applicable"]
 DeploymentEnvironment = Literal["test"]
 DeploymentStatus = Literal["queued", "running", "succeeded", "failed", "waiting_secrets"]
 RepoStatus = Literal["pending", "ready", "failed"]
@@ -73,6 +74,10 @@ class AppVersionData(BaseModel):
         "required_secrets}（P4-f #54；只改 DSL 的版本沿用上一版）"
     )
     git_commit_hash: str | None
+    scan_status: AppVersionScanStatus = Field(
+        description="資安掃描（P5-c #74）：合併建置的 trivy_image 結果；"
+        "沒有程式碼服務為 not_applicable"
+    )
     created_at: datetime
 
 

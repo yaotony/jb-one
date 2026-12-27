@@ -19,10 +19,11 @@ export type BuildTrigger = "agent" | "manual" | "merge";
 export type BuildStatus = "queued" | "building" | "checking" | "passed" | "failed";
 
 /** 單項品質檢查的結果。 */
-export type BuildCheckStatus = "passed" | "failed" | "skipped";
+/** error：平台問題（例如弱點資料庫過期），畫面視為「無法執行」。 */
+export type BuildCheckStatus = "passed" | "failed" | "skipped" | "error";
 
 export interface BuildCheck {
-  /** 檢查代碼：build、secret_scan、dockerfile_user、ruff、mypy、pytest、eslint、tsc、vitest… */
+  /** 檢查代碼：build、secret_scan、dockerfile_user、ruff、mypy、pytest、eslint、tsc、vitest、semgrep、trivy_image、gitleaks… */
   name: string;
   /** 給人看的名稱。 */
   label: string;

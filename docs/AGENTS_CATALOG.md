@@ -2,7 +2,9 @@
 
 平台的 12 個 Agent（規格書 2.3，代碼 A01～A12）。Agent 的 prompt、工具與流程定義在程式碼（ADR-0005），資料庫 `agents` 表只存執行設定；清單的**唯一來源**是 [`integrations/llm/jb_one_llm/agents_catalog.py`](../integrations/llm/jb_one_llm/agents_catalog.py)，`database/seeds/seed.py` 依它同步 `agents` 表。規則與工具見 [AGENT_RULES.md](AGENT_RULES.md)，API 見 [API_SPEC.md](API_SPEC.md) 的 Agent 管理。
 
-**implemented**：程式碼是否已實作。`false` 的 Agent 會出現在清單與任務樹上，但資料庫 CHECK 與 API 都不允許啟用（啟用、調整回 409）。目前 A01～A08（#52、#53、#86）與 A12 為 `true`（A12 預設停用）；A09～A11 尚未實作（A11 掛在 `app_release`、`build`、`deployment` 三個任務樹階段，都是平台邏輯、不呼叫模型，仍不可啟用；A09、A10 在 Phase 5 以後）。
+**implemented**：程式碼是否已實作。`false` 的 Agent 會出現在清單與任務樹上，但資料庫 CHECK 與 API 都不允許啟用（啟用、調整回 409）。目前 A01～A08（#52、#53、#86）、A10（P5-c #74，平台邏輯）與 A12 為 `true`（A12 預設停用）；A09、A11 尚未實作（A11 掛在 `app_release`、`build`、`deployment` 三個任務樹階段，都是平台邏輯、不呼叫模型，仍不可啟用；A09 在 Phase 5 以後）。
+
+**platform_logic**（P5-c #74 建立，A09〔P5-b1〕、A11〔P5-e2〕之後沿用）：Agent 的程式碼定義（`agents_catalog.py` 的 `AgentDefinition.platform_logic`，ADR-0005）標示「這個 Agent 的工作由平台程式碼完成、不呼叫模型」。`GET /agents` 回傳這個欄位；Agent 中心對這類 Agent 顯示「平台邏輯，不呼叫模型」，不顯示模型、Token 預算、逾時、重試設定；`PATCH /agents/{id}` 帶任何執行設定欄位回 409 `AGENT_PLATFORM_LOGIC`。啟停照常可以改，但**不影響流程**（平台邏輯階段不看啟停，沿用現行 `app_release`、`build`、`deployment` 的行為），畫面上有註明。目前只有 A10 是 `true`。
 
 ## 清單
 
@@ -19,7 +21,7 @@
 | A07 | Frontend Agent | 前端開發 | **是** | `claude-sonnet-5-5` | 600,000 | 1,800 | 3 | 4（#53） |
 | A08 | Workflow Agent | 流程自動化 | **是**（簽核流程 DSL；產生自動化流程尚未實作，P6-g2 #72） | `claude-sonnet-5-5` | 200,000 | 600 | 2 | 3（簽核流程 DSL，#86）、6（自動化流程，#72；見下） |
 | A09 | QA Agent | 自動測試 | 否 | `claude-sonnet-5-5` | 200,000 | 600 | 2 | 5 |
-| A10 | Security Agent | 資安檢查 | 否 | `claude-sonnet-5-5` | 200,000 | 600 | 2 | 5 |
+| A10 | Security Agent | 資安檢查（平台邏輯：Semgrep、Trivy、gitleaks 掃描閘門） | **是**（平台邏輯，不呼叫模型；右邊的模型、預算、逾時、重試只是 seed 的初值，不使用，見下） | `claude-sonnet-5-5` | 200,000 | 600 | 2 | 5（P5-c #74） |
 | A11 | DevOps Agent | 建置及部署 | 否（`app_release`、`build`、`deployment` 階段是平台邏輯，見下） | `claude-sonnet-5-5` | 200,000 | 600 | 2 | 5 |
 | A12 | Maintenance Agent | 維運及修復 | **是**（預設停用） | `claude-sonnet-5-5` | 60,000 | 300 | 0 | 7 |
 
@@ -27,7 +29,7 @@
 - 模型 provider 一律 `anthropic`（ADR-0014）；模型名稱限 `ANTHROPIC_PRICES_JSON` 的允許清單（預設 `claude-sonnet-5-5`、`claude-opus-5-5`）。
 - **A12 預設停用**：會自動執行修復動作，新安裝與既有環境都由 IT Admin 在 Agent 管理頁啟用（`agents_catalog.py` 的 `enabled_by_default=False`）；停用時異常紀錄照常建立，只是沒有自動診斷。A12 的重試是 0：診斷任務不能「重新執行」，要重新診斷請在異常紀錄按「重新診斷」。
 - **A01 的模型、Token 預算、逾時目前沒有作用**：Orchestrator 是純邏輯、不呼叫模型，父任務的預算與逾時是可執行子任務的加總；只有 A01 的「重試」被用來當整個任務的重新執行上限。
-- **所屬 Phase** 依規格書 v1.0 第九章：Architect、Database、Frontend、Backend 列在 Phase 4，QA、Security 與 DevOps（CI/CD、部署）在 Phase 5，Workflow 在 Phase 6，Maintenance 在 Phase 7。但 ADR-0001／0012 讓 Phase 3 先做 Application DSL 的生成，所以 A04、A05（介面、資料模型的 DSL 版本）在 Phase 3 的 #86 啟用：A05 在 `agents/database/dsl/` 加 DSL 子圖（資料模型），A03 在 `agents/architect/dsl/` 加 DSL 子圖（應用架構：app、roles、menu），A04 做頁面與儀表板，A08 做簽核流程；A03 的服務合約（#52）與 A05 的程式碼服務 migration（#53）仍是 Phase 4 的另一條線。**A06、A07 不適用於 Metadata 應用**：Metadata 應用只由 A03／A05／A04／A08 產生的 DSL 組成（ADR-0001），沒有程式碼服務，這兩個 Agent 只在 Phase 4 的程式碼服務階段（`backend`、`frontend`）使用；A09、A10 與 A11 本身（模型版）在 Phase 5 以後。確切歸屬以各 Phase 規劃時的 issue 為準，這一欄是目前的最佳推定。
+- **所屬 Phase** 依規格書 v1.0 第九章：Architect、Database、Frontend、Backend 列在 Phase 4，QA、Security 與 DevOps（CI/CD、部署）在 Phase 5，Workflow 在 Phase 6，Maintenance 在 Phase 7。但 ADR-0001／0012 讓 Phase 3 先做 Application DSL 的生成，所以 A04、A05（介面、資料模型的 DSL 版本）在 Phase 3 的 #86 啟用：A05 在 `agents/database/dsl/` 加 DSL 子圖（資料模型），A03 在 `agents/architect/dsl/` 加 DSL 子圖（應用架構：app、roles、menu），A04 做頁面與儀表板，A08 做簽核流程；A03 的服務合約（#52）與 A05 的程式碼服務 migration（#53）仍是 Phase 4 的另一條線。**A06、A07 不適用於 Metadata 應用**：Metadata 應用只由 A03／A05／A04／A08 產生的 DSL 組成（ADR-0001），沒有程式碼服務，這兩個 Agent 只在 Phase 4 的程式碼服務階段（`backend`、`frontend`）使用；A09 與 A11 本身（模型版）在 Phase 5 以後；A10 在 P5-c（#74）以平台邏輯實作（不呼叫模型）。確切歸屬以各 Phase 規劃時的 issue 為準，這一欄是目前的最佳推定。
 
 ## 已實作
 
@@ -40,7 +42,7 @@
 | 輸入 | 一句話需求、對話、附件 id（由 API 層交給 Orchestrator 規劃） |
 | 輸出 | 任務樹（`agent_tasks`）、狀態與 SSE 事件、`estimated_steps`；不產出文件，不呼叫模型 |
 | 工具 | 無 |
-| 階段 | 12 個，依序：`requirement`（A02）→ 確認文件閘門 → `app_skeleton`（A03）→ `data_model`（A05）→ `ui`（A04）→ `workflow`（A08）→ `app_release`（A11）→ `architecture`（A03，服務合約）→ `database`（A05）→ `backend`（A06）→ `frontend`（A07）→ `build`（A11）→ `deployment`（A11）。`requirement` 之後父任務停在**確認文件閘門**（`waiting_user`、`waiting_reason=confirm_documents`），專案 Owner 或發起人確認六份文件後 `POST /ai/tasks/{id}/continue`，worker 才依序執行四個 DSL 階段與 `app_release`（Metadata 階段，#86，見下）；之後 `architecture` 產出服務合約：沒有任何服務時 `database`／`backend`／`frontend`／`build`／`deployment` 改成 `skipped`（Metadata 應用不需要程式碼服務）；有服務時等 Project Owner 確認合約（第二道閘門），確認後 worker 依序執行 `database`（A05）、`backend`（A06）、`frontend`（A07）、`build`（建置與檢查）、`deployment`（測試環境部署：合併閘門、合併 PR、正式 image、新版本（DSL 沿用測試版本）、部署，P4-f #54）。`app_release`、`build` 與 `deployment` 都是平台邏輯、不呼叫模型，所以 A11 在 AI Agent 中心仍是「未實作」（模型、預算等設定對這些階段沒有作用）。worker 設 `CODE_AUTO_MERGE_ENABLED=false` 時不執行 `deployment`，停在「建置通過、待合併」（父任務 queued、`result.code_status=awaiting_merge`）。`testing`（A09）、`security`（A10）不在新任務樹上，但保留 key 與名稱給舊任務樹（Phase 2 建立的 `not_implemented` 子任務）顯示，測試與安全檢查在 Phase 5。#86 之前建立的任務樹沒有 Metadata 階段，不受閘門影響。A12 不在任務樹上 |
+| 階段 | 12 個，依序：`requirement`（A02）→ 確認文件閘門 → `app_skeleton`（A03）→ `data_model`（A05）→ `ui`（A04）→ `workflow`（A08）→ `app_release`（A11）→ `architecture`（A03，服務合約）→ `database`（A05）→ `backend`（A06）→ `frontend`（A07）→ `build`（A11）→ `deployment`（A11）。`requirement` 之後父任務停在**確認文件閘門**（`waiting_user`、`waiting_reason=confirm_documents`），專案 Owner 或發起人確認六份文件後 `POST /ai/tasks/{id}/continue`，worker 才依序執行四個 DSL 階段與 `app_release`（Metadata 階段，#86，見下）；之後 `architecture` 產出服務合約：沒有任何服務時 `database`／`backend`／`frontend`／`build`／`deployment` 改成 `skipped`（Metadata 應用不需要程式碼服務）；有服務時等 Project Owner 確認合約（第二道閘門），確認後 worker 依序執行 `database`（A05）、`backend`（A06）、`frontend`（A07）、`build`（建置與檢查）、`deployment`（測試環境部署：合併閘門、合併 PR、正式 image、新版本（DSL 沿用測試版本）、部署，P4-f #54）。`app_release`、`build` 與 `deployment` 都是平台邏輯、不呼叫模型，所以 A11 在 AI Agent 中心仍是「未實作」（模型、預算等設定對這些階段沒有作用）。worker 設 `CODE_AUTO_MERGE_ENABLED=false` 時不執行 `deployment`，停在「建置通過、待合併」（父任務 queued、`result.code_status=awaiting_merge`）。`testing`（A09）、`security`（A10）不在新任務樹上，但保留 key 與名稱給舊任務樹（Phase 2 建立的 `not_implemented` 子任務）顯示；安全檢查（P5-c #74）併入 `build`／`deployment` 的建置（A10 平台邏輯），不另建階段，測試在 Phase 5。#86 之前建立的任務樹沒有 Metadata 階段，不受閘門影響。A12 不在任務樹上 |
 | 併發 | 全平台同時執行上限由 worker 的 `concurrency` 控制（`AI_MAX_CONCURRENT_TASKS`，預設 10） |
 
 ### A02 Requirement Agent
@@ -147,14 +149,24 @@ API 只能啟用／停用與調每小時上限（`PUT /ops/settings`），不能
 - **稽核**：每次動作結束寫一筆 `ops.remediation.<status>`（觸發者、目標、前置檢查、執行結果、驗證），`remediation_actions.audit_log_id` 指向它；時間軸有 `precheck_*`（動作前驗證）、`action_*`、`verification_*`（動作後驗證）。
 - 母單 #43 列的「重啟不健康的程式碼服務 container」「回復健康檢查失敗的正式發布」「回復測試環境的失敗部署」要等 Phase 5 的部署／回復服務，不在這張票。
 
-## 尚未實作（A09～A11）
+### A10 Security Agent（平台邏輯，P5-c #74）
+
+| 項目 | 內容 |
+|---|---|
+| 位置 | 不在 agent-engine：掃描在 `apps/runtime/sandbox/jb_one_sandbox`（`SandboxRunner.scan`、`security.py`），閘門判定在 `apps/api/app/services/security_gate.py`，由 sandbox-worker 的 `jb_one_worker/builds.py` 呼叫 |
+| 工作 | 程式碼服務的資安掃描閘門：Agent 與手動建置在既有檢查之後跑 `semgrep`、`trivy_image`、`gitleaks`；合併後的正式 image 在 push 之前跑 `trivy_image`。依門檻（預設 high）與例外清單判定，沒過＝建置沒過，交給 A06／A07 的自動修正迴圈 |
+| 輸入 | 剛建好的服務 image 與服務原始碼（Sandbox 內）、`security_settings`、`security_exceptions` |
+| 輸出 | 建置的 `semgrep`／`trivy_image`／`gitleaks` 三項檢查、`security_findings`、`app_versions.scan_status` |
+| 模型與工具 | **不呼叫模型、沒有 prompt、沒有任何工具**（`platform_logic=True`）；不在任務樹上另建階段（掃描併入 `build` 與 `deployment` 階段的建置） |
+| 細節 | [CODE_SERVICES.md](CODE_SERVICES.md)「資安掃描」、[SECURITY.md](SECURITY.md)「程式碼服務的資安掃描閘門」 |
+
+## 尚未實作（A09、A11）
 
 下列「輸入／輸出」是**規劃方向**（依規格書與 ADR 推導），不是已定案的介面；實作時以該 Phase 的 issue 為準。尚未實作的 Agent 在清單與任務樹上只是佔位：不可啟用、不會被排程、沒有 prompt 與工具。
 
 | 代碼 | 規劃的輸入 | 規劃的輸出 | 備註 |
 |---|---|---|---|
 | A09 QA | DSL 或程式碼、驗收條件 | 測試案例、測試報告、錯誤分析 | 只用合成資料（ADR-0004） |
-| A10 Security | DSL 或程式碼、相依套件 | 掃描報告與修正建議 | — |
 | A11 DevOps | 通過測試的版本 | 建置、測試環境部署紀錄 | 正式發布一律人工核准（ADR-0008）。任務樹上的 `app_release`、`build`、`deployment` 三個階段掛 A11 的代碼，但都是平台邏輯（#86、#53、P4-f #54），不呼叫模型；A11 本身（例如由模型分析部署失敗）仍未實作 |
 
 **A08 的自動化流程產生（P6-g2，#72，尚未實作）**：A08 目前只在 Metadata 階段產簽核流程 DSL（#86）。P6-g2 規劃的輸入是已確認需求的 `processes`、`roles`、應用 DSL（資料模型、簽核定義、頁面）與知識庫檢索結果；輸出是自動化流程定義清單（觸發、節點圖、收件人規則、需要的外部連線，以 draft 寫入 `automation_flows`）與「需人工提供」清單。簽核定義屬於 DSL，不由它產生自動化流程；簽核在 Metadata Runtime（ADR-0011），n8n 只做周邊。產出前以白名單驗證節點（ADR-0019），**不得使用 Code 節點**；平台側的流程表、API、節點與收件人解析已在 P6-b、P6-c 完成。這張票原本等 Phase 3，Phase 3 已完成，可以開工。

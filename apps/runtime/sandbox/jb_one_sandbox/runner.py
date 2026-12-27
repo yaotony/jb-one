@@ -4,22 +4,32 @@
     runner = factory(git, log)
     image = await runner.build(repo, commit, service)
     results = await runner.run_checks(image, service)
+    scans = await runner.scan(image, service)  # 資安掃描（P5-c #74），在既有檢查之後
     await runner.release(image)           # 清掉 image 與暫存來源碼（不論成功失敗都要呼叫）
 
-    # 合併後的正式 image（P4-f #54）：build 之後不跑檢查，直接推到內部 registry
+    # 合併後的正式 image（P4-f #54）：build 之後只跑 trivy_image（P5-c #74），通過才推到 registry
+    scans = await runner.scan(image, service, tools=(TRIVY_IMAGE,))
     reference = await runner.push(image, "127.0.0.1:5001/jb-one-apps/<應用>/<服務>")
 
 Docker 實作在 `docker_runner.py`，假實作在 `testing.py`（測試注入，CI 不連 Docker）。
 秘密掃描與 Dockerfile 檢查兩種實作都在 `run_checks` 內呼叫 `static_checks.static_checks`。
+工具輸出轉 finding、弱點資料庫的新鮮度判斷兩種實作都用 `security.py`。
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Protocol, runtime_checkable
 
 from jb_one_git import GitClient
-from jb_one_sandbox.types import BuiltImage, CheckResult, LogSink, Preview, ServiceSpec
+from jb_one_sandbox.types import (
+    SECURITY_CHECKS,
+    BuiltImage,
+    CheckResult,
+    LogSink,
+    Preview,
+    ServiceSpec,
+)
 
 
 @runtime_checkable
@@ -30,6 +40,21 @@ class SandboxRunner(Protocol):
 
     async def run_checks(self, image: BuiltImage, service: ServiceSpec) -> list[CheckResult]:
         """跑全部檢查（共同兩項＋依種類的三項工具）；回傳每一項的結果，不因單項失敗而中斷。"""
+        ...
+
+    async def scan(
+        self,
+        image: BuiltImage,
+        service: ServiceSpec,
+        *,
+        tools: Sequence[str] = SECURITY_CHECKS,
+    ) -> list[CheckResult]:
+        """資安掃描（P5-c #74）：`semgrep`、`gitleaks` 掃原始碼，`trivy_image` 掃剛建好的 image。
+
+        每一項回一個 `CheckResult`，`findings` 帶全部發現。這裡**不判斷門檻與例外**
+        （那是 worker 依資料庫的設定做的）：工具跑完就是 `passed`，工具無法執行是 `error`
+        （弱點資料庫過期或不存在時 `error_code="SECURITY_DB_STALE"`）。不因單項失敗而中斷。
+        """
         ...
 
     async def start_preview(self, image: BuiltImage) -> Preview:

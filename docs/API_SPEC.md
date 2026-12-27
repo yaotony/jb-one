@@ -419,13 +419,14 @@ ADR-0005：Agent 的 prompt、工具與流程在程式碼裡，**沒有 `POST /a
 | Method | Path | 說明 | 失敗 |
 |---|---|---|---|
 | GET | `/agents` | 12 個 Agent，依代碼排序。`meta`：`total`、`allowed_models`（Anthropic 模型允許清單，即 `ANTHROPIC_PRICES_JSON` 的模型名稱） | 401、403 |
-| PATCH | `/agents/{id}` | 只能改 `model_name`、`token_budget`（1～10,000,000）、`timeout_seconds`（1～3600）、`max_retries`（0～10），至少一個欄位；其他欄位（含 `status`、`model_provider`）回 422 | 403、404、409、422 |
+| PATCH | `/agents/{id}` | 只能改 `model_name`、`token_budget`（1～10,000,000）、`timeout_seconds`（1～3600）、`max_retries`（0～10），至少一個欄位；其他欄位（含 `status`、`model_provider`）回 422；平台邏輯的 Agent（`platform_logic=true`）帶任何一個欄位回 409 `AGENT_PLATFORM_LOGIC` | 403、404、409、422 |
 | POST | `/agents/{id}/enable` | 啟用 | 403、404、409 |
 | POST | `/agents/{id}/disable` | 停用（已停用則維持，200） | 403、404 |
 
-- 每項回傳：`id`、`code`、`name`、`agent_type`、`model_provider`、`model_name`、`token_budget`、`timeout_seconds`、`max_retries`、`status`（`enabled`／`disabled`）、`implemented`、`description`（負責的工作）、`calls_7d`、`cost_7d_twd`、`updated_at`。
+- 每項回傳：`id`、`code`、`name`、`agent_type`、`model_provider`、`model_name`、`token_budget`、`timeout_seconds`、`max_retries`、`status`（`enabled`／`disabled`）、`implemented`、`platform_logic`（平台邏輯、不呼叫模型，P5-c #74 起；目前 A10）、`description`（負責的工作）、`calls_7d`、`cost_7d_twd`、`updated_at`。
+- **平台邏輯**（`platform_logic=true`，ADR-0005 的程式碼定義）：模型、Token 預算、逾時、重試不適用，`PATCH` 帶任何一個回 409（`AGENT_PLATFORM_LOGIC`）；啟用、停用照常可以，但平台邏輯階段不看啟停，不影響流程。
 - **7 日成本**：`llm_calls` 依 `agent_code` 彙總最近 7 日（缺價格的呼叫計入次數、不計入成本；沒有 `agent_code` 的呼叫不算在任何 Agent）。
-- **未實作**（`implemented=false`，目前 A09～A11）：啟用與 `PATCH` 回 409（`CONFLICT`）。
+- **未實作**（`implemented=false`，目前 A09、A11）：啟用與 `PATCH` 回 409（`CONFLICT`）。
 - **模型**不在允許清單回 422（`VALIDATION_ERROR`）。
 - **稽核**：`agent.updated`、`agent.enabled`、`agent.disabled`；`resource_type` 為 `agent`、`resource_id` 為 Agent id，`details` 為 `{code, changes: [{field, from, to}]}`。沒有實際變更（值相同、已是目標狀態）不寫稽核。`changes` 用清單，因為稽核會遮蔽名稱含 `token` 的 key（`token_budget`）。
 
@@ -810,13 +811,33 @@ runtime（`apps/runtime/jb_one_runtime`）是另一個 FastAPI 程序，**不在
 | GET | `/services/{id}` | 單一服務（同列表一筆） | 401、403、404 |
 | GET | `/services/{id}/builds` | 建置歷史（新到舊），`page`、`page_size`（≤100）；每筆 `trigger`、`git_branch`、`git_commit`、`pr_number`、`status`、`attempt`、`image_digest`、`duration_ms`、`error_code`、`error_message`、`failed_checks`、`task_id`、`retry_of`、`triggered_by`、時間 | 401、403、404 |
 | POST | `/services/{id}/builds` | `{branch}`：手動建置該分支目前的 head（`trigger=manual`，用 Gitea 管理 client 解析 commit）。回 **202** 建置詳情（`status=queued`，佇列處理後經 SSE 推進度）。稽核 `code_service.build.trigger` | 401、403、404、409、422（分支不存在或名稱不合法）、503（Gitea 未設定 `GIT_NOT_CONFIGURED`、Gitea 不可用、佇列無法使用，後者建置記為 failed `QUEUE_UNAVAILABLE`） |
-| GET | `/builds/{id}` | 建置詳情：摘要欄位＋`service_name`、`application_id`、`checks`（每項 `name`、`label`、`status` passed／failed／skipped、`summary`、`details`、`duration_ms`）、`has_log`、`can_manage` | 401、403、404 |
+| GET | `/builds/{id}` | 建置詳情：摘要欄位＋`service_name`、`application_id`、`checks`（每項 `name`、`label`、`status` passed／failed／skipped／error〔工具無法執行，P5-c #74〕、`summary`、`details`、`duration_ms`）、`has_log`、`can_manage` | 401、403、404 |
 | GET | `/builds/{id}/log` | `{build_id, available, content, size, truncated}`：日誌已遮掉秘密；超過 `BUILD_LOG_TAIL_BYTES`（預設 512 KB）只回結尾 | 401、403、404 |
 | GET | `/builds/{id}/diff` | `{source, pr_number, base, head, files_changed, diff, truncated}`：有 PR 時 `source=pull_request`（`GitClient.get_diff`）；沒有 PR 時 `source=branch`，比較這次的 commit 與 main 目前內容（`get_tree`＋`read_file`，unified diff）。最多 300 個檔案、2 MB | 401、403、404、409、503 |
 | POST | `/services/{id}/pull-requests/{number}/comments` | `{body}`（1～4000 字）：對 AI 開的 PR 留意見（#53）。意見先留言到 Gitea 的 PR，再寫進該服務程式碼階段子任務的 `input.revisions`；該階段、建置與檢查階段（以及其他 failed 的程式碼階段）改回 queued、父任務回 queued 並交給 worker：Agent 依意見產生新 commit、重跑建置與檢查（含自動修正），通過後再次停在待合併。任務必須是「建置通過、待合併」或 failed。回 **202** `{service_id, pr_number, task_id, stage, revision_id, gitea_comment_id, task_status}`。稽核 `code_service.pr_comment` | 401、403、404（不是 AI 任務開的 PR）、409（任務正在執行或已結束、專案已封存）、422、503（Gitea 不可用或未設定） |
 | POST | `/builds/{id}/retry` | 重建同一個 commit（`attempt+1`、`retry_of`＝原建置）。`failed`，或超過 2 小時還沒結束的建置（sandbox-worker 中途當掉留下的，先標成 failed `STALE_BUILD`）可以重試，其他 409。回 **202** 新建置。稽核 `code_service.build.retry` | 401、403、404、409、503 |
 
 **狀態機**：`queued → building → checking → passed | failed`（`queued`、`building` 也可以直接 `failed`）。超過 `SANDBOX_MAX_CONCURRENT_BUILDS`（預設 2）時維持 `queued`，名額空出來依建立時間派送。任一檢查失敗整次 `failed`（`error_code=CHECKS_FAILED`、`failed_checks` 列出未通過的檢查）；結果同時以 Gitea 狀態檢查（context `GITEA_REQUIRED_STATUS_CONTEXT`）回報到該 commit：開始 `pending`、通過 `success`、檢查失敗 `failure`、Sandbox 本身不可用 `error`。
+
+## 資安掃描閘門（`/api/v1`，P5-c #74）
+
+後端 `api/v1/security.py`、`services/security.py`（查詢與管理）、`services/security_gate.py`（建置時的門檻與例外判定），型別 `packages/shared-types/src/security.ts`。說明見 [CODE_SERVICES.md](CODE_SERVICES.md)「資安掃描」。
+
+**權限**：讀取不新增權限碼——findings 與最近掃描沿用 Application 的可見性（Project 成員或 `applications.read`；兩個權限碼都沒有 403、看不到的應用或建置 404，沿用 #51 的規則），門檻登入即可讀。門檻與例外的異動需要 `security.manage`（System Admin、IT Admin），沒有回 403。
+
+| Method | Path | 說明 | 失敗 |
+|---|---|---|---|
+| GET | `/builds/{id}/findings` | 這次建置的全部 finding（含被例外蓋掉的），嚴重度高到低。每筆 `id`、`build_id`、`application_id`、`service_id`、`service_name`、`tool`（semgrep／trivy_image／gitleaks）、`rule_id`、`severity`（critical／high／medium／low／unknown）、`file`、`line`、`package`、`installed_version`、`fixed_version`、`message`、`fingerprint`、`exception_id`（非 null＝被例外蓋掉）、`created_at`；`meta.total` | 401、403、404 |
+| GET | `/security/findings` | 看得到的應用的 finding（新到舊）；篩選 `application_id`、`severity`、`tool`，分頁 `page`、`page_size`（預設 50、≤100）；指定看不到的應用回 404 | 401、403、404、422 |
+| GET | `/security/scans` | 每個看得到的、未封存的程式碼服務**最近一次結束的建置**的掃描結果：`application_id`、`application_code`、`application_name`、`project_id`、`service_id`、`service_name`、`build_id`、`trigger`、`build_status`、`finished_at`、`checks`（這次建置的掃描項目）、`scan_status`（passed／failed／error／not_run）、`finding_counts`（未被例外蓋掉的數量，依嚴重度）、`excepted_count` | 401、403 |
+| GET | `/security/settings` | `{severity_threshold, updated_by, updated_at, can_manage}`；登入即可讀 | 401 |
+| PUT | `/security/settings` | `{severity_threshold}`（critical／high／medium／low；不能是 unknown）。有變更時寫稽核 `security.settings.updated`（`details.changes`：`[{field, from, to}]`） | 401、403、422 |
+| GET | `/security/exceptions` | 全部例外（新到舊，含已到期與已撤銷），可用 `application_id` 篩選。每筆 `id`、`application_id`、`application_code`、`application_name`、`tool`、`rule_id`、`package`、`reason`、`expires_at`、`created_by`、`created_at`、`revoked_at`、`revoked_by`、`status`（active／expired／revoked）；`meta.total` | 401、403 |
+| POST | `/security/exceptions` | `{application_id, tool, rule_id, package?, reason, expires_at}`：理由與到期日必填；到期日必須在未來、最晚為現在起 90 天（資料庫另有 CHECK），必須帶時區。回 **201**。稽核 `security.exception.created`（應用、工具、規則、套件、理由、到期日） | 401、403、404（應用不存在）、422 |
+| DELETE | `/security/exceptions/{id}` | 撤銷（不實際刪除，寫 `revoked_at`、`revoked_by`），下一次建置起不再生效。回 200 與撤銷後的例外。稽核 `security.exception.revoked` | 401、403、404、409（已撤銷） |
+
+- **例外比對**：應用＋工具＋規則 ID（＋套件：例外有填才比對）；只看沒撤銷、沒到期的。命中例外的 finding 仍寫入（`exception_id`），並由 sandbox-worker 寫稽核 `security.exception.applied`（`resource_type` 為 `code_service_build`，`details` 有 `exception_ids`、`rules`）。
+- **版本的掃描狀態**：`GET /applications/{id}/versions` 與 `GET /app-versions/{id}` 每版多 `scan_status`（not_run／passed／failed／not_applicable）。
 
 ## 程式碼服務代理（`/api/v1/apps/{app_code}/svc/...`）
 
@@ -954,7 +975,7 @@ waiting_human → diagnosing（重新診斷）／auto_fixing（執行建議的�
 
 | Method | Path | 說明 | 失敗 |
 |---|---|---|---|
-| GET | `/ops/alert-rules` | 12 條預設規則：`code`、`name`、`description`、`source`（prometheus／internal）、`severity`、`enabled`、`thresholds`（生效值，含預設值）、`threshold_specs`（`key`、`label`、`unit`、`default`、`minimum`、`maximum`、`integer`）、`silences`（尚未結束的靜音時段）、`updated_by`、`updated_at` | 401、403 |
+| GET | `/ops/alert-rules` | 13 條預設規則（P5-c #74 加 `security_db_refresh_failed`）：`code`、`name`、`description`、`source`（prometheus／internal）、`severity`、`enabled`、`thresholds`（生效值，含預設值）、`threshold_specs`（`key`、`label`、`unit`、`default`、`minimum`、`maximum`、`integer`）、`silences`（尚未結束的靜音時段）、`updated_by`、`updated_at` | 401、403 |
 | PATCH | `/ops/alert-rules/{code}` | `{thresholds?, severity?}`（至少一個；`thresholds` 只給要改的鍵）。沒有這個閾值、不是數字、超出範圍、該是整數卻有小數回 422 | 401、403、404、422 |
 | POST | `/ops/alert-rules/{code}/enable`、`/disable` | 啟用／停用；停用後 Prometheus 規則從規則檔移除、內部事件不再建立異常（已有的異常不受影響） | 401、403、404 |
 
@@ -1289,6 +1310,7 @@ status: running|succeeded|failed, error?(≤4000，存前 2000 字), started_at?
 | 404 | `NOT_FOUND` | 路徑或資源不存在；**看不到的專案、任務、文件也回 404**（不洩漏是否存在） |
 | 405 | `METHOD_NOT_ALLOWED` | 方法不允許（例如 `POST /agents`，ADR-0005） |
 | 409 | `CONFLICT` | 重複（員工編號、email、部門代碼、角色代碼、專案成員）、內建角色唯讀、角色仍有使用者指派、不能停用自己或最後一位 System Admin、已封存的專案或對話不能寫入、已結束的任務不能取消、同一對話已有進行中任務、Agent 停用或未實作、已有進行中的資料庫備份、異常紀錄的狀態轉換不合法（`details`：`[{status, allowed}]`）或已關閉不能再指派；`details` 可帶 `{row, field, message}` |
+| 409 | `AGENT_PLATFORM_LOGIC` | `PATCH /agents/{id}`：平台邏輯的 Agent（`platform_logic=true`，目前 A10）不呼叫模型，不能調整模型、Token 預算、逾時或重試（P5-c #74） |
 | 422 | `VALIDATION_ERROR` | 請求驗證失敗；`details` 是 `{loc, msg, type}`，不回傳輸入值；附件類型、大小、檔頭、解析失敗也是 422 |
 | 429 | `RATE_LIMITED` | 登入、refresh、SSO 超過限流 |
 | 503 | `SERVICE_UNAVAILABLE` | 依賴服務不可用（健康檢查）；任務佇列不可用（`POST /ai/generate`，任務記為 failed；`POST /ops/backups/run`，備份紀錄記為 failed；`POST /applications/{id}/deployments`，部署記為 failed）；專案摘要重新整理時模型失敗 |
@@ -1361,10 +1383,12 @@ cron 格式錯誤、觸發型別不在白名單是 422 `VALIDATION_ERROR`；回�
 
 | 代碼 | 意思 |
 |---|---|
-| `CHECKS_FAILED` | 任一品質檢查未通過（`failed_checks` 列出名稱） |
+| `CHECKS_FAILED` | 任一品質檢查未通過（`failed_checks` 列出名稱）；資安掃描（semgrep／trivy_image／gitleaks）有達到門檻、未被例外蓋掉的 finding 也是這個（交給 Agent 修） |
+| `SECURITY_GATE_BLOCKED` | 合併後的正式 image（`trigger=merge`）的 `trivy_image` 沒過，**沒有推送**；部署階段（任務 `error.detail_code`）也以這個代碼失敗（P5-c #74） |
+| `SECURITY_DB_STALE` | 弱點資料庫（Trivy DB）過期（超過 `SECURITY_DB_MAX_AGE_HOURS`）或不存在，`trivy_image` 為 `error`、擋下建置（平台問題，不交給 Agent；請確認 ops-worker 的 security_db_refresh，P5-c #74） |
 | `SANDBOX_BUILD_FAILED` | image 建不起來（Dockerfile 或相依套件的問題，程式碼本身的錯，交給 Agent 修） |
 | `SANDBOX_SOURCE_INVALID` | 服務目錄不合規則（非文字檔、檔案太多或太大、路徑跳出服務目錄，交給 Agent 修） |
-| `SANDBOX_UNAVAILABLE` | Docker 連不上、base image 不存在、推送 registry 失敗（平台問題，不交給 Agent） |
+| `SANDBOX_UNAVAILABLE` | Docker 連不上、base image 或資安掃描 image 不存在、掃描工具無法執行、推送 registry 失敗（平台問題，不交給 Agent） |
 | `QUEUE_UNAVAILABLE` | 無法排入 sandbox 佇列（建置記為 failed） |
 | `REPO_NOT_READY` | 應用 repo 還沒建立完成或沒有 Agent token |
 | `STALE_BUILD` | 超過 2 小時沒結束的建置（sandbox-worker 中途停止），被重試時標成失敗 |
@@ -1385,6 +1409,7 @@ cron 格式錯誤、觸發型別不在白名單是 422 `VALIDATION_ERROR`；回�
 | `DEPLOY_MANIFEST_INVALID` | main 的 `jb-one.manifest.json` 讀不到或沒有這個服務 |
 | `DEPLOY_MERGE_FAILED` | 合併閘門或合併失敗：PR 已被關閉、已合併的不是建置過的 commit、head 在檢查之後變了 |
 | `DEPLOY_RELEASE_BUILD_FAILED` | main commit 的正式 image 建置或推送失敗 |
+| `SECURITY_GATE_BLOCKED`、`SECURITY_DB_STALE` | 正式 image 的資安掃描沒過（沒有推送）、弱點資料庫過期；見上表（P5-c #74） |
 | `DEPLOY_ROLLED_BACK` | 新版本服務起不來或健康檢查失敗，已自動退回上一版（PR 已合併） |
 | `DEPLOY_FAILED` | 其他部署失敗 |
 | `DEPLOY_SUPERSEDED` | 等待憑證的部署被新的部署取代，AI 任務不再等待 |

@@ -133,6 +133,7 @@ async def test_agent_seed_is_idempotent_and_keeps_admin_settings(scratch_databas
         "A06",
         "A07",
         "A08",
+        "A10",
         "A12",
     ]
     # A12 Maintenance Agent（#57）已實作但預設停用（會自動動手，由 IT Admin 決定何時打開）
@@ -141,6 +142,7 @@ async def test_agent_seed_is_idempotent_and_keeps_admin_settings(scratch_databas
     assert status["A05"] == status["A06"] == status["A07"] == "enabled"  # #53
     assert status["A04"] == status["A08"] == "enabled"  # #86
     assert status["A12"] == "disabled"
+    assert status["A10"] == "enabled"  # P5-c #74：平台邏輯
     assert {row["status"] for row in rows if not row["implemented"]} == {"disabled"}
 
     # IT Admin 調整 A02 的模型、預算、逾時、重試並停用；有人改壞了名稱

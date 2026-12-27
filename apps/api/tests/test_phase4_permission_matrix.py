@@ -65,6 +65,8 @@ EXPECTED_HOLDERS: dict[str, frozenset[str]] = {
     "contracts.confirm": frozenset({SYSTEM_ADMIN, IT_ADMIN, PROJECT_OWNER}),
     "gitea.admin": frozenset({SYSTEM_ADMIN, IT_ADMIN}),
     "app_secrets.manage": frozenset({SYSTEM_ADMIN, IT_ADMIN}),
+    # P5-c #74：資安掃描門檻與例外（IT Admin 依「全部扣掉」規則自動擁有）
+    "security.manage": frozenset({SYSTEM_ADMIN, IT_ADMIN}),
 }
 
 
@@ -88,6 +90,7 @@ def test_phase4_codes_are_all_covered_and_no_stale_code_services_codes() -> None
         "contracts.confirm",
         "gitea.admin",
         "app_secrets.manage",
+        "security.manage",  # P5-c #74（程式碼服務的資安掃描閘門）
     }
     assert phase4 == set(EXPECTED_HOLDERS) <= PERMISSIONS.keys()
 

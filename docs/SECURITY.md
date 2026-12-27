@@ -144,10 +144,23 @@ AI 寫的程式碼只在用過即丟的 Sandbox 容器裡建置與執行（#40�
 - **檢查容器**：base image＋來源碼複本（`put_archive`，不掛主機目錄），以 `--user 10001:10001` 執行，`network_mode=none`，`mem_limit`＝`memswap_limit`（不給 swap）、`nano_cpus`、`pids_limit`、`cap_drop: ALL`、`no-new-privileges`、`/tmp` 是 tmpfs，逾時 `SANDBOX_CHECK_TIMEOUT_SECONDS` 就 kill。
 - **測試用資料庫**：只有需要時（api 服務有 migration 或 `tests/synthetic_data.py`）建 `internal: true` 的專用 bridge 網路（沒有對外路由），臨時啟動 PostgreSQL（資料在 tmpfs、密碼每次隨機、只在這次建置有效），測試容器只接這個網路；資料由服務自己的合成資料腳本產生，**沒有任何正式資料或平台資料庫連線**（ADR-0004）。
 - **清理**：檢查容器、資料庫容器（連同匿名 volume）、專用網路在 `finally` 移除；image 與暫存來源碼在建置結束時移除（`release`）；每次建置前清掉超過時限仍殘留、帶 `jb-one.sandbox` 標籤的容器與網路（worker 中途當掉的遺留）。
-- **秘密掃描**（`jb_one_sandbox.static_checks`，worker 程序內執行）：私鑰、AWS／GitHub／Anthropic／OpenAI／Slack／Google 金鑰樣式、含密碼的連線字串（佔位字串不算）、`password`／`api_key`／`token` 等名稱被指定為像隨機字串的字面值（測試目錄不套用這一條；逐行比對、略過超過 4 KB 的行，避免 ReDoS）。命中就整次建置 `failed`；回報只有「檔案:行號 規則（前 4 碼***）」。建置日誌寫檔前也用同一套規則遮掉秘密；平台自己的模板經測試確認不會誤判。
+- **秘密掃描**（`jb_one_sandbox.static_checks`，worker 程序內執行）：私鑰、AWS／GitHub／Anthropic／OpenAI／Slack／Google 金鑰樣式、含密碼的連線字串（佔位字串不算）、`password`／`api_key`／`token` 等名稱被指定為像隨機字串的字面值（測試目錄不套用這一條；逐行比對、略過超過 4 KB 的行，避免 ReDoS）。命中就整次建置 `failed`；回報只有「檔案:行號 規則（前 4 碼***）」。建置日誌寫檔前也用同一套規則遮掉秘密；平台自己的模板經測試確認不會誤判。P5-c（#74）起再加一層 **gitleaks**（完整的規則集，在無網路的掃描容器裡跑，`--redact`，finding 只存規則說明、不存秘密本身），規則式的 `secret_scan` 保留（見下一節）。
 - **Dockerfile 非 root**：最後一個 stage 必須有 `USER`，而且不是 `root`／`0`（變數會依 `ARG`／`ENV` 預設值解析，解析不出來視為失敗）。
 - **併發上限**：`SANDBOX_MAX_CONCURRENT_BUILDS`（全平台，Redis sorted set，名額有過期時間防 worker 當掉），超過的建置維持 `queued` 依建立時間排隊，主機不會被塞爆。
 - **Gitea 狀態檢查**：結果以 `GITEA_REQUIRED_STATUS_CONTEXT` 回報到 commit；main 分支保護要求它是 success 才能合併（#47），所以檢查沒過的 PR 合併不了。
+
+### 程式碼服務的資安掃描閘門（P5-c #74）
+
+掃描併入上一節的 Sandbox 品質檢查（不另外建 Orchestrator 子圖）：掃描沒過＝建置沒過，A06／A07 的自動修正迴圈像處理其他檢查失敗一樣接手。
+
+- **三項掃描**（`SandboxRunner.scan`，Docker 實作在 `jb_one_sandbox/docker_runner.py`）：`semgrep`（原始碼，規則集 `infrastructure/docker/sandbox-security/semgrep-rules.yml` 打包在 image 內，不從網路抓規則、`--metrics=off`）、`trivy_image`（剛建好的服務 image，`docker save` 成 tar 交給 `trivy image --input … --skip-db-update --offline-scan --ignore-unfixed`；上游還沒有修正版的弱點不判定，同 CI 的 `scripts/scan-images.sh`）、`gitleaks`（原始碼，`--redact`）。Agent 與手動建置在既有檢查之後跑三項；合併後的正式 image 在 **push 之前** 跑 `trivy_image`（模板沒有 lockfile，合併後重建可能裝到不同版本的套件），沒過不推送，部署階段以 `SECURITY_GATE_BLOCKED` 失敗。
+- **掃描容器的隔離**：image `jb-one/sandbox-security:<tag>`（`SANDBOX_SECURITY_IMAGE`，固定 tag、image 內 `USER 10001`）；容器 `network_mode=none`、`user=10001:10001`、**唯讀 rootfs**（只有 `/tmp` tmpfs 與放來源碼或 image tar 的匿名 volume `/workspace` 可寫）、`cap_drop: ALL`、`no-new-privileges`、記憶體（不給 swap）／CPU／PID 上限同檢查容器、時限 `SANDBOX_SCAN_TIMEOUT_SECONDS`；用完連同匿名 volume 移除。測試以 MagicMock 的 docker client 對這些參數斷言（`apps/runtime/sandbox/tests/test_security_scan.py`）。
+- **sandbox-security image 的信任邊界**：Semgrep 1.146.0 與全部相依套件以 `pip install --require-hashes` 安裝（`sandbox-security/requirements.txt`，hash 鎖死）；Trivy 0.77.0、gitleaks 8.30.1 下載官方 release 後比對 sha256（amd64、arm64 各一組，與 CI 同版本）。image 在主機本地建立、只鎖 tag（同上一節 base image 的風險）。掃描工具處理的是 AI 寫的程式碼與它的 image，工具本身的漏洞（例如解析惡意檔案）被上面的容器隔離限制住：沒有網路、不能寫 rootfs、拿不到任何平台憑證。
+- **弱點資料庫（Trivy DB）的信任邊界**：只有 **ops-worker**（有對外網路）可寫 volume `trivy-db`（固定名稱 `jb-one-trivy-db`）：每 `SECURITY_DB_CHECK_INTERVAL_MINUTES` 檢查一次，超過 `SECURITY_DB_REFRESH_HOURS`（預設 24）就以 `trivy image --download-db-only` 下載（來源是 Trivy 預設的公開 OCI repository，可用 `SECURITY_DB_REPOSITORY` 改成內部鏡像），寫入下載時間 `jb-one-refresh.json`。sandbox-worker **唯讀**掛載（只讀下載時間），掃描容器再以**唯讀**方式掛同一個 volume；`scripts/check-compose.sh` 檢查「只有 ops-worker 可寫、sandbox-worker 唯讀、其他服務不能掛」。下載時間超過 `SECURITY_DB_MAX_AGE_HOURS`（預設 72）或資料庫不存在時 `trivy_image` 為 `error`、**擋下建置**（`SECURITY_DB_STALE`，平台問題，不交給 Agent 修），下載失敗寫日誌並建立一筆 medium 異常（`security_db_refresh_failed`）。資料庫被竄改的影響是「漏報或誤報」，不會在掃描容器外執行任何東西。
+- **門檻與例外**（`app/services/security_gate.py`）：嚴重度 critical／high／medium／low／unknown（Semgrep 的 ERROR／WARNING／INFO→high／medium／low；gitleaks 一律 high）。門檻 `security_settings.severity_threshold` 預設 high；未被例外蓋掉、嚴重度 ≥ 門檻的 finding 讓該項 `failed`，`unknown` 不擋。例外以「應用＋工具＋規則 ID（＋套件，可省略）」比對，理由與到期日必填、到期日最晚建立後 90 天（資料庫 CHECK），到期或撤銷後下一次建置再擋；命中例外的 finding 仍寫進 `security_findings`（`exception_id`），並寫稽核 `security.exception.applied`。
+- **修正迴圈收到的內容**：`details` 只列擋下的 finding——工具、規則、檔案:行、嚴重度、說明（Trivy 另含套件與修正版本）；gitleaks 只有規則說明、沒有秘密本身。修正指令送模型前照 #53 經 Gateway 遮罩。
+- **權限與稽核**：findings 與「最近掃描」依應用可見性（看不到 404），門檻登入即可讀；改門檻、新增與撤銷例外需要 `security.manage`（System Admin、IT Admin），寫稽核 `security.settings.updated`（前後值）、`security.exception.created`、`security.exception.revoked`（應用、工具、規則、套件、理由、到期日）。
+- **A10 Security Agent** 是平台邏輯、不呼叫模型（`platform_logic`），沒有任何工具，也沒有模型可調。
 
 ### 程式碼階段的 Agent 工具邊界（P4-e #53）
 
@@ -499,6 +512,11 @@ Metadata Runtime（#82）不用平台擁有者帳號連線，而是用兩個受�
 | A12 的 `rerun_task` 會停止「看起來卡住」的任務 | 前置檢查以「這次執行超過任務逾時」判斷卡住；若 worker 其實還活著，舊的執行可能與重跑的執行同時存在（舊的那次在下一次模型呼叫前檢查時，任務狀態是 queued／running，不會停下）。同一任務最多重跑一次 | 觀察實際發生率；必要時在 worker 加執行 id 比對 |
 | A12 查詢結果可能夾帶日誌裡的個資 | 日誌是平台與 Agent 的結構化日誌，進模型前經 Gateway 遮罩；遮罩涵蓋有限（見上） | 同「遮罩涵蓋有限」 |
 | postgres-exporter 用超級使用者連線 | 同「平台用 PostgreSQL 超級使用者連線」 | 改成 `pg_monitor` 唯讀帳號 |
+| 弱點資料庫來自公開來源（P5-c #74） | ops-worker 預設從 Trivy 的公開 OCI repository 下載 Trivy DB；來源被竄改或連不上時，影響是漏報／誤報，或（超過 72 小時）所有程式碼服務的建置被擋下 | 正式環境視需要設 `SECURITY_DB_REPOSITORY` 走內部鏡像；`security_db_refresh_failed` 異常要有人處理 |
+| 資安掃描的規則與門檻有限（P5-c #74） | Semgrep 只用 repo 內的規則集（`sandbox-security/semgrep-rules.yml`，約 20 條），不是 registry 的完整規則包；`unknown` 嚴重度不擋；例外由 `security.manage` 自行判斷（有理由、最長 90 天、全部稽核） | 依實際 finding 擴充規則集；定期檢視 `security.exception.*` 稽核 |
+| 合併後只掃 image（P5-c #74） | 合併後的正式 image 只跑 `trivy_image`（原始碼與 feature branch 的 head 相同，已掃過 semgrep／gitleaks）；main 上若有平台合併之外的 commit 不會被原始碼掃描 | main 分支保護＋平台閘門；之後評估合併後也跑三項 |
+| 真 Docker 的掃描只在開發機驗證過（P5-c #74） | CI 不碰 Docker；2026-12-27 在開發機（Docker Desktop 29.9.3、arm64）實際建了 `sandbox-security` image（checksum 通過）、以 `DockerSandboxRunner.scan` 跑完三項（唯讀 rootfs、匿名 volume、`network_mode=none`、Trivy DB 唯讀掛載＋`--cache-backend memory` 都正常）。**沒有驗證**：Linux 主機上經 sandbox-worker 容器（掛 socket、`group_add`）執行、ops-worker 容器內的 `trivy --download-db-only`、amd64 | owner 依 [`OPERATIONS.md`](OPERATIONS.md)「弱點資料庫（Trivy DB）」的驗證指令在正式主機實測 |
+| base image 的弱點也會擋下建置（P5-c #74） | `trivy_image` 掃整個服務 image，包含平台 base image（`jb-one/sandbox-python`／`sandbox-node`）的套件；base image 有「已有修正版」的 High 弱點時，**每一次建置都會被擋**，而 Agent 改不了 base image（自動修正會白跑到輪數用完）。2026-12-27 實測本機舊的 `sandbox-python:3.13.18-1` 有 5 項（msgpack、setuptools、urllib3） | 啟用前與定期重建 base image（`make sandbox-images`，tag 加一）；**待 owner 決定**是否只判定服務自己加的套件（例如排除 base image 已有的 finding） |
 
 ## Phase 4 程式碼服務風險總表
 
@@ -515,14 +533,13 @@ P4-a（#47）～P4-g（#55）各 PR 的風險與取捨合併成這一份（P4-h 
 | 合併時略過 Gitea 分支保護 | P4-f 的合併帶 `force_merge`（依序合併時後面的 PR 必定落後 main），Gitea 的必要狀態檢查不再擋；平台的合併閘門是唯一條件（合併鎖定閘門檢查過的 commit，所以不會合到檢查之後才 push 的 commit），閘門本身有 bug 就可能合併沒通過檢查的 commit | P4-f #54 | Phase 5 加 QA／資安閘門時一併評估改成「合併前先 update branch 並重跑檢查」 |
 | 程式碼服務共用一個 internal 網路 | `code-services` 上不同應用的服務 container 彼此連得到（各自用應用專屬簽章金鑰驗章，偽造不了別的應用的身分，但可以打對方的 `/healthz` 等免簽章路徑）；服務也連得到 api 的 8000 與 postgres 的 5432（仍需要帳密） | P4-f #54 | 改成每個應用一個網路，只把代理與資料庫接上去 |
 | 服務的資料庫帳號 | #82 的 `app_<code>_test` 是 NOLOGIN、沒有密碼，平台沒有發給服務的資料庫帳密；`DATABASE_URL` 只能用 `CODE_SERVICE_DATABASE_URL_TEMPLATE` 由維運另外建立可登入的角色。樣板若共用同一個角色，應用之間的資料隔離就只剩 schema 權限 | P4-f #54 | 之後由 runtime 為每個應用建立可登入、只有該 schema 權限的服務角色並輪替密碼 |
-| 程式碼服務 image 沒有弱點掃描 | 正式 image 推到 registry 前沒有 trivy 等掃描 | P4-f #54 | Phase 5 資安閘門 |
 | Gitea 用 SQLite、資料在 volume | 備份要包含 `gitea-data`、`gitea-config` 兩個 volume | P4-a #47 | 建立備份流程時一併處理（ADR-0006 後果） |
 | agents worker 同時拿得到 Gitea 管理 token 與 Agent token | worker 經 `*api-environment` 拿到 `GITEA_ADMIN_TOKEN`（P4-f 的部署階段要用它合併 PR）；程式碼階段的 Agent 工具只用 Agent token、沒有任何工具接觸管理 token，但 worker 程序本身兩把都有，隔離在程式碼層面、靠 review 把關 | P4-e #53、P4-f #54 | 之後把「合併 PR」拆成只帶管理 token 的獨立 worker，agents worker 只留 Agent token |
 | 簽章不涵蓋 method、path、body，60 秒內可重放 | 刻意的取捨（見〈程式碼服務簽章與代理〉）；前提是服務 container 只能從平台網路連到（P4-f 以 internal 網路保證，但網路是所有應用共用，見上一列） | P4-b #49 | 改簽 method＋path（編碼要正規化），或每個應用一個網路後再評估 |
 | 代理轉回服務的 3xx `Location`、同名 request header 只保留最後一個 | 服務回 3xx 時 `Location` 原樣轉回，可能含內部主機名（`jb-one-svc-…`）；轉送請求 header 時同名 header 只留最後一個（Starlette `Headers.items()` 轉 dict） | P4-b #49 | 代理改寫或擋下 3xx `Location`、保留重複 header |
 | page 服務在瀏覽器裡怎麼嵌入還沒決定 | 代理用 Bearer token 認證，瀏覽器直接開頁面或 iframe 都帶不到 token；決定嵌入方式（短效 token、cookie、iframe）時要重新評估 CSRF 與 token 外洩 | P4-b #49 | runtime 承接代理時決定（Phase 3 完成時代理仍在 api） |
 | 模板不帶 lockfile，建置結果不可重現 | `uv.lock`／`pnpm-lock.yaml` 不在模板裡（Agent 沒有 shell 產不出），Sandbox 又是離線建置，相依套件版本取決於 base image 的快取；供應鏈攻擊面是 base image 的預熱清單 | P4-b #49、P4-c #51 | Sandbox 產生 lock 後由平台提交回應用 repo |
-| 秘密掃描是規則式 | 只擋已知金鑰樣式與連線字串，不是完整的 secret scanning；建置日誌寫檔前用同一套規則遮罩，但 `hardcoded_credential` 類（名稱＋隨機字串）的值在日誌裡不另外遮罩 | P4-c #51 | 日誌另外遮罩 `hardcoded_credential` 類的值；Phase 5 的資安閘門補強 |
+| 建置日誌的秘密遮罩是規則式 | P5-c（#74）已加 gitleaks 補強秘密掃描（擋下建置）；但建置日誌寫檔前仍只用規則式的 `redact_secrets` 遮罩，`hardcoded_credential` 類（名稱＋隨機字串）的值在日誌裡不另外遮罩 | P4-c #51 | 日誌另外遮罩 `hardcoded_credential` 類的值 |
 | Sandbox 的臨時 PostgreSQL 容器沒有 `cap_drop` | 初始化需要 chown 等權限；容器在 `internal: true` 的專用網路、資料在 tmpfs、密碼每次隨機、用完即丟 | P4-c #51 | 評估改用 `--user postgres` 並 drop 掉不需要的 capability |
 | sandbox-worker 中途當掉時的名額與殘留 | 名額有過期時間、殘留容器與網路在下次建置前清掉，但沒有定期回收（Celery beat）與等待佇列的重新派送 | P4-c #51 | 加 beat 定期回收 |
 | 服務部署的同應用鎖不續期 | 等鎖上限 `CODE_SERVICE_LOCK_WAIT_SECONDS`（600 秒），鎖本身有逾時、不續期；極端情況下兩個工作可能同時動同一個應用的 container（世代檢查仍會讓舊的放棄） | P4-f #54 | 改成可續期的鎖 |
@@ -542,6 +559,7 @@ P4-a（#47）～P4-g（#55）各 PR 的風險與取捨合併成這一份（P4-h 
 | `contracts.confirm` | Project Owner、System Admin、IT Admin | 確認服務合約（`POST /specifications/{id}/confirm` 的合約分支）；非專案 owner 還要「可寫入該專案」，所以平台角色是 Project Owner 但不是這個專案的 owner 時回 403 |
 | `gitea.admin` | System Admin、IT Admin | 檢視 Gitea 設定與備份狀態——**目前沒有端點使用它** |
 | `app_secrets.manage` | System Admin、IT Admin | `PUT /applications/{id}/secrets`（填寫或刪除應用憑證）；`GET` 另外專案 owner 與 `applications.manage` 也可以看（只有名稱與是否已設定） |
+| `security.manage`（P5-c #74） | System Admin、IT Admin | `PUT /security/settings`（門檻）、`GET`／`POST /security/exceptions`、`DELETE /security/exceptions/{id}`（撤銷）。讀 findings、最近掃描、門檻不需要權限碼（應用可見性；門檻登入即可讀） |
 
 **owner 待決**：IT Admin 目前因為「全部扣掉 `users.manage`、`roles.manage`」的規則而擁有 `contracts.confirm`（#40 只寫 Project Owner）。IT Admin 能代替 Owner 確認服務合約、花 Token，是否保留要 owner 決定（見 `PHASE_4_REPORT.md`）。
 

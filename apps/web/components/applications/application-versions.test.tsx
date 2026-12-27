@@ -109,6 +109,27 @@ describe("版本頁：清單", () => {
     expect(within(row(1)).getByText("已取代")).toBeInTheDocument();
   });
 
+  it("每版顯示安全掃描結果（未掃描、通過、未通過、不適用）", async () => {
+    mockApi({
+      "GET /api/v1/applications/a-1/versions": () =>
+        ok(
+          [
+            makeVersion({ id: "v-4", version: 4, scan_status: "failed" }),
+            makeVersion({ id: "v-3", version: 3, scan_status: "passed" }),
+            makeVersion({ id: "v-2", version: 2, scan_status: "not_run" }),
+            makeVersion({ id: "v-1", version: 1, scan_status: "not_applicable" }),
+          ],
+          page(4),
+        ),
+    });
+    const { row } = await renderVersions();
+    expect(screen.getByRole("columnheader", { name: "安全掃描" })).toBeInTheDocument();
+    expect(within(row(4)).getByText("未通過")).toBeInTheDocument();
+    expect(within(row(3)).getByText("通過")).toBeInTheDocument();
+    expect(within(row(2)).getByText("未掃描")).toBeInTheDocument();
+    expect(within(row(1)).getByText("不適用")).toBeInTheDocument();
+  });
+
   it("發布到正式環境：按鈕 disabled，標示 Phase 5 提供", async () => {
     const api = mockApi(routes());
     await renderVersions();

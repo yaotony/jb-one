@@ -79,6 +79,8 @@ export interface AgentItem {
   status: AgentStatus;
   /** false：程式碼尚未實作，不可啟用，也不能調整設定。 */
   implemented: boolean;
+  /** true：平台邏輯，不呼叫模型；沒有模型、預算、逾時與重試設定，也不看啟停；PATCH 設定回 409 `AGENT_PLATFORM_LOGIC`。 */
+  platform_logic: boolean;
   /** 這個 Agent 負責的工作（程式碼目錄的說明）。 */
   description: string;
   /** 最近 7 日的模型呼叫次數（`llm_calls` 依 agent_code 彙總）。 */

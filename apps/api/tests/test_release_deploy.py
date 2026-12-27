@@ -33,8 +33,10 @@ from app.models import (
     AppSecret,
     AppVersion,
     AuditLog,
+    CodeServiceBuild,
     Deployment,
     EventOutbox,
+    SecurityFinding,
     TaskEvent,
 )
 from app.services.llm_calls import SqlCallLogStore
@@ -43,8 +45,8 @@ from jb_one_codegen.keys import derive_app_signing_key
 from jb_one_git.testing import FakeGitClient
 from jb_one_llm import AIGateway, RedisStateStore
 from jb_one_llm.testing import FakeProvider, gateway_test_settings
-from jb_one_sandbox import SandboxSettings
-from jb_one_sandbox.testing import FakeContainerRuntime, FakeSandbox
+from jb_one_sandbox import SandboxSettings, ScanFinding
+from jb_one_sandbox.testing import FakeContainerRuntime, FakeSandbox, Script
 from jb_one_worker._async import run_sync
 from jb_one_worker.build_runtime import BuildWorkerSettings, override_build_runtime
 from jb_one_worker.celery_app import celery_app
@@ -405,8 +407,14 @@ async def test_merge_release_and_deploy_to_test_environment(world: World) -> Non
     main = repo.branches["main"]
     assert f"{SERVICE}/service/routes/contract.py" in main.files
 
-    # 正式 image：trigger=merge 的建置（branch main、main commit），推到內部 registry
+    # 正式 image：trigger=merge 的建置（branch main、main commit），push 之前先跑 trivy_image
+    # （P5-c #74），通過才推到內部 registry
     assert f"push:{SERVICE}" in world.sandbox.calls
+    assert world.sandbox.scans[-1] == (SERVICE, ("trivy_image",))
+    calls = world.sandbox.calls
+    assert calls.index(f"scan:{SERVICE}", calls.index(f"run_checks:{SERVICE}") + 1) < calls.index(
+        f"push:{SERVICE}"
+    )
     [reference] = world.sandbox.pushed
     assert reference.startswith(f"registry.test:5000/jb-one-apps/{world.code}/{SERVICE}@sha256:")
 
@@ -425,6 +433,12 @@ async def test_merge_release_and_deploy_to_test_environment(world: World) -> Non
     assert (entry["port"], entry["health_path"]) == (8000, "/healthz")
     assert entry["required_secrets"] == ["HR_API_KEY"]
     assert new.status == "deployed" and old.status == "superseded"
+    # 掃描狀態：沒有程式碼服務的版本 not_applicable；合併建置的 trivy_image 通過 → passed
+    assert (old.scan_status, metadata.scan_status, new.scan_status) == (
+        "not_applicable",
+        "not_applicable",
+        "passed",
+    )
 
     # 測試環境指向新版
     assert application.test_version_id == new.id and old.id == v1
@@ -781,6 +795,8 @@ async def test_compare_versions_and_dsl_only_version_reuses_services(world: Worl
     third = versions[-1]
     assert third.id == v3
     assert third.services == v2.services and third.git_commit_hash == v2.git_commit_hash
+    # image 沒變，掃描狀態也沿用（P5-c #74）
+    assert third.scan_status == v2.scan_status == "passed"
     builds_before = len([c for c in world.sandbox.calls if c.startswith("build:")])
 
     response = await world.member.get(f"{compare}?from={v2.id}&to={v3}")
@@ -806,6 +822,60 @@ async def test_compare_versions_and_dsl_only_version_reuses_services(world: Worl
     # 不屬於這個應用的版本 422
     bad = await world.member.get(f"{compare}?from={uuid.uuid4()}&to={v3}")
     assert bad.status_code == 422
+
+
+# ---- 合併後的正式 image 沒過資安掃描：不推送、部署階段 SECURITY_GATE_BLOCKED（P5-c #74）----
+
+
+async def test_release_image_scan_failure_blocks_push_and_deployment(world: World) -> None:
+    await world.deploy_dsl_version()
+    await world.set_secret()
+    critical = ScanFinding(
+        "trivy_image",
+        "CVE-2026-0001",
+        "critical",
+        "jinja2 sandbox breakout",
+        "opt/venv/lib/jinja2",
+        package="jinja2",
+        installed_version="3.1.4",
+        fixed_version="3.1.6",
+    )
+    # feature branch 的建置通過；合併後重建的正式 image 才有弱點（模板沒有 lockfile）
+    world.sandbox = FakeSandbox(default=Script(release_scan_findings={"trivy_image": (critical,)}))
+    task_id = await world.generate_and_confirm()
+
+    task = await world.task(task_id)
+    assert task["status"] == "failed"
+    assert task["error"]["stage"] == "deployment"
+    assert task["error"]["detail_code"] == "SECURITY_GATE_BLOCKED"
+    assert world.sandbox.pushed == [] and f"push:{SERVICE}" not in world.sandbox.calls
+    assert world.containers.started == []
+
+    engine = create_async_engine(world.url)
+    try:
+        async with AsyncSession(engine) as session:
+            [merge] = (
+                await session.scalars(
+                    select(CodeServiceBuild).where(
+                        CodeServiceBuild.trigger == "merge",
+                        CodeServiceBuild.task_id == uuid.UUID(_stages(task)["deployment"]["id"]),
+                    )
+                )
+            ).all()
+            findings = (
+                await session.scalars(
+                    select(SecurityFinding).where(SecurityFinding.build_id == merge.id)
+                )
+            ).all()
+    finally:
+        await engine.dispose()
+    assert merge.status == "failed" and merge.error_code == "SECURITY_GATE_BLOCKED"
+    assert [c["name"] for c in merge.checks] == ["build", "trivy_image"]
+    assert merge.checks[-1]["status"] == "failed"
+    assert [(f.rule_id, f.severity) for f in findings] == [("CVE-2026-0001", "critical")]
+    # 沒有產生新版本（只有 DSL 版本與 Metadata 階段的版本）
+    _, versions, _ = await world.load()
+    assert all(not v.services for v in versions)
 
 
 # ---- 正式發布 501 ----

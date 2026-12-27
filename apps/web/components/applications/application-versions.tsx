@@ -17,6 +17,7 @@ import { describeFailure } from "@/lib/projects-api";
 import { DASH, DeploymentPill, VersionPill } from "./application-status";
 import { DeployConfirm, DeployStatus, useDeploy } from "./application-deploy";
 import { Pager } from "./pager";
+import { VersionScanPill } from "./security-format";
 import { VersionCompare, shortDigest } from "./version-compare";
 
 const PAGE_SIZE = 20;
@@ -157,6 +158,7 @@ export function ApplicationVersions({
             <Th>來源任務</Th>
             <Th>建立者</Th>
             <Th>狀態</Th>
+            <Th>安全掃描</Th>
             <Th>修改摘要</Th>
             <Th>建立時間</Th>
             <Th className="text-right">操作</Th>
@@ -200,6 +202,9 @@ export function ApplicationVersions({
               <Td>{version.created_by ? version.created_by.username : <span className="text-ink-3">{DASH}</span>}</Td>
               <Td>
                 <VersionPill status={version.status} />
+              </Td>
+              <Td>
+                <VersionScanPill status={version.scan_status} />
               </Td>
               <Td>{version.change_summary ?? <span className="text-ink-3">{DASH}</span>}</Td>
               <Td className="data whitespace-nowrap">{formatDateTime(version.created_at)}</Td>

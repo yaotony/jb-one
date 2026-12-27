@@ -21,6 +21,8 @@ import { formatTwd } from "./models-admin";
 
 const integer = new Intl.NumberFormat("zh-TW");
 export const CODE_OWNED_NOTE = "Prompt 與工具權限由程式碼定義，要改請開 issue。";
+export const PLATFORM_LOGIC_LABEL = "平台邏輯，不呼叫模型";
+export const PLATFORM_LOGIC_NOTE = "啟停狀態不影響流程（平台邏輯階段不看啟停）。";
 
 type Failure = Extract<ApiResult<unknown>, { ok: false }>;
 
@@ -115,12 +117,26 @@ function AgentTable() {
                     <span className="font-bold">{agent.name}</span>
                     <span className="block text-xs text-ink-3">{agent.description}</span>
                   </Td>
-                  <Td className="data">{agent.model_name}</Td>
-                  <Td numeric>{integer.format(agent.token_budget)}</Td>
-                  <Td numeric>{integer.format(agent.timeout_seconds)}</Td>
-                  <Td numeric>{agent.max_retries}</Td>
+                  {agent.platform_logic ? (
+                    <>
+                      <Td>
+                        <Pill tone="info">{PLATFORM_LOGIC_LABEL}</Pill>
+                      </Td>
+                      <Td numeric>—</Td>
+                      <Td numeric>—</Td>
+                      <Td numeric>—</Td>
+                    </>
+                  ) : (
+                    <>
+                      <Td className="data">{agent.model_name}</Td>
+                      <Td numeric>{integer.format(agent.token_budget)}</Td>
+                      <Td numeric>{integer.format(agent.timeout_seconds)}</Td>
+                      <Td numeric>{agent.max_retries}</Td>
+                    </>
+                  )}
                   <Td>
                     <AgentStatusPill agent={agent} />
+                    {agent.platform_logic ? <span className="block text-xs text-ink-3">{PLATFORM_LOGIC_NOTE}</span> : null}
                   </Td>
                   <Td numeric>
                     {formatTwd(agent.cost_7d_twd)}
@@ -129,14 +145,16 @@ function AgentTable() {
                   {canManage ? (
                     <Td>
                       <RowActions>
-                        <Button
-                          variant="text"
-                          disabled={!agent.implemented}
-                          aria-label={`設定 ${agent.code}`}
-                          onClick={() => setEditing(agent)}
-                        >
-                          設定
-                        </Button>
+                        {agent.platform_logic ? null : (
+                          <Button
+                            variant="text"
+                            disabled={!agent.implemented}
+                            aria-label={`設定 ${agent.code}`}
+                            onClick={() => setEditing(agent)}
+                          >
+                            設定
+                          </Button>
+                        )}
                         <Button
                           variant="text"
                           disabled={!agent.implemented || busy === agent.id}

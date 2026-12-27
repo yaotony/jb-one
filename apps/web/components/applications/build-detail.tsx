@@ -1,13 +1,16 @@
 "use client";
 
-import type { Build, BuildDiff, BuildLog } from "@jb-one/shared-types";
+import type { Build, BuildDiff, BuildLog, SecurityFinding } from "@jb-one/shared-types";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/field";
+import { Table, Td, Th, Tr } from "@/components/admin/table";
+import { Pill } from "@/components/ui/pill";
 import { ErrorState, LoadingState } from "@/components/ui/state";
 import { commentPullRequest, getBuild, getBuildDiff, getBuildLog, retryBuild } from "@/lib/code-services-api";
 import { describeFailure, type AuthedClientOptions } from "@/lib/projects-api";
+import { listBuildFindings } from "@/lib/security-api";
 import { cn } from "@/lib/utils";
 import {
   BuildStatusPill,
@@ -18,6 +21,10 @@ import {
   TRIGGER_LABEL,
 } from "./build-status";
 import { DiffViewer } from "./diff-viewer";
+import { SeverityPill, TOOL_LABEL } from "./security-format";
+
+/** 安全掃描的三項檢查代碼；有任何一項就顯示 findings 表。 */
+const SECURITY_CHECKS: ReadonlySet<string> = new Set(["semgrep", "trivy_image", "gitleaks"]);
 
 /** 進行中的建置每 3 秒重新讀一次。 */
 export const BUILD_POLL_INTERVAL_MS = 3000;
@@ -169,6 +176,9 @@ export function BuildDetail({
       ) : null}
 
       {tab === "checks" ? <ChecksPanel build={data} /> : null}
+      {tab === "checks" && data.checks.some((check) => SECURITY_CHECKS.has(check.name)) ? (
+        <FindingsPanel buildId={buildId} status={data.status} clientOptions={clientOptions} />
+      ) : null}
       {tab === "log" ? <LogPanel buildId={buildId} status={data.status} clientOptions={clientOptions} /> : null}
       {tab === "diff" ? <DiffPanel buildId={buildId} clientOptions={clientOptions} /> : null}
     </div>
@@ -197,6 +207,71 @@ function ChecksPanel({ build }: { build: Build }) {
         </li>
       ))}
     </ul>
+  );
+}
+
+function FindingsPanel({
+  buildId,
+  status,
+  clientOptions,
+}: {
+  buildId: string;
+  status: string;
+  clientOptions?: AuthedClientOptions;
+}) {
+  const state = useLoad<SecurityFinding[]>(async () => {
+    const result = await listBuildFindings(buildId, clientOptions);
+    return result.ok ? { ok: true, data: result.data } : { ok: false, message: describeFailure(result) };
+  }, `${buildId}:${status}`);
+
+  return (
+    <section aria-label="安全掃描發現" className="space-y-2">
+      <h3>安全掃描發現</h3>
+      {state.phase === "loading" ? <LoadingState label="正在載入掃描發現…" /> : null}
+      {state.phase === "error" ? <ErrorState title="無法載入掃描發現">{state.message}</ErrorState> : null}
+      {state.phase === "ready" && state.data.length === 0 ? (
+        <p className="text-ink-3">這次建置沒有掃描發現。</p>
+      ) : null}
+      {state.phase === "ready" && state.data.length > 0 ? (
+        <Table aria-label="掃描發現">
+          <thead>
+            <tr>
+              <Th>嚴重度</Th>
+              <Th>工具</Th>
+              <Th>規則</Th>
+              <Th>位置</Th>
+              <Th>套件</Th>
+              <Th>例外</Th>
+            </tr>
+          </thead>
+          <tbody>
+            {state.data.map((finding) => (
+              <Tr key={finding.id}>
+                <Td>
+                  <SeverityPill severity={finding.severity} />
+                </Td>
+                <Td>{TOOL_LABEL[finding.tool]}</Td>
+                <Td>
+                  <span className="data">{finding.rule_id}</span>
+                  <span className="block text-xs text-ink-3">{finding.message}</span>
+                </Td>
+                <Td className="data">
+                  {finding.file ? `${finding.file}${finding.line !== null ? `:${finding.line}` : ""}` : "—"}
+                </Td>
+                <Td className="data">
+                  {finding.package
+                    ? `${finding.package} ${finding.installed_version ?? "?"}${
+                        finding.fixed_version ? ` → ${finding.fixed_version}` : "（尚無修正版）"
+                      }`
+                    : "—"}
+                </Td>
+                <Td>{finding.exception_id !== null ? <Pill tone="gray">已例外</Pill> : "—"}</Td>
+              </Tr>
+            ))}
+          </tbody>
+        </Table>
+      ) : null}
+    </section>
   );
 }
 

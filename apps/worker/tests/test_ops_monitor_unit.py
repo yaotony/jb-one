@@ -76,7 +76,7 @@ def _assert_written(path: Path) -> None:
     assert [p.name for p in path.parent.iterdir()] == ["rules.yml"]  # 沒有殘留暫存檔
 
 
-def test_catalog_has_twelve_default_rules() -> None:
+def test_catalog_has_thirteen_default_rules() -> None:
     assert [rule.code for rule in RULES] == [
         "service_unhealthy",
         "api_5xx_ratio",
@@ -90,6 +90,7 @@ def test_catalog_has_twelve_default_rules() -> None:
         "backup_failed",
         "gateway_circuit_open",
         "cost_anomaly",
+        "security_db_refresh_failed",  # P5-c #74
     ]
     internal = {rule.code for rule in RULES if rule.source == "internal"}
     assert internal == {
@@ -97,6 +98,7 @@ def test_catalog_has_twelve_default_rules() -> None:
         "agent_consecutive_failures",
         "backup_failed",
         "gateway_circuit_open",
+        "security_db_refresh_failed",
     }
     assert RULES_BY_CODE["agent_consecutive_failures"].default_thresholds() == {"count": 3}
     assert RULES_BY_CODE["task_stuck"].default_thresholds() == {"timeout_multiplier": 2}

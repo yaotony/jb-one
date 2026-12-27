@@ -8,7 +8,7 @@ UV_RUN := cd $(API_DIR) && uv run --frozen
 .DEFAULT_GOAL := help
 .PHONY: help up down logs ps migrate seed migrate-local seed-local seed-verify \
         install test test-templates test-unit lint format config gitea-admin-token \
-        sandbox-images sandbox-images-push monitoring-up monitoring-down monitoring-check \
+        sandbox-images sandbox-images-push security-db-refresh monitoring-up monitoring-down monitoring-check \
         loadtest-up loadtest loadtest-down security-recheck \
         import-example-dsl import-example-dsl-local
 
@@ -55,17 +55,24 @@ gitea-admin-token: ## 首次啟動 Gitea 後建立管理員（已存在則略過
 # ---- Docker Sandbox 的 base image（P4-c #51；在「sandbox-worker 連的那個 Docker」上執行，需要連網） ----
 SANDBOX_PYTHON_IMAGE ?= jb-one/sandbox-python:3.13.18-1
 SANDBOX_NODE_IMAGE ?= jb-one/sandbox-node:24.24-1
+SANDBOX_SECURITY_IMAGE ?= jb-one/sandbox-security:2026.12-1
 SANDBOX_REGISTRY ?= 127.0.0.1:$${REGISTRY_HOST_PORT:-5001}
 
-sandbox-images: ## 建 Sandbox 的 python、node base image（鎖版本、預熱常用套件的離線快取；tag 與 .env 的 SANDBOX_*_IMAGE 一致）
+sandbox-images: ## 建 Sandbox 的 python、node base image 與資安掃描 image（鎖版本、驗 checksum；tag 與 .env 的 SANDBOX_*_IMAGE 一致）
 	docker build -f infrastructure/docker/sandbox-python.Dockerfile -t $(SANDBOX_PYTHON_IMAGE) infrastructure/docker
 	docker build -f infrastructure/docker/sandbox-node.Dockerfile -t $(SANDBOX_NODE_IMAGE) infrastructure/docker
+	docker build -f infrastructure/docker/sandbox-security.Dockerfile -t $(SANDBOX_SECURITY_IMAGE) infrastructure/docker
 
-sandbox-images-push: sandbox-images ## 把兩個 base image 推到內部 registry（預設開發用的 127.0.0.1:5001），其他主機用同一個 tag 拉取
+sandbox-images-push: sandbox-images ## 把三個 Sandbox image 推到內部 registry（預設開發用的 127.0.0.1:5001），其他主機用同一個 tag 拉取
 	docker tag $(SANDBOX_PYTHON_IMAGE) $(SANDBOX_REGISTRY)/$(SANDBOX_PYTHON_IMAGE)
 	docker tag $(SANDBOX_NODE_IMAGE) $(SANDBOX_REGISTRY)/$(SANDBOX_NODE_IMAGE)
+	docker tag $(SANDBOX_SECURITY_IMAGE) $(SANDBOX_REGISTRY)/$(SANDBOX_SECURITY_IMAGE)
 	docker push $(SANDBOX_REGISTRY)/$(SANDBOX_PYTHON_IMAGE)
 	docker push $(SANDBOX_REGISTRY)/$(SANDBOX_NODE_IMAGE)
+	docker push $(SANDBOX_REGISTRY)/$(SANDBOX_SECURITY_IMAGE)
+
+security-db-refresh: ## 立刻更新弱點資料庫（Trivy DB，P5-c #74）：在 ops-worker 執行，平常由每日排程自動更新
+	$(COMPOSE) exec ops-worker python -m jb_one_worker.security_db refresh
 
 # ---- 監控（#45；profile monitoring，說明見 infrastructure/monitoring/README.md） ----
 MONITORING_SERVICES := prometheus alertmanager grafana loki promtail postgres-exporter redis-exporter node-exporter

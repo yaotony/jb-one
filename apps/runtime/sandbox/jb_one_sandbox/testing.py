@@ -12,13 +12,17 @@
   檢查跑的是 repo 裡真正的檔案；其餘工具檢查（Ruff、pytest…）照腳本回傳。
 - 查腳本的順序：`(服務名稱, attempt)` → `服務名稱` → `default`。
 - `sandbox.calls` 依序記錄每次呼叫（`build:<service>`、`run_checks:<service>`、
-  `release:<service>`…）。
+  `scan:<service>`、`release:<service>`…）；`sandbox.scans` 記錄每次 `scan` 的（服務, 工具）。
+- 資安掃描（P5-c #74）：`Script(scan_findings={"semgrep": (ScanFinding(...),)})` 腳本化每一項的
+  findings，`scan_errors` 讓某一項無法執行（error），`trivy_db_stale=True` 模擬弱點資料庫過期，
+  `scan_durations` 指定耗時；`release_scan_findings` 只用在合併後正式 image 的掃描
+  （只跑 trivy_image）。
 """
 
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
@@ -31,13 +35,18 @@ from jb_one_sandbox.containers import (
     ServiceContainer,
 )
 from jb_one_sandbox.errors import SandboxBuildError, SandboxUnavailableError
+from jb_one_sandbox.security import DB_STALE_MESSAGE
 from jb_one_sandbox.source import fetch_service_source
 from jb_one_sandbox.static_checks import static_checks
 from jb_one_sandbox.types import (
+    SECURITY_CHECKS,
+    SECURITY_DB_STALE,
+    TRIVY_IMAGE,
     BuiltImage,
     CheckResult,
     LogSink,
     Preview,
+    ScanFinding,
     ServiceSpec,
     tool_checks_for,
 )
@@ -60,6 +69,15 @@ class Script:
     digest: str | None = None
     log_lines: tuple[str, ...] = ()
     push_error: str | None = None  # 推到 registry 失敗（P4-f #54）
+    # ---- 資安掃描（P5-c #74）----
+    scan_findings: Mapping[str, Sequence[ScanFinding]] = field(default_factory=dict)
+    # 合併後的正式 image（scan 只帶 trivy_image）改用這份；None＝同 scan_findings。
+    # 模擬「feature branch 通過、合併後重建裝到有弱點的套件版本」
+    release_scan_findings: Mapping[str, Sequence[ScanFinding]] | None = None
+    scan_errors: Mapping[str, str] = field(default_factory=dict)  # {工具: 無法執行的原因}
+    scan_durations: Mapping[str, int] = field(default_factory=dict)
+    trivy_db_stale: bool = False
+    scan_unavailable: str | None = None  # scan 丟 SandboxUnavailableError
 
 
 ScriptKey = str | tuple[str, int]
@@ -73,6 +91,7 @@ class FakeSandbox:
     built: list[BuiltImage] = field(default_factory=list)
     released: list[str] = field(default_factory=list)
     pushed: list[str] = field(default_factory=list)  # push 回傳的 `repository@sha256:...`
+    scans: list[tuple[str, tuple[str, ...]]] = field(default_factory=list)  # (服務, 工具)
     previews: dict[str, Preview] = field(default_factory=dict)
 
     def script_for(self, service: ServiceSpec) -> Script:
@@ -138,6 +157,54 @@ class FakeSandboxRunner:
             )
         for result in results:
             self._log(f"[fake] {result.name}: {result.status}")
+        return results
+
+    async def scan(
+        self,
+        image: BuiltImage,
+        service: ServiceSpec,
+        *,
+        tools: Sequence[str] = SECURITY_CHECKS,
+    ) -> list[CheckResult]:
+        self._sandbox.calls.append(f"scan:{service.name}")
+        self._sandbox.scans.append((service.name, tuple(tools)))
+        script = self._sandbox.script_for(service)
+        if script.scan_unavailable:
+            raise SandboxUnavailableError(script.scan_unavailable)
+        results: list[CheckResult] = []
+        scripted = script.scan_findings
+        if tuple(tools) == (TRIVY_IMAGE,) and script.release_scan_findings is not None:
+            scripted = script.release_scan_findings
+        for tool in tools:
+            duration = script.scan_durations.get(tool, 7)
+            if tool == TRIVY_IMAGE and script.trivy_db_stale:
+                results.append(
+                    CheckResult(
+                        tool,
+                        "error",
+                        DB_STALE_MESSAGE,
+                        (DB_STALE_MESSAGE,),
+                        duration,
+                        error_code=SECURITY_DB_STALE,
+                    )
+                )
+            elif tool in script.scan_errors:
+                reason = script.scan_errors[tool]
+                results.append(CheckResult(tool, "error", reason, (reason,), duration))
+            else:
+                findings = tuple(scripted.get(tool, ()))
+                results.append(
+                    CheckResult(
+                        tool,
+                        "passed",
+                        f"掃描完成（{len(findings)} 項）",
+                        (),
+                        duration,
+                        findings=findings,
+                    )
+                )
+        for result in results:
+            self._log(f"[fake] {result.name}: {result.status}（{len(result.findings)} 項）")
         return results
 
     async def start_preview(self, image: BuiltImage) -> Preview:

@@ -40,6 +40,8 @@ from app.models.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
 
 APPLICATION_STATUSES = ("draft", "testing")
 APP_VERSION_STATUSES = ("validated", "deployed", "superseded", "rejected")
+# 資安掃描（P5-c #74）：合併建置的 trivy_image 結果；沒有程式碼服務的版本是 not_applicable
+APP_VERSION_SCAN_STATUSES = ("not_run", "passed", "failed", "not_applicable")
 DEPLOYMENT_ENVIRONMENTS = ("test",)
 # waiting_secrets（P4-f #54）：版本缺少應用憑證，停在這裡不啟動 container；
 # IT Admin 補齊後自動重新排入
@@ -87,6 +89,7 @@ class AppVersion(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         UniqueConstraint("application_id", "version"),
         CheckConstraint(_in("status", APP_VERSION_STATUSES), name="status_valid"),
         CheckConstraint("version > 0", name="version_positive"),
+        CheckConstraint(_in("scan_status", APP_VERSION_SCAN_STATUSES), name="scan_status_valid"),
     )
 
     application_id: Mapped[uuid.UUID] = mapped_column(
@@ -111,6 +114,7 @@ class AppVersion(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         JSONB, nullable=False, server_default=text("'{}'::jsonb")
     )
     git_commit_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    scan_status: Mapped[str] = mapped_column(String(20), nullable=False, server_default="not_run")
 
 
 class Deployment(UUIDPrimaryKeyMixin, TimestampMixin, Base):

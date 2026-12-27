@@ -220,3 +220,13 @@ def test_integrations_manage_belongs_to_system_admin_and_it_admin_only() -> None
     assert "integrations.manage" in ROLES_BY_CODE[SYSTEM_ADMIN].permissions
     for code in (DEPARTMENT_ADMIN, PROJECT_OWNER, DEVELOPER, GENERAL_USER, AUDITOR):
         assert "integrations.manage" not in ROLES_BY_CODE[code].permissions
+
+
+def test_security_manage_belongs_to_system_admin_and_it_admin_only() -> None:
+    # P5-c #74：資安掃描門檻與例外；讀取不需要權限碼（應用可見性）
+    assert "security.manage" in PERMISSIONS
+    assert "security.manage" in ROLES_BY_CODE[IT_ADMIN].permissions
+    assert "security.manage" in ROLES_BY_CODE[SYSTEM_ADMIN].permissions
+    for code in (DEPARTMENT_ADMIN, PROJECT_OWNER, DEVELOPER, GENERAL_USER, AUDITOR):
+        assert "security.manage" not in ROLES_BY_CODE[code].permissions
+    assert not any(code.startswith("security.") and code.endswith(".read") for code in PERMISSIONS)

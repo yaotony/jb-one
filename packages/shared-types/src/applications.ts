@@ -70,6 +70,9 @@ export interface Application {
   updated_at: string;
 }
 
+/** 版本的安全掃描結果：not_applicable＝沒有程式碼服務。 */
+export type AppVersionScanStatus = "not_run" | "passed" | "failed" | "not_applicable";
+
 /** 版本列表的一筆（不含 DSL 原文）。 */
 export interface AppVersionSummary {
   id: string;
@@ -83,6 +86,7 @@ export interface AppVersionSummary {
   /** 程式碼服務名稱 → image digest。 */
   services: Record<string, string>;
   git_commit_hash: string | null;
+  scan_status: AppVersionScanStatus;
   created_at: string;
 }
 

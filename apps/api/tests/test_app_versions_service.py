@@ -65,6 +65,44 @@ async def test_versions_increment_and_keep_original_dsl(
         await engine.dispose()
 
 
+async def test_scan_status_not_applicable_without_services_and_inherited_for_dsl_only(
+    migrated_database: str, make_auth_client: ClientFactory
+) -> None:
+    """P5-c #74：沒有程式碼服務的版本 not_applicable；只改 DSL 沿用上一版的 services 與掃描狀態。"""
+    application = await _new_application(migrated_database, make_auth_client)
+    application_id = uuid.UUID(str(application["id"]))
+    dsl = dsl_for(str(application["code"]))
+    services = {"report_api": {"image_digest": "sha256:abc", "build_id": str(uuid.uuid4())}}
+    engine = create_async_engine(migrated_database)
+    try:
+        async with AsyncSession(engine) as session:
+            dsl_only = await create_app_version(session, application_id, dsl, created_by=None)
+            empty = await create_app_version(
+                session, application_id, dsl, created_by=None, services={}, scan_status="passed"
+            )
+            released = await create_app_version(
+                session,
+                application_id,
+                dsl,
+                created_by=None,
+                services=services,
+                scan_status="passed",
+            )
+            unknown = await create_app_version(
+                session, application_id, dsl, created_by=None, services=services
+            )
+            inherited = await create_app_version(session, application_id, dsl, created_by=None)
+            assert dsl_only.scan_status == "not_applicable"
+            assert empty.scan_status == "not_applicable"  # 沒有服務一律 not_applicable
+            assert released.scan_status == "passed"
+            assert unknown.scan_status == "not_run"  # 有服務但呼叫端沒給結果
+            # 只改 DSL：沿用最大版本號那一版（還沒有測試版本）的 services 與掃描狀態
+            assert inherited.services == services and inherited.scan_status == "not_run"
+            await session.commit()
+    finally:
+        await engine.dispose()
+
+
 async def test_invalid_dsl_is_rejected_with_json_paths(
     migrated_database: str, make_auth_client: ClientFactory
 ) -> None:

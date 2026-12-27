@@ -479,12 +479,22 @@ services:
       CODE_SERVICE_CPUS: ${CODE_SERVICE_CPUS:-1}
       CODE_SERVICE_PIDS_LIMIT: ${CODE_SERVICE_PIDS_LIMIT:-256}
       CODE_SERVICE_LOCK_WAIT_SECONDS: ${CODE_SERVICE_LOCK_WAIT_SECONDS:-600}
+      # 資安掃描（P5-c #74）：semgrep／trivy_image／gitleaks 在 sandbox-security image 的無網路容器執行；
+      # Trivy DB 在 volume `trivy-db`（ops-worker 每日更新），這裡唯讀掛載只用來讀下載時間，
+      # 掃描容器另外以唯讀方式掛同一個 volume（SANDBOX_TRIVY_DB_VOLUME，固定名稱 jb-one-trivy-db）
+      SANDBOX_SECURITY_IMAGE: ${SANDBOX_SECURITY_IMAGE:-jb-one/sandbox-security:2026.12-1}
+      SANDBOX_SCAN_TIMEOUT_SECONDS: ${SANDBOX_SCAN_TIMEOUT_SECONDS:-600}
+      SANDBOX_TRIVY_DB_VOLUME: jb-one-trivy-db
+      SANDBOX_TRIVY_DB_DIR: /data/trivy-db
+      SECURITY_DB_MAX_AGE_HOURS: ${SECURITY_DB_MAX_AGE_HOURS:-72}
     # Docker socket 的群組（Linux：`stat -c %g /var/run/docker.sock`）；不用 privileged、不是 root
     group_add:
       - "${DOCKER_SOCKET_GID:-0}"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - build-logs:/data/build-logs
+      # 弱點資料庫（P5-c #74）：唯讀；只有 ops-worker 可寫（scripts/check-compose.sh 檢查）
+      - trivy-db:/data/trivy-db:ro
     # code-services（P4-f #54）：對服務 container 做健康檢查
     networks:
       - default
@@ -504,8 +514,9 @@ services:
       start_period: 30s
     read_only: true
     tmpfs:
-      # 建置時暫存的服務原始碼（打包後經 socket 送給 Docker，不掛進其他容器）
-      - /tmp:size=1g
+      # 建置時暫存的服務原始碼（打包後經 socket 送給 Docker，不掛進其他容器）；
+      # trivy_image 掃描時也暫存 `docker save` 的 image 封存檔（P5-c #74），所以放大到 3g
+      - /tmp:size=3g
     cap_drop:
       - ALL
     security_opt:
@@ -591,12 +602,24 @@ services:
       - --loglevel=INFO
       - --queues=ops
       - --concurrency=1
-    environment: *api-environment
+    environment:
+      <<: *api-environment
+      # 弱點資料庫（P5-c #74）：每 SECURITY_DB_CHECK_INTERVAL_MINUTES 分鐘檢查，超過
+      # SECURITY_DB_REFRESH_HOURS 小時（預設 24＝每日）就用 trivy 下載到 volume `trivy-db`；
+      # SECURITY_DB_REPOSITORY 留空＝Trivy 預設的公開來源（要走內部鏡像時填 OCI repository）
+      SECURITY_DB_REFRESH_ENABLED: ${SECURITY_DB_REFRESH_ENABLED:-true}
+      SECURITY_DB_DIR: /data/trivy-db
+      SECURITY_DB_REFRESH_HOURS: ${SECURITY_DB_REFRESH_HOURS:-24}
+      SECURITY_DB_CHECK_INTERVAL_MINUTES: ${SECURITY_DB_CHECK_INTERVAL_MINUTES:-60}
+      SECURITY_DB_REPOSITORY: ${SECURITY_DB_REPOSITORY:-}
+      SECURITY_DB_TIMEOUT_SECONDS: ${SECURITY_DB_TIMEOUT_SECONDS:-900}
     volumes:
       # 備份檔（pg_dump 與 manifest）；只有這個服務可寫
       - backups:/data/backups
       # 告警規則檔（#48）：這個服務寫、Prometheus 唯讀掛載
       - prometheus-rules:/data/prometheus-rules
+      # 弱點資料庫（Trivy DB，P5-c #74）：只有這個服務可寫，sandbox-worker 唯讀掛載
+      - trivy-db:/data/trivy-db
     depends_on:
       postgres:
         condition: service_healthy
@@ -1104,6 +1127,10 @@ volumes:
   backups:
   # ops-worker 產生的 Prometheus 告警規則檔（#48）
   prometheus-rules:
+  # 弱點資料庫（Trivy DB，P5-c #74）：ops-worker 寫、sandbox-worker 與掃描容器唯讀。名稱固定，
+  # sandbox-worker 啟動 trivy_image 掃描容器時以這個名稱掛載（SANDBOX_TRIVY_DB_VOLUME）
+  trivy-db:
+    name: jb-one-trivy-db
   postgres-data:
   redis-data:
   attachments:

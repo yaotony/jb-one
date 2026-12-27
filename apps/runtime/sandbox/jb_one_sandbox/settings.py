@@ -8,6 +8,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 DEFAULT_PYTHON_IMAGE = "jb-one/sandbox-python:3.13.18-1"
 DEFAULT_NODE_IMAGE = "jb-one/sandbox-node:24.24-1"
 DEFAULT_POSTGRES_IMAGE = "pgvector/pgvector:0.8.7-pg18-trixie"
+# 資安掃描（P5-c #74）：Semgrep 1.146.0、Trivy 0.77.0、gitleaks 8.30.1（版本見 Dockerfile）
+DEFAULT_SECURITY_IMAGE = "jb-one/sandbox-security:2026.12-1"
 
 
 class SandboxConfigurationError(RuntimeError):
@@ -26,6 +28,10 @@ class SandboxSettings(BaseSettings):
     )
     sandbox_postgres_image: str = Field(
         default=DEFAULT_POSTGRES_IMAGE, description="測試用臨時 PostgreSQL 的 image（固定 tag）"
+    )
+    sandbox_security_image: str = Field(
+        default=DEFAULT_SECURITY_IMAGE,
+        description="資安掃描（Semgrep、Trivy、gitleaks）的 image（固定 tag）",
     )
     sandbox_image_prefix: str = Field(
         default="jb-one-sandbox",
@@ -57,12 +63,32 @@ class SandboxSettings(BaseSettings):
     )
     sandbox_preview_ttl_seconds: int = Field(default=3600, ge=60, le=24 * 3600)
 
+    # ---- 資安掃描（P5-c #74）----
+    sandbox_scan_timeout_seconds: int = Field(
+        default=600, ge=30, le=7200, description="一個掃描容器的時限"
+    )
+    # 主機 Docker 上的 named volume（compose 的 `trivy-db`，固定名稱 jb-one-trivy-db）：
+    # 啟動 trivy_image 掃描容器時以唯讀掛進去
+    sandbox_trivy_db_volume: str = Field(
+        default="jb-one-trivy-db", pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,100}$"
+    )
+    # sandbox-worker 自己唯讀掛載同一個 volume 的位置（讀下載時間判斷是否過期）
+    sandbox_trivy_db_dir: str = Field(default="/data/trivy-db")
+    security_db_max_age_hours: int = Field(
+        default=72, ge=1, le=24 * 30, description="弱點資料庫超過幾小時沒更新就擋下建置"
+    )
+
     sandbox_workdir: str = Field(
         default="/tmp/jb-one-sandbox",  # noqa: S108 - sandbox-worker 容器內的 tmpfs
         description="暫存來源碼的目錄（每次建置一個子目錄，結束刪除）",
     )
 
-    @field_validator("sandbox_python_image", "sandbox_node_image", "sandbox_postgres_image")
+    @field_validator(
+        "sandbox_python_image",
+        "sandbox_node_image",
+        "sandbox_postgres_image",
+        "sandbox_security_image",
+    )
     @classmethod
     def _pinned(cls, value: str) -> str:
         name, _, tag = value.rpartition(":")
