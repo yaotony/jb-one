@@ -248,6 +248,9 @@ FRONTEND_TOOLS: tuple[str, ...] = CODE_TOOL_NAMES
 BUILD_STAGE_TOOLS: tuple[str, ...] = (SANDBOX_READ_RESULT,)
 # 測試環境部署階段（P4-f #54）：平台邏輯，合併與部署都不是給模型的工具；只記讀取建置結果
 DEPLOY_STAGE_TOOLS: tuple[str, ...] = (SANDBOX_READ_RESULT,)
+# 測試階段（A09，P5-b1 #75）：平台邏輯，案例由程式依 DSL 產生、呼叫 runtime 的 QA 內部介面執行；
+# 沒有任何給模型的工具（模型產生案例與 E2E 是 P5-b2 #140）
+QA_STAGE_TOOLS: tuple[str, ...] = ()
 
 AGENT_TOOLS: dict[str, tuple[str, ...]] = {
     "A02": REQUIREMENT_TOOLS,
@@ -276,6 +279,7 @@ __all__ = [
     "KNOWLEDGE_SEARCH_TOOL",
     "KNOWLEDGE_SEARCH_TOOL_NAME",
     "MAINTENANCE_TOOLS",
+    "QA_STAGE_TOOLS",
     "READ_DSL_SCHEMA",
     "READ_ONLY_TOOL_DEFINITIONS",
     "READ_ONLY_TOOL_RUNNERS",
