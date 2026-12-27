@@ -10,6 +10,9 @@
 | docs/SECURITY.md | 權限碼、錯誤碼與常數、資料庫角色 | `core/permissions.py`、原始碼、DB 角色 migration |
 | docs/DEVELOPMENT.md | 環境變數 | `.env.example`、compose、Settings 類別、腳本 |
 
+| Phase 5（P5-h #79） | 路由、資料表與欄位、權限碼、錯誤碼、SSE 與平台事件、稽核 action、Agent、文件段落 | 程式碼，與 API_SPEC、ERD、SECURITY、AGENTS_CATALOG、OPERATIONS、GLOSSARY、README 等 |
+| 數字與版本 | ERD 與 ARCHITECTURE 的資料表總數、migration 最新編號、任務樹階段數 | migration 檔、ORM、`STAGES` |
+
 另外反向列出「程式碼有、文件沒有」的路由與資料表（只提示，不算失敗）。
 
 用法：
@@ -173,9 +176,13 @@ out["agents"] = [
         "budget": a.token_budget,
         "timeout": a.timeout_seconds,
         "retries": a.max_retries,
+        "platform_logic": a.platform_logic,
     }
     for a in AGENTS
 ]
+from jb_one_agents.orchestrator.stages import STAGES
+
+out["stages"] = [st.key for st in STAGES]
 print("ROUTES_JSON=" + json.dumps(out))
 """
 
@@ -498,6 +505,9 @@ def check_api_spec_names(idx: CodeIndex) -> Result:
         "build",
         "notification",
         "incident",
+        "release",
+        "qa",
+        "rollback",
     }
     seen: set[str] = set()
     for lineno, _line, span in spans_with_line(text):
@@ -571,6 +581,280 @@ def check_env(idx: CodeIndex) -> Result:
     return res
 
 
+
+# ---------------------------------------------------------------- Phase 5（P5-h #79）
+
+# 每一項都要同時在程式碼與指定的文件裡找得到。清單是 Phase 5 五張子票（#74、#139、#77、#75、#78）
+# 實際新增的對外介面；之後改名或移除時這裡會失敗，提醒同步改文件。
+PHASE5_ROUTES: tuple[tuple[str, str], ...] = (
+    ("GET", "/api/v1/builds/{build_id}/findings"),
+    ("GET", "/api/v1/security/findings"),
+    ("GET", "/api/v1/security/scans"),
+    ("GET", "/api/v1/security/settings"),
+    ("PUT", "/api/v1/security/settings"),
+    ("GET", "/api/v1/security/exceptions"),
+    ("POST", "/api/v1/security/exceptions"),
+    ("DELETE", "/api/v1/security/exceptions/{exception_id}"),
+    ("GET", "/api/v1/applications/{application_id}/releases/preview"),
+    ("GET", "/api/v1/applications/{application_id}/releases"),
+    ("POST", "/api/v1/applications/{application_id}/releases"),
+    ("GET", "/api/v1/releases"),
+    ("GET", "/api/v1/releases/{release_id}"),
+    ("POST", "/api/v1/releases/{release_id}/approve"),
+    ("POST", "/api/v1/releases/{release_id}/reject"),
+    ("POST", "/api/v1/releases/{release_id}/cancel"),
+    ("GET", "/api/v1/applications/{application_id}/environments/production/rollback-preview"),
+    ("POST", "/api/v1/applications/{application_id}/environments/production/rollback"),
+    ("POST", "/api/v1/applications/{application_id}/environments/test/rollback"),
+    ("POST", "/api/v1/applications/{application_id}/qa/runs"),
+    ("GET", "/api/v1/applications/{application_id}/qa/runs"),
+    ("GET", "/api/v1/qa/runs"),
+    ("GET", "/api/v1/qa/runs/{run_id}"),
+    ("POST", "/api/v1/qa/runs/{run_id}/cancel"),
+    ("GET", "/api/v1/qa/runs/{run_id}/logs"),
+    ("GET", "/api/v1/applications/{application_id}/test-cases"),
+    ("GET", "/api/v1/deployments"),
+    ("GET", "/api/v1/deployments/{deployment_id}"),
+    ("GET", "/api/v1/notifications"),
+    ("POST", "/api/v1/notifications/read-all"),
+    ("POST", "/api/v1/notifications/{notification_id}/read"),
+    ("GET", "/api/v1/apps/{app_code}/prod/svc/{service}/{path}"),
+    ("GET", "/api/v1/apps/{app_code}/test/svc/{service}/{path}"),
+)
+PHASE5_RUNTIME_ROUTES: tuple[tuple[str, str], ...] = (
+    ("GET", "/runtime/prod/apps/{code}/manifest"),
+    ("GET", "/runtime/test/apps/{code}/manifest"),
+    ("POST", "/runtime/prod/apps/{code}/entities/{entity}/records"),
+    ("GET", "/runtime/internal/apps/{code}/health"),
+    ("POST", "/runtime/internal/qa/{code}/prepare"),
+    ("POST", "/runtime/internal/qa/{code}/execute"),
+    ("POST", "/runtime/internal/qa/{code}/teardown"),
+)
+PHASE5_TABLES: tuple[str, ...] = (
+    "security_findings",
+    "security_exceptions",
+    "security_settings",
+    "release_requests",
+    "release_approvals",
+    "qa_runs",
+    "test_cases",
+    "test_results",
+)
+# 既有資料表在 Phase 5 新增的欄位（表, 欄位）：migration 與 ERD 都要有
+PHASE5_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("app_versions", "scan_status"),
+    ("app_versions", "qa_status"),
+    ("app_versions", "change_class"),
+    ("applications", "published"),
+    ("applications", "published_at"),
+    ("deployments", "environment"),
+    ("deployments", "triggered_by"),
+    ("deployments", "rollback_reason"),
+    ("deployments", "backup_path"),
+    ("deployments", "release_request_id"),
+    ("app_secrets", "environment"),
+)
+PHASE5_PERMISSIONS: tuple[str, ...] = ("security.manage", "releases.approve.admin")
+PHASE5_ERROR_CODES: tuple[str, ...] = (
+    "SECURITY_GATE_BLOCKED",
+    "SECURITY_DB_STALE",
+    "AGENT_PLATFORM_LOGIC",
+    "RELEASE_GATE_FAILED",
+    "RELEASE_SCHEMA_BLOCKED",
+    "RELEASE_BASE_CHANGED",
+    "RELEASE_IN_PROGRESS",
+    "RELEASE_INVALID_TRANSITION",
+    "SERVICE_MIGRATION_UNSUPPORTED",
+    "PUBLISH_ENDPOINT_REMOVED",
+    "QA_RUN_IN_PROGRESS",
+    "QA_FAILED",
+    "QA_ENVIRONMENT_UNAVAILABLE",
+)
+PHASE5_SSE_EVENTS: tuple[str, ...] = (
+    "qa.started",
+    "qa.case.completed",
+    "qa.completed",
+    "release.deploying",
+    "release.deployed",
+    "release.failed",
+    "release.rolled_back",
+    "rollback.started",
+    "rollback.completed",
+    "deploy.rolled_back",
+)
+# 平台事件（event_outbox，給 n8n 訂閱）
+PHASE5_PLATFORM_EVENTS: tuple[str, ...] = (
+    "release.requested",
+    "release.approved",
+    "release.rejected",
+    "release.deployed",
+    "release.failed",
+    "deployment.rolled_back",
+)
+PHASE5_AUDIT_ACTIONS: tuple[str, ...] = (
+    "security.settings.updated",
+    "security.exception.created",
+    "security.exception.revoked",
+    "release.owner_auto_approved",
+    "application.production_deployed",
+    "application.production_rolled_back",
+    "application.production_rollback_requested",
+)
+# 文件裡一定要有的段落標題或詞（檔案, 片段）
+PHASE5_DOC_ANCHORS: tuple[tuple[str, str], ...] = (
+    ("docs/OPERATIONS.md", "## 應用的發布與回復"),
+    ("docs/OPERATIONS.md", "### 應用正式環境的備份與還原"),
+    ("docs/OPERATIONS.md", "#### 人工還原步驟"),
+    ("docs/OPERATIONS.md", "## 弱點資料庫（Trivy DB）"),
+    ("docs/OPERATIONS.md", "## Nginx 反向代理（正式環境）"),
+    ("docs/ARCHITECTURE.md", "## 應用正式環境（P5-e1"),
+    ("docs/ARCHITECTURE.md", "## 發布申請與核准（P5-e2"),
+    ("docs/ARCHITECTURE.md", "## QA 執行環境（P5-b1"),
+    ("docs/RELEASE_PROCESS.md", "## 變更類型與核准矩陣"),
+    ("docs/CODE_SERVICES.md", "SECURITY_GATE_BLOCKED"),
+    ("docs/APPLICATION_DSL.md", "ref.reserved_page"),
+    ("docs/adr/0020-production-schema-changes-backup-and-rollback.md", "永不 DROP"),
+    ("README.md", "phase5-smoke.py"),
+    ("README.md", "nginx"),
+    ("README.md", "PHASE_5_REPORT.md"),
+)
+PHASE5_GLOSSARY_TERMS: tuple[str, ...] = (
+    "發布申請",
+    "變更類型",
+    "正式環境",
+    "QA 執行",
+    "QA 環境",
+    "合成身分",
+    "應用備份",
+    "兩段核准",
+    "資安掃描閘門",
+)
+
+
+def _norm_param(path: str) -> str:
+    return re.sub(r"\{[^}]*\}", "{}", path)
+
+
+def check_phase5(idx: CodeIndex, routes: dict[str, Any]) -> Result:
+    res = Result("Phase 5（P5-c、P5-e1、P5-e2、P5-b1、P5-f）程式碼與文件對照")
+    api_spec = (DOCS / "API_SPEC.md").read_text(encoding="utf-8")
+    api_spec_n = _norm_param(api_spec)
+    erd = (DOCS / "ERD.md").read_text(encoding="utf-8")
+    security = (DOCS / "SECURITY.md").read_text(encoding="utf-8")
+    docs_all = "\n".join(p.read_text(encoding="utf-8") for p in sorted(DOCS.glob("*.md")))
+    catalog = (DOCS / "AGENTS_CATALOG.md").read_text(encoding="utf-8")
+
+    api_routes = {(m, p) for m, p in routes["api"]}
+    runtime_routes = {(m, p) for m, p in routes["runtime"]}
+    for method, path in PHASE5_ROUTES + PHASE5_RUNTIME_ROUTES:
+        label = f"{method} {path}"
+        known = api_routes if path.startswith("/api/") else runtime_routes
+        if (method, path) not in known:
+            res.miss(label, "程式碼沒有這條路由（清單過期？）")
+            continue
+        short = path.removeprefix("/api/v1")
+        if "/svc/" in path:
+            documented = "/prod/svc/" in api_spec and "/test/svc/" in api_spec
+        else:
+            # runtime 的 prod／test 前綴與舊別名 `/runtime/apps/...` 共用同一組路由表（API_SPEC 只列一次）
+            alias = re.sub(r"^/runtime/(prod|test)/", "/runtime/", path)
+            documented = any(_norm_param(c) in api_spec_n for c in (short, path, alias))
+        (res.ok if documented else res.miss)(label, "API_SPEC.md")
+
+    migration_blob = "\n".join(
+        c for p, c in idx.files.items() if "database" in p.parts and "versions" in p.parts
+    )
+    for table in PHASE5_TABLES:
+        in_code = f'"{table}"' in migration_blob
+        in_doc = re.search(rf"^##\s+`?{table}`?\b", erd, re.M) is not None
+        (res.ok if in_code and in_doc else res.miss)(
+            f"資料表 {table}", f"migration：{in_code}；ERD 章節：{in_doc}"
+        )
+    for table, column in PHASE5_COLUMNS:
+        in_code = re.search(rf"[\"']{column}[\"']", migration_blob) is not None
+        in_doc = f"`{column}`" in erd
+        (res.ok if in_code and in_doc else res.miss)(
+            f"欄位 {table}.{column}", f"migration：{in_code}；ERD：{in_doc}"
+        )
+    perms_src = idx.read("apps/api/app/core/permissions.py")
+    for perm in PHASE5_PERMISSIONS:
+        ok = f'"{perm}"' in perms_src and f"`{perm}`" in security
+        (res.ok if ok else res.miss)(f"權限碼 {perm}", "permissions.py＋SECURITY.md")
+    for code in PHASE5_ERROR_CODES:
+        ok = idx.contains(f'"{code}"') and f"`{code}`" in api_spec
+        (res.ok if ok else res.miss)(f"錯誤碼 {code}", "原始碼＋API_SPEC.md")
+    for event in PHASE5_SSE_EVENTS:
+        ok = idx.contains(f'"{event}"') and event in api_spec
+        (res.ok if ok else res.miss)(f"SSE 事件 {event}", "原始碼＋API_SPEC.md")
+    for event in PHASE5_PLATFORM_EVENTS:
+        ok = idx.contains(f'"{event}"') and event in api_spec
+        (res.ok if ok else res.miss)(f"平台事件 {event}", "原始碼＋API_SPEC.md")
+    for action in PHASE5_AUDIT_ACTIONS:
+        ok = idx.contains(f'"{action}"') and action in docs_all
+        (res.ok if ok else res.miss)(f"稽核 action {action}", "原始碼＋docs/")
+    by_code = {a["code"]: a for a in routes["agents"]}
+    for code in ("A09", "A10", "A11"):
+        agent = by_code.get(code, {})
+        row = next((ln for ln in catalog.splitlines() if ln.startswith(f"| {code} ")), "")
+        ok = bool(agent.get("implemented")) and bool(agent.get("platform_logic")) and "平台邏輯" in row
+        (res.ok if ok else res.miss)(
+            f"{code} implemented＋platform_logic", "agents_catalog.py＋AGENTS_CATALOG.md"
+        )
+    for rel, needle in PHASE5_DOC_ANCHORS:
+        path = ROOT / rel
+        ok = path.exists() and needle in path.read_text(encoding="utf-8")
+        (res.ok if ok else res.miss)(f"{rel} 含「{needle}」", rel)
+    glossary = (ROOT / "GLOSSARY.md").read_text(encoding="utf-8")
+    for term in PHASE5_GLOSSARY_TERMS:
+        ok = re.search(rf"^##+\s+{re.escape(term)}\s*$", glossary, re.M) is not None
+        (res.ok if ok else res.miss)(f"GLOSSARY 詞條 {term}", "GLOSSARY.md")
+    return res
+
+
+def check_counts(idx: CodeIndex, routes: dict[str, Any]) -> Result:
+    """文件裡寫死的數字：資料表總數、migration 最新編號、任務樹階段數。"""
+    res = Result("文件裡的數字（資料表總數、migration 最新編號、任務樹階段數）")
+    model_blob = "\n".join(
+        c
+        for p, c in idx.files.items()
+        if "tests" not in p.parts and str(p.relative_to(ROOT)).startswith("apps/api/app/models")
+    )
+    n = len(set(re.findall(r"__tablename__\s*=\s*[\"']([a-z0-9_]+)[\"']", model_blob)))
+    erd = (DOCS / "ERD.md").read_text(encoding="utf-8")
+    arch = (DOCS / "ARCHITECTURE.md").read_text(encoding="utf-8")
+    dev = (DOCS / "DEVELOPMENT.md").read_text(encoding="utf-8")
+    api_spec = (DOCS / "API_SPEC.md").read_text(encoding="utf-8")
+    for name, text, pattern in (
+        ("ERD.md", erd, r"共 \*\*(\d+) 張資料表\*\*"),
+        ("ARCHITECTURE.md", arch, r"共 (\d+) 張資料表"),
+    ):
+        m = re.search(pattern, text)
+        doc_n = int(m.group(1)) if m else None
+        (res.ok if doc_n == n else res.miss)(f"{name} 的資料表總數", f"文件 {doc_n}，ORM {n}")
+    versions = sorted(
+        p.name[:4]
+        for p in (ROOT / "database/migrations/versions").glob("[0-9][0-9][0-9][0-9]_*.py")
+    )
+    head = versions[-1]
+    for name, text, pattern in (
+        ("ERD.md", erd, r"`0009`～`(\d{4})`"),
+        ("ARCHITECTURE.md", arch, r"`0009`～`(\d{4})`"),
+        ("DEVELOPMENT.md", dev, r"目前最新是 `(\d{4})`"),
+    ):
+        m = re.search(pattern, text)
+        doc_head = m.group(1) if m else None
+        (res.ok if doc_head == head else res.miss)(
+            f"{name} 的 migration 最新編號", f"文件 {doc_head}，migration 檔 {head}"
+        )
+    stages = len(routes["stages"])
+    for name, text in (("ARCHITECTURE.md", arch), ("API_SPEC.md", api_spec)):
+        found = {int(x) for x in re.findall(r"(\d+) 個階段", text)}
+        (res.ok if found <= {stages} else res.miss)(
+            f"{name} 的任務樹階段數", f"文件 {sorted(found)}，STAGES {stages}"
+        )
+    return res
+
+
 # ---------------------------------------------------------------- 輸出
 
 
@@ -611,6 +895,8 @@ def main() -> int:
     total_missing += report(check_security(idx), args.verbose)
     total_missing += report(check_agents(routes["agents"]), args.verbose)
     total_missing += report(check_env(idx), args.verbose)
+    total_missing += report(check_phase5(idx, routes), args.verbose)
+    total_missing += report(check_counts(idx, routes), args.verbose)
 
     print("\n== 反向提示（程式碼有、文件沒有；不算失敗）")
     print(f"  路由 {len(undocumented_routes)} 條")

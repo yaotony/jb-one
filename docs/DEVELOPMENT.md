@@ -314,7 +314,7 @@ make test    # pytest（api tests ＋ agent-engine、worker、runtime tests 等�
 make format  # ruff format＋ruff check --fix（同樣的範圍）
 ```
 
-各套件有自己的 `pyproject.toml` 與 ruff 設定（行寬 100；agent-engine 等另外忽略全形標點規則 RUF001～003），ruff 依檔案所在位置找最近的設定。`scripts/` 不在 lint 範圍內（`ai-smoke.py` 目前也有 E501 行寬違規；`phase6-smoke.py` 另外手動檢查過，指令見下方 phase6-smoke）。
+各套件有自己的 `pyproject.toml` 與 ruff 設定（行寬 100；agent-engine 等另外忽略全形標點規則 RUF001～003），ruff 依檔案所在位置找最近的設定。`scripts/` 不在 lint 範圍內（`ai-smoke.py` 目前也有 E501 行寬違規；`phase5-smoke.py`、`phase6-smoke.py` 另外手動檢查過，指令見下方 phase5-smoke、phase6-smoke）。
 
 前端（repo 根目錄，涵蓋 `apps/web` 與 `packages/shared-types`）：
 
@@ -519,6 +519,8 @@ python3 scripts/check-docs-alignment.py --verbose  # 列出每一項的對照結
 | `SECURITY.md` | 權限碼、錯誤碼與常數、資料庫角色 | `core/permissions.py`、原始碼、建立角色的 migration |
 | `AGENTS_CATALOG.md` | 清單表（代碼、名稱、implemented、模型、預算、逾時、重試） | `integrations/llm/jb_one_llm/agents_catalog.py` |
 | `DEVELOPMENT.md` | 環境變數 | `.env.example`、compose、Settings 類別、腳本 |
+| Phase 5（P5-h #79） | 腳本內寫死的清單：Phase 5 新增的路由（api 與 runtime）、資料表與欄位、權限碼、錯誤碼、SSE 與平台事件、稽核 action、A09～A11 的 `platform_logic`、文件段落與 GLOSSARY 詞條 | 要**同時**在程式碼與對應的文件（API_SPEC、ERD、SECURITY、AGENTS_CATALOG、OPERATIONS、GLOSSARY、README…）找得到 |
+| 數字與版本 | ERD、ARCHITECTURE 的資料表總數、ERD、ARCHITECTURE、DEVELOPMENT 的 migration 最新編號、ARCHITECTURE、API_SPEC 的任務樹階段數 | ORM、`database/migrations/versions/` 的檔名、`orchestrator/stages.py` 的 `STAGES` |
 
 另外反向列出「程式碼有、文件沒有」的路由與資料表（只提示，不算失敗）。**它只確認「名稱存在」**，不比對欄位、狀態碼與行為，內容對不對仍要靠 review。改了端點、資料表、權限碼或環境變數的 PR，請在送出前跑一次。
 
@@ -555,15 +557,46 @@ uv run --frozen python ../../scripts/phase6-smoke.py knowledge
 
 這支腳本不在 `make lint` 範圍內；改動後手動檢查：`cd apps/api && uv run ruff check ../../scripts/phase6-smoke.py && uv run ruff format --check ../../scripts/phase6-smoke.py && uv run mypy ../../scripts/phase6-smoke.py`。
 
+### phase5-smoke：Phase 5 的三段手動情境
+
+`scripts/phase5-smoke.py` 驗證 Phase 5 的資安掃描閘門、QA、發布與回復。**CI 不跑**（`test_phase5_smoke_script.py` 斷言 workflow 不含它）；單元測試只跑 `--dry-run` 的離線模式，並用真實的 FastAPI 路由表核對腳本發出的每個請求。**沒有旗標什麼都不做**（結束碼 2）；總旗標 `JB_ONE_PHASE5_SMOKE=1` 必須設，每個「真」的環境各一個旗標，沒啟用的環境用模擬（`--dry-run` 一律強制模擬、不需要旗標）：
+
+| 旗標 | 啟用什麼 | 需要 |
+|---|---|---|
+| `JB_ONE_PHASE5_SMOKE=1` | 總旗標（沒設就結束） | — |
+| `JB_ONE_PHASE5_DOCKER=1` | `scan-gate` 用真 Docker＋離線 Trivy DB：腳本用 `FROM scratch` 建一個只含 urllib3 1.26.4 套件記錄的 image（不連網路、不受 base image 弱點影響），用平台的 `DockerSandboxRunner.scan` 掃描；結束時移除 image 與暫存 | 主機 Docker、`make sandbox-images` 建好的資安掃描 image（`SANDBOX_SECURITY_IMAGE`）、已有弱點資料庫的 volume（`SANDBOX_TRIVY_DB_VOLUME`，預設 `jb-one-trivy-db`；`make up && make security-db-refresh`）。缺任何一項都在印出任何段落之前以結束碼 2 回報 |
+| `JB_ONE_PHASE5_PLATFORM=1` | `qa` 與 `release` 用真平台（以 api 的 HTTP 端點操作已啟動的平台） | `SEED_ADMIN_EMAIL`、`SEED_ADMIN_PASSWORD`（**必須是該 Project 的 owner**，申請發布時 owner 階段才會自動通過；腳本不能核准自己的申請）、`--project-id`（或 `PHASE5_SMOKE_PROJECT_ID`）、位址 `PHASE5_SMOKE_BASE_URL`（沒設依序看 `AI_SMOKE_BASE_URL`、`http://127.0.0.1:${API_HOST_PORT:-8000}`）；Project 的應用要先匯入範例 DSL（`make import-example-dsl PROJECT_ID=<uuid>`）：qa 至少 1 個版本，release 至少 3 個比目前正式版本新的版本，不夠時結束碼 2 |
+| `JB_ONE_PHASE5_WORKER_EXEC=1` | `release` 的「人為讓健康檢查失敗」在 worker 容器內執行（`docker compose exec -T worker python -`，前綴可用 `PHASE5_SMOKE_COMPOSE` 改，例如加 `-f docker-compose.prod.yml`）：呼叫內部函式 `deploy_production`，只讓前 `PROD_HEALTH_CHECK_RETRIES` 次健康檢查失敗，所以自動回復還原上一版時能通過 | 要和 `JB_ONE_PHASE5_PLATFORM=1` 一起設；沒設時這一步與後面的手動回復略過（不算失敗） |
+
+```bash
+cd apps/api
+uv run --frozen python ../../scripts/phase5-smoke.py --dry-run                      # 離線，三個情境全部走一遍（約 10 秒）
+JB_ONE_PHASE5_SMOKE=1 JB_ONE_PHASE5_DOCKER=1 \
+  uv run --frozen python ../../scripts/phase5-smoke.py --scenario scan-gate         # 真 Docker
+set -a; source ../../.env; set +a
+JB_ONE_PHASE5_SMOKE=1 JB_ONE_PHASE5_PLATFORM=1 JB_ONE_PHASE5_WORKER_EXEC=1 \
+  uv run --frozen python ../../scripts/phase5-smoke.py --scenario qa,release --project-id <Project ID>
+```
+
+| 情境 | 步驟與判定 |
+|---|---|
+| `scan-gate` | `scan`：三項掃描（semgrep、trivy_image、gitleaks）都跑完 → `blocked`：已知 High 弱點被門檻 `high` 擋下 → `excepted`：對每個擋下的 finding 新增例外（`--exception-seconds`，預設 4 秒）後放行、例外生效 → `expired`：到期後例外狀態 `expired`、再次被擋 → `db-stale`：弱點資料庫下載時間過舊時 `trivy_image` 是 error（`SECURITY_DB_STALE`），閘門擋下。判定用平台同一份程式（`security_gate.evaluate`、`match_exception`、`exception_status`）；例外清單在記憶體，`security_exceptions` 資料表與 API 由 pytest 驗證 |
+| `qa` | 把最新版本部署到測試環境 → 執行 QA → 通過、每個類型的案例數與結果；與平台依同一份 DSL 產生的預期案例數核對（MVP 範例 DSL：api 3、permission 6、workflow 11，共 20）；`qa_status=passed`；測試案例清單來源都是 `platform` |
+| `release` | 版本 A、B 各自 部署測試 → QA → 發布預覽 → 申請（owner 自動通過，`dsl_only`）→ 正式部署成功，核對部署（第一次沒有備份、第二次起有）、應用正式版本、稽核（`release.requested`、`release.owner_auto_approved`、`release.deploying`、`release.deployed`；owner 自動通過時沒有 `release.approved` 稽核）、站內通知；版本 C 健康檢查失敗 → 部署 `failed`＋`auto_rollback` 部署回到 B、稽核與通知；手動回復到 A（預覽、`triggered_by=user`、有備份、B 的申請改 `rolled_back`、稽核 `production_rollback_requested`／`production_rolled_back`／`release.rolled_back`） |
+
+結束碼：0 通過（略過的段落不算失敗）；1 有段落失敗；2 環境不完整（沒設總旗標、旗標啟用了但缺設定、Docker／image／volume 不可用、版本數不足）。**不涵蓋**：資料庫層細節與瀏覽器畫面；QA 結束後 `app_<code>_qa` schema 與角色是否清乾淨、備份檔是否真的存在，腳本讀不到資料庫與備份目錄，請照 `PHASE_5_REPORT.md` 的指令人工確認。通過只代表機制運作。
+
+這支腳本不在 `make lint` 範圍內；改動後手動檢查：`cd apps/api && uv run ruff check ../../scripts/phase5-smoke.py && uv run ruff format --check ../../scripts/phase5-smoke.py && uv run mypy ../../scripts/phase5-smoke.py`。
+
 ## Migration
 
 ```bash
 cd apps/api
 DATABASE_URL=postgresql+asyncpg://... uv run alembic -c ../../database/alembic.ini \
-  revision --autogenerate --rev-id 0027 -m "說明"
+  revision --autogenerate --rev-id 0028 -m "說明"
 ```
 
-目前最新是 `0026`（鏈為 `0001`～`0007` → `0009` → `0011`～`0016` → `0010` → `0017` → `0018` → `0019` → `0020` → `0021` → `0022` → `0023` → `0024` → `0025` → `0026`；`0010` 沿用先前保留的編號；`0008` 未使用（原本保留給 #69，#69 的 event_outbox 最後接在 main 之後編為 `0019`）；Phase 7 的四個 migration 整合時重編為 `0013`～`0016`；`0020` 是外部連線 #61、`0021` 是知識庫 #70、`0022` 是自動化流程 #62、`0023` 是通知 #63、`0024` 是資安掃描閘門 #74、`0025` 是應用正式環境 #139），下一個用 `0026`，`down_revision` 接 `0025`。檢查產出的內容、把檔名改成英文 slug，更新 `docs/ERD.md`。應用啟動不會執行 migration。
+目前最新是 `0027`（鏈為 `0001`～`0007` → `0009` → `0011`～`0016` → `0010` → `0017` → `0018` → `0019` → `0020` → `0021` → `0022` → `0023` → `0024` → `0025` → `0026` → `0027`；`0010` 沿用先前保留的編號；`0008` 未使用（原本保留給 #69，#69 的 event_outbox 最後接在 main 之後編為 `0019`）；Phase 7 的四個 migration 整合時重編為 `0013`～`0016`；`0020` 是外部連線 #61、`0021` 是知識庫 #70、`0022` 是自動化流程 #62、`0023` 是通知 #63、`0024` 是資安掃描閘門 #74、`0025` 是應用正式環境 #139、`0026` 是發布申請 #77、`0027` 是 QA 執行 #75），下一個用 `0028`，`down_revision` 接 `0027`。檢查產出的內容、把檔名改成英文 slug，更新 `docs/ERD.md`。應用啟動不會執行 migration。
 
 ## 外部連線本機設定與 rekey 指令（#61）
 

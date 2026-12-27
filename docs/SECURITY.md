@@ -590,7 +590,7 @@ P4-a（#47）～P4-g（#55）各 PR 的風險與取捨合併成這一份（P4-h 
 | Sandbox 的建置用 Docker 傳統 builder | docker SDK 的 build API 走傳統 builder（不是 BuildKit），`# syntax=` 指令被忽略；Docker 之後若移除傳統 builder 要改用 BuildKit（buildx CLI 或 API） | P4-c #51 | 跟 Docker 版本升級一起檢查；`scripts/code-service-smoke.py` 能驗證 |
 | base image 只鎖 tag、沒鎖 digest | `jb-one/sandbox-*` 在主機本地建立，tag 可被覆寫 | P4-c #51 | 推到 registry 後改用 digest，或在 sandbox-worker 啟動時核對 digest |
 | registry 沒有帳密 | compose 內部網路的任何服務都能推拉 image；P4-f 起正式環境也綁主機的 `127.0.0.1:REGISTRY_HOST_PORT`（主機 Docker daemon 推送與拉取程式碼服務 image），能登入主機的人也能推拉 | P4-a #47、P4-c #51、P4-f #54 | 上線前加 htpasswd 或 token 認證，並讓 sandbox-worker 以帳密推送 |
-| 合併時略過 Gitea 分支保護 | P4-f 的合併帶 `force_merge`（依序合併時後面的 PR 必定落後 main），Gitea 的必要狀態檢查不再擋；平台的合併閘門是唯一條件（合併鎖定閘門檢查過的 commit，所以不會合到檢查之後才 push 的 commit），閘門本身有 bug 就可能合併沒通過檢查的 commit | P4-f #54 | Phase 5 加 QA／資安閘門時一併評估改成「合併前先 update branch 並重跑檢查」 |
+| 合併時略過 Gitea 分支保護 | P4-f 的合併帶 `force_merge`（依序合併時後面的 PR 必定落後 main），Gitea 的必要狀態檢查不再擋；平台的合併閘門是唯一條件（合併鎖定閘門檢查過的 commit，所以不會合到檢查之後才 push 的 commit），閘門本身有 bug 就可能合併沒通過檢查的 commit | P4-f #54 | P5-c（#74）維持 `force_merge`，改在合併後的正式 image 推送前再掃一次補強；是否改成「合併前先 update branch 並重跑檢查」仍待 owner 決定（見 PHASE_5_REPORT.md） |
 | 程式碼服務共用一個 internal 網路 | `code-services` 上不同應用的服務 container 彼此連得到（各自用應用專屬簽章金鑰驗章，偽造不了別的應用的身分，但可以打對方的 `/healthz` 等免簽章路徑）；服務也連得到 api 的 8000 與 postgres 的 5432（仍需要帳密） | P4-f #54 | 改成每個應用一個網路，只把代理與資料庫接上去 |
 | 服務的資料庫帳號 | #82 的 `app_<code>_test` 是 NOLOGIN、沒有密碼，平台沒有發給服務的資料庫帳密；`DATABASE_URL` 只能用 `CODE_SERVICE_DATABASE_URL_TEMPLATE` 由維運另外建立可登入的角色。樣板若共用同一個角色，應用之間的資料隔離就只剩 schema 權限 | P4-f #54 | 之後由 runtime 為每個應用建立可登入、只有該 schema 權限的服務角色並輪替密碼 |
 | Gitea 用 SQLite、資料在 volume | 備份要包含 `gitea-data`、`gitea-config` 兩個 volume | P4-a #47 | 建立備份流程時一併處理（ADR-0006 後果） |

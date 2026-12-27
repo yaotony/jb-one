@@ -188,9 +188,13 @@ _避免使用_：生產環境、上線環境（「上線」容易和「平台正
 
 正式環境把應用 schema 的 DB Role 拆成兩個（ADR-0020）：**擁有者角色** `app_<code>_owner` 擁有 schema 與所有表，只在部署時由 `runtime_admin` 切換過去做 DDL；**請求角色** `app_<code>` 只有 DML 權限（SELECT／INSERT／UPDATE／DELETE），runtime 處理請求時切換成它，所以請求處理即使有 SQL 注入也做不了 DDL。測試環境維持單一角色 `app_<code>_test`（同時是擁有者與請求角色，owner 決定）。
 
+## 資安掃描閘門
+
+程式碼服務的建置檢查裡的三項資安掃描：Semgrep（原始碼規則）、Trivy（服務 image 的套件弱點，用離線的弱點資料庫、不連網）、gitleaks（秘密），在無網路的掃描容器執行（P5-c #74，Security Agent A10 是平台邏輯、不呼叫模型）。嚴重度排序 `critical > high > medium > low`，`unknown` 一律不擋；達到門檻（`security_settings`，預設 `high`）而且沒被**例外**蓋掉的 finding 會讓該項檢查失敗，建置就算失敗，交回 A06／A07 自動修正。例外以應用＋工具＋規則（＋套件）比對，理由必填、最長 90 天，到期或撤銷後下一次建置再擋；調整門檻與例外要 `security.manage`。弱點資料庫由 ops-worker 每日更新，超過 72 小時沒更新時 `trivy_image` 為 error（`SECURITY_DB_STALE`），建置失敗但不交給 Agent 修。版本的結果記在 `app_versions.scan_status`，發現記在 `security_findings`。見 `docs/SECURITY.md`、`docs/OPERATIONS.md`「弱點資料庫」。
+
 ## 合併閘門
 
-AI 任務的「測試環境部署」階段合併 PR 之前的條件。Phase 4 只有一條：每個服務最近一次建置 passed，而且建置的 commit 就是 feature branch 目前的 head；通過後平台用 Gitea 管理 token 合併。Phase 5 在同一個位置加 QA 與資安閘門（ADR-0006）。見 `docs/CODE_SERVICES.md`「合併與部署」。
+AI 任務的「測試環境部署」階段合併 PR 之前的條件。Phase 4 只有一條：每個服務最近一次建置 passed，而且建置的 commit 就是 feature branch 目前的 head；通過後平台用 Gitea 管理 token 合併。Phase 5 起建置的 `passed` 也包含資安掃描（Semgrep、Trivy、gitleaks，P5-c #74，門檻與例外見[資安掃描閘門](#資安掃描閘門)），合併後的正式 image 在推送前再掃一次；QA 不擋合併，擋的是[發布申請](#發布申請)的發布閘門（ADR-0006）。見 `docs/CODE_SERVICES.md`「合併與部署」。
 
 ## 應用憑證
 
