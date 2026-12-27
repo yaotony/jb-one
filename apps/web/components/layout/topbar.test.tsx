@@ -44,6 +44,13 @@ describe("breadcrumbFor", () => {
     ]);
   });
 
+  it("QA 自動測試：首頁 / QA 自動測試", () => {
+    expect(breadcrumbFor("/qa")).toEqual([
+      { href: "/", label: "首頁" },
+      { href: "/qa", label: "QA 自動測試" },
+    ]);
+  });
+
   it("不認得的路徑只有首頁", () => {
     expect(breadcrumbFor("/projects/a/b").map((c) => c.label)).toEqual(["首頁"]);
     expect(breadcrumbFor("/unknown").map((c) => c.label)).toEqual(["首頁"]);

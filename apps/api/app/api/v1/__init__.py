@@ -32,6 +32,7 @@ from app.api.v1 import (
     ops_rules,
     project_documents,
     projects,
+    qa,
     releases,
     roles,
     security,
@@ -61,6 +62,7 @@ router.include_router(agents.router)
 router.include_router(applications.router)
 router.include_router(app_releases.router)
 router.include_router(releases.router)
+router.include_router(qa.router)
 router.include_router(code_services.router)
 router.include_router(security.router)
 router.include_router(service_proxy.router)

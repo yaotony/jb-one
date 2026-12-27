@@ -87,7 +87,10 @@ export const SKIPPED_NOTE = "不需要程式碼服務";
 export const METADATA_SKIPPED_NOTE = "Metadata 應用不需要（沒有程式碼服務）";
 export const CONTRACT_CONFIRMED_LABEL = "合約已確認，等待程式碼生成";
 
-/** 尚未提供的階段說明：依階段代碼。 */
+/**
+ * 尚未提供的階段說明：依階段代碼。
+ * testing 從 P5-b1 起會實際執行（子任務 `implemented=true`），只有舊任務樹的佔位才走到這裡。
+ */
 export function notImplementedNote(stage: string | null | undefined): string {
   if (stage === "ui" || stage === "workflow") return "Phase 3 起提供";
   if (stage === "testing" || stage === "security") return "Phase 5 起提供";

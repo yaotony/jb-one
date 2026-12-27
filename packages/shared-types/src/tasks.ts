@@ -8,6 +8,7 @@
 
 import type { BuildCheck, BuildStatus, BuildTrigger } from "./code-services";
 import type { Message } from "./conversations";
+import type { QaCaseCompletedPayload, QaCompletedPayload, QaStartedPayload } from "./qa";
 
 /** 任務狀態機（#24）；cancelled／handed_over 由 `/ai/tasks/{id}/cancel`、`/handover` 產生（#29）。 */
 export type TaskStatus =
@@ -47,7 +48,11 @@ export type TaskFailureCode =
   /** 測試環境 dry-run 發現破壞性的資料結構變更 */
   | "deploy_rejected"
   /** 部署到測試環境失敗 */
-  | "deploy_failed";
+  | "deploy_failed"
+  /** QA 測試沒有通過（P5-b1 #75）：應用已部署到測試環境可試用，但不能申請發布 */
+  | "qa_failed"
+  /** QA 環境無法使用（平台問題，不是應用的錯誤） */
+  | "qa_error";
 
 export interface TaskError {
   /** 原因代碼（TaskFailureCode；舊資料可能是其他字串） */
@@ -110,6 +115,15 @@ export const TASK_FAILURE_REASONS: Record<TaskFailureCode, { title: string; sugg
   deploy_failed: {
     title: "部署到測試環境失敗",
     suggestion: "通常是暫時性的，請稍後按「重新執行」；持續發生請聯絡資訊中心。",
+  },
+  qa_failed: {
+    title: "QA 測試沒有通過",
+    suggestion:
+      "應用已部署到測試環境可以試用，但不能申請發布。請依失敗的案例調整需求或程式碼服務後，在應用的「測試」分頁重新執行 QA。",
+  },
+  qa_error: {
+    title: "QA 環境無法使用",
+    suggestion: "這是平台問題，不是應用的錯誤。請稍後在應用的「測試」分頁重新執行 QA；持續發生請聯絡資訊中心。",
   },
 };
 
@@ -348,6 +362,10 @@ export type TaskEventType =
   | "release.failed"
   | "rollback.started"
   | "rollback.completed"
+  /** QA 自動測試（P5-b1 #75）：開始、每批案例完成、結束 */
+  | "qa.started"
+  | "qa.case.completed"
+  | "qa.completed"
   | "heartbeat";
 
 export interface TaskStatusPayload {
@@ -533,7 +551,10 @@ export type TaskEvent =
   | EventBase<"build.failed", BuildEventPayload>
   | EventBase<"pr.merged", PrMergedPayload>
   | EventBase<"deploy.completed", DeployCompletedPayload>
-  | EventBase<"deploy.rolled_back", DeployRolledBackPayload>;
+  | EventBase<"deploy.rolled_back", DeployRolledBackPayload>
+  | EventBase<"qa.started", QaStartedPayload>
+  | EventBase<"qa.case.completed", QaCaseCompletedPayload>
+  | EventBase<"qa.completed", QaCompletedPayload>;
 
 /** 父任務 `result.code_status`：建置通過待合併（P4-e #53；自動合併停用時）、已部署到測試環境（P4-f #54）。 */
 export type CodeStatus = "awaiting_merge" | "deployed" | (string & {});

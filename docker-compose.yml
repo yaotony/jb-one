@@ -210,8 +210,14 @@ services:
       RUNTIME_INTERNAL_URL: ${RUNTIME_INTERNAL_URL:-http://runtime:8001}
       RUNTIME_REQUEST_TIMEOUT_SECONDS: ${RUNTIME_REQUEST_TIMEOUT_SECONDS:-30}
       RUNTIME_DEPLOY_TIMEOUT_SECONDS: ${RUNTIME_DEPLOY_TIMEOUT_SECONDS:-120}
-      # ---- 發布申請（P5-e2 #77）：發布閘門是否要求版本 QA 通過 ----
-      RELEASE_REQUIRE_QA_PASSED: ${RELEASE_REQUIRE_QA_PASSED:-false}
+      # ---- 發布申請（P5-e2 #77）：發布閘門是否要求版本 QA 通過（P5-b1 #75 起預設 true）----
+      RELEASE_REQUIRE_QA_PASSED: ${RELEASE_REQUIRE_QA_PASSED:-true}
+      # ---- QA 執行（P5-b1 #75）：每個案例與整次的時限、案例上限；完整日誌在 volume `qa-logs`
+      # （worker 寫、api 唯讀）----
+      QA_CASE_TIMEOUT_SECONDS: ${QA_CASE_TIMEOUT_SECONDS:-30}
+      QA_RUN_TIMEOUT_SECONDS: ${QA_RUN_TIMEOUT_SECONDS:-900}
+      QA_MAX_CASES: ${QA_MAX_CASES:-500}
+      QA_LOG_ROOT: /data/qa-logs
       # ---- Prometheus 指標端點（#45）：來源網段＋bearer token 都要符合；token 未設定時一律 403 ----
       # （開發 override 給固定的開發 token，prod 必填；Prometheus 以 config `metrics_token` 讀同一個值）
       METRICS_TOKEN: ${METRICS_TOKEN:-}
@@ -290,6 +296,8 @@ services:
       - build-logs:/data/build-logs:ro
       # 知識文件原檔同樣只能寫在 volume（api 上傳、換版與刪檔）
       - knowledge:/data/knowledge
+      # QA 完整日誌（P5-b1 #75）：worker 寫、api 唯讀
+      - qa-logs:/data/qa-logs:ro
     # code-services（P4-f #54）：程式碼服務代理（/api/v1/apps/{code}/svc/...）連服務 container
     networks:
       - default
@@ -349,6 +357,10 @@ services:
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
       RUNTIME_DATABASE_POOL_SIZE: ${RUNTIME_DATABASE_POOL_SIZE:-10}
       RUNTIME_APP_CACHE_TTL_SECONDS: ${RUNTIME_APP_CACHE_TTL_SECONDS:-300}
+      # QA 執行環境（P5-b1 #75）：true＝teardown 不刪 app_<code>_qa（保留到下一次 prepare，除錯用）；
+      # prepare 登記的身分夾具在 Redis 保留的秒數
+      QA_KEEP_SCHEMA: ${QA_KEEP_SCHEMA:-false}
+      QA_SESSION_TTL_SECONDS: ${QA_SESSION_TTL_SECONDS:-7200}
     depends_on:
       postgres:
         condition: service_healthy
@@ -414,6 +426,8 @@ services:
       - attachments:/data/attachments:ro
       # 知識文件切段要讀原檔；worker 只讀
       - knowledge:/data/knowledge:ro
+      # QA 完整日誌（P5-b1 #75）：一般 worker 執行 QA 時寫
+      - qa-logs:/data/qa-logs
     depends_on:
       postgres:
         condition: service_healthy
@@ -1146,6 +1160,8 @@ volumes:
   gitea-config:
   registry-data:
   build-logs:
+  # QA 完整日誌（P5-b1 #75）：worker 寫、api 唯讀
+  qa-logs:
   prometheus-data:
   alertmanager-data:
   grafana-data:

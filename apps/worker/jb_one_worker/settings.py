@@ -14,10 +14,11 @@ from app.core.config import (
     IntegrationsSettings,
     KnowledgeSettings,
     NotificationSettings,
+    QaSettings,
 )
 
 
-class WorkerSettings(DatabaseSettings, AiContextSettings, KnowledgeSettings):
+class WorkerSettings(DatabaseSettings, AiContextSettings, KnowledgeSettings, QaSettings):
     redis_url: str = Field(description="Redis：Celery broker、result backend 與 SSE pub/sub")
     attachment_root: str = "/data/attachments"
     log_level: str = "INFO"

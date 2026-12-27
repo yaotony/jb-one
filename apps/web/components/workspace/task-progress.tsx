@@ -22,6 +22,7 @@ import {
 } from "./code-stages";
 import { DocumentPreview, SPEC_STATUS } from "./document-preview";
 import { GenerationGate } from "./generation-gate";
+import { QaStageCard, type QaLiveRef } from "./qa-stage";
 import { FailureNotice, TaskControls, queuePosition, type TaskActions } from "./task-controls";
 import {
   CODE_STAGES,
@@ -61,6 +62,8 @@ export interface TaskView {
   mergedPullRequests?: MergedPullRequestRef[];
   /** `deploy.completed`／`deploy.rolled_back` 事件帶來的部署結果（通知用） */
   deploys?: DeployEventRef[];
+  /** `qa.*` 事件帶來的 QA 即時狀態與進度（P5-b1 #75） */
+  qa?: QaLiveRef;
 }
 
 /**
@@ -207,6 +210,7 @@ export function TaskProgress({
       {actions ? <TaskControls task={task} actions={actions} /> : null}
 
       <ArtifactCards task={task} />
+      <QaStageCard task={task} live={view.qa} />
 
       {showCode ? (
         <CodeStages

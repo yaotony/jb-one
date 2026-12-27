@@ -9,6 +9,9 @@
 context（`role_codes` 是空的），因為核准人（部門主管、指定使用者、記錄上的 user 欄位）不一定有
 應用角色。這些端點要自己確認他是這筆記錄的核准人，不是就回 403 `APP_ACCESS_DENIED`（見
 `app_access_denied`）。
+
+身分與部門一律經 `RequestContext.identity`（`identities.IdentitySource`）查：一般請求是平台資料，
+QA 模式（P5-b1 #75）是身分夾具，兩者走同一套處理管線。
 """
 
 from __future__ import annotations
@@ -24,8 +27,8 @@ from jb_one_runtime.api.apps import authenticate, load_application
 from jb_one_runtime.cache import AppEntry
 from jb_one_runtime.db import AppTarget
 from jb_one_runtime.errors import ErrorCode, RuntimeAppError
-from jb_one_runtime.identity import resolve_app_roles
-from jb_one_runtime.records import directory
+from jb_one_runtime.identities import IdentitySource
+from jb_one_runtime.qa.state import identity_source
 
 
 @dataclass(frozen=True)
@@ -37,6 +40,7 @@ class RequestContext:
     username: str
     department_id: uuid.UUID
     role_codes: frozenset[str]
+    identity: IdentitySource
     dept_tree_ids: tuple[uuid.UUID, ...] = field(default_factory=tuple)
 
     @property
@@ -72,21 +76,22 @@ async def load_request_context(
     user_id = authenticate(request)
     entry, dsl = await load_application(request, code)
     engine: AsyncEngine = request.app.state.runtime_engine
-    async with engine.connect() as conn:
-        roles = await resolve_app_roles(
-            conn, application_id=entry.application_id, user_id=user_id, dsl=dsl
+    identity = identity_source(request)
+    async with identity.session() as ident:
+        roles = await ident.resolve_app_roles(
+            application_id=entry.application_id, user_id=user_id, dsl=dsl
         )
         if roles is None:
             raise unauthorized()
         if not roles and not allow_no_roles:
             raise app_access_denied()
         role_codes = frozenset(role.code for role in roles)
-        profile = await directory.user_profile(conn, user_id)
+        profile = await ident.user_profile(user_id)
         if profile is None:
             raise unauthorized()
         tree_ids: tuple[uuid.UUID, ...] = ()
         if any(p.scope == "department_tree" and p.role in role_codes for p in dsl.permissions):
-            tree_ids = tuple(await directory.department_tree_ids(conn, profile.department_id))
+            tree_ids = tuple(await ident.department_tree_ids(profile.department_id))
     return RequestContext(
         engine=engine,
         entry=entry,
@@ -95,5 +100,6 @@ async def load_request_context(
         username=profile.username,
         department_id=profile.department_id,
         role_codes=role_codes,
+        identity=identity,
         dept_tree_ids=tree_ids,
     )

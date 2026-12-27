@@ -1,19 +1,25 @@
-"""平台表（users、departments）的查詢：名錄、批次名稱、部門樹、使用者資料。
+"""平台表（users、departments、app_role_assignments）的查詢：名錄、批次名稱、部門樹、使用者資料、
+核准人解析需要的角色成員與部門主管。
 
 應用角色讀不到平台表（runtime 是 NOINHERIT），所以這裡的函式一律用 `runtime_engine.connect()`
 開的連線（不在 `app_role_connection` 之內）呼叫。`users` 只有欄位層級權限，只可以 SELECT
 `id, employee_no, username, email, department_id, status, created_at, updated_at`，不可 `SELECT *`。
+
+請求處理一律經 `jb_one_runtime.identities` 的介面呼叫這些函式（平台資料實作）；QA 模式改用身分
+夾具實作（P5-b1 #75），不讀這些表。
 """
 
 from __future__ import annotations
 
 import uuid
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 import sqlalchemy as sa
+from sqlalchemy import ARRAY, String, bindparam, text
 from sqlalchemy.dialects import postgresql
+from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from jb_one_runtime.identity import DepartmentRef
@@ -179,6 +185,14 @@ async def list_departments(conn: AsyncConnection) -> list[dict[str, Any]]:
         DEPARTMENTS.c.id, DEPARTMENTS.c.parent_id, DEPARTMENTS.c.name, DEPARTMENTS.c.code
     )
     rows = (await conn.execute(stmt)).all()
+    return order_departments(rows)
+
+
+def order_departments(rows: Sequence[Any]) -> list[dict[str, Any]]:
+    """部門列（要有 `id`、`parent_id`、`name`、`code` 屬性）→ 深度優先排序的名錄。
+
+    平台資料與 QA 夾具共用。
+    """
     known = {row.id for row in rows}
     children: dict[uuid.UUID | None, list[Any]] = {}
     for row in rows:
@@ -206,3 +220,84 @@ async def list_departments(conn: AsyncConnection) -> list[dict[str, Any]]:
         )
         stack.extend((child, depth + 1) for child in reversed(children.get(row.id, [])))
     return ordered
+
+
+# ---- 核准人解析（approvals.resolver 經 identities 介面使用）----
+
+_ROLE_MEMBERS_SQL = text(
+    """
+    WITH RECURSIVE assign AS (
+        SELECT user_id, department_id, include_descendants, platform_role_code
+        FROM app_role_assignments
+        WHERE application_id = :app AND role_code = :role
+    ),
+    tree (id) AS (
+        SELECT department_id FROM assign WHERE department_id IS NOT NULL AND include_descendants
+        UNION
+        SELECT d.id FROM departments d JOIN tree t ON d.parent_id = t.id
+    )
+    SELECT u.id FROM users u
+    WHERE u.status = 'active' AND (
+        u.id IN (SELECT user_id FROM assign WHERE user_id IS NOT NULL)
+        OR u.department_id IN (SELECT department_id FROM assign WHERE department_id IS NOT NULL)
+        OR u.department_id IN (SELECT id FROM tree)
+        OR EXISTS (
+            SELECT 1 FROM user_roles ur JOIN roles r ON r.id = ur.role_id
+            WHERE ur.user_id = u.id
+              AND r.code IN (
+                SELECT platform_role_code FROM assign WHERE platform_role_code IS NOT NULL
+              )
+        )
+    )
+    ORDER BY u.username, u.id
+    LIMIT :limit
+    """
+)
+_ALL_ACTIVE_SQL = text(
+    "SELECT id FROM users WHERE status = 'active' ORDER BY username, id LIMIT :limit"
+)
+_DEPARTMENT_NODE_SQL = text("SELECT parent_id, manager_user_id FROM departments WHERE id = :id")
+_EMPLOYEE_SQL = text(
+    "SELECT id FROM users WHERE status = 'active' AND employee_no = :no"
+).bindparams(bindparam("no", type_=String()))
+_ACTIVE_ANY_SQL = text(
+    "SELECT id FROM users WHERE status = 'active' AND id = ANY(:ids)"
+).bindparams(bindparam("ids", type_=ARRAY(UUID(as_uuid=True))))
+
+
+async def role_member_ids(
+    conn: AsyncConnection, application_id: uuid.UUID, role: str, limit: int
+) -> list[uuid.UUID]:
+    """擁有這個應用角色（指派：本人、部門、上層部門含下層、平台角色）的啟用中使用者。"""
+    rows = await conn.scalars(
+        _ROLE_MEMBERS_SQL, {"app": application_id, "role": role, "limit": limit}
+    )
+    return list(rows.all())
+
+
+async def all_active_user_ids(conn: AsyncConnection, limit: int) -> list[uuid.UUID]:
+    """所有啟用中的使用者（`default` 角色的成員）。"""
+    return list((await conn.scalars(_ALL_ACTIVE_SQL, {"limit": limit})).all())
+
+
+@dataclass(frozen=True)
+class DepartmentNode:
+    parent_id: uuid.UUID | None
+    manager_user_id: uuid.UUID | None
+
+
+async def department_node(conn: AsyncConnection, department_id: uuid.UUID) -> DepartmentNode | None:
+    row = (await conn.execute(_DEPARTMENT_NODE_SQL, {"id": department_id})).first()
+    if row is None:
+        return None
+    return DepartmentNode(row.parent_id, row.manager_user_id)
+
+
+async def is_active_user(conn: AsyncConnection, user_id: uuid.UUID) -> bool:
+    rows = await conn.scalars(_ACTIVE_ANY_SQL, {"ids": [user_id]})
+    return user_id in set(rows.all())
+
+
+async def active_user_by_employee_no(conn: AsyncConnection, employee_no: str) -> uuid.UUID | None:
+    found: uuid.UUID | None = (await conn.scalars(_EMPLOYEE_SQL, {"no": employee_no})).first()
+    return found

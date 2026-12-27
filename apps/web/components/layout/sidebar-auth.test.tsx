@@ -72,6 +72,14 @@ describe("Sidebar 使用 AuthProvider 的權限碼", () => {
     expect(hrefs()).toContain("/applications");
   });
 
+  it("QA 自動測試不需要權限（比照應用程式中心）：只有 projects.read 的登入者也看得到", () => {
+    auth.status = "authenticated";
+    auth.me = me(["projects.read"]);
+    render(<Sidebar />);
+    expect(hrefs()).toContain("/qa");
+    expect(screen.getByRole("link", { name: /QA 自動測試/ })).toHaveAttribute("href", "/qa");
+  });
+
   it("AI Agent 中心依 agents.read 顯示", () => {
     auth.status = "authenticated";
     auth.me = me(["projects.read"]);

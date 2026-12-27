@@ -4,7 +4,7 @@
   `current_version_id`），TTL 到期自動重讀；部署完成時 worker 會 publish `INVALIDATION_CHANNEL`，
   `InvalidationSubscriber` 收到就立刻讓該應用**兩個環境**的項目失效，不用等 TTL。
 - `DslCache`：（環境, 版本 id）→ 解析好的 `ApplicationDsl`。版本內容不可變，不需要失效，只用 LRU
-  限制大小。
+  限制大小。QA 模式（P5-b1 #75）用環境 `qa` 的 key（`AppCache` 不放 QA 的項目）。
 - Redis 訂閱斷線期間可能漏掉通知，所以每次（重新）訂閱成功後一律清空 `AppCache`。
 """
 
@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from redis.asyncio import Redis
 
 from jb_one_dsl import ApplicationDsl
-from jb_one_runtime.contracts import INVALIDATION_CHANNEL, Environment
+from jb_one_runtime.contracts import INVALIDATION_CHANNEL, TargetEnvironment
 from jb_one_runtime.logging import get_logger
 
 logger = get_logger(__name__)
@@ -36,8 +36,9 @@ class AppEntry:
     code: str
     name: str
     description: str | None
-    environment: Environment
-    version_id: uuid.UUID  # 這個環境目前的版本（測試 test_version_id、正式 current_version_id）
+    environment: TargetEnvironment
+    # 這個環境目前的版本（測試 test_version_id、正式 current_version_id、QA 是 prepare 的版本）
+    version_id: uuid.UUID
     version: int
     dsl_version: str
 
@@ -51,14 +52,14 @@ class AppCache:
 
     def __init__(self, ttl_seconds: float) -> None:
         self._ttl = ttl_seconds
-        self._items: dict[tuple[str, Environment], tuple[float, AppEntry]] = {}
+        self._items: dict[tuple[str, TargetEnvironment], tuple[float, AppEntry]] = {}
         self._epoch = 0  # clear() 時遞增
         self._code_generations: dict[str, int] = {}  # invalidate(code) 時遞增
 
     def generation(self, code: str) -> tuple[int, int]:
         return self._epoch, self._code_generations.get(code, 0)
 
-    def get(self, code: str, environment: Environment = "test") -> AppEntry | None:
+    def get(self, code: str, environment: TargetEnvironment = "test") -> AppEntry | None:
         item = self._items.get((code, environment))
         if item is None:
             return None
@@ -91,10 +92,12 @@ class DslCache:
 
     def __init__(self, size: int = DSL_CACHE_SIZE) -> None:
         self._size = size
-        self._items: OrderedDict[tuple[Environment, uuid.UUID], ApplicationDsl] = OrderedDict()
+        self._items: OrderedDict[tuple[TargetEnvironment, uuid.UUID], ApplicationDsl] = (
+            OrderedDict()
+        )
 
     def get(
-        self, version_id: uuid.UUID, environment: Environment = "test"
+        self, version_id: uuid.UUID, environment: TargetEnvironment = "test"
     ) -> ApplicationDsl | None:
         key = (environment, version_id)
         dsl = self._items.get(key)
@@ -103,7 +106,7 @@ class DslCache:
         return dsl
 
     def set(
-        self, version_id: uuid.UUID, dsl: ApplicationDsl, environment: Environment = "test"
+        self, version_id: uuid.UUID, dsl: ApplicationDsl, environment: TargetEnvironment = "test"
     ) -> None:
         key = (environment, version_id)
         self._items[key] = dsl

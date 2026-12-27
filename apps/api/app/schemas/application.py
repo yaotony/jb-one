@@ -93,7 +93,8 @@ class AppVersionData(BaseModel):
         "沒有程式碼服務為 not_applicable"
     )
     qa_status: AppVersionQaStatus = Field(
-        description="QA 結果（P5-b1 寫入、P5-e2 讀取；P5-e1 #139 只建欄位，預設 not_run）"
+        description="QA 結果（P5-b1 #75 寫入、P5-e2 發布閘門讀取）：開始 running，"
+        "結束 passed／failed；QA 環境錯誤或取消時回到 not_run"
     )
     change_class: ChangeClass | None = Field(
         default=None,

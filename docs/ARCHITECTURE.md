@@ -436,6 +436,43 @@ sequenceDiagram
 - **事件與通知**：6 個平台事件（`release.requested`、`release.approved`、`release.rejected`、`release.deployed`、`release.failed`、`deployment.rolled_back`）寫進 `event_outbox`，給 Phase 6 的自動化流程訂閱；通知版型的重點欄位在 `notification_render.py`。站內通知寫 `notifications`（category `release`），前端頁首的通知鈴鐺每 60 秒與視窗取得焦點時讀 `GET /notifications`。
 - **web**：應用總覽的「申請發布」對話框、發布核准頁 `/applications/releases`（與 `[id]` 明細）、應用明細的「發布」分頁（申請紀錄、正式環境部署紀錄、手動回復）、頁首通知鈴鐺（`components/layout/notification-bell.tsx`）。
 
+## QA 執行環境（P5-b1 #75，ADR-0004）
+
+QA 在**測試環境部署之後**執行，結果寫進 `app_versions.qa_status`，用來擋發布申請（發布閘門 `qa`，`RELEASE_REQUIRE_QA_PASSED` 預設 true），**不擋**測試環境部署。測試不跑在 Project Owner 試用的 `app_<code>_test`，而是跑在每次重建的 QA schema `app_<code>_qa`，用合成身分：不汙染試用資料，也碰不到正式資料。測試由平台依 Application DSL **自動產生、不經模型**（A09 是平台邏輯）；模型產生案例、E2E、失敗自動修正屬於 P5-b2（#140）。
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant T as 觸發（任務樹 testing 階段／POST /applications/{id}/qa/runs）
+    participant W as worker（jb_one_worker.qa_runs）
+    participant G as jb_one_agents.agents.qa（純函式）
+    participant R as runtime 內部介面
+    participant S as app_<code>_qa
+    participant D as PostgreSQL（平台）
+
+    T->>D: qa_runs（queued）
+    W->>D: running、app_versions.qa_status=running、SSE qa.started
+    W->>G: generate_platform_cases(DSL)＋generate_unit_cases(services)、generate_fixtures(DSL)
+    W->>D: test_cases（同一版同一個 fingerprint 沿用）
+    W->>R: POST /runtime/internal/qa/{code}/prepare {run_id, version_id, fixtures}
+    R->>S: DROP SCHEMA／DROP ROLE → 重建（擁有者＋只有 DML 的請求角色）→ 套用 DSL；夾具登記在 Redis
+    loop 每個案例（檢查取消、案例逾時、整次逾時、QA_MAX_CASES）
+        W->>R: POST …/execute {user_key, method, path, body}（每一步）
+        R->>R: ASGI 子請求交給內部 QA 子應用（同一組 router，身分來自夾具）
+        R->>S: SET LOCAL ROLE app_<code>_qa
+        W->>D: test_results（每 10 筆 SSE qa.case.completed）
+    end
+    W->>R: POST …/teardown（取消時不呼叫）
+    W->>D: passed／failed／error、qa_status、SSE qa.completed
+```
+
+- **QA schema 與角色**（runtime `jb_one_runtime/qa/environment.py`）：`AppTarget(code, "qa")` 是 `app_<code>_qa`，角色模型比照正式環境——擁有者 `app_<code>_qa_owner`（只給 `runtime_admin`）、只有 DML 的請求角色 `app_<code>_qa`（只給 `runtime`），權限測試反映正式環境的行為。`prepare` 在一個交易裡刪除舊的再重建並套用該版 DSL（全新 schema，沒有 ADR-0015 的加法限制，部署程式與正式、測試環境共用 `ddl/deployer.py` 的 `bootstrap_operations`、`apply_operations`）；`teardown` 刪除；`QA_KEEP_SCHEMA=true` 時保留到下一次 prepare。
+- **同一套處理管線**（`jb_one_runtime/identities.py`、`qa/state.py`、`qa/dispatch.py`）：身分與部門解析抽成 `IdentitySource` 介面，平台資料實作（`PlatformIdentity`，讀 `users`、`departments`、`app_role_assignments`）與夾具實作（`FixtureIdentity`，合成使用者 id＝`uuid5(run_id, key)`）兩種；請求處理（應用角色解析、資料列範圍、欄位驗證、名錄、核准人解析、簽核）一律經 `RequestContext.identity` 查，沒有為 QA 複製一份 CRUD。`execute` 組一個 ASGI 子請求，`scope["state"]` 帶 QA 狀態，交給 `main.py` 建立的**內部 QA 子應用**（和對外 API 同一組 router，只多一個要求 QA 狀態的依賴，不掛在任何 HTTP 路徑上）；`load_application` 在 QA 模式回傳 prepare 登記的版本、`AppTarget` 用 `qa` 環境。
+- **測試產生**（`jb_one_agents/agents/qa/`，純函式、不呼叫模型）：`generate_platform_cases(dsl)` 依 DSL 規格推導預期結果，涵蓋規則見 [APPLICATION_DSL.md](APPLICATION_DSL.md)「平台自動測試」；`generate_fixtures(dsl)` 產生四個部門（含上下層與平行部門）、每個角色在每個部門的使用者、每個部門的主管。案例步驟與檢查是 JSON（`test_cases.steps`），`executor.run_case` 依序執行。
+- **執行**（worker `qa_runs.py`，Celery 任務 `jb_one.run_qa`，`agents` 佇列；只用 HTTP 呼叫 runtime，不需要 Docker）：每個案例逾時 `QA_CASE_TIMEOUT_SECONDS`、整次 `QA_RUN_TIMEOUT_SECONDS`、上限 `QA_MAX_CASES`；每個案例之前與每次呼叫 runtime 之前檢查取消，取消後不再呼叫 runtime。完整日誌寫 `QA_LOG_ROOT/<application_id>/<qa_run_id>.log`（逐行時間、遮罩）。runtime 不可用或 prepare 失敗是 `error`（平台問題，`qa_status` 回到 `not_run`）。
+- **任務樹的位置**：`testing`（A09）是 `STAGES` 的最後一個，`agent` 種類的平台邏輯階段：`deployment` 成功之後、或程式碼階段全部 skipped 時接在架構設計之後，對當時的 `test_version_id` 在**同一個 worker 程序內**執行一次 QA（`qa_stage_runtime.py`，同 `app_release` 的部署，不排 Celery 再輪詢）。QA 沒有通過：子任務與父任務 `failed`（`qa_failed`），應用已經在測試環境可以試用，只是不能申請發布。
+- **web**：工作區任務樹的「測試」階段卡（各類型通過、失敗數與 QA 執行連結）、應用明細的「測試」分頁（執行列表、明細、日誌下載、重新執行、取消）、版本頁的 `qa_status`、QA 中心 `/qa`（全平台最近的執行與各應用最近 30 天的通過率）。
+
 ## 程式碼服務的合併與測試環境部署（P4-f #54）
 
 ```mermaid

@@ -96,6 +96,9 @@ EXPECTED_SEQUENCE = [
     ("usage.updated", "generate"),
     ("document.created", "service_contract"),
     ("stage.completed", "architecture"),
+    # 測試（A09，P5-b1 #75，平台邏輯）：對測試版本跑 QA（qa.* 事件不列）
+    ("stage.started", "testing"),
+    ("stage.completed", "testing"),
     ("task.status", "succeeded"),
 ]
 
@@ -238,7 +241,8 @@ async def test_generate_runs_requirement_agent_to_completion(world: World) -> No
     assert task["status"] == "succeeded"
     assert task["agent_code"] == "A01" and task["task_type"] == "generate"
     # 需求分析 6 步（#64 含知識庫檢索）＋四個 DSL 階段各 3 步＋發布 4 步＋架構設計 3 步（#52、#86）
-    assert data["estimated_steps"] == 6 + 4 * 3 + 4 + 3
+    # ＋測試 3 步（P5-b1 #75）
+    assert data["estimated_steps"] == 6 + 4 * 3 + 4 + 3 + 3
     assert data["message"]["role"] == "user" and data["message"]["task_id"] == task["id"]
     children = task["children"]
     assert [c["stage"] for c in children] == [
@@ -254,12 +258,15 @@ async def test_generate_runs_requirement_agent_to_completion(world: World) -> No
         "frontend",
         "build",
         "deployment",
+        "testing",
     ]
     assert children[0]["stage"] == "requirement" and children[0]["status"] == "succeeded"
     assert {c["status"] for c in children[1:7]} == {"succeeded"}
     # 合約沒有服務（全部由 DSL 涵蓋）：架構設計完成、程式碼階段 skipped、父任務 succeeded（#52）
     assert children[6]["status"] == "succeeded" and children[6]["agent_code"] == "A03"
-    assert {c["status"] for c in children[7:]} == {"skipped"}
+    assert {c["status"] for c in children[7:12]} == {"skipped"}
+    # 測試（P5-b1 #75）：接在架構設計之後對測試版本跑 QA
+    assert children[12]["stage"] == "testing" and children[12]["status"] == "succeeded"
     assert task["result"]["code_stages"] == "skipped"
     generation_in, generation_out = GENERATION_INPUT_TOKENS * 4, GENERATION_OUTPUT_TOKENS * 4
     assert task["usage"] == {
@@ -326,6 +333,7 @@ async def test_generate_runs_requirement_agent_to_completion(world: World) -> No
         ("system", None),  # 開始生成應用（continue）
         ("agent", "A11"),
         ("agent", "A03"),
+        ("agent", "A09"),  # QA 通過（P5-b1 #75）
     ]
     agent_message = messages["data"][1]
     assert agent_message["task_id"] == str(task_id)
@@ -358,7 +366,7 @@ async def test_generate_runs_requirement_agent_to_completion(world: World) -> No
 
     # 任務查詢與執行日誌
     detail = (await world.member.get(f"{TASKS}/{task_id}")).json()["data"]
-    assert detail["status"] == "succeeded" and len(detail["children"]) == 12
+    assert detail["status"] == "succeeded" and len(detail["children"]) == 13
     logs = (await world.member.get(f"{TASKS}/{task_id}/logs")).json()["data"]
     assert [entry["stage"] for entry in logs] == [
         "requirement",
@@ -368,6 +376,7 @@ async def test_generate_runs_requirement_agent_to_completion(world: World) -> No
         "workflow",
         "app_release",
         "architecture",
+        "testing",
     ]
     types = [entry["type"] for entry in logs[0]["log"]]
     assert types[0] == "status" and types[-1] == "status" and "llm_call" in types
@@ -437,7 +446,7 @@ async def test_task_events_sequence_and_last_event_id_replay(world: World) -> No
     assert all(ids) and ids == sorted(ids)
     assert [e.event for e in events].count(
         "message.created"
-    ) == 6  # 需求、A02、閘門與 continue 的系統訊息、A11、A03
+    ) == 7  # 需求、A02、閘門與 continue 的系統訊息、A11、A03、A09（QA，P5-b1 #75）
 
     # 帶 Last-Event-ID 重連：只補發之後的事件
     cut = events[3].id
@@ -490,6 +499,7 @@ async def test_project_events_stream_live_then_replay(world: World) -> None:
         "agent",
         "system",
         "system",
+        "agent",
         "agent",
         "agent",
     ]

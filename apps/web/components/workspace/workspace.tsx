@@ -545,6 +545,61 @@ export function Workspace({
           }));
           break;
         }
+        case "qa.started": {
+          const payload = event.payload;
+          updateView(conversationOfTask(payload.task_id ?? ""), (view) => ({
+            ...view,
+            qa: {
+              qa_run_id: payload.qa_run_id,
+              application_id: payload.application_id,
+              version: payload.version,
+              status: "running",
+              completed: 0,
+              total: 0,
+            },
+          }));
+          break;
+        }
+        case "qa.case.completed": {
+          const payload = event.payload;
+          // 批次事件沒有 task_id：用 qa.started 記下的 qa_run_id 對應，沒有的話找測試階段正在執行的那張工單
+          const conversationId =
+            Object.keys(views).find((id) => views[id]!.qa?.qa_run_id === payload.qa_run_id) ??
+            Object.keys(views).find((id) => views[id]!.task.children.some((c) => c.stage === "testing" && c.status === "running"));
+          updateView(conversationId, (view) => ({
+            ...view,
+            qa: {
+              application_id: null,
+              version: null,
+              ...view.qa,
+              qa_run_id: payload.qa_run_id,
+              status: "running",
+              completed: payload.completed,
+              total: payload.total,
+            },
+          }));
+          break;
+        }
+        case "qa.completed": {
+          const payload = event.payload;
+          const conversationId =
+            Object.keys(views).find((id) => views[id]!.qa?.qa_run_id === payload.qa_run_id) ??
+            Object.keys(views).find((id) => views[id]!.task.children.some((c) => c.stage === "testing" && c.status === "running"));
+          updateView(conversationId, (view) => ({
+            ...view,
+            qa: {
+              qa_run_id: payload.qa_run_id,
+              application_id: payload.application_id,
+              version: payload.version,
+              status: payload.status,
+              completed: payload.summary.total,
+              total: payload.summary.total,
+              summary: payload.summary,
+              error_code: payload.error_code,
+            },
+          }));
+          break;
+        }
         case "document.created": {
           const doc = event.payload.specification;
           const conversationId = doc.conversation_id;

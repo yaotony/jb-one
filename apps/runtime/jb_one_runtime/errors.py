@@ -39,6 +39,8 @@ class ErrorCode:
     INVALID_TRANSITION = "INVALID_TRANSITION"
     APPROVER_UNRESOLVED = "APPROVER_UNRESOLVED"
     APPROVER_INACTIVE = "APPROVER_INACTIVE"
+    # QA 執行環境（P5-b1 #75）：execute 之前沒有 prepare，或登記已過期、已 teardown
+    QA_NOT_PREPARED = "QA_NOT_PREPARED"
 
 
 _HTTP_ERROR_CODES: dict[int, str] = {

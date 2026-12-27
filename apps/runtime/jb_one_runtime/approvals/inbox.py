@@ -27,9 +27,9 @@ from jb_one_runtime.approvals.tables import IN_PROGRESS, PENDING, instances_tabl
 from jb_one_runtime.cache import DslCache
 from jb_one_runtime.contracts import Environment
 from jb_one_runtime.db import AppTarget, app_role_connection
+from jb_one_runtime.identities import IdentityReader, PlatformIdentityReader
 from jb_one_runtime.identity import resolve_app_roles
 from jb_one_runtime.logging import get_logger
-from jb_one_runtime.records import directory
 from jb_one_runtime.records.serialize import to_json
 from jb_one_runtime.records.tables import FieldSpec, build_entity_table
 
@@ -120,14 +120,14 @@ def _names(dsl: ApplicationDsl, entity: str) -> tuple[str, dict[str, str], dict[
 
 
 async def render(
-    conn: AsyncConnection,
+    ident: IdentityReader,
     entries: Sequence[tuple[Mapping[str, str] | None, ApplicationDsl, Mapping[str, Any]]],
 ) -> list[dict[str, Any]]:
     """`entries` 是（應用 `{code, name}` 或 None、DSL、`collect` 的一筆）。"""
     raw = [item for _, _, item in entries]
-    users = await directory.user_names(conn, {i["requested_by"] for i in raw})
-    departments = await directory.department_names(
-        conn, {i["requested_department_id"] for i in raw if i["requested_department_id"]}
+    users = await ident.user_names({i["requested_by"] for i in raw})
+    departments = await ident.department_names(
+        {i["requested_department_id"] for i in raw if i["requested_department_id"]}
     )
     rendered: list[dict[str, Any]] = []
     for app, dsl, item in entries:
@@ -264,5 +264,5 @@ async def user_summary(
     raw_items.sort(key=lambda t: _order(t[2]))
     if limit > 0 and raw_items:
         async with engine.connect() as conn:
-            summary.items = await render(conn, raw_items[:limit])
+            summary.items = await render(PlatformIdentityReader(conn), raw_items[:limit])
     return summary

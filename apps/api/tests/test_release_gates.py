@@ -46,6 +46,7 @@ async def _preview(rw: ReleaseWorld, version_id: uuid.UUID) -> dict[str, Any]:
 
 async def test_version_must_be_the_tested_test_version(rw: ReleaseWorld) -> None:
     untested = await rw.w.version()
+    await rw.set_version(untested, qa_status="passed")  # 只看測試環境這一項
     code, failures = _failed(await rw.request(rw.member, untested))
     assert code == "RELEASE_GATE_FAILED" and set(failures) == {"test_version"}
     assert "測試環境" in failures["test_version"]["message"]
@@ -69,18 +70,26 @@ async def test_scan_qa_and_archived_project(rw: ReleaseWorld) -> None:
     assert set(_failed(await rw.request(rw.member, v1))[1]) == {"scan"}
     await rw.set_version(v1, scan_status="not_applicable")
 
-    # RELEASE_REQUIRE_QA_PASSED：關（預設）時不看 QA；開時要 passed
+    # RELEASE_REQUIRE_QA_PASSED：開（P5-b1 #75 起預設）時 qa_status 要 passed；關時不看 QA
     settings = rw.w.app.state.settings
-    assert settings.release_require_qa_passed is False
-    assert {g["key"]: g["passed"] for g in (await _preview(rw, v1))["gates"]}["qa"] is True
-    settings.release_require_qa_passed = True
+    assert settings.release_require_qa_passed is True
+    for status in ("not_run", "running", "failed"):
+        await rw.set_version(v1, qa_status=status)
+        code, failures = _failed(await rw.request(rw.member, v1))
+        assert code == "RELEASE_GATE_FAILED" and set(failures) == {"qa"}, status
+    await rw.set_version(v1, qa_status="passed")
+    assert (await _preview(rw, v1))["gates_passed"] is True
+    await rw.set_version(v1, qa_status="not_run")
+    settings.release_require_qa_passed = False
     try:
-        _, failures = _failed(await rw.request(rw.member, v1))
-        assert set(failures) == {"qa"}
-        await rw.set_version(v1, qa_status="passed")
-        assert (await _preview(rw, v1))["gates_passed"] is True
+        gates = {g["key"]: g for g in (await _preview(rw, v1))["gates"]}
+        assert (
+            gates["qa"]["passed"] is True
+            and "RELEASE_REQUIRE_QA_PASSED=false" in gates["qa"]["message"]
+        )
     finally:
-        settings.release_require_qa_passed = False
+        settings.release_require_qa_passed = True
+    await rw.set_version(v1, qa_status="passed")
 
     # 專案封存
     await rw.set_project(status="archived")

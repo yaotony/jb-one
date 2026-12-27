@@ -102,8 +102,8 @@ async def test_request_id_traces_from_api_to_worker_logs(
     assert access and access[0]["path"] == GENERATE and access[0]["status_code"] == 202
 
     finished = [e for e in entries if e["event"] == "agent_stage_finished"]
-    # 需求分析（A02）、四個 DSL 階段與發布（#86）、架構設計的服務合約（A03，#52）
-    # 都帶同一個 request_id
+    # 需求分析（A02）、四個 DSL 階段與發布（#86）、架構設計的服務合約（A03，#52）、
+    # 測試（A09，P5-b1 #75）都帶同一個 request_id
     assert [e["stage"] for e in finished] == [
         "requirement",
         "app_skeleton",
@@ -112,6 +112,7 @@ async def test_request_id_traces_from_api_to_worker_logs(
         "workflow",
         "app_release",
         "architecture",
+        "testing",
     ]
     stage = finished[0]
     assert stage["task_id"] == task["id"]

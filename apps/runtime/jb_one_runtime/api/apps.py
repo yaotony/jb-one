@@ -10,6 +10,10 @@
 3. 解析使用者的應用角色（一定在 `SET ROLE` 之前）：使用者不存在或停用 → 401；沒有任何角色 →
    403 `APP_ACCESS_DENIED`。
 4. `build_manifest` 只回這位使用者看得到的內容。
+
+QA 模式（P5-b1 #75，`qa.state`）：同一組 handler 掛在內部的 QA 子應用；身分來自夾具（不驗 token、
+不讀平台的 users、departments、app_role_assignments），應用與版本來自 `prepare` 登記的 session，
+資料庫用 `app_<code>_qa`。
 """
 
 from __future__ import annotations
@@ -27,9 +31,8 @@ from jb_one_runtime.cache import AppCache, AppEntry, DslCache
 from jb_one_runtime.contracts import Environment
 from jb_one_runtime.db import AppTarget
 from jb_one_runtime.errors import ErrorCode, RuntimeAppError
-from jb_one_runtime.identity import resolve_app_roles
 from jb_one_runtime.manifest import build_manifest
-from jb_one_runtime.records import directory
+from jb_one_runtime.qa.state import QaRequestState, identity_source, qa_state
 from jb_one_runtime.responses import ErrorResponse, SuccessResponse
 from jb_one_runtime.security import InvalidAccessTokenError, decode_access_token
 from jb_one_runtime.settings import RuntimeSettings
@@ -69,7 +72,13 @@ def _unauthorized(message: str) -> RuntimeAppError:
 
 
 def authenticate(request: Request) -> uuid.UUID:
-    """從 `Authorization: Bearer` 取出並驗證 access token，回傳使用者 id。"""
+    """從 `Authorization: Bearer` 取出並驗證 access token，回傳使用者 id。
+
+    QA 模式回傳 `execute` 指定的合成使用者（子請求沒有 token）。
+    """
+    qa = qa_state(request)
+    if qa is not None:
+        return qa.user_id
     header = request.headers.get("Authorization", "")
     scheme, _, token = header.partition(" ")
     if scheme.lower() != "bearer" or not token.strip():
@@ -86,8 +95,41 @@ def authenticate(request: Request) -> uuid.UUID:
         raise _unauthorized("登入已失效，請重新登入") from None
 
 
+async def _qa_application(
+    request: Request, qa: QaRequestState, code: str
+) -> tuple[AppEntry, ApplicationDsl]:
+    """QA 模式：應用與版本是 `prepare` 登記的那一版（`app_versions` 由 runtime 角色讀取）。"""
+    session = qa.session
+    if code != session.code:
+        raise RuntimeAppError(404, ErrorCode.APP_NOT_FOUND, "找不到這個應用")
+    dsl_cache: DslCache = request.app.state.dsl_cache
+    dsl = dsl_cache.get(session.version_id, "qa")
+    if dsl is None:
+        engine: AsyncEngine = request.app.state.runtime_engine
+        async with engine.connect() as conn:
+            raw = await conn.scalar(_DSL_SQL, {"vid": session.version_id})
+        if raw is None:
+            raise RuntimeAppError(404, ErrorCode.APP_NOT_DEPLOYED, "找不到 QA 執行的版本")
+        dsl = load_dsl(raw)
+        dsl_cache.set(session.version_id, dsl, "qa")
+    entry = AppEntry(
+        application_id=session.application_id,
+        code=session.code,
+        name=session.name,
+        description=dsl.app.description,
+        environment="qa",
+        version_id=session.version_id,
+        version=session.version,
+        dsl_version=session.dsl_version,
+    )
+    return entry, dsl
+
+
 async def load_application(request: Request, code: str) -> tuple[AppEntry, ApplicationDsl]:
     """取得應用與這個環境目前版本的 DSL；快取沒命中時用 runtime 角色查資料庫。"""
+    qa = qa_state(request)
+    if qa is not None:
+        return await _qa_application(request, qa, code)
     environment = request_environment(request)
     app_cache: AppCache = request.app.state.app_cache
     dsl_cache: DslCache = request.app.state.dsl_cache
@@ -146,12 +188,11 @@ async def load_application(request: Request, code: str) -> tuple[AppEntry, Appli
 async def get_manifest(code: str, request: Request) -> SuccessResponse[dict[str, Any]]:
     user_id = authenticate(request)
     entry, dsl = await load_application(request, code)
-    engine: AsyncEngine = request.app.state.runtime_engine
-    async with engine.connect() as conn:
-        roles = await resolve_app_roles(
-            conn, application_id=entry.application_id, user_id=user_id, dsl=dsl
+    async with identity_source(request).session() as ident:
+        roles = await ident.resolve_app_roles(
+            application_id=entry.application_id, user_id=user_id, dsl=dsl
         )
-        profile = await directory.user_profile(conn, user_id) if roles else None
+        profile = await ident.user_profile(user_id) if roles else None
     if roles is None:
         raise _unauthorized("登入已失效，請重新登入")
     if not roles:

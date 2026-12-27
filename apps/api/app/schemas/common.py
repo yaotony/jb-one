@@ -105,3 +105,8 @@ class ErrorCode:
     SECURITY_DB_STALE = "SECURITY_DB_STALE"
     # 平台邏輯的 Agent（不呼叫模型）不能調整模型與預算（P5-c #74）
     AGENT_PLATFORM_LOGIC = "AGENT_PLATFORM_LOGIC"
+    # QA（P5-b1 #75）：同一個應用已有進行中的執行；QA 沒有通過（任務失敗的 detail_code）；
+    # QA 環境無法使用（runtime 不可用、prepare 失敗，執行結果 error 的 error_code）
+    QA_RUN_IN_PROGRESS = "QA_RUN_IN_PROGRESS"
+    QA_FAILED = "QA_FAILED"
+    QA_ENVIRONMENT_UNAVAILABLE = "QA_ENVIRONMENT_UNAVAILABLE"

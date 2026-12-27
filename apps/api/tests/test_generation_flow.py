@@ -28,8 +28,10 @@ from app.models import (
     AppVersion,
     Conversation,
     Deployment,
+    QaRun,
     TaskEvent,
 )
+from jb_one_agents.agents.qa import CaseOutcome
 from jb_one_agents.testing import sample_fragments
 from jb_one_llm.testing import FakeProvider, FakeStep
 from tests.application_helpers import application_of, make_version
@@ -287,6 +289,8 @@ async def test_confirm_and_continue_generates_and_deploys(world: World) -> None:
     assert [stages[key] for key in METADATA_STAGES] == ["succeeded"] * 5
     assert stages["architecture"] == "succeeded"
     assert stages["backend"] == stages["frontend"] == "skipped"
+    # 測試階段（P5-b1 #75）：程式碼階段全部 skipped，接在架構設計之後對測試版本跑 QA
+    assert stages["testing"] == "succeeded"
     # 片段與產出卡留在子任務，不合併進父任務
     assert "dsl_fragment" not in task["result"] and "artifact" not in task["result"]
     skeleton = _child(task, "app_skeleton")
@@ -321,10 +325,21 @@ async def test_confirm_and_continue_generates_and_deploys(world: World) -> None:
     assert release["artifact"]["kind"] == "app_version"
     assert release["artifact"]["link"] == f"/apps/{world.app_code}/test"
 
-    # 對話裡有發布階段（A11）的 Agent 訊息，含版本與測試環境連結；之後才是架構設計（A03）的訊息
+    # QA：triggered_by=agent、task_id＝測試子任務，版本的 qa_status 寫成 passed
+    testing = _child(task, "testing")
+    assert testing["agent_code"] == "A09" and testing["result"]["qa_status"] == "passed"
+    assert testing["result"]["qa_url"].endswith(f"run={testing['result']['qa_run_id']}")
+    assert (await world.versions())[0].qa_status == "passed"
+    [qa_run] = await _scalars(
+        world.database_url, select(QaRun).where(QaRun.application_id == application.id)
+    )
+    assert qa_run.triggered_by == "agent" and str(qa_run.task_id) == testing["id"]
+    assert qa_run.status == "passed" and qa_run.summary["total"] > 0
+
+    # 對話裡有發布階段（A11）的 Agent 訊息，含版本與測試環境連結；之後是架構設計（A03）與 QA（A09）
     agent_messages = [m for m in await world.messages(conversation_id) if m["role"] == "agent"]
-    assert [m["agent_code"] for m in agent_messages][-2:] == ["A11", "A03"]
-    release_message = agent_messages[-2]["content"]
+    assert [m["agent_code"] for m in agent_messages][-3:] == ["A11", "A03", "A09"]
+    release_message = agent_messages[-3]["content"]
     assert "v1" in release_message and f"/apps/{world.app_code}" in release_message
 
     # SSE 序列：四個階段與 release 的 started／completed，四張產出卡＋release 的產出卡
@@ -345,6 +360,44 @@ async def test_confirm_and_continue_generates_and_deploys(world: World) -> None:
         )
         assert created == completed + 1  # stage.completed 之後緊接著 artifact.created
     assert await world.conversation_status(conversation_id) == "completed"
+    qa_events = [(k, p) for k, p in events if k.startswith("qa.")]
+    assert qa_events[0][0] == "qa.started" and qa_events[-1][0] == "qa.completed"
+    started = [
+        i for i, (k, p) in enumerate(events) if k == "stage.started" and p["stage"] == "testing"
+    ]
+    assert started and events.index(qa_events[0]) > started[0]
+
+
+async def test_qa_failure_fails_task_but_app_stays_deployed(world: World) -> None:
+    """QA 有權限案例沒過：測試子任務與父任務 failed（qa_failed），應用已在測試環境。"""
+
+    def outcome(spec: Any) -> CaseOutcome:
+        if spec.type == "permission":
+            return CaseOutcome("failed", "預期 HTTP 403，實際 200")
+        return CaseOutcome("passed")
+
+    fake = world.script(contract_step())
+    with world.worker(fake, qa_outcome=outcome):
+        data = await world.generate()
+        task_id = data["task_id"]
+        await confirm_and_continue(world.owner, task_id)
+        task = await world.task(task_id)
+
+    assert task["status"] == "failed"
+    assert task["error"]["code"] == "qa_failed" and task["error"]["detail_code"] == "QA_FAILED"
+    assert task["error"]["stage"] == "testing"
+    testing = _child(task, "testing")
+    assert testing["status"] == "failed"
+    summary = testing["result"]["qa_summary"]
+    assert summary["by_type"]["permission"]["failed"] == summary["failed"] > 0
+    assert testing["result"]["qa_status"] == "failed"
+    titles = [c["title"] for c in summary["failed_cases"]]
+    assert titles and titles[0] in task["error"]["message"]
+    assert testing["result"]["qa_url"] in task["error"]["message"]
+    # 應用已經部署到測試環境（可以試用），只是 QA 沒過、不能申請發布
+    [version] = await world.versions()
+    application = await world.application()
+    assert application.test_version_id == version.id and version.qa_status == "failed"
 
 
 # ---- 3. 片段不合格一次 → 第二次合格 ----

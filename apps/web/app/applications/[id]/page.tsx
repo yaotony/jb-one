@@ -27,6 +27,7 @@ export default async function ApplicationDetailPage({
       applicationId={id}
       initialTab={first(query.tab)}
       initialCompare={from && to ? { from, to } : null}
+      initialRunId={first(query.run) ?? null}
     />
   );
 }

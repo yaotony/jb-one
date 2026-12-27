@@ -1,5 +1,5 @@
-"""內部介面 `/runtime/internal/*`：只給平台後端呼叫（部署與應用健康由 worker、重設測試資料與
-使用者待簽彙總由 api）。
+"""內部介面 `/runtime/internal/*`：只給平台後端呼叫（部署、應用健康與 QA 執行環境由 worker、
+重設測試資料與使用者待簽彙總由 api）。
 
 所有端點都檢查 `Authorization: Bearer <RUNTIME_INTERNAL_SECRET>`（`hmac.compare_digest` 比對）：
 沒帶、不符、或 runtime 沒有設定密鑰一律 401（使用者的登入 token 也是 401）。
@@ -21,6 +21,11 @@ from jb_one_runtime.contracts import (
     DeployRequest,
     DeployResult,
     Environment,
+    QaExecuteRequest,
+    QaExecuteResult,
+    QaPrepareRequest,
+    QaPrepareResult,
+    QaTeardownResult,
     ResetResult,
 )
 from jb_one_runtime.ddl.app_health import app_health
@@ -28,6 +33,8 @@ from jb_one_runtime.ddl.deployer import deploy
 from jb_one_runtime.ddl.reset import reset_test_data
 from jb_one_runtime.errors import ErrorCode, RuntimeAppError
 from jb_one_runtime.logging import get_logger
+from jb_one_runtime.qa.dispatch import execute_qa
+from jb_one_runtime.qa.environment import prepare_qa, teardown_qa
 from jb_one_runtime.responses import ErrorResponse, SuccessResponse
 from jb_one_runtime.settings import RuntimeSettings
 
@@ -148,4 +155,56 @@ async def app_health_endpoint(
     正式部署在切換版本指標之前用它做健康檢查（P5-e1 #139）。
     """
     result = await app_health(request.app.state.runtime_engine, code, environment)
+    return SuccessResponse(data=result)
+
+
+# ---- QA 執行環境（P5-b1 #75）----
+
+
+@router.post(
+    "/qa/{code}/prepare",
+    response_model=SuccessResponse[QaPrepareResult],
+    responses={**_ERRORS, 404: {"model": ErrorResponse}, 422: {"model": ErrorResponse}},
+)
+async def qa_prepare(
+    code: str, payload: QaPrepareRequest, request: Request
+) -> SuccessResponse[QaPrepareResult]:
+    """DROP 舊的 `app_<code>_qa` 與角色（CASCADE）、重建並套用這一版 DSL、登記身分夾具。"""
+    result = await prepare_qa(
+        admin_engine=request.app.state.admin_engine,
+        runtime_engine=request.app.state.runtime_engine,
+        redis=request.app.state.redis,
+        settings=request.app.state.settings,
+        code=code,
+        payload=payload,
+    )
+    return SuccessResponse(data=result)
+
+
+@router.post(
+    "/qa/{code}/execute",
+    response_model=SuccessResponse[QaExecuteResult],
+    responses={**_ERRORS, 404: {"model": ErrorResponse}, 409: {"model": ErrorResponse}},
+)
+async def qa_execute(
+    code: str, payload: QaExecuteRequest, request: Request
+) -> SuccessResponse[QaExecuteResult]:
+    """以夾具中的合成使用者呼叫應用 API（和一般請求同一套處理管線），回傳狀態碼與回應本文。"""
+    return SuccessResponse(data=await execute_qa(request, code, payload))
+
+
+@router.post(
+    "/qa/{code}/teardown",
+    response_model=SuccessResponse[QaTeardownResult],
+    responses={**_ERRORS, 404: {"model": ErrorResponse}},
+)
+async def qa_teardown(code: str, request: Request) -> SuccessResponse[QaTeardownResult]:
+    """刪除 QA schema、角色與登記（`QA_KEEP_SCHEMA=true` 時保留到下一次 prepare）。"""
+    result = await teardown_qa(
+        admin_engine=request.app.state.admin_engine,
+        runtime_engine=request.app.state.runtime_engine,
+        redis=request.app.state.redis,
+        settings=request.app.state.settings,
+        code=code,
+    )
     return SuccessResponse(data=result)

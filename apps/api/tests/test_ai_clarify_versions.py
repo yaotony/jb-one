@@ -267,8 +267,18 @@ async def test_clarification_waits_for_reply_then_resumes(world: World) -> None:
     assert [(e.attempt, e.status) for e in executions] == [(1, "succeeded"), (2, "succeeded")]
     roles = [m["role"] for m in await world.messages(conversation["id"])]
     # 需求分析提問、回覆、需求分析摘要、閘門與 continue 的系統訊息（#86）、發布摘要（A11）、
-    # 架構設計的合約摘要
-    assert roles == ["user", "agent", "user", "agent", "system", "system", "agent", "agent"]
+    # 架構設計的合約摘要、QA 通過（A09，P5-b1 #75）
+    assert roles == [
+        "user",
+        "agent",
+        "user",
+        "agent",
+        "system",
+        "system",
+        "agent",
+        "agent",
+        "agent",
+    ]
     [row] = await _rows(
         world.database_url,
         select(Conversation.status).where(Conversation.id == uuid.UUID(conversation["id"])),

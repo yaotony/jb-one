@@ -18,7 +18,7 @@ from typing import Any
 
 from jb_one_dsl import SYSTEM_FIELD_TYPES, ApplicationDsl
 from jb_one_dsl.v1_0 import models as m
-from jb_one_runtime.contracts import Environment
+from jb_one_runtime.contracts import TargetEnvironment
 from jb_one_runtime.identity import DepartmentRef, RoleRef
 
 _ACTION_ORDER = ("create", "read", "update", "delete")
@@ -121,7 +121,7 @@ def build_manifest(
     *,
     code: str,
     name: str,
-    environment: Environment,
+    environment: TargetEnvironment,
     version_id: uuid.UUID,
     version: int,
     dsl_version: str,

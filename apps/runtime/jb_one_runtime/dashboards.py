@@ -24,7 +24,6 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from jb_one_dsl.v1_0 import models as m
 from jb_one_runtime.db import app_role_connection
 from jb_one_runtime.errors import ErrorCode, RuntimeAppError
-from jb_one_runtime.records import directory
 from jb_one_runtime.records.access import action_scopes, scope_condition
 from jb_one_runtime.records.conditions import to_sql
 from jb_one_runtime.records.context import RequestContext
@@ -219,9 +218,9 @@ async def _fill_labels(
     users: dict[uuid.UUID, str] = {}
     departments: dict[uuid.UUID, str] = {}
     if user_ids or department_ids:
-        async with ctx.engine.connect() as conn:
-            users = await directory.user_names(conn, user_ids)
-            departments = await directory.department_names(conn, department_ids)
+        async with ctx.identity.session() as ident:
+            users = await ident.user_names(user_ids)
+            departments = await ident.department_names(department_ids)
     for result in results:
         kind = kinds.get(result["code"])
         if kind is None:

@@ -4,7 +4,7 @@
 
     需求分析（A02）─［確認文件閘門］→ 應用架構（A03）→ 資料模型（A05）→ UI 生成（A04）
     → 流程（A08）→ 產生版本與測試部署（平台邏輯）→ 架構設計（A03 服務合約）→ 資料庫設計（A05）
-    → 後端（A06）→ 前端（A07）→ 建置與檢查（A11）→ 測試環境部署（A11）
+    → 後端（A06）→ 前端（A07）→ 建置與檢查（A11）→ 測試環境部署（A11）→ 測試（A09，P5-b1 #75）
 
 Metadata 階段（#86，`METADATA_STAGE_KEYS`）：需求分析成功後父任務停在
 `waiting_user`（`waiting_reason=confirm_documents`），Project Owner 或發起人
@@ -22,9 +22,14 @@ Metadata 階段（#86，`METADATA_STAGE_KEYS`）：需求分析成功後父任�
   Agent，worker 停在「建置通過、待合併」（父任務 queued、`result.code_status="awaiting_merge"`），
   由 P4-f（#54）接手。建立任務時不要求這些 Agent 已啟用（多數需求不需要程式碼服務），
   worker 執行到該階段時才檢查。
-- 不在階段表上的佔位（`DEFERRED_STAGES`）：測試、安全檢查（Phase 5）。新任務樹不再建立，
-  但保留 key 與名稱，舊任務樹（Phase 2 建立的 `not_implemented` 子任務）照樣能顯示。
-  UI 生成、流程已由 #86 接回 `STAGES`。
+- 測試（`testing`，A09，P5-b1 #75）：`STAGES` 的最後一個，`agent` 種類的平台邏輯階段（同
+  `app_release`，不呼叫模型、不看 Agent 啟停）。`next_runnable` 依順序執行，所以它在
+  `deployment` 成功之後執行；程式碼階段全部 `skipped` 時接在架構設計之後。測試對象是當時的
+  `test_version_id`；QA 失敗時子任務與父任務 `failed`（失敗原因 `qa_failed`）。
+- 不在階段表上的佔位（`DEFERRED_STAGES`）：安全檢查（Phase 5，掃描已併入建置與檢查）。新任務樹
+  不再建立，但保留 key 與名稱，舊任務樹（Phase 2 建立的 `not_implemented` 子任務）照樣能顯示。
+  UI 生成、流程已由 #86 接回 `STAGES`；測試由 P5-b1 接回（舊任務樹的 `not_implemented` 測試子任務
+  不改，照樣顯示）。
 """
 
 from __future__ import annotations
@@ -73,13 +78,16 @@ STAGES: tuple[StageDefinition, ...] = (
     StageDefinition("frontend", "A07", "前端", "code"),
     StageDefinition("build", "A11", "建置與檢查", "code"),
     StageDefinition("deployment", "A11", "測試環境部署", "code"),
+    StageDefinition("testing", "A09", "測試", "agent"),
 )
 
 # 不在新任務樹上的佔位：保留 key 與名稱，舊任務樹與畫面的狀態對應仍查得到
 DEFERRED_STAGES: tuple[StageDefinition, ...] = (
-    StageDefinition("testing", "A09", "測試", "deferred", note="Phase 5 起提供"),
     StageDefinition("security", "A10", "安全檢查", "deferred", note="Phase 5 起提供"),
 )
+# 測試階段（P5-b1 #75）；舊任務樹上同 key 的 `not_implemented` 子任務照樣顯示
+# （畫面標「Phase 5 起提供」）
+QA_STAGE_KEY = "testing"
 
 # Metadata 階段（#86）：四個 DSL 階段依序產片段，app_release 組裝、建版本與部署（平台邏輯）
 GENERATION_STAGE_KEYS: tuple[str, ...] = ("app_skeleton", "data_model", "ui", "workflow")

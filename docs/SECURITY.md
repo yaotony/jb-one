@@ -206,7 +206,7 @@ A05～A07 寫程式碼的能力完全由程式碼定義的工具決定（ADR-000
 - **閘門在最後一段核准時再檢查一次**：核准與部署之間版本、掃描、憑證或正式版本若改變，核准被擋下（409）或申請在部署前轉 `failed`（`RELEASE_BASE_CHANGED`），不會用過期的檢查結果部署。閘門不通過的錯誤只列項目與名稱（憑證只列名稱，不列值）。
 - **正式環境回復的權限**：Project owner 或 `applications.manage`，原因必填並寫稽核 `application.production_rollback_requested`；目標必須曾在正式環境部署成功過；回復只切版本指標與服務 image，不還原資料（ADR-0020）。
 - **稽核與通知**：每個狀態轉換都寫稽核（`release.*`，誰、何時、應用、版本、變更類型、意見）。平台事件（`release.requested`、`release.approved`、`release.rejected`、`release.deployed`、`release.failed`、`deployment.rolled_back`）的 payload 只有摘要，**不含申請說明與核准意見**；意見只在稽核與申請明細。站內通知依動作送給申請者、Project owner 或有 `releases.approve.admin` 的人（見 RELEASE_PROCESS.md）。
-- **QA 閘門預設關閉**：`RELEASE_REQUIRE_QA_PASSED` 預設 `false`（QA Agent P5-b1 完成前沒有 QA 結果可以要求），所以目前發布只擋資安掃描與其他閘門，QA 不擋；P5-b1 完成後要改成 `true`（見風險表）。
+- **QA 閘門預設開啟**（P5-b1 #75）：`RELEASE_REQUIRE_QA_PASSED` 預設 `true`，版本的 `qa_status` 不是 `passed` 時申請與最後一段核准都回 409（閘門 `qa`）。QA 結果由平台依 DSL 自動產生的測試在 QA 環境寫入（見〈QA 執行環境與合成身分〉），使用者與 Agent 都沒有直接改 `qa_status` 的端點或工具。設成 `false` 只限緊急情況（QA 不擋發布，核准者要自行確認測試結果）。
 
 ### Nginx 反向代理（P5-e1 #139）
 
@@ -298,7 +298,7 @@ Metadata Runtime（#82）不用平台擁有者帳號連線，而是用兩個受�
 | `audit_logs`、`llm_calls` | 全部 | — | — |
 | 其他平台表 | 全部 | — | — |
 | 寫入任何平台表 | 是 | 否 | 否 |
-| `CREATE SCHEMA`（資料庫層級 `CREATE`） | 是 | 否 | **是**（部署時建 `app_<code>_test` schema，#82） |
+| `CREATE SCHEMA`（資料庫層級 `CREATE`） | 是 | 否 | **是**（部署時建 `app_<code>_test`、`app_<code>` schema，#82、P5-e1；QA 執行前建 `app_<code>_qa`，P5-b1） |
 | `CREATEROLE` | 是（superuser） | 否 | **是**（部署時建應用角色，#82） |
 | 屬性 | **superuser（已知風險）** | LOGIN、NOINHERIT，其餘皆無 | LOGIN、NOINHERIT、CREATEROLE，其餘皆無 |
 
@@ -312,6 +312,8 @@ Metadata Runtime（#82）不用平台擁有者帳號連線，而是用兩個受�
 | `app_<code>_test`（測試環境） | 沒有人用它登入（NOLOGIN、NOINHERIT）；只有 `runtime`、`runtime_admin` 以 `SET ROLE` 取得 | NOLOGIN、NOINHERIT | 自己的 schema（擁有者，同時是請求角色）；其他應用與平台表都碰不到 |
 | `app_<code>_owner`（正式環境擁有者，P5-e1） | 只有 `runtime_admin` 在部署時 `SET ROLE` 取得（GRANT 只給 `runtime_admin`，**不給 `runtime`**） | NOLOGIN、NOINHERIT | 正式 schema `app_<code>` 與所有表的擁有者：DDL 與全部資料 |
 | `app_<code>`（正式環境請求角色，P5-e1） | 只有 `runtime` 處理正式請求時 `SET LOCAL ROLE` 取得（GRANT 只給 `runtime`） | NOLOGIN、NOINHERIT | 只有 schema `USAGE`、表 `SELECT`／`INSERT`／`UPDATE`／`DELETE`、sequence `USAGE`／`SELECT`；`schema_meta` 只有 `SELECT`；不能 DDL、不能 `TRUNCATE` |
+| `app_<code>_qa_owner`（QA 環境擁有者，P5-b1 #75） | 只有 `runtime_admin` 在 QA `prepare`／`teardown` 時 `SET ROLE` 取得（GRANT 只給 `runtime_admin`，**不給 `runtime`**） | NOLOGIN、NOINHERIT | QA schema `app_<code>_qa` 與所有表的擁有者；每次 QA 執行前由 `runtime_admin` 刪除重建，結束時刪除 |
+| `app_<code>_qa`（QA 環境請求角色，P5-b1 #75） | 只有 `runtime` 處理 QA 的 `execute` 時 `SET LOCAL ROLE` 取得（GRANT 只給 `runtime`） | NOLOGIN、NOINHERIT | 同正式環境的請求角色：只有 DML，`schema_meta` 只有 `SELECT`；碰不到 `app_<code>_test` 與 `app_<code>` |
 
 - **平台擁有者帳號**：目前 api、worker（含 ops-worker）、sandbox-worker、migrate 共用 `POSTGRES_USER`（postgres image 建立的 superuser）。這是已知風險（見下方風險表），拆分 api／worker 專用的受限帳號留待之後。
 - **`runtime`／`runtime_admin` 不被 GRANT 給任何人**（包含平台擁有者、api、worker）。注意：api、worker 目前用的是 superuser，superuser 本來就能 `SET ROLE` 或 `ALTER ROLE` 任何角色，所以這層隔離要等拆出 api／worker 專用的受限帳號後才成立（見風險表）。兩者都是 NOINHERIT，#82 把各應用的 NOLOGIN 角色 GRANT 給 `runtime` 與 `runtime_admin` 時（`WITH SET TRUE, INHERIT FALSE`），只能靠 `SET ROLE` 取得，不會自動繼承全部應用的權限。
@@ -340,7 +342,7 @@ Metadata Runtime（#82）不用平台擁有者帳號連線，而是用兩個受�
 
 **內部介面與密鑰**：
 
-- `/runtime/internal/*`（部署、重設測試資料、使用者跨應用待簽彙總 `GET /runtime/internal/users/{id}/inbox`（#84）、應用健康 `GET /runtime/internal/apps/{code}/health`（P5-e1））只給 api、worker 在 compose 內部網路呼叫，用共享密鑰 `RUNTIME_INTERNAL_SECRET`（至少 32 字元，`hmac.compare_digest` 比對）。沒帶、不符、runtime 沒設定密鑰一律 401，**使用者的登入 token 也是 401**。staging／production 必填；開發環境沒設定時內部介面一律 401（啟動記 warning）。
+- `/runtime/internal/*`（部署、重設測試資料、使用者跨應用待簽彙總 `GET /runtime/internal/users/{id}/inbox`（#84）、應用健康 `GET /runtime/internal/apps/{code}/health`（P5-e1）、QA 執行環境 `qa/{code}/prepare｜execute｜teardown`（P5-b1，見〈QA 執行環境與合成身分〉））只給 api、worker 在 compose 內部網路呼叫，用共享密鑰 `RUNTIME_INTERNAL_SECRET`（至少 32 字元，`hmac.compare_digest` 比對）。沒帶、不符、runtime 沒設定密鑰一律 401，**使用者的登入 token 也是 401**。staging／production 必填；開發環境沒設定時內部介面一律 401（啟動記 warning）。
 - **正式環境 runtime 綁 `127.0.0.1:8001`，由 Nginx 對外；Nginx 擋下 `/runtime/internal/*`**（P5-e1 #139：只轉送 `/runtime/health/live`、`/runtime/prod/apps/*`、`/runtime/test/apps/*` 與舊別名 `/runtime/apps/*`；`/runtime/health/ready` 也擋）。密鑰是第二道防線，第一道是這條網路隔離；`scripts/check-compose.sh` 與 `scripts/security-recheck.sh --nginx-conf infrastructure/nginx` 會驗證設定。
 - 密鑰只在 api、worker、runtime 三個服務的環境變數；sandbox-worker 沒有。worker 與 api 呼叫 runtime 時日誌只記例外類別名稱，不記 URL 或密鑰；部署日誌與稽核不含密鑰。
 - runtime 的資料庫錯誤只回「部署時資料庫發生錯誤，變更已全部取消」（500），詳細內容只寫伺服器日誌。部署用 advisory lock、`statement_timeout`（`RUNTIME_DEPLOY_STATEMENT_TIMEOUT_SECONDS`，預設 60）、`lock_timeout`（10 秒）。
@@ -368,6 +370,17 @@ Metadata Runtime（#82）不用平台擁有者帳號連線，而是用兩個受�
 - **Dashboard 遵守讀取範圍**：每個 widget 套用使用者對該實體的讀取範圍（同列表的聯集規則），沒有 read 的實體是 0，軟刪除不算；只有 `roles` 與使用者角色有交集的 dashboard 頁可查（看不到 403）。
 - **outbox 只寫入、沒有發送程序**：事件與簽核同一個交易寫入 `outbox`（`approvals/outbox.py`），payload 只放識別資訊與狀態（使用者以 id 表示，不放姓名、email）；`published_at` 為 null 代表還沒送出。**目前沒有任何程式讀取 `outbox` 並轉給 n8n**（ADR-0011，Phase 6）；在那之前事件只累積在各應用 schema 裡，重設測試資料會一併清空。
 - 驗證：`apps/runtime/tests/test_runtime_approvals_unit.py`、`apps/api/tests/test_runtime_approvals.py`、`test_runtime_inbox_dashboards.py`、`test_runtime_records_scope.py`。
+
+### QA 執行環境與合成身分（P5-b1 #75，ADR-0004）
+
+QA 不跑在 Project Owner 試用的 `app_<code>_test`，而是跑在**每次重建**的 QA schema `app_<code>_qa`，用**合成身分**；不汙染試用資料，也碰不到正式資料。
+
+- **QA schema 的隔離與角色模型**：`prepare` 在一個 `runtime_admin` 交易內（advisory lock `jb-one:deploy:<application_id>:qa`）以擁有者身分 `DROP SCHEMA app_<code>_qa CASCADE`、`DROP ROLE` 兩個 QA 角色，再依正式環境的模型重建：擁有者 `app_<code>_qa_owner` 只 GRANT 給 `runtime_admin`，只有 DML 的請求角色 `app_<code>_qa` 只 GRANT 給 `runtime`，所以權限測試反映的是正式環境的行為（請求處理做不了 DDL）。`teardown` 刪除 schema、角色與登記；`QA_KEEP_SCHEMA=true` 時保留到下一次 prepare（除錯用，裡面只有合成資料）。測試（`apps/api/tests/test_runtime_qa.py`、`test_qa_runs.py`）斷言：角色成員資格、schema 擁有者、teardown 後角色與 schema 都不存在、**執行 QA 前後 `app_<code>_test` 每張表的列數不變**。
+- **合成身分只經內部介面**：`POST /runtime/internal/qa/{code}/prepare`、`execute`、`teardown` 只認 `RUNTIME_INTERNAL_SECRET`（使用者 token 一律 401，Nginx 本來就擋 `/runtime/internal/*`）。`execute` 以夾具裡的合成使用者呼叫應用 API：runtime 把請求交給**沒有掛在任何 HTTP 路徑上**的內部 QA 子應用（和對外 API 同一組 router），QA 狀態放在 ASGI scope 的 `state`，HTTP 用戶端無法設定，所以外部請求永遠進不了 QA 模式（`/runtime/qa/apps/*` 對外是 404）。
+- **QA 模式不讀平台身分資料**：使用者、部門樹、部門主管、應用角色與名錄一律來自 `prepare` 登記的身分夾具（`jb_one_runtime.identities.FixtureIdentity`），不讀 `users`、`departments`、`app_role_assignments`；一般請求與 QA 走同一套處理管線，只有身分來源不同（`identities.IdentitySource` 的平台實作與夾具實作）。測試把平台身分查詢全部換成會失敗的版本後跑 QA 請求，並比對同一份 DSL 下平台使用者與合成使用者的 manifest、驗證錯誤與權限結果一致。合成使用者的 id 是 `uuid5(qa_runs.id, key)`，不會和真實使用者撞號；夾具登記在 Redis（`QA_SESSION_TTL_SECONDS`）。
+- **QA 的 outbox 不投遞**：QA schema 的 `outbox` 事件 `environment=qa`，沒有發送程序讀它，schema 刪除時一起消失。
+- **QA 不呼叫模型、不讀正式資料**：A09 在 P5-b1 是平台邏輯（`platform_logic`），案例由程式依 DSL 產生（`jb_one_agents/agents/qa/`），沒有任何工具；程式碼服務的單元測試只引用建置紀錄（`code_service_builds.checks`），不觸發 Sandbox。worker 只用 HTTP 呼叫 runtime（不需要 Docker、沒有應用資料庫帳號）。
+- **日誌與結果**：完整日誌（`QA_LOG_ROOT`，volume `qa-logs`，worker 寫、api 唯讀）逐行加時間並經 `scrub_secrets` 遮罩；`test_results.message`／`log_excerpt` 截斷並遮罩；內部密鑰不出現在日誌（測試斷言）。資料都是合成的，沒有真實個資。
 
 ### 事件管線與 n8n（#69）
 
@@ -552,7 +565,7 @@ Metadata Runtime（#82）不用平台擁有者帳號連線，而是用兩個受�
 | Prometheus lifecycle API 沒有認證 | ops-worker 需要 `/-/reload`；能進 compose 網路的人也能 reload 或關掉 Prometheus | 有需要時在 Prometheus 前加反向代理認證 |
 | Prometheus／Alertmanager／Loki 沒有認證 | 只靠不對主機開 port 與 compose 內部網路隔離；能進 compose 網路的人可以讀全部指標與日誌 | 有需要時加反向代理認證 |
 | Grafana 沒有 HTTPS、沒有 MFA | Nginx 已建立（P5-e1），但**沒有轉送 Grafana**，仍只綁 127.0.0.1，維運用 SSH tunnel 存取；要對外時要另外加 Nginx location（TLS 已有）並解決 MFA | Grafana 要對外前 |
-| 發布的 QA 閘門預設關閉（P5-e2 #77） | `RELEASE_REQUIRE_QA_PASSED` 預設 `false`：QA Agent（P5-b1）完成前沒有 QA 結果可以要求，所以發布只擋資安掃描與其他閘門，沒有通過 QA 的版本也能申請與核准 | P5-b1 完成後把預設改成 `true`；在那之前核准者要自行確認測試結果 |
+| QA 只涵蓋平台依 DSL 推導得出的規則（P5-b1 #75） | 平台自動產生的測試（API、權限、資料列範圍、流程）驗證的是 DSL 宣告的規則有沒有被正確執行；程式碼服務只引用建置時的 pytest／vitest 結果，**沒有**對服務 API 做端到端測試，也沒有 E2E 畫面測試。無法自動產生的案例（例如 pattern 產生不出值、流程條件無法預測）標成 skipped，不會讓 QA 失敗 | P5-b2（#140）的 QA Agent 與 Playwright E2E；核准者仍要看 QA 執行的 skipped 案例 |
 | 同一個人可以同時是 Project owner 與 IT Admin（P5-e2 #77） | 一人兼兩個角色時，owner 階段與 IT Admin 階段在同一筆申請裡只能由他核准其中一段（IT Admin 階段不能是 owner 階段的核准者，申請者本人也不能核准），所以 `code`／`destructive` 一定要另一位 IT Admin；沒有第二位 IT Admin 時這類申請停在 `owner_approved`，要取消或另請 IT Admin | 維持；至少保留兩位有 `releases.approve.admin` 的人 |
 | 應用 schema 備份檔沒有加密（P5-e1） | `<BACKUP_DIR>/apps/<code>/*.dump` 含正式環境的完整業務資料，只靠 volume `backups` 的主機權限；備份在同一個 volume，主機磁碟損壞時備份一起遺失（與平台資料庫備份相同的限制） | 異地備份與加密；備份 volume 的存取權限與資料庫同等級 |
 | 正式環境沒有自動還原資料（P5-e1，ADR-0020） | 回復只切版本指標，不還原資料；資料損毀要由人工用備份檔還原（見 `OPERATIONS.md`），還原期間需停止寫入 | 評估自動化還原演練 |

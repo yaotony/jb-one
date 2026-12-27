@@ -210,7 +210,7 @@ P5-e2（#77，ADR-0008）起，把應用版本放上正式環境一律走「發�
 
 | 變數 | 預設 | 說明 |
 |---|---|---|
-| `RELEASE_REQUIRE_QA_PASSED` | `false` | `true` 時，版本的 `qa_status` 必須是 `passed` 才能申請與最後核准。QA Agent（P5-b1）完成前沒有 QA 結果，所以預設關閉（QA 不擋發布）；P5-b1 完成後改成 `true`，需要重啟 api（申請與核准都在 api 檢查） |
+| `RELEASE_REQUIRE_QA_PASSED` | `true` | `true` 時，版本的 `qa_status` 必須是 `passed` 才能申請與最後核准（P5-b1 #75 起預設開啟）。QA 沒過或環境錯誤時，在應用的「測試」分頁看失敗的案例與日誌、修正後「重新執行 QA」。只有緊急情況才改成 `false`（QA 不擋發布），改完要重啟 api（申請與核准都在 api 檢查） |
 
 ### 常見問題
 

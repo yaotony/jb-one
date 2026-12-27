@@ -53,6 +53,7 @@ def test_plan_lists_metadata_then_code_stages() -> None:
         "frontend",
         "build",
         "deployment",
+        "testing",
     ]
     assert [s.name for s in plan.stages] == [
         "需求分析",
@@ -67,6 +68,7 @@ def test_plan_lists_metadata_then_code_stages() -> None:
         "前端",
         "建置與檢查",
         "測試環境部署",
+        "測試",
     ]
     assert [s.agent_code for s in plan.stages] == [
         "A02",
@@ -81,15 +83,17 @@ def test_plan_lists_metadata_then_code_stages() -> None:
         "A07",
         "A11",
         "A11",
+        "A09",
     ]
     assert plan.agent_code == "A01"
-    # 建立任務時要求需求分析、五個 Metadata 階段與架構設計；程式碼階段在任務樹上 queued，
-    # 等服務合約決定（#52）
+    # 建立任務時要求需求分析、五個 Metadata 階段、架構設計與測試（P5-b1 #75）；程式碼階段在任務樹上
+    # queued，等服務合約決定（#52）
     assert [s.stage for s in plan.runnable_stages] == [
         "requirement",
         *GENERATION_STAGE_KEYS,
         RELEASE_STAGE_KEY,
         "architecture",
+        "testing",
     ]
     assert {s.initial_status for s in plan.stages} == {"queued"}
     assert all(s.implemented for s in plan.stages)
@@ -107,7 +111,7 @@ def test_plan_lists_metadata_then_code_stages() -> None:
     deployment = agent_for_stage("deployment")
     assert deployment is not None and deployment.code == "A11"
     assert deployment.code_stage and not deployment.uses_model
-    assert len(STAGES) == 12
+    assert len(STAGES) == 13
     # Metadata 階段的 Agent 與 registry 的階段代碼一致（同一個 Agent 代碼可以有多個階段）
     for stage in plan.stages:
         definition = agent_for_stage(stage.stage)
@@ -119,17 +123,51 @@ def test_plan_lists_metadata_then_code_stages() -> None:
 
 
 def test_deferred_stages_keep_keys_for_old_task_trees() -> None:
-    """測試／安全（Phase 5）不在新任務樹上，但 key 與名稱還查得到；UI／流程已由 #86 接回。"""
-    planned = {s.stage for s in plan_generation().stages}
-    for key, note in [("testing", "Phase 5"), ("security", "Phase 5")]:
-        assert key not in planned
-        stage = STAGES_BY_KEY[key]
-        assert stage.note is not None and note in stage.note
-        assert not stage.implemented
-    assert {s.key for s in DEFERRED_STAGES} == {"testing", "security"}
+    """安全檢查（Phase 5）不在新任務樹上，但 key 與名稱還查得到；UI／流程已由 #86 接回，
+    測試由 P5-b1（#75）接回成最後一個階段（舊任務樹的 not_implemented 測試子任務照樣顯示）。"""
+    planned = [s.stage for s in plan_generation().stages]
+    security = STAGES_BY_KEY["security"]
+    assert "security" not in planned
+    assert security.note is not None and "Phase 5" in security.note
+    assert not security.implemented
+    assert {s.key for s in DEFERRED_STAGES} == {"security"}
+    assert planned[-1] == "testing" and STAGES_BY_KEY["testing"].implemented
+    assert STAGES_BY_KEY["testing"].kind == "agent"
     for key in ("ui", "workflow"):
         assert key in planned and STAGES_BY_KEY[key].implemented
         assert STAGES_BY_KEY[key].kind == "agent"
+
+
+def test_testing_runs_after_deployment_or_after_skipped_code_stages() -> None:
+    """`next_runnable` 依順序：deployment 成功後輪到 testing；
+
+    程式碼階段全部 skipped 時接在架構設計之後。
+    """
+    stages = [s.stage for s in plan_generation().stages]
+
+    @dataclass
+    class Child:
+        stage: str
+        order_index: int
+        status: str
+        implemented: bool = True
+
+    def tree(statuses: dict[str, str]) -> list[Child]:
+        return [Child(stage, i, statuses.get(stage, "succeeded")) for i, stage in enumerate(stages)]
+
+    code = ("database", "backend", "frontend", "build", "deployment")
+    after_deploy = tree({"testing": "queued"})
+    found = next_runnable(after_deploy)
+    assert found is not None and found.stage == "testing"
+    skipped = tree({**dict.fromkeys(code, "skipped"), "testing": "queued"})
+    found = next_runnable(skipped)
+    assert found is not None and found.stage == "testing"
+    # deployment 還沒好：不會跳過它先跑 testing
+    waiting = tree({"deployment": "queued", "testing": "queued"})
+    found = next_runnable(waiting)
+    assert found is not None and found.stage == "deployment"
+    # QA 失敗：父任務彙總成 failed
+    assert aggregate_status([c.status for c in tree({"testing": "failed"})]) == "failed"
 
 
 @dataclass

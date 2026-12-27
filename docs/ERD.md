@@ -1,6 +1,6 @@
 # 資料庫 ERD
 
-反映 Alembic migration `0001`～`0007`、`0009`～`0026`（`database/migrations/versions/`；套用順序 0001～0007 → 0009 → 0011～0016 → 0010 → 0017 → 0018 → 0019 → 0020 → 0021 → 0022 → 0023 → 0024 → 0025 → 0026，`0008` 未使用（原本保留給 #69 的 event_outbox，最後接在 main 之後編為 `0019`）；Phase 7 的四個 migration 整合時從 `0008`～`0011` 重編為 `0013`～`0016`）與 ORM（`apps/api/app/models/`）。目前共 **53 張資料表**（不含 Alembic 自己的 `alembic_version`），以 PostgreSQL 實際 `alembic upgrade head` 後的結構核對過。改 schema 一律新增 migration，並同步本文件。
+反映 Alembic migration `0001`～`0007`、`0009`～`0027`（`database/migrations/versions/`；套用順序 0001～0007 → 0009 → 0011～0016 → 0010 → 0017 → 0018 → 0019 → 0020 → 0021 → 0022 → 0023 → 0024 → 0025 → 0026 → 0027，`0008` 未使用（原本保留給 #69 的 event_outbox，最後接在 main 之後編為 `0019`）；Phase 7 的四個 migration 整合時從 `0008`～`0011` 重編為 `0013`～`0016`）與 ORM（`apps/api/app/models/`）。目前共 **56 張資料表**（不含 Alembic 自己的 `alembic_version`），以 PostgreSQL 實際 `alembic upgrade head` 後的結構核對過。改 schema 一律新增 migration，並同步本文件。
 
 | migration | 新增 |
 |---|---|
@@ -29,6 +29,7 @@
 | `0024` | `security_findings`、`security_exceptions`、`security_settings`（資安掃描閘門，預設門檻 high）；`app_versions.scan_status`（既有資料：沒有程式碼服務的版本 `not_applicable`、其餘 `not_run`）；`agents` 的 A10 改為已實作（P5-c #74） |
 | `0025` | 應用正式環境（P5-e1 #139，ADR-0020；資料表數不變）：`deployments.environment` 加 `production`，新增 `triggered_by`（含回填）、`rollback_reason`、`backup_path`、`release_request_id`，部分唯一索引 `uq_deployments_production_in_progress`；`applications.status` 加 `published`、新增 `published_at`；`app_secrets.environment`，unique 改 `(application_id, environment, name)`；`app_versions.qa_status`。不建 DB 角色 |
 | `0026` | 發布申請與兩段核准（P5-e2 #77，ADR-0008；新增 2 張表）：`release_requests`（部分唯一索引 `uq_release_requests_application_active`：同一個應用只能有一筆進行中的申請）、`release_approvals`；`app_versions.change_class`（可 NULL）；補上 `deployments.release_request_id` 的 FK（SET NULL）與索引（既有的值先清成 NULL）；`agents` 的 A11 改為已實作、啟用。新權限碼 `releases.approve.admin` 由 seed 寫入 |
+| `0027` | QA 執行與測試案例（P5-b1 #75；新增 3 張表）：`qa_runs`（部分唯一索引 `uq_qa_runs_application_active`：同一個應用只能有一筆 `queued`／`running`）、`test_cases`（unique `(app_version_id, fingerprint)`）、`test_results`（unique `(qa_run_id, test_case_id)`）；`agents` 的 A09 改為已實作、啟用。`app_versions.qa_status`（0025）由這一版起寫入。不建 DB 角色（QA schema 的角色由 runtime 在執行時建立與刪除） |
 
 ```mermaid
 erDiagram
@@ -87,6 +88,13 @@ erDiagram
     deployments |o--o{ release_requests : "deployment_id（SET NULL）"
     release_requests ||--o{ release_approvals : "release_request_id"
     users ||--o{ release_approvals : "approver_id"
+    applications ||--o{ qa_runs : "application_id"
+    app_versions ||--o{ qa_runs : "app_version_id"
+    agent_tasks |o--o{ qa_runs : "task_id（SET NULL）"
+    users |o--o{ qa_runs : "requested_by（SET NULL）"
+    app_versions ||--o{ test_cases : "app_version_id"
+    qa_runs ||--o{ test_results : "qa_run_id"
+    test_cases ||--o{ test_results : "test_case_id"
     applications ||--o{ app_role_assignments : "application_id"
     users |o--o{ app_role_assignments : "user_id"
     departments |o--o{ app_role_assignments : "department_id"
@@ -439,7 +447,7 @@ SSE 的來源（事件先寫這張表、commit 後才經 Redis 推播）；沒�
 | `services` | jsonb | NOT NULL，預設 `{}`；程式碼服務名稱 → `{kind, image, image_digest, port, health_path, required_secrets, api_service?, build_id, migrations?}`（P4-f #54；`migrations` 是 P5-e1 起合併 PR 時依 repo 樹寫入的布林：服務目錄有 `migrations/versions/*.py`，正式部署據此擋下，見 [CODE_SERVICES.md](CODE_SERVICES.md)；`image` 是以 digest 鎖定的 `repository@sha256:…`，部署一律用它拉取） |
 | `git_commit_hash` | varchar(64) | 可 NULL；應用 repo 的 main commit（合併 PR 後建正式 image 的那一個） |
 | `scan_status` | varchar(20) | NOT NULL，預設 `not_run`，只能是 `not_run`／`passed`／`failed`／`not_applicable`（0024，P5-c #74）：合併建置的 `trivy_image` 結果；`services` 為空是 `not_applicable`；只改 DSL 沿用測試版本 `services` 的版本沿用那一版的狀態 |
-| `qa_status` | varchar(20) | NOT NULL，預設 `not_run`，只能是 `not_run`／`running`／`passed`／`failed`（0025）：只建欄位，P5-b1 寫入、P5-e2 讀取（發布閘門在 `RELEASE_REQUIRE_QA_PASSED=true` 時要求 `passed`） |
+| `qa_status` | varchar(20) | NOT NULL，預設 `not_run`，只能是 `not_run`／`running`／`passed`／`failed`（0025）：P5-b1（#75）寫入——QA 開始 `running`，結束 `passed`／`failed`，QA 環境錯誤（`error`）或取消時回到 `not_run`；P5-e2 讀取（發布閘門在 `RELEASE_REQUIRE_QA_PASSED=true`，預設，時要求 `passed`） |
 | `change_class` | varchar(20) | 可 NULL，CHECK `change_class IS NULL OR change_class IN ('dsl_only', 'code', 'destructive')`（`ck_app_versions_change_class_valid`，0026，P5-e2 #77）：最近一次發布申請算出的變更類型，供版本頁顯示；還沒申請過是 NULL |
 
 版本怎麼產生（P4-f #54）：AI 任務的測試環境部署階段合併 PR 後，以 main commit 建正式 image，產生新版本（`dsl`／`dsl_version` 沿用目前測試版本、`services` 鎖每個服務的 digest、`git_commit_hash`、`source_task_id`）。**只改 DSL 的版本不重新 build**：`create_app_version` 沒有帶 `services` 時，`services` 與 `git_commit_hash` 沿用**目前的測試版本**（還沒有測試版本時用最大版本號的那一版），不會沿用到部署失敗被退回的 image。
@@ -499,6 +507,53 @@ SSE 的來源（事件先寫這張表、commit 後才經 Redis 推播）；沒�
 | `auto` | boolean | NOT NULL，預設 `false`；CHECK `NOT auto OR stage = 'owner'`（`ck_release_approvals_auto_only_owner_stage`）：只有 owner 階段能自動通過（申請者本人就是 Project owner） |
 
 IT Admin 階段的核准者不能是申請者、也不能是 owner 階段的核准者：這兩條由應用層檢查（`services/releases.py`），不是資料庫約束。
+
+## qa_runs（0027，P5-b1 #75）
+
+一次 QA 執行：平台依 Application DSL 自動產生的測試，在每次重建的 QA schema `app_<code>_qa` 以合成身分執行（見下方〈應用 schema〉、[ARCHITECTURE.md](ARCHITECTURE.md)「QA 執行環境」），端點見 `API_SPEC.md`〈QA 執行〉。
+
+| 欄位 | 型別 | 限制 |
+|---|---|---|
+| `application_id` | uuid | NOT NULL，FK → `applications.id`（CASCADE）；索引 `ix_qa_runs_application_id_created_at (application_id, created_at)` |
+| `app_version_id` | uuid | NOT NULL，FK → `app_versions.id`（CASCADE），索引；測試的版本 |
+| `task_id` | uuid | 可 NULL，FK → `agent_tasks.id`（SET NULL），索引；任務樹的 `testing` 子任務（手動執行為 NULL） |
+| `status` | varchar(20) | NOT NULL，預設 `queued`，CHECK `queued`／`running`／`passed`／`failed`／`cancelled`／`error`（`ck_qa_runs_status_valid`）；`error` 是平台問題（runtime 不可用、prepare 失敗、整次逾時），不算應用失敗 |
+| `triggered_by` | varchar(10) | NOT NULL，CHECK `agent`／`user`（`ck_qa_runs_triggered_by_valid`） |
+| `requested_by` | uuid | 可 NULL，FK → `users.id`（SET NULL），索引；手動觸發的人，或發起任務的人 |
+| `summary` | jsonb | NOT NULL，預設 `{}`；`total`／`passed`／`failed`／`error`／`skipped`、`by_type`（每個類型同樣的數字）、`failed_cases`（失敗案例的標題與類型，最多 20 筆） |
+| `error_code`、`error_message` | varchar(50)、text | 可 NULL；`error`／`cancelled` 的原因（`QA_ENVIRONMENT_UNAVAILABLE`、`QA_RUN_TIMEOUT`、`SERVICE_UNAVAILABLE`）；訊息是平台產生的說明 |
+| `log_path` | varchar(500) | 可 NULL；相對於 `QA_LOG_ROOT` 的完整日誌 `<application_id>/<qa_run_id>.log` |
+| `started_at`、`completed_at` | timestamptz | 可 NULL |
+
+索引：`ix_qa_runs_status_created_at (status, created_at)`；**部分唯一索引** `uq_qa_runs_application_active`（`application_id`，條件 `status IN ('queued', 'running')`）：同一個應用同時只能有一筆進行中的執行（應用層回 409 `QA_RUN_IN_PROGRESS`）。
+
+## test_cases（0027，P5-b1 #75）
+
+一個版本的測試案例。平台產生的（`source=platform`）同一份 DSL 一定產生相同的案例；重跑同一版沿用同一批列（`fingerprint` 唯一）。
+
+| 欄位 | 型別 | 限制 |
+|---|---|---|
+| `application_id` | uuid | NOT NULL，FK → `applications.id`（CASCADE），索引 |
+| `app_version_id` | uuid | NOT NULL，FK → `app_versions.id`（CASCADE）；`(app_version_id, fingerprint)` unique |
+| `type` | varchar(20) | NOT NULL，CHECK `api`／`permission`／`workflow`／`unit`／`e2e`（`ck_test_cases_type_valid`；`e2e` 留給 P5-b2 #140） |
+| `source` | varchar(20) | NOT NULL，預設 `platform`，CHECK `platform`／`agent`（`ck_test_cases_source_valid`；`agent` 留給 P5-b2） |
+| `title` | varchar(300) | NOT NULL |
+| `steps` | jsonb | NOT NULL，預設 `[]`；步驟（以哪位合成使用者呼叫哪個應用 API、預期狀態碼與檢查；`unit` 是「引用建置結果」），格式見 `apps/agent-engine/jb_one_agents/agents/qa/model.py` |
+| `expected` | jsonb | NOT NULL，預設 `{}`；預期結果的摘要（依 DSL 規格推導），無法自動產生時有 `skip_reason` |
+| `fingerprint` | varchar(64) | NOT NULL；類型＋目標＋情境的 SHA-256 |
+
+## test_results（0027，P5-b1 #75）
+
+一次執行裡每個案例的結果；沒有 `updated_at`。
+
+| 欄位 | 型別 | 限制 |
+|---|---|---|
+| `qa_run_id` | uuid | NOT NULL，FK → `qa_runs.id`（CASCADE）；`(qa_run_id, test_case_id)` unique |
+| `test_case_id` | uuid | NOT NULL，FK → `test_cases.id`（CASCADE），索引 |
+| `status` | varchar(20) | NOT NULL，CHECK `passed`／`failed`／`error`／`skipped`（`ck_test_results_status_valid`） |
+| `duration_ms` | integer | 可 NULL |
+| `message` | text | 可 NULL；失敗原因（第幾步、預期與實際狀態碼、錯誤碼），已遮罩 |
+| `log_excerpt` | text | 可 NULL；失敗步驟的請求與回應（截斷、遮罩；資料都是合成的） |
 
 ## app_role_assignments（0009）
 
@@ -928,7 +983,7 @@ compose 的一次性服務 `n8n-db-init`（`integrations/n8n/db-init.sh`）建�
 
 ## 尚未建立
 
-需求（requirements）、正式環境的部署（`deployments.environment` 目前只有 `test`，Phase 5）等表。
+需求（requirements）等表。
 
 平台資料表建在 PostgreSQL 預設的 `public` schema；各應用的獨立 schema 與 DB Role（規格書 5.4、ADR-0001）由 Metadata Runtime 在部署時建立（#82，見下方〈應用 schema〉），平台自己仍用 PostgreSQL 超級使用者連線（見 `SECURITY.md`）。
 
@@ -954,8 +1009,9 @@ Metadata Runtime 在**部署**時為每個應用建立 PostgreSQL schema（`<cod
 |---|---|---|
 | 測試 | `app_<code>_test` | 同名單一角色 `app_<code>_test`（NOLOGIN、NOINHERIT）：schema 與所有表的擁有者，同時是請求角色（Phase 3 的取捨，owner 決定維持，見 `SECURITY.md`）；以 `WITH SET TRUE, INHERIT FALSE` GRANT 給 `runtime` 與 `runtime_admin` |
 | 正式（P5-e1，ADR-0020） | `app_<code>` | **擁有者** `app_<code>_owner`（NOLOGIN、NOINHERIT）：擁有 schema 與所有表，只 GRANT 給 `runtime_admin`（`WITH SET`），**不** GRANT 給 `runtime`，部署時 `SET ROLE` 後做 DDL。**請求角色** `app_<code>`（NOLOGIN、NOINHERIT）：只 GRANT 給 `runtime`（`WITH SET`）；schema `USAGE`、表 `SELECT`／`INSERT`／`UPDATE`／`DELETE`、sequence `USAGE`／`SELECT`，新表靠 `ALTER DEFAULT PRIVILEGES FOR ROLE app_<code>_owner IN SCHEMA app_<code>` 自動授權；`schema_meta` 只有 `SELECT`。兩個角色都在第一次正式部署時由 `runtime_admin` 建立 |
+| QA（P5-b1 #75） | `app_<code>_qa` | 角色模型比照正式環境：擁有者 `app_<code>_qa_owner`（只 GRANT 給 `runtime_admin`）、只有 DML 的請求角色 `app_<code>_qa`（只 GRANT 給 `runtime`）。**每次 QA 執行前重建**（runtime 內部介面 `prepare`：`DROP SCHEMA … CASCADE`、`DROP ROLE` 再重建，套用該版 DSL），結束時 `teardown` 刪除（`QA_KEEP_SCHEMA=true` 時保留到下一次 prepare）。資料都是合成身分建立的測試資料，`created_by` 是 `uuid5(qa_runs.id, 夾具 key)` |
 
-下文的表結構兩個環境相同（正式環境的 `outbox` 事件 `environment` 是 `production`）。
+下文的表結構三個環境相同（`outbox` 事件的 `environment` 依環境是 `test`、`production` 或 `qa`；QA 環境的事件不投遞，schema 刪除時一起消失）。
 
 這些物件由 runtime 依 DSL 管理，**不屬於 Alembic migration**（`alembic check` 不會看到它們）。`public` 對這個 schema 沒有 `USAGE`。
 

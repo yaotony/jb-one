@@ -28,7 +28,7 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from jb_one_runtime.approvals.tables import outbox_table
-from jb_one_runtime.contracts import Environment
+from jb_one_runtime.contracts import TargetEnvironment
 from jb_one_runtime.db import AppTarget
 
 
@@ -39,7 +39,7 @@ def _ids(values: Iterable[uuid.UUID]) -> list[str]:
 def event_payload(
     *,
     app_code: str,
-    environment: Environment,
+    environment: TargetEnvironment,
     entity: str,
     record_id: uuid.UUID,
     title: Any,
