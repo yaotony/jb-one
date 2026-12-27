@@ -49,6 +49,10 @@ PERMISSIONS: dict[str, str] = {
     # 讀取（findings、門檻、最近掃描）不需要權限碼，沿用應用可見性；
     # IT Admin 依「全部扣掉」規則自動擁有
     "security.manage": "調整資安掃描門檻、新增與撤銷掃描例外",
+    # ---- 發布申請（Phase 5 P5-e2 #77；ADR-0008）----
+    # 有程式碼服務或破壞性變更的版本，Project owner 核准後還要這個碼的人核准；
+    # 申請、owner 階段、取消沿用 Project 成員資格與 applications.read／applications.manage
+    "releases.approve.admin": "核准發布申請的 IT Admin 階段（程式碼服務或破壞性變更）",
     # ---- 維運中心（Phase 7）----
     "ops.backups.read": "檢視資料庫備份紀錄",
     "ops.backups.manage": "手動觸發資料庫備份",
@@ -107,6 +111,8 @@ AUDITOR = "auditor"
 #   Auditor 有 applications.read。Project Owner 對自己 Project 的 Application 自動有管理權，
 #   不靠權限碼（ADR-0010 的 owner 成員）。
 # - security.manage（P5-c #74）：System Admin、IT Admin（依上面的「全部扣掉」規則）；其他角色沒有。
+# - releases.approve.admin（P5-e2 #77）：System Admin、IT Admin（同上）；其他角色沒有。
+#   Project owner 階段不靠權限碼（看 Project 成員角色），Auditor 經 applications.read 唯讀。
 #   findings 與最近掃描依應用可見性，門檻設定登入即可讀，都不需要權限碼。
 # - contracts.confirm：Project Owner 角色（另外 System Admin、IT Admin 依上面規則也有）。
 # - conversations.read／write：除 Auditor（只有 read）外每個角色都有；實際能看、能寫哪些

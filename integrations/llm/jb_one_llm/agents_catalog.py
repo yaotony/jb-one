@@ -129,7 +129,17 @@ AGENTS: tuple[AgentDefinition, ...] = (
         implemented=True,
         platform_logic=True,
     ),
-    AgentDefinition("A11", "DevOps Agent", "devops", "建置及部署", implemented=False),
+    # A11（P5-e2 #77 起標成已實作）：建置與檢查（build）、測試環境部署（deployment）、版本與測試
+    # 部署（app_release）三個階段都是平台邏輯，**不呼叫模型**；正式環境的發布由人工核准觸發
+    # （ADR-0008），A11 沒有任何發布工具
+    AgentDefinition(
+        "A11",
+        "DevOps Agent",
+        "devops",
+        "建置及部署（平台邏輯：建置與檢查、合併、測試環境部署；正式發布需人工核准）",
+        implemented=True,
+        platform_logic=True,
+    ),
     # A12（#57）：異常紀錄的診斷與白名單修復。會自動動手，新安裝預設停用，由 IT Admin 啟用；
     # 已存在的環境 seed 不改 status（原本未實作時是 disabled，所以一樣要手動啟用）。
     AgentDefinition(

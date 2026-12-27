@@ -36,6 +36,7 @@ from app.models.knowledge import KnowledgeChunk, KnowledgeDocument
 from app.models.notification import NotificationDelivery, NotificationPreference
 from app.models.ops import BackupRun, OpsReport, OpsSetting, RemediationAction
 from app.models.project import Project, ProjectMember
+from app.models.release import ReleaseApproval, ReleaseRequest
 from app.models.security import SecurityException, SecurityFinding, SecuritySetting
 from app.models.task import (
     AgentExecution,
@@ -88,6 +89,8 @@ __all__ = [
     "ProjectContext",
     "ProjectMember",
     "RefreshToken",
+    "ReleaseApproval",
+    "ReleaseRequest",
     "RemediationAction",
     "Role",
     "RolePermission",

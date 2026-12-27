@@ -222,6 +222,18 @@ def test_integrations_manage_belongs_to_system_admin_and_it_admin_only() -> None
         assert "integrations.manage" not in ROLES_BY_CODE[code].permissions
 
 
+def test_releases_approve_admin_belongs_to_system_admin_and_it_admin_only() -> None:
+    # P5-e2 #77：發布申請的 IT Admin 階段；其他發布動作沿用 Project 成員與 applications.*
+    assert "releases.approve.admin" in PERMISSIONS
+    assert "releases.approve.admin" in ROLES_BY_CODE[IT_ADMIN].permissions
+    assert "releases.approve.admin" in ROLES_BY_CODE[SYSTEM_ADMIN].permissions
+    for code in (DEPARTMENT_ADMIN, PROJECT_OWNER, DEVELOPER, GENERAL_USER, AUDITOR):
+        assert "releases.approve.admin" not in ROLES_BY_CODE[code].permissions
+    assert [code for code in PERMISSIONS if code.startswith("releases.")] == [
+        "releases.approve.admin"
+    ]
+
+
 def test_security_manage_belongs_to_system_admin_and_it_admin_only() -> None:
     # P5-c #74：資安掃描門檻與例外；讀取不需要權限碼（應用可見性）
     assert "security.manage" in PERMISSIONS

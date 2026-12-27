@@ -621,6 +621,15 @@ class Settings(
     )
     runtime_request_timeout_seconds: float = Field(30.0, gt=0, le=300)
 
+    # ---- 發布申請（P5-e2 #77；ADR-0008）----
+    release_require_qa_passed: bool = Field(
+        default=False,
+        description=(
+            "發布閘門是否要求版本的 QA 結果為 passed（qa_status）；"
+            "QA Agent（P5-b1）完成前預設 false"
+        ),
+    )
+
     @field_validator("redis_url")
     @classmethod
     def _require_redis_scheme(cls, value: str) -> str:
