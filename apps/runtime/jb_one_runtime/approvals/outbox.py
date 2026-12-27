@@ -28,6 +28,8 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from jb_one_runtime.approvals.tables import outbox_table
+from jb_one_runtime.contracts import Environment
+from jb_one_runtime.db import AppTarget
 
 
 def _ids(values: Iterable[uuid.UUID]) -> list[str]:
@@ -37,6 +39,7 @@ def _ids(values: Iterable[uuid.UUID]) -> list[str]:
 def event_payload(
     *,
     app_code: str,
+    environment: Environment,
     entity: str,
     record_id: uuid.UUID,
     title: Any,
@@ -51,7 +54,7 @@ def event_payload(
 ) -> dict[str, Any]:
     payload: dict[str, Any] = {
         "app": app_code,
-        "environment": "test",
+        "environment": environment,
         "entity": entity,
         "record_id": str(record_id),
         "title": title
@@ -76,8 +79,8 @@ def event_payload(
 
 
 async def emit(
-    conn: AsyncConnection, app_code: str, events: Iterable[tuple[str, dict[str, Any]]]
+    conn: AsyncConnection, target: AppTarget, events: Iterable[tuple[str, dict[str, Any]]]
 ) -> None:
     rows = [{"event_type": kind, "payload": payload} for kind, payload in events]
     if rows:
-        await conn.execute(sa.insert(outbox_table(app_code)), rows)
+        await conn.execute(sa.insert(outbox_table(target)), rows)

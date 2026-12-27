@@ -1,5 +1,6 @@
 "use client";
 
+import { useRuntimeEnvironment } from "./runtime-environment";
 import type {
   Dsl,
   RuntimeDashboardGroup,
@@ -118,7 +119,8 @@ export function RuntimeDashboardPage({
   title: string;
   clientOptions?: ApiClientOptions;
 }) {
-  const loader = useLoader(() => getDashboardData(code, page.dashboard, clientOptions), [code, page.dashboard]);
+  const env = useRuntimeEnvironment();
+  const loader = useLoader(() => getDashboardData(code, env, page.dashboard, clientOptions), [code, env, page.dashboard]);
   const state = loader.state;
   return (
     <>

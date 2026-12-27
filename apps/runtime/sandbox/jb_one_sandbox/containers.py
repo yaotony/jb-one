@@ -11,9 +11,11 @@
 - 環境變數含秘密（DB 連線字串、簽章金鑰、應用憑證）：`ContainerSpec.environment` 不進 repr，
   也不寫進任何日誌或部署計畫。
 
-容器名稱由 `service_container_name(應用代碼, 服務, 指紋)` 決定，指紋＝image digest＋環境變數的雜湊
-（`service_fingerprint`）：只改 DSL 的版本沿用同一個 container；平台代理的 `base_url` 就是
-`http://<容器名稱>:<port>`。
+容器名稱由 `service_container_name(應用代碼, 服務, 指紋, 環境)` 決定，指紋＝image digest＋環境變數
+的雜湊（`service_fingerprint`）：只改 DSL 的版本沿用同一個 container；平台代理的 `base_url` 就是
+`http://<容器名稱>:<port>`。正式環境（P5-e1 #139）的名稱是 `jb-one-svc-prod-<雜湊>`、標籤
+`jb-one.environment=production`；測試環境維持 `jb-one-svc-<雜湊>`（P4-f 起的名稱不變，既有 container
+照樣沿用），標籤 `jb-one.environment=test`（P5-e1 之前建立的 container 沒有這個標籤，視為 test）。
 """
 
 from __future__ import annotations
@@ -40,6 +42,7 @@ LABEL_APP = "jb-one.app"
 LABEL_SERVICE = "jb-one.service"
 LABEL_VERSION = "jb-one.app-version-id"
 LABEL_DIGEST = "jb-one.image-digest"
+LABEL_ENVIRONMENT = "jb-one.environment"
 TMPFS_OPTIONS = "rw,nosuid,nodev,noexec,size=64m"
 
 
@@ -61,8 +64,19 @@ def service_fingerprint(image_digest: str, environment: Mapping[str, str]) -> st
     return hashlib.sha256(f"{image_digest}\n{canonical}".encode()).hexdigest()
 
 
-def service_container_name(app_code: str, service: str, fingerprint: str) -> str:
-    """容器名稱（DNS label 安全：小寫英數與 -，29 字）。"""
+def service_container_name(
+    app_code: str, service: str, fingerprint: str, environment: str = "test"
+) -> str:
+    """容器名稱（DNS label 安全：小寫英數與 -；測試 29 字、正式 34 字）。
+
+    測試環境的雜湊輸入與 P4-f 相同（既有 container 名稱不變）；正式環境的雜湊另外包含環境，
+    前綴 `jb-one-svc-prod-`，一眼看得出是正式環境，也不會和測試環境撞名。
+    """
+    if environment == "production":
+        digest = hashlib.sha256(
+            f"production/{app_code}/{service}/{fingerprint}".encode()
+        ).hexdigest()
+        return f"jb-one-svc-prod-{digest[:18]}"
     digest = hashlib.sha256(f"{app_code}/{service}/{fingerprint}".encode()).hexdigest()
     return f"jb-one-svc-{digest[:18]}"
 
@@ -72,7 +86,7 @@ def service_base_url(container_name: str, port: int) -> str:
     return f"http://{container_name}:{port}"
 
 
-CONTAINER_NAME_PATTERN = r"^jb-one-svc-[0-9a-f]{18}$"
+CONTAINER_NAME_PATTERN = r"^jb-one-svc-(?:prod-)?[0-9a-f]{18}$"
 
 
 @dataclass(frozen=True)

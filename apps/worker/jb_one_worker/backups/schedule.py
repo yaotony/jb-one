@@ -17,6 +17,7 @@ from app.core.backup_config import BackupConfig
 OPS_QUEUE = "ops"
 RUN_SCHEDULED_BACKUP = "jb_one.backup.scheduled"
 RUN_BACKUP = "jb_one.backup.run"
+RUN_APP_BACKUP = "jb_one.backup.app_schema"  # 正式部署前的應用 schema 備份（P5-e1 #139）
 BEAT_ENTRY = "platform-database-backup"
 
 

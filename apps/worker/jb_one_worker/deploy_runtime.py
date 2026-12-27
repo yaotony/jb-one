@@ -16,6 +16,12 @@ event loop 裡呼叫（`_async.run_sync` 在測試中會開新執行緒與新 lo
 - `CODE_SERVICE_DATABASE_URL_TEMPLATE`（選填）：服務連應用資料庫的連線字串樣板，見欄位說明；
 - `dispatch_service_deploy(job)`／`dispatch_service_cleanup(job)`：把啟動與清理工作派到 sandbox 佇列
   （測試換成直接在程序內執行）。
+
+正式環境（P5-e1 #139，`jb_one_worker.production`）另外需要：
+- `dispatch_app_backup(job)`：把應用正式 schema 的備份派到 ops 佇列（ops-worker 有 pg_dump 與備份
+  volume），結果從 Redis 讀（`APP_BACKUP_*`）；
+- `PROD_HEALTH_CHECK_RETRIES`、`PROD_HEALTH_CHECK_TIMEOUT_SECONDS`：正式部署的健康檢查
+  （runtime 的應用健康＋各服務的 health_path）。
 """
 
 from __future__ import annotations
@@ -36,6 +42,7 @@ from app.core.database import create_engine, create_session_factory
 ClientFactory = Callable[[], AbstractAsyncContextManager[httpx.AsyncClient]]
 DispatchServiceDeploy = Callable[[dict[str, Any]], None]
 DispatchServiceCleanup = Callable[[dict[str, Any]], None]
+DispatchAppBackup = Callable[[dict[str, Any]], None]
 
 
 class DeployWorkerSettings(DatabaseSettings):
@@ -64,6 +71,22 @@ class DeployWorkerSettings(DatabaseSettings):
     code_service_deploy_timeout_seconds: float = Field(default=600.0, gt=0, le=3600)
     code_service_deploy_poll_seconds: float = Field(default=2.0, gt=0, le=60)
     service_deploy_redis_key_prefix: str = Field(default="jb-one:service-deploys")
+
+    # ---- 正式環境（P5-e1 #139）----
+    prod_health_check_retries: int = Field(
+        default=3, ge=1, le=20, description="正式部署健康檢查的次數（runtime 應用健康與每個服務）"
+    )
+    prod_health_check_timeout_seconds: float = Field(
+        default=60.0, gt=0, le=1800, description="正式部署每次健康檢查的時限（秒）"
+    )
+    app_backup_keep: int = Field(
+        default=10, ge=1, le=1000, description="每個應用保留最近幾份正式 schema 備份"
+    )
+    app_backup_timeout_seconds: float = Field(
+        default=1800.0, gt=0, le=86400, description="等 ops-worker 備份完成的上限（秒）"
+    )
+    app_backup_poll_seconds: float = Field(default=2.0, gt=0, le=60)
+    app_backup_redis_key_prefix: str = Field(default="jb-one:app-backups")
 
     @field_validator("redis_url")
     @classmethod
@@ -126,12 +149,19 @@ def default_dispatch_service_cleanup(job: dict[str, Any]) -> None:
     enqueue_service_cleanup(job)
 
 
+def default_dispatch_app_backup(job: dict[str, Any]) -> None:
+    from jb_one_worker.backups.tasks import enqueue_app_backup
+
+    enqueue_app_backup(job)
+
+
 @dataclass
 class _Overrides:
     settings: DeployWorkerSettings | None = None
     client_factory: ClientFactory | None = None
     dispatch_service_deploy: DispatchServiceDeploy | None = None
     dispatch_service_cleanup: DispatchServiceCleanup | None = None
+    dispatch_app_backup: DispatchAppBackup | None = None
 
 
 _overrides = _Overrides()
@@ -144,18 +174,21 @@ def override_deploy_runtime(
     client_factory: ClientFactory | None = None,
     dispatch_service_deploy: DispatchServiceDeploy | None = None,
     dispatch_service_cleanup: DispatchServiceCleanup | None = None,
+    dispatch_app_backup: DispatchAppBackup | None = None,
 ) -> Iterator[None]:
-    """測試用：在 with 區塊內換掉設定、呼叫 runtime 的 HTTP client 與服務 container 的派送。"""
+    """測試用：在 with 區塊內換掉設定、runtime 的 HTTP client、服務 container 與應用備份的派送。"""
     previous = _Overrides(
         _overrides.settings,
         _overrides.client_factory,
         _overrides.dispatch_service_deploy,
         _overrides.dispatch_service_cleanup,
+        _overrides.dispatch_app_backup,
     )
     _overrides.settings = settings
     _overrides.client_factory = client_factory
     _overrides.dispatch_service_deploy = dispatch_service_deploy
     _overrides.dispatch_service_cleanup = dispatch_service_cleanup
+    _overrides.dispatch_app_backup = dispatch_app_backup
     try:
         yield
     finally:
@@ -163,6 +196,7 @@ def override_deploy_runtime(
         _overrides.client_factory = previous.client_factory
         _overrides.dispatch_service_deploy = previous.dispatch_service_deploy
         _overrides.dispatch_service_cleanup = previous.dispatch_service_cleanup
+        _overrides.dispatch_app_backup = previous.dispatch_app_backup
 
 
 @dataclass
@@ -174,6 +208,7 @@ class DeployResources:
     client_factory: ClientFactory
     dispatch_service_deploy: DispatchServiceDeploy = default_dispatch_service_deploy
     dispatch_service_cleanup: DispatchServiceCleanup = default_dispatch_service_cleanup
+    dispatch_app_backup: DispatchAppBackup = default_dispatch_app_backup
 
 
 @asynccontextmanager
@@ -194,6 +229,7 @@ async def open_deploy_resources() -> AsyncIterator[DeployResources]:
             dispatch_service_cleanup=(
                 _overrides.dispatch_service_cleanup or default_dispatch_service_cleanup
             ),
+            dispatch_app_backup=_overrides.dispatch_app_backup or default_dispatch_app_backup,
         )
     finally:
         await redis.aclose()

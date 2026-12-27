@@ -1,5 +1,6 @@
 "use client";
 
+import { useRuntimeEnvironment } from "./runtime-environment";
 import type {
   Dsl,
   RuntimeListFilterRange,
@@ -236,6 +237,7 @@ export function RuntimeListPage({
   page: Dsl.ListPage;
   clientOptions?: ApiClientOptions;
 }) {
+  const env = useRuntimeEnvironment();
   const router = useRouter();
   const entity = findEntity(manifest, page.entity);
   const [filters, setFilters] = React.useState<Filters>({});
@@ -254,8 +256,8 @@ export function RuntimeListPage({
     filters,
   };
   const records = useLoader(
-    () => listRecords(code, page.entity, query, clientOptions),
-    [code, page.code, appliedQ, pageNo, JSON.stringify(filters)],
+    () => listRecords(code, env, page.entity, query, clientOptions),
+    [code, env, page.code, appliedQ, pageNo, JSON.stringify(filters)],
   );
 
   if (!entity) {
@@ -268,7 +270,7 @@ export function RuntimeListPage({
   }
 
   const columns = page.columns.map((column) => resolveField(entity, column));
-  const newHref = createHref(manifest, code, entity);
+  const newHref = createHref(manifest, code, env, entity);
 
   function changeFilters(next: Filters) {
     setFilters(next);
@@ -285,7 +287,7 @@ export function RuntimeListPage({
     if (!confirm) return;
     setBusy(true);
     setFailure(null);
-    const result = await deleteRecord(code, page.entity, confirm.id, clientOptions);
+    const result = await deleteRecord(code, env, page.entity, confirm.id, clientOptions);
     setBusy(false);
     const title = recordTitle(confirm, entity?.title_field ?? null);
     setConfirm(null);
@@ -392,8 +394,8 @@ export function RuntimeListPage({
             </thead>
             <tbody>
               {state.data.items.map((record) => {
-                const href = rowHref(manifest, code, page.entity, record.id);
-                const edit = editHref(manifest, code, page.entity, record);
+                const href = rowHref(manifest, code, env, page.entity, record.id);
+                const edit = editHref(manifest, code, env, page.entity, record);
                 return (
                   <Tr
                     key={record.id}

@@ -100,8 +100,8 @@ async def load_approvals(
     row: Mapping[str, Any],
     now: datetime,
 ) -> ApprovalData:
-    instances_t = instances_table(ctx.app_code)
-    steps_t = steps_table(ctx.app_code)
+    instances_t = instances_table(ctx.target)
+    steps_t = steps_table(ctx.target)
     record_id: uuid.UUID = row["id"]
     instances = [
         dict(r._mapping)

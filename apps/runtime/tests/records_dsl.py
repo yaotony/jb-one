@@ -9,6 +9,7 @@ from sqlalchemy.dialects import postgresql
 from sqlalchemy.sql import ClauseElement
 
 from jb_one_dsl import ApplicationDsl, load_dsl, mvp_example
+from jb_one_runtime.db import AppTarget
 from jb_one_runtime.records.tables import EntityTable, build_entity_table
 
 APP_CODE = "demo"
@@ -160,7 +161,7 @@ def unit_dsl() -> ApplicationDsl:
 
 
 def entity_table(code: str = "item") -> EntityTable:
-    et = build_entity_table(unit_dsl(), APP_CODE, code)
+    et = build_entity_table(unit_dsl(), AppTarget(APP_CODE), code)
     assert et is not None
     return et
 

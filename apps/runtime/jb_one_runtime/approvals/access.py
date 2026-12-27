@@ -9,13 +9,14 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from jb_one_runtime.approvals.tables import instances_table, steps_table
+from jb_one_runtime.db import AppTarget
 
 
 async def is_approver(
-    conn: AsyncConnection, app_code: str, entity: str, record_id: uuid.UUID, user_id: uuid.UUID
+    conn: AsyncConnection, target: AppTarget, entity: str, record_id: uuid.UUID, user_id: uuid.UUID
 ) -> bool:
-    instances = instances_table(app_code)
-    steps = steps_table(app_code)
+    instances = instances_table(target)
+    steps = steps_table(target)
     stmt = (
         sa.select(sa.literal(1))
         .select_from(steps.join(instances, instances.c.id == steps.c.instance_id))

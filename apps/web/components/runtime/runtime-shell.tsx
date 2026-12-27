@@ -1,6 +1,6 @@
 "use client";
 
-import type { RuntimeManifest, RuntimeMenuLink } from "@jb-one/shared-types";
+import type { RuntimeEnv, RuntimeManifest, RuntimeMenuLink } from "@jb-one/shared-types";
 import Link from "next/link";
 import * as React from "react";
 
@@ -13,7 +13,9 @@ import { describeFailure } from "@/lib/projects-api";
 import { getManifest } from "@/lib/runtime-api";
 import { cn } from "@/lib/utils";
 
+import { appHref, pageHref } from "./navigation";
 import { PageHeading } from "./page-heading";
+import { RuntimeEnvironmentProvider, useRuntimeEnvironment } from "./runtime-environment";
 import { RuntimeDashboardPage } from "./runtime-dashboard";
 import { RuntimeDetailPage } from "./runtime-detail";
 import { RuntimeFormPage } from "./runtime-form";
@@ -30,14 +32,16 @@ function pageTitle(manifest: RuntimeManifest, link: RuntimeMenuLink): string {
   return link.name;
 }
 
-/** 應用執行畫面外殼：測試環境條、應用選單、主區（頁面內容在後續版本提供）。 */
+/** 應用執行畫面外殼：環境標示、應用選單、主區；`environment` 決定打正式或測試環境的 runtime。 */
 export function RuntimeShell({
   code,
+  environment,
   pageCode,
   recordId,
   clientOptions,
 }: {
   code: string;
+  environment: RuntimeEnv;
   pageCode?: string;
   /** 編輯（form 頁）或檢視（detail 頁）的記錄 id。 */
   recordId?: string;
@@ -47,21 +51,46 @@ export function RuntimeShell({
   // 重新整理頁面後 access token 要等 AuthProvider refresh 回來；還在載入且沒有 token 就先等。
   const ready = status !== "loading" || getAccessToken() !== null;
   return (
-    <div className="flex min-h-screen flex-col" data-testid="runtime-shell">
-      <TestEnvironmentBar />
-      {ready ? (
-        <RuntimeContent code={code} pageCode={pageCode} recordId={recordId} clientOptions={clientOptions} />
-      ) : (
-        <main className="p-6">
-          <LoadingState label="正在確認登入狀態…" />
-        </main>
-      )}
-    </div>
+    <RuntimeEnvironmentProvider environment={environment}>
+      <div className="flex min-h-screen flex-col" data-testid="runtime-shell" data-environment={environment}>
+        <EnvironmentBar environment={environment} />
+        {ready ? (
+          <RuntimeContent
+            code={code}
+            environment={environment}
+            pageCode={pageCode}
+            recordId={recordId}
+            clientOptions={clientOptions}
+          />
+        ) : (
+          <main className="p-6">
+            <LoadingState label="正在確認登入狀態…" />
+          </main>
+        )}
+      </div>
+    </RuntimeEnvironmentProvider>
   );
 }
 
-/** 頂部固定的測試環境條：警示色，提醒這裡的資料可能被重設。 */
-function TestEnvironmentBar() {
+/**
+ * 頂部固定的環境條：測試環境用警示色，提醒這裡的資料可能被重設；
+ * 正式環境只放低調的標示（不用警示色）。
+ */
+function EnvironmentBar({ environment }: { environment: RuntimeEnv }) {
+  if (environment === "production") {
+    return (
+      <div
+        role="note"
+        aria-label="環境標示"
+        className="sticky top-0 z-10 flex items-center justify-between gap-3 border-b border-dashed border-rule bg-paper px-4 py-1.5 text-ink-3"
+      >
+        <span>正式環境</span>
+        <Link href="/applications" className="underline">
+          回到 JB One
+        </Link>
+      </div>
+    );
+  }
   return (
     <div
       role="note"
@@ -78,16 +107,18 @@ function TestEnvironmentBar() {
 
 function RuntimeContent({
   code,
+  environment,
   pageCode,
   recordId,
   clientOptions,
 }: {
   code: string;
+  environment: RuntimeEnv;
   pageCode?: string;
   recordId?: string;
   clientOptions?: ApiClientOptions;
 }) {
-  const loader = useLoader(() => getManifest(code, clientOptions), [code]);
+  const loader = useLoader(() => getManifest(code, environment, clientOptions), [code, environment]);
   const state = loader.state;
 
   if (state.status === "loading") {
@@ -100,23 +131,43 @@ function RuntimeContent({
   if (state.status === "error") {
     return (
       <main className="max-w-[640px] p-6">
-        <FailureMessage result={state.result} />
+        <FailureMessage result={state.result} code={code} environment={environment} />
       </main>
     );
   }
   return <RuntimeLayout code={code} pageCode={pageCode} recordId={recordId} manifest={state.data} clientOptions={clientOptions} />;
 }
 
-function FailureMessage({ result }: { result: Extract<Awaited<ReturnType<typeof getManifest>>, { ok: false }> }) {
+function FailureMessage({
+  result,
+  code,
+  environment,
+}: {
+  result: Extract<Awaited<ReturnType<typeof getManifest>>, { ok: false }>;
+  code: string;
+  environment: RuntimeEnv;
+}) {
   if (result.kind === "http" && result.status === 403) {
     return <ErrorState title="你沒有這個應用的使用權限">請聯絡應用負責人指派應用角色。</ErrorState>;
   }
   if (result.kind === "http" && result.status === 404) {
-    return result.error.code === "APP_NOT_FOUND" ? (
-      <ErrorState title="找不到這個應用">請確認網址中的應用代碼是否正確。</ErrorState>
-    ) : (
-      <ErrorState title="這個應用還沒有部署到測試環境">請先到應用程式中心部署一個版本到測試環境。</ErrorState>
-    );
+    if (result.error.code === "APP_NOT_FOUND") {
+      return <ErrorState title="找不到這個應用">請確認網址中的應用代碼是否正確。</ErrorState>;
+    }
+    if (environment === "production") {
+      return (
+        <ErrorState title="這個應用尚未發布">
+          發布後才能在這裡使用。
+          <br />
+          想先試用的話，可以{" "}
+          <Link href={appHref(code, "test")} className="underline">
+            開啟測試環境
+          </Link>
+          （測試環境給 Project 成員驗收用，資料可能被重設）。
+        </ErrorState>
+      );
+    }
+    return <ErrorState title="這個應用還沒有部署到測試環境">請先到應用程式中心部署一個版本到測試環境。</ErrorState>;
   }
   if (result.kind === "network") {
     return <ErrorState title="無法連線到應用執行服務">{describeFailure(result)}</ErrorState>;
@@ -197,9 +248,10 @@ function RuntimeLayout({
 }
 
 function NavLink({ code, link, active }: { code: string; link: RuntimeMenuLink; active: boolean }) {
+  const env = useRuntimeEnvironment();
   return (
     <Link
-      href={`/apps/${encodeURIComponent(code)}/${encodeURIComponent(link.page)}`}
+      href={pageHref(code, env, link.page)}
       aria-current={active ? "page" : undefined}
       className={cn(
         "flex items-center rounded-[var(--radius)] px-3 py-2 whitespace-nowrap transition-colors",

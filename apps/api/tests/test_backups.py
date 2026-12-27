@@ -192,7 +192,12 @@ async def test_scheduled_backup_failure_records_error_and_audit(db: str) -> None
 async def test_unexpected_error_is_recorded_as_failure(db: str) -> None:
     class Exploding(FakeBackupCommands):
         async def dump(
-            self, database_url: str, target: str, *, timeout_seconds: float
+            self,
+            database_url: str,
+            target: str,
+            *,
+            timeout_seconds: float,
+            schema: str | None = None,
         ) -> DumpResult:
             raise RuntimeError("boom")
 

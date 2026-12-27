@@ -194,6 +194,8 @@ runtime 會為每個實體自動建立下列欄位。自訂欄位不能用這些
 
 所有頁面都有 `code`、`type`、`title`，選填 `roles`（只有這些角色看得到；省略表示所有應用角色都看得到）。
 
+頁面代碼 `test` 是保留字（`ref.reserved_page`）：web 的 `/apps/<應用代碼>/test` 是測試環境的入口，正式環境是 `/apps/<應用代碼>`（P5-e1），所以頁面要換一個代碼。
+
 | `type` | 必填 | 選填 |
 |---|---|---|
 | `list` | `entity`、`columns` | `filters`、`search_fields`（只能用 string／text 欄位）、`default_sort`（`{field, direction: asc／desc}`）、`page_size`（5～100）、`actions`（呼叫程式碼服務的按鈕，見「services」） |
@@ -436,7 +438,7 @@ result = check_service_references(dsl_json, manifest_json)   # 同樣回傳 Vali
 下列規則由 `jb_one_dsl` 在 Schema 驗證通過後檢查，錯誤代碼在括號內：
 
 - 各集合內的代碼不可重複：角色、實體、欄位、選項、頁面、Dashboard、widget、狀態、transition、步驟、服務、端點、服務頁面、同一頁的 actions（`ref.duplicate_code`）。
-- 自訂欄位不可使用系統欄位代碼（`ref.reserved_field`）。實體代碼不可使用 runtime 保留的表名（`ref.reserved_entity`）。default 角色最多一個（`ref.multiple_default_roles`）。
+- 自訂欄位不可使用系統欄位代碼（`ref.reserved_field`）。實體代碼不可使用 runtime 保留的表名（`ref.reserved_entity`）。頁面代碼不可是 `test`（`ref.reserved_page`）：web 的 `/apps/<應用代碼>/test` 是測試環境的入口（正式環境是 `/apps/<應用代碼>`），這個代碼會和它衝突。default 角色最多一個（`ref.multiple_default_roles`）。
 - 頁面、索引、條件、Dashboard、transition 引用的欄位必須存在於對應實體（`ref.unknown_field`）。form 與 transition 不可填寫系統欄位（`ref.system_field`）。
 - 頁面、權限、簽核、widget、reference 欄位引用的實體必須存在（`ref.unknown_entity`）。
 - `initial_state`、`from`、`to`、`reject_to`、步驟的 `state`、條件比對的狀態值都必須是已宣告的狀態（`ref.unknown_state`）。
@@ -474,7 +476,7 @@ AI 生成應用時，DSL 不是一次寫完，而是四個 Agent 各交一段**�
 1. **組裝並驗證**：`assemble_dsl()` 把四段片段組成整份 DSL（`dsl_version` 固定 `"1.0"`，`app.code` 一律用 `applications.code`），再跑完整的 `jb_one_dsl.validate()`（含跨段落引用檢查）；不合格 → `AI_DSL_INVALID`。
 2. **建立應用版本**：`create_app_version`（狀態 `validated`），`services`、`git_commit_hash` 沿用目前測試版本。
 3. **檢查資料結構變更**：呼叫 runtime 內部介面的 dry-run；回 `rejected`（有破壞性變更，ADR-0015）→ 版本標 `rejected`、階段失敗（`APP_DEPLOY_REJECTED`，失敗原因 `deploy_rejected`），測試環境維持原版本。
-4. **部署到測試環境**：建 `deployments` 並在同一個 worker 程序內執行到結束；失敗 → `APP_DEPLOY_FAILED`（`deploy_failed`）。成功後對話回「已部署 vN」與測試環境連結 `/apps/{code}`。
+4. **部署到測試環境**：建 `deployments` 並在同一個 worker 程序內執行到結束；失敗 → `APP_DEPLOY_FAILED`（`deploy_failed`）。成功後對話回「已部署 vN」與測試環境連結 `/apps/{code}/test`。
 
 整個流程的錯誤代碼見 [API_SPEC.md](API_SPEC.md)「錯誤碼」。
 

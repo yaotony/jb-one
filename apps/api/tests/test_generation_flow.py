@@ -317,9 +317,9 @@ async def test_confirm_and_continue_generates_and_deploys(world: World) -> None:
     assert release["app_version"] == 1 and release["app_version_id"] == str(version.id)
     assert release["deployment_id"] == str(deployment.id)
     assert release["app_code"] == world.app_code
-    assert release["app_url"] == f"/apps/{world.app_code}"
+    assert release["app_url"] == f"/apps/{world.app_code}/test"
     assert release["artifact"]["kind"] == "app_version"
-    assert release["artifact"]["link"] == f"/apps/{world.app_code}"
+    assert release["artifact"]["link"] == f"/apps/{world.app_code}/test"
 
     # 對話裡有發布階段（A11）的 Agent 訊息，含版本與測試環境連結；之後才是架構設計（A03）的訊息
     agent_messages = [m for m in await world.messages(conversation_id) if m["role"] == "agent"]
@@ -569,6 +569,7 @@ async def test_release_supersedes_deployment_waiting_for_secrets(world: World) -
                 app_version_id=old_version,
                 environment="test",
                 status="waiting_secrets",
+                triggered_by="agent",
                 log=[],
             )
             session.add(waiting)

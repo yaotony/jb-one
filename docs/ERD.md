@@ -1,6 +1,6 @@
 # 資料庫 ERD
 
-反映 Alembic migration `0001`～`0007`、`0009`～`0024`（`database/migrations/versions/`；套用順序 0001～0007 → 0009 → 0011～0016 → 0010 → 0017 → 0018 → 0019 → 0020 → 0021 → 0022 → 0023 → 0024，`0008` 未使用（原本保留給 #69 的 event_outbox，最後接在 main 之後編為 `0019`）；Phase 7 的四個 migration 整合時從 `0008`～`0011` 重編為 `0013`～`0016`）與 ORM（`apps/api/app/models/`）。目前共 **51 張資料表**（不含 Alembic 自己的 `alembic_version`），以 PostgreSQL 實際 `alembic upgrade head` 後的結構核對過。改 schema 一律新增 migration，並同步本文件。
+反映 Alembic migration `0001`～`0007`、`0009`～`0025`（`database/migrations/versions/`；套用順序 0001～0007 → 0009 → 0011～0016 → 0010 → 0017 → 0018 → 0019 → 0020 → 0021 → 0022 → 0023 → 0024 → 0025，`0008` 未使用（原本保留給 #69 的 event_outbox，最後接在 main 之後編為 `0019`）；Phase 7 的四個 migration 整合時從 `0008`～`0011` 重編為 `0013`～`0016`）與 ORM（`apps/api/app/models/`）。目前共 **51 張資料表**（不含 Alembic 自己的 `alembic_version`），以 PostgreSQL 實際 `alembic upgrade head` 後的結構核對過。改 schema 一律新增 migration，並同步本文件。
 
 | migration | 新增 |
 |---|---|
@@ -27,6 +27,7 @@
 | `0022` | `automation_flows`、`automation_flow_versions`、`automation_flow_runs`；`event_outbox.target_flow_id`（自動化流程，P6-b #62） |
 | `0023` | `notification_preferences`、`notification_deliveries`（通知偏好與寄送紀錄，P6-c #63） |
 | `0024` | `security_findings`、`security_exceptions`、`security_settings`（資安掃描閘門，預設門檻 high）；`app_versions.scan_status`（既有資料：沒有程式碼服務的版本 `not_applicable`、其餘 `not_run`）；`agents` 的 A10 改為已實作（P5-c #74） |
+| `0025` | 應用正式環境（P5-e1 #139，ADR-0020；資料表數不變）：`deployments.environment` 加 `production`，新增 `triggered_by`（含回填）、`rollback_reason`、`backup_path`、`release_request_id`，部分唯一索引 `uq_deployments_production_in_progress`；`applications.status` 加 `published`、新增 `published_at`；`app_secrets.environment`，unique 改 `(application_id, environment, name)`；`app_versions.qa_status`。不建 DB 角色 |
 
 ```mermaid
 erDiagram
@@ -73,7 +74,7 @@ erDiagram
     users ||--o{ applications : "owner_id"
     departments ||--o{ applications : "department_id"
     applications ||--o{ app_versions : "application_id"
-    app_versions |o--o{ applications : "test_version_id／current_version_id"
+    app_versions |o--o{ applications : "test_version_id（測試）／current_version_id（正式）"
     agent_tasks |o--o{ app_versions : "source_task_id"
     specifications |o--o{ app_versions : "source_specification_id"
     applications ||--o{ deployments : "application_id"
@@ -400,11 +401,12 @@ SSE 的來源（事件先寫這張表、commit 後才經 Redis 推播）；沒�
 | 欄位 | 型別 | 限制 |
 |---|---|---|
 | `project_id` | uuid | NOT NULL，unique，FK → `projects.id`（CASCADE） |
-| `code` | varchar(40) | NOT NULL，unique，CHECK `^[a-z][a-z0-9_]{1,39}$`；應用代碼＝Gitea repo 名稱＝之後的應用 schema `app_<code>_test` |
+| `code` | varchar(40) | NOT NULL，unique，CHECK `^[a-z][a-z0-9_]{1,39}$`；應用代碼＝Gitea repo 名稱＝應用 schema 名稱的一部分（測試 `app_<code>_test`、正式 `app_<code>`） |
 | `name` | varchar(200) | NOT NULL（預設沿用 Project 名稱） |
-| `status` | varchar(20) | NOT NULL，預設 `draft`，只能是 `draft`／`testing` |
+| `status` | varchar(20) | NOT NULL，預設 `draft`，只能是 `draft`／`testing`／`published`（0025：第一次正式部署成功後；之後測試部署成功，已發布的應用狀態維持 `published`） |
 | `test_version_id` | uuid | 可 NULL，FK → `app_versions.id`（SET NULL）；測試環境目前的版本 |
-| `current_version_id` | uuid | 可 NULL，FK → `app_versions.id`（SET NULL）；預留給正式環境（Phase 5） |
+| `current_version_id` | uuid | 可 NULL，FK → `app_versions.id`（SET NULL）；正式環境目前的版本（0025 起由正式部署與回復切換；之前是預留） |
+| `published_at` | timestamptz | 可 NULL；第一次正式部署成功的時間（0025） |
 | `owner_id` | uuid | NOT NULL，FK → `users.id`（RESTRICT），索引 |
 | `department_id` | uuid | NOT NULL，FK → `departments.id`（RESTRICT），索引 |
 | `gitea_repo` | varchar(200) | 可 NULL，unique；`owner/name`，repo、分支保護、Agent token 都完成才填 |
@@ -426,9 +428,10 @@ SSE 的來源（事件先寫這張表、commit 後才經 Redis 推播）；沒�
 | `source_task_id` | uuid | 可 NULL，FK → `agent_tasks.id`（SET NULL），索引 |
 | `source_specification_id` | uuid | 可 NULL，FK → `specifications.id`（SET NULL），索引 |
 | `created_by` | uuid | 可 NULL，FK → `users.id`（SET NULL），索引 |
-| `services` | jsonb | NOT NULL，預設 `{}`；程式碼服務名稱 → `{kind, image, image_digest, port, health_path, required_secrets, api_service?, build_id}`（P4-f #54：`image` 是以 digest 鎖定的 `repository@sha256:…`，部署一律用它拉取） |
+| `services` | jsonb | NOT NULL，預設 `{}`；程式碼服務名稱 → `{kind, image, image_digest, port, health_path, required_secrets, api_service?, build_id, migrations?}`（P4-f #54；`migrations` 是 P5-e1 起合併 PR 時依 repo 樹寫入的布林：服務目錄有 `migrations/versions/*.py`，正式部署據此擋下，見 [CODE_SERVICES.md](CODE_SERVICES.md)；`image` 是以 digest 鎖定的 `repository@sha256:…`，部署一律用它拉取） |
 | `git_commit_hash` | varchar(64) | 可 NULL；應用 repo 的 main commit（合併 PR 後建正式 image 的那一個） |
 | `scan_status` | varchar(20) | NOT NULL，預設 `not_run`，只能是 `not_run`／`passed`／`failed`／`not_applicable`（0024，P5-c #74）：合併建置的 `trivy_image` 結果；`services` 為空是 `not_applicable`；只改 DSL 沿用測試版本 `services` 的版本沿用那一版的狀態 |
+| `qa_status` | varchar(20) | NOT NULL，預設 `not_run`，只能是 `not_run`／`running`／`passed`／`failed`（0025）：只建欄位，P5-b1 寫入、P5-e2 讀取 |
 
 版本怎麼產生（P4-f #54）：AI 任務的測試環境部署階段合併 PR 後，以 main commit 建正式 image，產生新版本（`dsl`／`dsl_version` 沿用目前測試版本、`services` 鎖每個服務的 digest、`git_commit_hash`、`source_task_id`）。**只改 DSL 的版本不重新 build**：`create_app_version` 沒有帶 `services` 時，`services` 與 `git_commit_hash` 沿用**目前的測試版本**（還沒有測試版本時用最大版本號的那一版），不會沿用到部署失敗被退回的 image。
 
@@ -438,14 +441,20 @@ SSE 的來源（事件先寫這張表、commit 後才經 Redis 推播）；沒�
 |---|---|---|
 | `application_id` | uuid | NOT NULL，FK → `applications.id`（CASCADE）；索引 `(application_id, created_at)` |
 | `app_version_id` | uuid | NOT NULL，FK → `app_versions.id`（RESTRICT），索引 |
-| `environment` | varchar(20) | NOT NULL，預設 `test`，目前只能是 `test`（正式環境 Phase 5 再擴充） |
+| `environment` | varchar(20) | NOT NULL，預設 `test`，只能是 `test`／`production`（0025；正式部署只由 worker 的內部函式建立，沒有公開端點） |
 | `status` | varchar(20) | NOT NULL，預設 `queued`，只能是 `queued`／`running`／`succeeded`／`failed`／`waiting_secrets`（0018：版本缺應用憑證，補齊後改回 `queued`） |
 | `plan`、`log` | jsonb | NOT NULL，預設 `{}`、`[]`；DDL 計畫與執行結果（#82 起 `plan` 是 `{status, operations, destructive, retained, is_rollback, from_app_version_id}`，`log` 每筆 `{at, level, event, message}`，見 `API_SPEC.md`〈部署到測試環境與重設測試資料〉）。`plan.services` 是程式碼服務代理讀的位址表，格式見 [CODE_SERVICES.md](CODE_SERVICES.md)「`deployments.plan.services` 的格式」（P4-f #54 起由部署步驟寫入：`{服務: {kind, image_digest, base_url, port, health_path, status, detail}}`，不含任何環境變數或憑證） |
 | `deployed_by` | uuid | 可 NULL，FK → `users.id`（SET NULL），索引 |
 | `rollback_from` | uuid | 可 NULL，FK → `app_versions.id`（SET NULL）；切回舊版與手動回復（`POST …/environments/test/rollback`）時存「**目前測試版本**的 id」（部署當下的 `applications.test_version_id`）；健康檢查失敗的自動退回存「**失敗的那個版本**」（P4-f #54）；一般部署為 NULL |
+| `triggered_by` | varchar(20) | NOT NULL，只能是 `user`／`agent`／`release`／`auto_rollback`／`maintenance`（0025）：畫面部署 `user`、AI 任務 `agent`、發布核准 `release`、部署失敗的自動回復 `auto_rollback`、維運 `maintenance`。既有資料回填：`rollback_from` 非 NULL 且 `log` 有帶 `failed_deployment_id` 的為 `auto_rollback`，其他有 `deployed_by` 的為 `user`，其餘 `agent` |
+| `rollback_reason` | text | 可 NULL（0025）；回復的原因，自動回復存「錯誤碼：摘要」 |
+| `backup_path` | varchar(500) | 可 NULL（0025）；只有正式部署有值：部署前的應用 schema 備份檔（見 `OPERATIONS.md`「應用正式環境的備份與還原」）；第一次發布 schema 不存在時為 NULL |
+| `release_request_id` | uuid | 可 NULL（0025）；發布申請 id，**沒有 FK**（P5-e2 建表後補） |
 | `started_at`、`completed_at` | timestamptz | 可 NULL |
 
-不建 `app_environments`：環境目前指向哪個版本看 `applications.test_version_id`，部署歷程看這張表（#44）。
+部分唯一索引 `uq_deployments_production_in_progress`（0025）：同一個應用同時只能有一筆 `queued`／`running` 的正式部署（測試部署不受影響）。`rollback_from` 在正式環境的意義同測試環境：切回舊版與手動回復存「**目前正式版本**的 id」，部署當下的自動回復存「**失敗的那個版本**」。
+
+不建 `app_environments`：環境目前指向哪個版本看 `applications.test_version_id`（測試）與 `applications.current_version_id`（正式），部署歷程看這張表（#44）。
 
 ## app_role_assignments（0009）
 
@@ -480,11 +489,12 @@ CHECK：`user_id`、`department_id`、`platform_role_code` 恰好一個有值。
 
 ## app_secrets（0018）
 
-程式碼服務 manifest 宣告的應用憑證（`required_secrets`，例如外部 API key），IT Admin 用 `PUT /applications/{id}/secrets` 填寫（P4-f #54）。沒有 GRANT 給 runtime 角色。
+程式碼服務 manifest 宣告的應用憑證（`required_secrets`，例如外部 API key），IT Admin 用 `PUT /applications/{id}/secrets` 填寫（P4-f #54）。沒有 GRANT 給 runtime 角色。0025 起憑證分環境：測試與正式各一組，正式環境的憑證只注入正式容器。
 
 | 欄位 | 型別 | 限制 |
 |---|---|---|
-| `application_id` | uuid | NOT NULL，FK → `applications.id`（CASCADE）；`(application_id, name)` unique |
+| `application_id` | uuid | NOT NULL，FK → `applications.id`（CASCADE）；`(application_id, environment, name)` unique（0025；之前是 `(application_id, name)`） |
+| `environment` | varchar(20) | NOT NULL，只能是 `test`／`production`，既有資料回填 `test`（0025） |
 | `name` | varchar(64) | NOT NULL，CHECK `^[A-Z][A-Z0-9_]{1,63}$`（保留名稱由 API 擋：`JB_ONE_*`、`DATABASE_URL`、`APP_DB_SCHEMA`、`API_SERVICE_URL`、`PORT`） |
 | `value_ciphertext` | text | NOT NULL；Fernet 密文（金鑰 `SECRETS_ENCRYPTION_KEY`）。只有部署時的 worker 解密，再加密後交給 sandbox-worker 注入 container |
 | `updated_by` | uuid | 可 NULL，FK → `users.id`（SET NULL），索引 |
@@ -885,15 +895,25 @@ migration 0010 建立兩個 PostgreSQL 角色，給 Metadata Runtime（#82）使
 | 角色 | 屬性 | 權限 |
 |---|---|---|
 | `runtime` | LOGIN、**NOINHERIT**、NOSUPERUSER、NOCREATEDB、NOCREATEROLE、NOREPLICATION、NOBYPASSRLS | `CONNECT` 資料庫、`USAGE` schema `public`；`SELECT`：`applications`、`app_versions`、`app_role_assignments`、`departments`、`user_roles`、`roles`；`users` 只有欄位層級的 `SELECT (id, employee_no, username, email, department_id, status, created_at, updated_at)`（沒有 `password_hash`、`external_subject`、`auth_provider`、`password_login_enabled`、`last_login_at`）。沒有 `app_repositories`、`audit_logs`、`llm_calls` 與其他任何表的權限，也不能寫入 |
-| `runtime_admin` | LOGIN、**CREATEROLE**、NOINHERIT、NOSUPERUSER、NOCREATEDB、NOREPLICATION、NOBYPASSRLS | `CONNECT` 資料庫、`CREATE` 資料庫（部署時建立 `app_<code>_test` schema 與應用角色，#82）；**沒有任何資料表權限** |
+| `runtime_admin` | LOGIN、**CREATEROLE**、NOINHERIT、NOSUPERUSER、NOCREATEDB、NOREPLICATION、NOBYPASSRLS | `CONNECT` 資料庫、`CREATE` 資料庫（部署時建立應用 schema 與應用角色：測試 `app_<code>_test`，正式 `app_<code>_owner`、`app_<code>`；#82、P5-e1）；**沒有任何資料表權限** |
 
 - NOINHERIT：#82 把各應用的 NOLOGIN 角色 GRANT 給 `runtime`、`runtime_admin`（`WITH SET TRUE, INHERIT FALSE`）時，只能靠 `SET ROLE` 取得，不會自動繼承全部應用的權限。
+- P5-e1 的 migration 0025 不建任何 DB 角色、也不需要給 `runtime_admin` 額外權限：`CREATEROLE` 自己建立的角色在 PostgreSQL 16 以上自動有 ADMIN OPTION，可再 GRANT 給 `runtime`，預設權限由擁有者角色自己設定。
 - 兩個角色都不 GRANT 給任何人（包含 api、worker 使用的平台擁有者帳號）。
 - 降級：收回上述權限並 `DROP OWNED`；若其他資料庫仍有該角色的權限，`DROP ROLE` 會失敗，migration 只發出 NOTICE 並保留角色。
 
 ## 應用 schema（#82，不屬於 Alembic）
 
-Metadata Runtime 在**部署**時為每個應用建立 PostgreSQL schema `app_<code>_test`（`<code>` 是 `applications.code`）與同名的 NOLOGIN、NOINHERIT 角色；角色是 schema 與所有表的擁有者（Phase 3 的取捨，見 `SECURITY.md`），並以 `WITH SET TRUE, INHERIT FALSE` GRANT 給 `runtime` 與 `runtime_admin`。這些物件由 runtime 依 DSL 管理，**不屬於 Alembic migration**（`alembic check` 不會看到它們）。`public` 對這個 schema 沒有 `USAGE`。
+Metadata Runtime 在**部署**時為每個應用建立 PostgreSQL schema（`<code>` 是 `applications.code`），測試與正式環境各一個：
+
+| 環境 | schema | 角色 |
+|---|---|---|
+| 測試 | `app_<code>_test` | 同名單一角色 `app_<code>_test`（NOLOGIN、NOINHERIT）：schema 與所有表的擁有者，同時是請求角色（Phase 3 的取捨，owner 決定維持，見 `SECURITY.md`）；以 `WITH SET TRUE, INHERIT FALSE` GRANT 給 `runtime` 與 `runtime_admin` |
+| 正式（P5-e1，ADR-0020） | `app_<code>` | **擁有者** `app_<code>_owner`（NOLOGIN、NOINHERIT）：擁有 schema 與所有表，只 GRANT 給 `runtime_admin`（`WITH SET`），**不** GRANT 給 `runtime`，部署時 `SET ROLE` 後做 DDL。**請求角色** `app_<code>`（NOLOGIN、NOINHERIT）：只 GRANT 給 `runtime`（`WITH SET`）；schema `USAGE`、表 `SELECT`／`INSERT`／`UPDATE`／`DELETE`、sequence `USAGE`／`SELECT`，新表靠 `ALTER DEFAULT PRIVILEGES FOR ROLE app_<code>_owner IN SCHEMA app_<code>` 自動授權；`schema_meta` 只有 `SELECT`。兩個角色都在第一次正式部署時由 `runtime_admin` 建立 |
+
+下文的表結構兩個環境相同（正式環境的 `outbox` 事件 `environment` 是 `production`）。
+
+這些物件由 runtime 依 DSL 管理，**不屬於 Alembic migration**（`alembic check` 不會看到它們）。`public` 對這個 schema 沒有 `USAGE`。
 
 **實體表**（每個 DSL 實體一張，表名＝實體代碼，所有識別字都加雙引號）：
 
@@ -921,7 +941,7 @@ DSL 型別 → SQL：`string` → `varchar(max_length 或 255)`、`text` → `te
 | `record_history` | 異動紀錄：`id`（bigserial）、`entity`、`record_id`、`action`（`create`／`update`／`delete`／`transition`／`submit`／`approve`／`reject`）、`actor_id`、`from_state`、`to_state`、`changes`（jsonb）、`comment`、`created_at`；v2 加 `transition`、`step_code`；索引 `(entity, record_id, created_at)` |
 | `outbox` | 事件 outbox（簽核引擎在同一個交易寫入，事件型別與 payload 見 API_SPEC「簽核引擎」）：`id`（bigserial）、`event_type`、`payload`（jsonb）、`created_at`、`published_at`、`attempts`；部分索引 `(id) WHERE published_at IS NULL`。發送程序（轉給 n8n）尚未實作 |
 
-**`physical` 登錄表**（`schema_meta.physical`）記錄 schema 裡實際存在的表、欄位與索引，planner 以它（而不是 DSL）判斷哪些已建立；**被移除的欄位保留在裡面**（不實際 DROP）：
+**`physical` 登錄表**（`schema_meta.physical`）記錄 schema 裡實際存在的表、欄位與索引，planner 以它（而不是 DSL）判斷哪些已建立；**被移除的欄位保留在裡面**（不實際 DROP；正式環境另外保留被拿掉的實體、enum 選項與簽核狀態，記在部署計畫的 `retained`）：
 
 ```json
 {"tables": {"work_request": {"columns": {"title": {"type": "string", "sql": "varchar(200)", "reference": null}}}},
@@ -930,7 +950,7 @@ DSL 型別 → SQL：`string` → `varchar(max_length 或 255)`、`text` → `te
 
 系統索引不記在 `indexes`；`indexes` 只記從 DSL 產生的 `ix_`／`ux_`。
 
-**重設測試資料**：清空 schema 內除 `schema_meta` 以外所有表（含被移除但保留的實體表）的資料並重設序列，保留結構與 `schema_meta`。
+**重設測試資料**（只對測試環境；正式環境沒有這條退路，ADR-0020）：清空 schema 內除 `schema_meta` 以外所有表（含被移除但保留的實體表）的資料並重設序列，保留結構與 `schema_meta`。
 
 ## 平台 schema、應用 schema 與資料庫角色的關係
 
@@ -943,14 +963,14 @@ flowchart LR
         P2["users（只開 8 個非敏感欄位）"]
         P3["deployments／app_repositories／app_secrets<br/>audit_logs…（runtime 沒有權限）"]
     end
-    subgraph app["應用 schema app_#lt;code#gt;_test（runtime 部署時建立，不在 Alembic）"]
+    subgraph app["應用 schema app_#lt;code#gt;_test／app_#lt;code#gt;（runtime 部署時建立，不在 Alembic）"]
         A1["實體表（DSL 的 entities）"]
         A2["固定表：schema_meta／approval_instances／approval_steps／record_history／outbox"]
     end
     owner["平台擁有者帳號<br/>（api、worker、migrate）"]
     rt["runtime（LOGIN、NOINHERIT）<br/>唯讀 public 的身分資料"]
     adm["runtime_admin（LOGIN、CREATEROLE、NOINHERIT）<br/>只有 CREATE ON DATABASE"]
-    role["應用角色 app_#lt;code#gt;_test（NOLOGIN、NOINHERIT）<br/>＝同名 schema 與其中所有表的擁有者"]
+    role["測試：應用角色 app_#lt;code#gt;_test（NOLOGIN、NOINHERIT）<br/>＝同名 schema 與所有表的擁有者，也是請求角色<br/>正式：擁有者 app_#lt;code#gt;_owner（只給 runtime_admin）<br/>＋請求角色 app_#lt;code#gt;（只給 runtime，只有 DML）"]
     owner -->|"讀寫"| P1
     owner --> P3
     rt -->|"SELECT"| P1
@@ -962,6 +982,6 @@ flowchart LR
     role -->|"擁有"| A2
 ```
 
-- 應用角色用 `GRANT "app_<code>_test" TO runtime／runtime_admin WITH SET TRUE, INHERIT FALSE` 交給兩個 runtime 角色，所以只能 `SET ROLE`，不會自動繼承；讀寫應用資料一律先切成應用角色，連線還回連線池前 `RESET ROLE`（`apps/runtime/jb_one_runtime/db.py`）。
+- 測試環境的應用角色用 `GRANT "app_<code>_test" TO runtime／runtime_admin WITH SET TRUE, INHERIT FALSE` 交給兩個 runtime 角色；正式環境的擁有者 `app_<code>_owner` 只交給 `runtime_admin`、請求角色 `app_<code>` 只交給 `runtime`（所以 runtime 不能 `SET ROLE` 成擁有者，請求處理做不了 DDL）。都只能 `SET ROLE`，不會自動繼承；讀寫應用資料一律先切成應用角色，連線還回連線池前 `RESET ROLE`（`apps/runtime/jb_one_runtime/db.py`）。
 - 平台庫的資料（哪個應用、哪個版本、誰有哪個應用角色、部門與使用者）由 `runtime` 在切換角色**之前**唯讀查詢；沒有任何 migration 把 `public` 的平台表權限授予應用角色。
-- 部署（`runtime_admin`）：第一次部署建角色與 schema，再切成應用角色建表與寫 `schema_meta`；之後的部署都在應用角色底下執行 DDL。
+- 部署（`runtime_admin`）：第一次部署建角色與 schema，再切成應用角色（正式環境是擁有者角色）建表與寫 `schema_meta`；之後的部署都在該角色底下執行 DDL。正式環境第一次部署另有 `grant_privileges` 操作：設定 `ALTER DEFAULT PRIVILEGES`（新表自動授權給請求角色），並收回請求角色對 `schema_meta` 的寫入。

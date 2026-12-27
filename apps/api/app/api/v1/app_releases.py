@@ -4,7 +4,11 @@
   `applications.manage`）建立一筆 `rollback_from` 的部署（#82 的部署流程，含程式碼服務 container）。
 - 版本比較：`GET /applications/{id}/versions/compare?from=&to=`（看得到應用就能比）。
 - 正式發布：`POST /applications/{id}/publish` 固定 501（ADR-0008：Phase 5 才有正式環境與核准流程）。
-- 應用憑證：`GET|PUT /applications/{id}/secrets`；回應只有名稱與是否已設定，沒有值。
+- 應用憑證：`GET|PUT /applications/{id}/secrets?environment=test|production`（預設 `test`，
+  P5-e1 #139）；回應只有名稱與是否已設定，沒有值。
+
+正式環境的部署與回復**沒有**公開端點（ADR-0008、ADR-0020），只由 `jb_one_worker.production` 的
+內部函式建立；發布申請與核准在 P5-e2。
 """
 
 from __future__ import annotations
@@ -25,6 +29,7 @@ from app.schemas.application import (
     DeploymentCreate,
     DeploymentData,
     RollbackRequest,
+    SecretEnvironment,
     VersionCompareData,
 )
 from app.schemas.common import ErrorCode, ErrorResponse, SuccessResponse
@@ -166,14 +171,17 @@ async def publish_application(
     responses=_errors(401, 403, 404),
 )
 async def list_application_secrets(
-    application_id: uuid.UUID, current: CurrentUserDep, session: SessionDep
+    application_id: uuid.UUID,
+    current: CurrentUserDep,
+    session: SessionDep,
+    environment: SecretEnvironment = "test",
 ) -> SuccessResponse[AppSecretsData]:
-    """應用憑證的名稱、需要它的服務、是否已設定（**不回值**）。
+    """應用憑證的名稱、需要它的服務、是否已設定（**不回值**）；`environment` 預設 `test`。
 
     Project owner、`applications.manage` 或 `app_secrets.manage` 可以看。
     """
     access = await visible_application(session, current, application_id=application_id)
-    return SuccessResponse(data=await get_app_secrets(session, current, access))
+    return SuccessResponse(data=await get_app_secrets(session, current, access, environment))
 
 
 @router.put(
@@ -188,15 +196,17 @@ async def update_application_secrets(
     current: CurrentUserDep,
     session: SessionDep,
     audit: AuditDep,
+    environment: SecretEnvironment = "test",
 ) -> SuccessResponse[AppSecretsData]:
-    """設定（值）或刪除（`null`）應用憑證；只有 `app_secrets.manage`（IT Admin）可以改。
+    """設定（值）或刪除（`null`）某個環境的應用憑證（`environment` 預設 `test`）；只有
+    `app_secrets.manage`（IT Admin）可以改。
 
-    值加密後存放，回應與稽核只有名稱。需要的憑證補齊後，停在「等待憑證」的部署自動重新排入
-    （AI 任務在等的就讓任務接續）。
+    值加密後存放，回應與稽核只有名稱。需要的憑證補齊後，停在「等待憑證」的部署（同一個環境）
+    自動重新排入（AI 任務在等的就讓任務接續）。
     """
     access = await visible_application(session, current, application_id=application_id)
     plan = await update_app_secrets(
-        session, audit, current, access, request.app.state.secret_cipher, payload
+        session, audit, current, access, request.app.state.secret_cipher, payload, environment
     )
     await publish_events(request.app.state.redis.client, plan.events)
 
@@ -213,4 +223,4 @@ async def update_application_secrets(
     if failed:
         await mark_resume_failed(session, failed)
     access = await visible_application(session, current, application_id=application_id)
-    return SuccessResponse(data=await get_app_secrets(session, current, access))
+    return SuccessResponse(data=await get_app_secrets(session, current, access, environment))

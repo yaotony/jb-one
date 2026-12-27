@@ -174,6 +174,21 @@ async def assigned_application_ids(
     return select(AppRoleAssignment.application_id).where(or_(*conditions))
 
 
+def published_with_default_role() -> ColumnElement[bool]:
+    """已發布、而且正式版本的 DSL 有 `default: true` 角色的應用（所有啟用中的使用者都有角色）。"""
+    return Application.current_version_id.in_(
+        select(AppVersion.id).where(AppVersion.dsl["roles"].contains([{"default": True}]))
+    )
+
+
+async def my_application_ids(session: AsyncSession, current: CurrentUser) -> ColumnElement[bool]:
+    """「我的應用」（P5-e1 #139）：有明確的應用角色指派，或已發布且我有 DSL 的預設角色。"""
+    return or_(
+        Application.id.in_(await assigned_application_ids(session, current)),
+        published_with_default_role(),
+    )
+
+
 async def application_visibility(
     session: AsyncSession, current: CurrentUser
 ) -> ColumnElement[bool] | None:
@@ -281,13 +296,18 @@ async def serialize_applications(
             .group_by(AppVersion.application_id)
         )
     }
-    test_version_ids = {a.test_version_id for a in applications if a.test_version_id is not None}
-    test_versions: dict[uuid.UUID, int] = {}
-    if test_version_ids:
-        test_versions = {
+    pointer_ids = {
+        version_id
+        for a in applications
+        for version_id in (a.test_version_id, a.current_version_id)
+        if version_id is not None
+    }
+    pointer_versions: dict[uuid.UUID, int] = {}
+    if pointer_ids:
+        pointer_versions = {
             version_id: version
             for version_id, version in await session.execute(
-                select(AppVersion.id, AppVersion.version).where(AppVersion.id.in_(test_version_ids))
+                select(AppVersion.id, AppVersion.version).where(AppVersion.id.in_(pointer_ids))
             )
         }
     # 每個應用 environment=test 最新一筆部署（created_at 新到舊，同時間用 id 決定）
@@ -298,6 +318,28 @@ async def serialize_applications(
             .where(Deployment.application_id.in_(ids), Deployment.environment == "test")
             .order_by(Deployment.application_id, Deployment.created_at.desc(), Deployment.id)
             .ext(distinct_on(Deployment.application_id))
+        )
+    }
+    # 正式環境（P5-e1 #139）：最新一筆正式部署的狀態，與最後一次成功的完成時間
+    production_status = {
+        application_id: status
+        for application_id, status in await session.execute(
+            select(Deployment.application_id, Deployment.status)
+            .where(Deployment.application_id.in_(ids), Deployment.environment == "production")
+            .order_by(Deployment.application_id, Deployment.created_at.desc(), Deployment.id)
+            .ext(distinct_on(Deployment.application_id))
+        )
+    }
+    production_deployed_at = {
+        application_id: completed_at
+        for application_id, completed_at in await session.execute(
+            select(Deployment.application_id, func.max(Deployment.completed_at))
+            .where(
+                Deployment.application_id.in_(ids),
+                Deployment.environment == "production",
+                Deployment.status == "succeeded",
+            )
+            .group_by(Deployment.application_id)
         )
     }
     items: list[ApplicationData] = []
@@ -318,13 +360,21 @@ async def serialize_applications(
                 ),
                 test_version_id=application.test_version_id,
                 test_version=(
-                    test_versions.get(application.test_version_id)
+                    pointer_versions.get(application.test_version_id)
                     if application.test_version_id
                     else None
                 ),
                 latest_version=latest_versions.get(application.id),
                 test_environment_status=test_status.get(application.id),
                 current_version_id=application.current_version_id,
+                current_version=(
+                    pointer_versions.get(application.current_version_id)
+                    if application.current_version_id
+                    else None
+                ),
+                published_at=application.published_at,
+                production_environment_status=production_status.get(application.id),
+                production_deployed_at=production_deployed_at.get(application.id),
                 gitea_repo=application.gitea_repo,
                 repo=_repo_data(repos.get(application.id)),
                 can_manage=access.can_manage,
@@ -358,6 +408,7 @@ async def serialize_versions(
             services=version.services,
             git_commit_hash=version.git_commit_hash,
             scan_status=version.scan_status,
+            qa_status=version.qa_status,
             created_at=version.created_at,
         )
         for version in versions
@@ -378,7 +429,10 @@ async def serialize_deployments(
             deployed_by=_user_ref(
                 users.get(deployment.deployed_by) if deployment.deployed_by else None
             ),
+            triggered_by=deployment.triggered_by,
             rollback_from=deployment.rollback_from,
+            rollback_reason=deployment.rollback_reason,
+            backup_path=deployment.backup_path,
             started_at=deployment.started_at,
             completed_at=deployment.completed_at,
             created_at=deployment.created_at,

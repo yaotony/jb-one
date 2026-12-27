@@ -185,7 +185,7 @@ describe("RuntimeFormPage（新增）", () => {
     const option = await screen.findByRole("option", { name: /wang・E002・資訊部/ });
     const searches = requestsTo(fetchImpl, "GET", "/directory/users");
     expect(searches[searches.length - 1]!.url.searchParams.get("q")).toBe("wa");
-    expect(searches[0]!.url.searchParams.get("env")).toBe("test");
+    expect(searches[0]!.url.searchParams.has("env")).toBe(false);
 
     await userEvent.click(option);
     expect(screen.queryByRole("listbox")).not.toBeInTheDocument();

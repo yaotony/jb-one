@@ -102,7 +102,7 @@ _避免使用_：上線（容易和「平台正式上線」混淆）。
 
 ## 回復
 
-把環境退回先前的版本。正式環境（Phase 5）退回上一個已發布的版本；Phase 4 已經有的是測試環境：手動切回任一舊的 `app_versions`（`POST /applications/{id}/environments/test/rollback`），以及部署健康檢查失敗時的「自動退回」。
+把環境退回先前的版本。測試環境：手動切回任一舊的 `app_versions`（`POST /applications/{id}/environments/test/rollback`），以及部署健康檢查失敗時的「自動退回」。正式環境（P5-e1）：內部函式 `rollback_production` 把 `current_version_id` 切回曾在正式環境成功過的版本，以及正式部署當下失敗的「自動退回」；**只切版本指標與程式碼服務的 image，不還原資料**（ADR-0020）。
 
 _避免使用_：Rollback（中文文件裡統一用「回復」，API 路徑維持 `/rollback`）。
 
@@ -124,7 +124,7 @@ DSL `permissions` 的 `scope`，決定使用者對某個實體「哪幾筆記錄
 
 ## 應用 schema
 
-Metadata Runtime 為每個應用、每個環境建立的 PostgreSQL schema（測試環境叫 `app_<code>_test`），裡面放實體資料表、簽核紀錄、異動紀錄與 outbox。只有該應用專屬的 DB Role 能存取。由 runtime 依 DSL 管理，不屬於 Alembic migration。見 ADR-0001、ADR-0016。
+Metadata Runtime 為每個應用、每個環境建立的 PostgreSQL schema（測試環境叫 `app_<code>_test`，正式環境叫 `app_<code>`），裡面放實體資料表、簽核紀錄、異動紀錄與 outbox。只有該應用專屬的 DB Role 能存取（測試環境一個角色，正式環境拆成擁有者角色與請求角色）。由 runtime 依 DSL 管理，不屬於 Alembic migration。見 ADR-0001、ADR-0016。
 
 ## 實體登錄表（physical）
 
@@ -132,7 +132,7 @@ Metadata Runtime 為每個應用、每個環境建立的 PostgreSQL schema（測
 
 ## 內部介面
 
-Metadata Runtime 的 `/runtime/internal/*` 端點（部署、重設測試資料），只給平台後端（worker、api）在內部網路用共享密鑰 `RUNTIME_INTERNAL_SECRET` 呼叫，使用者的登入 token 不能用。正式環境的反向代理必須擋下它。和給瀏覽器用的 `/runtime/apps/*` 是兩回事。見 ADR-0016、`docs/SECURITY.md`。
+Metadata Runtime 的 `/runtime/internal/*` 端點（部署、重設測試資料、使用者待簽彙總、應用健康），只給平台後端（worker、api）在內部網路用共享密鑰 `RUNTIME_INTERNAL_SECRET` 呼叫，使用者的登入 token 不能用。正式環境的 Nginx 擋下它。和給瀏覽器用的 `/runtime/prod/apps/*`、`/runtime/test/apps/*` 是兩回事。見 ADR-0016、`docs/SECURITY.md`。
 
 ## 測試環境
 
@@ -140,19 +140,33 @@ Metadata Runtime 的 `/runtime/internal/*` 端點（部署、重設測試資料�
 
 _避免使用_：預覽環境、staging。
 
+## 正式環境
+
+Application 給一般使用者實際使用的執行環境：`/apps/<應用代碼>`（web）與 `/runtime/prod/apps/<應用代碼>/...`（runtime），讀 `applications.current_version_id` 指向的版本，資料在正式 schema `app_<code>`，與測試環境各有自己的 schema、資料庫角色、應用憑證與簽章金鑰，但共用 `app_role_assignments`。第一次正式部署成功後應用狀態是 `published`（`published_at`）。正式環境的資料結構只做加法且永不 DROP、沒有「重設資料」這條退路（ADR-0020）；部署前一律先做應用備份，部署與回復只由平台內部函式（`deploy_production`、`rollback_production`）觸發，沒有公開 API，也不是 AI 能做的事（ADR-0008）。見 `docs/ARCHITECTURE.md`「應用正式環境」。
+
+_避免使用_：生產環境、上線環境（「上線」容易和「平台正式上線」混淆）。
+
+## 應用備份
+
+每次部署到正式環境（含回復）在套用任何 DDL 之前，對該應用的正式 schema 做的 `pg_dump`，檔案在 `<BACKUP_DIR>/apps/<應用代碼>/<部署 id>.dump`，路徑記在 `deployments.backup_path`；備份失敗就不部署，每個應用保留最近 `APP_BACKUP_KEEP` 份。它是給資料損毀這類災難人工還原用的，平台不會自動用它還原（回復不還原資料）；步驟見 `docs/OPERATIONS.md`「應用正式環境的備份與還原」。和平台資料庫的每日備份（`backup_runs`）是兩套。
+
+## 請求角色與擁有者角色
+
+正式環境把應用 schema 的 DB Role 拆成兩個（ADR-0020）：**擁有者角色** `app_<code>_owner` 擁有 schema 與所有表，只在部署時由 `runtime_admin` 切換過去做 DDL；**請求角色** `app_<code>` 只有 DML 權限（SELECT／INSERT／UPDATE／DELETE），runtime 處理請求時切換成它，所以請求處理即使有 SQL 注入也做不了 DDL。測試環境維持單一角色 `app_<code>_test`（同時是擁有者與請求角色，owner 決定）。
+
 ## 合併閘門
 
 AI 任務的「測試環境部署」階段合併 PR 之前的條件。Phase 4 只有一條：每個服務最近一次建置 passed，而且建置的 commit 就是 feature branch 目前的 head；通過後平台用 Gitea 管理 token 合併。Phase 5 在同一個位置加 QA 與資安閘門（ADR-0006）。見 `docs/CODE_SERVICES.md`「合併與部署」。
 
 ## 應用憑證
 
-程式碼服務需要、但不能寫進程式碼的外部憑證（例如 ERP 的 API key），名稱在 manifest 的 `required_secrets` 宣告，值由 IT Admin（`app_secrets.manage`）在平台填寫（`PUT /applications/{id}/secrets`）、加密存在 `app_secrets`，部署時才注入「宣告了它的那個服務」的 container；Agent 與任何 API 回應、稽核、日誌都看不到值，只有名稱。缺少時部署停在「等待憑證」（`deployments.status=waiting_secrets`），補齊後自動重新部署。
+程式碼服務需要、但不能寫進程式碼的外部憑證（例如 ERP 的 API key），名稱在 manifest 的 `required_secrets` 宣告，值由 IT Admin（`app_secrets.manage`）在平台填寫（`PUT /applications/{id}/secrets`）、加密存在 `app_secrets`，部署時才注入「宣告了它的那個服務」的 container（測試與正式環境各有一組憑證，只注入同一個環境的 container）；Agent 與任何 API 回應、稽核、日誌都看不到值，只有名稱。缺少時部署停在「等待憑證」（`deployments.status=waiting_secrets`），補齊後自動重新部署。
 
 _避免使用_：密碼、環境變數（指這個概念時）。
 
 ## 自動退回
 
-部署到測試環境時，新版本的程式碼服務起不來或沒通過健康檢查，平台自動建立一筆 `rollback_from` 的部署，把測試環境切回上一版（`applications.test_version_id` 本來就沒有切換）。手動切回舊版叫「回復」（`POST /applications/{id}/environments/test/rollback`）。
+部署時，新版本的程式碼服務起不來或沒通過健康檢查，平台自動建立一筆 `rollback_from` 的部署，把環境切回上一版（測試環境的 `applications.test_version_id`、正式環境的 `current_version_id` 本來就沒有切換）。正式環境的自動退回在 schema 套用之後任何一步失敗都會觸發（`triggered_by=auto_rollback`），第一次發布沒有上一版時只標失敗。手動切回舊版叫「回復」（`POST /applications/{id}/environments/test/rollback`）。
 
 ## 簽核
 

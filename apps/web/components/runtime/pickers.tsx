@@ -1,5 +1,6 @@
 "use client";
 
+import { useRuntimeEnvironment } from "./runtime-environment";
 import type { RuntimeDirectoryUser, RuntimeManifest, RuntimeRecord } from "@jb-one/shared-types";
 import * as React from "react";
 
@@ -215,12 +216,13 @@ function userOption(user: RuntimeDirectoryUser): ComboboxOption {
 
 /** 使用者選擇器：打名錄 API（只回 name、employee_no、部門）。 */
 export function UserPicker({ code, clientOptions, ...props }: PickerProps) {
+  const env = useRuntimeEnvironment();
   const search = React.useCallback(
     async (text: string) => {
-      const result = await searchDirectoryUsers(code, { q: text, limit: 20 }, clientOptions);
+      const result = await searchDirectoryUsers(code, env, { q: text, limit: 20 }, clientOptions);
       return result.ok ? result.data.map(userOption) : null;
     },
-    [code, clientOptions],
+    [code, env, clientOptions],
   );
   return <Combobox {...props} search={search} placeholder={props.placeholder ?? "輸入姓名或員編搜尋"} />;
 }
@@ -238,6 +240,7 @@ export function ReferencePicker({
   clientOptions,
   ...props
 }: PickerProps & { manifest: RuntimeManifest; refEntity: string }) {
+  const env = useRuntimeEnvironment();
   const entity = findEntity(manifest, refEntity);
   const canRead = entity?.actions.includes("read") === true;
   const titleField = entity?.title_field ?? null;
@@ -245,14 +248,14 @@ export function ReferencePicker({
     async (text: string) => {
       // 被參照實體沒有 title_field 時後端不接受 q（422），只列第一頁。
       const query = titleField ? { q: text, page_size: 20 } : { page_size: 20 };
-      const result = await listRecords(code, refEntity, query, clientOptions);
+      const result = await listRecords(code, env, refEntity, query, clientOptions);
       if (!result.ok) return null;
       return result.data.items.map((record) => {
         const label = referenceLabel(record, titleField);
         return { key: record.id, label, node: <>{label}</> };
       });
     },
-    [code, refEntity, titleField, clientOptions],
+    [code, env, refEntity, titleField, clientOptions],
   );
   if (!canRead) {
     return (
@@ -294,7 +297,8 @@ export function DepartmentSelect({
   describedBy?: string;
   emptyLabel?: string;
 }) {
-  const departments = useLoader(() => listDirectoryDepartments(code, clientOptions), [code]);
+  const env = useRuntimeEnvironment();
+  const departments = useLoader(() => listDirectoryDepartments(code, env, clientOptions), [code, env]);
   const list = departments.state.status === "ready" ? departments.state.data : [];
   return (
     <Select

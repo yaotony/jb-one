@@ -18,6 +18,7 @@ from typing import Any
 
 from jb_one_dsl import SYSTEM_FIELD_TYPES, ApplicationDsl
 from jb_one_dsl.v1_0 import models as m
+from jb_one_runtime.contracts import Environment
 from jb_one_runtime.identity import DepartmentRef, RoleRef
 
 _ACTION_ORDER = ("create", "read", "update", "delete")
@@ -120,6 +121,7 @@ def build_manifest(
     *,
     code: str,
     name: str,
+    environment: Environment,
     version_id: uuid.UUID,
     version: int,
     dsl_version: str,
@@ -137,7 +139,7 @@ def build_manifest(
     }
     return {
         "app": {"code": code, "name": name, "description": dsl.app.description},
-        "environment": "test",
+        "environment": environment,
         "version": {"id": str(version_id), "version": version, "dsl_version": dsl_version},
         "user": {
             "id": str(user_id),

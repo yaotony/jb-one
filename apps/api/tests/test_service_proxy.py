@@ -105,6 +105,7 @@ async def deploy(
             app_version_id=version_id,
             environment="test",
             status=status,
+            triggered_by="user",
             plan=PLAN if plan is None else plan,
             deployed_by=created_by,
             completed_at=completed_at or datetime.now(UTC),

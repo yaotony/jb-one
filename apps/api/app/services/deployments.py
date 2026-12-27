@@ -12,6 +12,9 @@
   改成 failed（記「已由新的部署取代」），免得補齊憑證後又把舊版本部署上去。
 - 重設測試資料（`reset_test_data`）：api 直接呼叫 runtime 的內部介面（Bearer 內部密鑰），
   成功與失敗都寫稽核 `application.test_data_reset`。
+- 環境（P5-e1 #139）：這裡只建立**測試環境**的部署（`triggered_by` 依呼叫端：畫面 `user`、
+  AI 任務 `agent`）；「進行中」只看同一個環境，正式部署進行中不會擋測試環境的部署。正式部署
+  沒有公開端點，由 `jb_one_worker.production` 建立。
 """
 
 from __future__ import annotations
@@ -77,12 +80,13 @@ def log_entry(level: str, event: str, message: str, **extra: Any) -> dict[str, A
 
 
 async def _ensure_no_deployment_in_progress(
-    session: AsyncSession, application_id: uuid.UUID
+    session: AsyncSession, application_id: uuid.UUID, environment: str = "test"
 ) -> None:
     running = await session.scalar(
         select(Deployment.id)
         .where(
             Deployment.application_id == application_id,
+            Deployment.environment == environment,
             Deployment.status.in_(IN_PROGRESS_STATUSES),
         )
         .limit(1)
@@ -143,6 +147,7 @@ async def prepare_test_deployment(
     deployed_by: uuid.UUID | None,
     message: str,
     rollback: bool = False,
+    triggered_by: str = "user",
 ) -> tuple[Deployment, list[TaskEvent]]:
     """建立 `queued` 的測試環境部署（api 的 `create_deployment` 與 worker 共用；不 commit）。
 
@@ -187,6 +192,7 @@ async def prepare_test_deployment(
         app_version_id=version.id,
         environment="test",
         status="queued",
+        triggered_by=triggered_by,
         deployed_by=deployed_by,
         rollback_from=rollback_from,
         log=[log_entry("info", "queued", message)],
@@ -196,8 +202,10 @@ async def prepare_test_deployment(
     return deployment, superseded
 
 
-async def supersede_waiting(session: AsyncSession, application_id: uuid.UUID) -> list[TaskEvent]:
-    """同應用還在等憑證的部署改成 failed（被新的部署取代）。不 commit。
+async def supersede_waiting(
+    session: AsyncSession, application_id: uuid.UUID, environment: str = "test"
+) -> list[TaskEvent]:
+    """同應用、同環境還在等憑證的部署改成 failed（被新的部署取代）。不 commit。
 
     AI 任務的「測試環境部署」階段若正在等這筆部署，階段與父任務一起改成 failed（不然會永遠等下去）；
     回傳要推播的 `task.status` 事件（呼叫端 commit 後推播）。
@@ -206,7 +214,11 @@ async def supersede_waiting(session: AsyncSession, application_id: uuid.UUID) ->
 
     waiting = await session.scalars(
         select(Deployment)
-        .where(Deployment.application_id == application_id, Deployment.status == "waiting_secrets")
+        .where(
+            Deployment.application_id == application_id,
+            Deployment.environment == environment,
+            Deployment.status == "waiting_secrets",
+        )
         .with_for_update()
     )
     events: list[TaskEvent] = []

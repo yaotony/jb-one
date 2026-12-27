@@ -95,6 +95,8 @@ RESERVED_ENTITY_CODES = (
     "outbox",
     "schema_meta",
 )
+# web 的路由用掉的頁面代碼：`/apps/{代碼}/test/...` 是測試環境入口（P5-e1 #139）
+RESERVED_PAGE_CODES = ("test",)
 WITHIN_VALUES = ("today", "this_week", "this_month", "this_year", "last_7_days", "last_30_days")
 
 _PATH_PARAM = re.compile(r"\{([a-z][a-z0-9_]*)\}")
@@ -242,6 +244,13 @@ class _Checker:
         self.check_permissions()
         self.unique((p.code for p in dsl.pages), ("pages",), "code", "頁面")
         for i, page in enumerate(dsl.pages):
+            if page.code in RESERVED_PAGE_CODES:
+                self.add(
+                    ("pages", i, "code"),
+                    "ref.reserved_page",
+                    f"{page.code!r} 是保留的頁面代碼：網址 /apps/<應用代碼>/{page.code} "
+                    "是測試環境的入口，頁面請換一個代碼",
+                )
             self.check_page(page, ("pages", i))
         for i, item in enumerate(dsl.menu):
             self.check_menu_item(item, ("menu", i))

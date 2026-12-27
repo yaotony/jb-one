@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from jb_one_dsl import ApplicationDsl
 from jb_one_runtime.api.apps import authenticate, load_application
 from jb_one_runtime.cache import AppEntry
+from jb_one_runtime.db import AppTarget
 from jb_one_runtime.errors import ErrorCode, RuntimeAppError
 from jb_one_runtime.identity import resolve_app_roles
 from jb_one_runtime.records import directory
@@ -41,6 +42,11 @@ class RequestContext:
     @property
     def app_code(self) -> str:
         return self.entry.code
+
+    @property
+    def target(self) -> AppTarget:
+        """這個請求的應用 schema 與請求角色（環境由路由前綴決定）。"""
+        return AppTarget(self.entry.code, self.entry.environment)
 
     @property
     def has_roles(self) -> bool:

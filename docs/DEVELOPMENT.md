@@ -106,8 +106,11 @@ runtime 是獨立的 FastAPI 服務（compose 服務 `runtime`，開發時 `127.
 make import-example-dsl PROJECT_ID=<project uuid>   # 建立應用版本 v1（見下方）
 # 瀏覽器：應用程式中心 → 這個應用 → 「版本」分頁 → v1 的「部署到測試環境」→ 確認
 #   部署由 worker 執行，狀態面板每 2 秒輪詢 GET /api/v1/deployments/{id}，成功後應用狀態變 testing
-# 應用明細頂部「開啟測試環境」→ http://127.0.0.1:3000/apps/<應用代碼>（頁面向 runtime 取 manifest）
+# 應用明細頂部「開啟測試環境」→ http://127.0.0.1:3000/apps/<應用代碼>/test（頁面向 runtime 的 /runtime/test/apps/<應用代碼>/manifest 取 manifest）
+#   /apps/<應用代碼>（沒有 /test）是正式環境，應用還沒發布時只顯示「這個應用尚未發布」與測試環境連結
 ```
+
+runtime 的對外路徑依環境分三組：`/runtime/prod/apps/<應用代碼>/...`（正式，讀 `current_version_id`）、`/runtime/test/apps/<應用代碼>/...`（測試，讀 `test_version_id`）、舊別名 `/runtime/apps/<應用代碼>/...`（= 測試，Phase 5 期間保留、之後移除）；用 curl 檢查時請用前兩者，路徑與 `?env=` 的規則見 [API_SPEC.md](API_SPEC.md)「Metadata Runtime API」。正式環境只能由平台內部函式（`jb_one_worker.production.deploy_production`）部署，開發時沒有按鈕或 API 可以按；要在本機驗證，跑 `apps/api/tests/test_production_runtime.py` 與 worker 的正式部署測試。
 
 進入測試環境需要應用角色：範例 DSL 的 `applicant` 是預設角色（所有啟用中的使用者都有）；`it_staff`、`manager` 要在應用明細的「應用角色」指派。要看部署做了什麼：`GET /api/v1/deployments/{id}` 的 `plan`（`operations` 是實際執行的 DDL）與 `log`；有破壞性變更時部署失敗、日誌列出欄位，可改用新的欄位代碼，或先「重設測試資料」再部署。
 
@@ -141,7 +144,7 @@ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/
 1. System Admin 在 `/settings/departments` 建部門、在編輯畫面「搜尋主管」設部門主管（`departments.manager_user_id`，ADR-0017；簽核的「申請人部門主管」從這裡解析，沒設而且上層部門也沒有時送出簽核回 422 `APPROVER_UNRESOLVED`）。
 2. 在 `/settings/users` 建使用者（員工編號、部門、平台角色 General User、密碼至少 12 字元並勾「允許帳號密碼登入」），或用 CSV 匯入。
 3. 應用明細「應用角色指派」把應用角色（例如 `it_staff`、`manager`）指派給個人、部門（可含下層）或平台角色；DSL 宣告 `default: true` 的角色（如 `applicant`）不用指派。
-4. 各使用者用自己的帳號登入，開 `http://127.0.0.1:3000/apps/<應用代碼>`。完整的兩部門劇本見 [MVP_ACCEPTANCE.md](MVP_ACCEPTANCE.md)。
+4. 各使用者用自己的帳號登入，開 `http://127.0.0.1:3000/apps/<應用代碼>/test`（測試環境）。完整的兩部門劇本見 [MVP_ACCEPTANCE.md](MVP_ACCEPTANCE.md)。
 
 直接查看測試環境資料（開發環境，平台擁有者帳號）：
 
@@ -195,7 +198,7 @@ make sandbox-images-push     # 選用：推到內部 registry（127.0.0.1:5001�
 
 - registry 要讓**主機的 Docker daemon** 連得到：開發與正式都綁 `127.0.0.1:${REGISTRY_HOST_PORT:-5001}`，sandbox-worker 的 `CODE_SERVICE_REGISTRY` 預設就是 `127.0.0.1:5001`。
 - 服務 container 只接 compose 建立的 internal 網路 `jb-one-code-services`（`CODE_SERVICE_NETWORK`，名稱固定；`make up` 會建立）。用 `docker ps --filter label=jb-one.code-service=1` 看目前跑著的服務 container。
-- 服務需要的憑證（manifest 的 `required_secrets`）要由 IT Admin 在 `PUT /api/v1/applications/{id}/secrets` 填寫；沒填時部署停在「等待憑證」，填了會自動重新部署。
+- 服務需要的憑證（manifest 的 `required_secrets`）要由 IT Admin 在 `PUT /api/v1/applications/{id}/secrets` 填寫；沒填時部署停在「等待憑證」，填了會自動重新部署。憑證分環境：`?environment=test｜production`（預設 `test`），正式環境的憑證只注入正式容器。
 - 服務要連應用資料庫時，先在 PostgreSQL 建一個可登入、只有 `app_<code>_test` schema 權限的角色，再把 `.env` 的 `CODE_SERVICE_DATABASE_URL_TEMPLATE` 設成例如 `postgresql://{role}_svc:<密碼>@postgres:5432/<資料庫>`；留空時不注入 `DATABASE_URL`。
 - 要暫停自動合併（例如調查問題時），把 `.env` 的 `CODE_AUTO_MERGE_ENABLED=false` 後重啟 worker；任務會停在「建置通過、待合併」。
 
@@ -274,6 +277,9 @@ worker 沒有 hot reload；改了 `apps/worker` 或 `apps/agent-engine` 要重�
 | `CODE_AUTO_MERGE_ENABLED` | true | worker | false＝緊急停用自動合併，任務停在「建置通過、待合併」 |
 | `CODE_SERVICE_DATABASE_URL_TEMPLATE` | 空（不注入 `DATABASE_URL`） | worker | 服務連應用資料庫的連線字串樣板（`{role}`、`{schema}`、`{code}`） |
 | `CODE_SERVICE_DEPLOY_TIMEOUT_SECONDS`、`CODE_SERVICE_DEPLOY_POLL_SECONDS` | 600、2 | worker | 等服務啟動與健康檢查的上限與輪詢間隔 |
+| `PROD_HEALTH_CHECK_RETRIES`、`PROD_HEALTH_CHECK_TIMEOUT_SECONDS` | 3、60 | worker | 正式部署（P5-e1 #139）的健康檢查：runtime 應用健康與每個服務各檢查幾次、每次的時限（秒） |
+| `APP_BACKUP_KEEP`、`APP_BACKUP_TIMEOUT_SECONDS` | 10、1800 | worker | 正式部署前的應用 schema 備份：每個應用保留最近幾份、worker 等 ops-worker 備份完成的上限（秒）；備份目錄沿用 ops-worker 的 `BACKUP_DIR`，檔案在 `<BACKUP_DIR>/apps/<應用代碼>/`，見 [OPERATIONS.md](OPERATIONS.md)「應用正式環境的備份與還原」 |
+| `NGINX_TLS_CERT_FILE`、`NGINX_TLS_KEY_FILE`、`NGINX_HTTP_PORT`、`NGINX_HTTPS_PORT`、`NGINX_EDGE_IP`、`EDGE_SUBNET` | 見 `.env.example`（憑證路徑必填） | compose（nginx 服務） | **只在 `docker-compose.prod.yml`**，開發環境沒有 Nginx；TLS 憑證主機路徑、對外 port、nginx 在 `edge` 網路的固定位址與子網（api、runtime 的 `FORWARDED_ALLOW_IPS` 只信任它），說明見 [`infrastructure/nginx/README.md`](../infrastructure/nginx/README.md) |
 | `CODE_SERVICE_REGISTRY`、`CODE_SERVICE_REPOSITORY_PREFIX`、`CODE_SERVICE_NETWORK` | `127.0.0.1:5001`、`jb-one-apps`、`jb-one-code-services` | sandbox-worker、compose | 正式 image 推去哪裡；服務 container 唯一連接的 internal 網路 |
 | `CODE_SERVICE_HEALTH_TIMEOUT_SECONDS`、`CODE_SERVICE_MEMORY_MB`、`CODE_SERVICE_CPUS`、`CODE_SERVICE_PIDS_LIMIT`、`CODE_SERVICE_LOCK_WAIT_SECONDS` | 60、512、1、256、600 | sandbox-worker | 每個服務的健康檢查時限、資源上限、同應用工作排隊上限 |
 | `SANDBOX_MAX_SOURCE_FILES`、`SANDBOX_MAX_SOURCE_BYTES`、`SANDBOX_IMAGE_PREFIX`、`SANDBOX_PREVIEW_NETWORK`、`SANDBOX_PREVIEW_TTL_SECONDS` | 2000、20 MB、`jb-one-sandbox`、`jb-one-sandbox-preview`、3600 | sandbox-worker | **不在 `.env.example`、compose 也沒有轉傳**（`SANDBOX_WORKDIR` 在 compose 固定為 `/tmp/jb-one-sandbox`），只有 `jb_one_sandbox.settings` 的預設值；要改要同時改 compose |
@@ -550,10 +556,10 @@ uv run --frozen python ../../scripts/phase6-smoke.py knowledge
 ```bash
 cd apps/api
 DATABASE_URL=postgresql+asyncpg://... uv run alembic -c ../../database/alembic.ini \
-  revision --autogenerate --rev-id 0024 -m "說明"
+  revision --autogenerate --rev-id 0026 -m "說明"
 ```
 
-目前最新是 `0023`（鏈為 `0001`～`0007` → `0009` → `0011`～`0016` → `0010` → `0017` → `0018` → `0019` → `0020` → `0021` → `0022` → `0023`；`0010` 沿用先前保留的編號；`0008` 未使用（原本保留給 #69，#69 的 event_outbox 最後接在 main 之後編為 `0019`）；Phase 7 的四個 migration 整合時重編為 `0013`～`0016`；`0020` 是外部連線 #61、`0021` 是知識庫 #70、`0022` 是自動化流程 #62、`0023` 是通知 #63），下一個用 `0024`，`down_revision` 接 `0023`。檢查產出的內容、把檔名改成英文 slug，更新 `docs/ERD.md`。應用啟動不會執行 migration。
+目前最新是 `0025`（鏈為 `0001`～`0007` → `0009` → `0011`～`0016` → `0010` → `0017` → `0018` → `0019` → `0020` → `0021` → `0022` → `0023` → `0024` → `0025`；`0010` 沿用先前保留的編號；`0008` 未使用（原本保留給 #69，#69 的 event_outbox 最後接在 main 之後編為 `0019`）；Phase 7 的四個 migration 整合時重編為 `0013`～`0016`；`0020` 是外部連線 #61、`0021` 是知識庫 #70、`0022` 是自動化流程 #62、`0023` 是通知 #63、`0024` 是資安掃描閘門 #74、`0025` 是應用正式環境 #139），下一個用 `0026`，`down_revision` 接 `0025`。檢查產出的內容、把檔名改成英文 slug，更新 `docs/ERD.md`。應用啟動不會執行 migration。
 
 ## 外部連線本機設定與 rekey 指令（#61）
 

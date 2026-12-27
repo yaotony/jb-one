@@ -1,4 +1,5 @@
-"""`/runtime/apps/{code}/directory/*`：名錄（使用者、部門），給 user／department 欄位的選擇器用。
+"""`/runtime/{prod,test}/apps/{code}/directory/*`：名錄（使用者、部門），給 user／department
+欄位的選擇器用。
 
 只有「有任何應用角色」的使用者能查（共同前置流程已保證）。使用者名錄只回 id、name（username）、
 employee_no 與部門，排除停用的使用者，不回 email 與狀態。查詢在平台連線（還沒進入應用角色）進行。
@@ -7,16 +8,17 @@ employee_no 與部門，排除停用的使用者，不回 email 與狀態。查�
 from __future__ import annotations
 
 import uuid
-from typing import Annotated, Any, Literal
+from typing import Any
 
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, Request
 
 from jb_one_runtime.errors import ErrorCode, RuntimeAppError
 from jb_one_runtime.records import directory
 from jb_one_runtime.records.context import load_request_context
 from jb_one_runtime.responses import ErrorResponse, SuccessResponse
 
-router = APIRouter(prefix="/runtime/apps", tags=["directory"])
+# 前綴由 main 掛載（`api.environment.APP_PREFIXES`）
+router = APIRouter(tags=["directory"])
 
 _ERRORS: dict[int | str, dict[str, Any]] = {
     401: {"model": ErrorResponse},
@@ -44,7 +46,6 @@ def _invalid(field: str, message: str) -> RuntimeAppError:
 async def search_users(
     code: str,
     request: Request,
-    env: Annotated[Literal["test"], Query()] = "test",
     q: str | None = None,
     department_id: str | None = None,
     limit: int = directory.DEFAULT_USER_LIMIT,
@@ -73,9 +74,7 @@ async def search_users(
     response_model=SuccessResponse[list[dict[str, Any]]],
     responses=_ERRORS,
 )
-async def list_departments(
-    code: str, request: Request, env: Annotated[Literal["test"], Query()] = "test"
-) -> SuccessResponse[list[dict[str, Any]]]:
+async def list_departments(code: str, request: Request) -> SuccessResponse[list[dict[str, Any]]]:
     ctx = await load_request_context(request, code)
     async with ctx.engine.connect() as conn:
         departments = await directory.list_departments(conn)

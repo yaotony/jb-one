@@ -3,6 +3,7 @@ import type {
   ApplicationStatus,
   DeploymentEnvironment,
   DeploymentStatus,
+  DeploymentTrigger,
   RepoProvisionStatus,
 } from "@jb-one/shared-types";
 
@@ -49,8 +50,16 @@ export function VersionPill({ status }: { status: AppVersionStatus }) {
   return <Pill tone={VERSION_TONE[status] ?? "gray"}>{VERSION_LABEL[status] ?? status}</Pill>;
 }
 
-const APP_STATUS_LABEL: Record<ApplicationStatus, string> = { draft: "草稿", testing: "測試中" };
-const APP_STATUS_TONE: Record<ApplicationStatus, PillTone> = { draft: "gray", testing: "info" };
+const APP_STATUS_LABEL: Record<ApplicationStatus, string> = {
+  draft: "草稿",
+  testing: "測試中",
+  published: "已發布",
+};
+const APP_STATUS_TONE: Record<ApplicationStatus, PillTone> = {
+  draft: "gray",
+  testing: "info",
+  published: "ok",
+};
 
 export function applicationStatusLabel(status: ApplicationStatus): string {
   return APP_STATUS_LABEL[status] ?? status;
@@ -67,7 +76,18 @@ export function RepoPill({ status }: { status: RepoProvisionStatus }) {
   return <Pill tone={REPO_TONE[status] ?? "gray"}>{REPO_LABEL[status] ?? status}</Pill>;
 }
 
-export const ENVIRONMENT_LABEL: Record<DeploymentEnvironment, string> = { test: "測試" };
+export const ENVIRONMENT_LABEL: Record<DeploymentEnvironment, string> = {
+  test: "測試",
+  production: "正式",
+};
+
+export const TRIGGER_LABEL: Record<DeploymentTrigger, string> = {
+  user: "使用者",
+  agent: "AI 任務",
+  release: "發布核准",
+  auto_rollback: "自動回復",
+  maintenance: "維運",
+};
 
 /** 版本號顯示成 `v3`；null 顯示「—」。 */
 export function versionLabel(version: number | null): string {

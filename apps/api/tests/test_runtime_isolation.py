@@ -17,7 +17,7 @@ import asyncpg
 import pytest
 from sqlalchemy import text
 
-from jb_one_runtime.db import app_role_connection, create_runtime_engine
+from jb_one_runtime.db import AppTarget, app_role_connection, create_runtime_engine
 from tests.conftest import ClientFactory
 from tests.runtime_helpers import (
     AppFixture,
@@ -101,12 +101,12 @@ async def test_app_role_connection_can_read_and_write(world: World) -> None:
         world.db.runtime_url, connect_timeout=3, pool_size=2, max_overflow=0
     )
     try:
-        async with app_role_connection(engine, world.app.code) as conn:
+        async with app_role_connection(engine, AppTarget(world.app.code)) as conn:
             assert await conn.scalar(text("SELECT current_user")) == world.app.schema
             await conn.execute(
                 text("INSERT INTO work_request (created_by, title) VALUES (gen_random_uuid(), 'x')")
             )
-        async with app_role_connection(engine, world.app.code) as conn:
+        async with app_role_connection(engine, AppTarget(world.app.code)) as conn:
             assert await conn.scalar(text("SELECT count(*) FROM work_request")) == 1
             assert await conn.scalar(text("SELECT count(*) FROM schema_meta")) == 1
     finally:
@@ -120,7 +120,7 @@ async def test_role_is_reset_after_exception_on_same_pooled_connection(world: Wo
     )
     try:
         with pytest.raises(RuntimeError, match="boom"):
-            async with app_role_connection(engine, world.app.code) as conn:
+            async with app_role_connection(engine, AppTarget(world.app.code)) as conn:
                 assert await conn.scalar(text("SELECT current_user")) == world.app.schema
                 raise RuntimeError("boom")
         async with engine.connect() as conn:
@@ -128,7 +128,7 @@ async def test_role_is_reset_after_exception_on_same_pooled_connection(world: Wo
 
         # 交易中 SQL 失敗（交易進入 aborted 狀態）也一樣
         with pytest.raises(Exception, match="does_not_exist"):
-            async with app_role_connection(engine, world.app.code) as conn:
+            async with app_role_connection(engine, AppTarget(world.app.code)) as conn:
                 await conn.execute(text("SELECT * FROM does_not_exist"))
         async with engine.connect() as conn:
             assert await conn.scalar(text("SELECT current_user")) == "runtime"

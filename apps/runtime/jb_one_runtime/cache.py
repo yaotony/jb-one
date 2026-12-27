@@ -1,8 +1,10 @@
 """應用與 DSL 的快取，以及跨 runtime 實例的失效通知。
 
-- `AppCache`：應用代碼 → 應用資訊（含測試版本 id），TTL 到期自動重讀；部署完成時 worker 會 publish
-  `INVALIDATION_CHANNEL`，`InvalidationSubscriber` 收到就立刻失效，不用等 TTL。
-- `DslCache`：版本 id → 解析好的 `ApplicationDsl`。版本內容不可變，不需要失效，只用 LRU 限制大小。
+- `AppCache`：（應用代碼, 環境）→ 應用資訊（含該環境的版本 id：測試 `test_version_id`、正式
+  `current_version_id`），TTL 到期自動重讀；部署完成時 worker 會 publish `INVALIDATION_CHANNEL`，
+  `InvalidationSubscriber` 收到就立刻讓該應用**兩個環境**的項目失效，不用等 TTL。
+- `DslCache`：（環境, 版本 id）→ 解析好的 `ApplicationDsl`。版本內容不可變，不需要失效，只用 LRU
+  限制大小。
 - Redis 訂閱斷線期間可能漏掉通知，所以每次（重新）訂閱成功後一律清空 `AppCache`。
 """
 
@@ -19,7 +21,7 @@ from dataclasses import dataclass
 from redis.asyncio import Redis
 
 from jb_one_dsl import ApplicationDsl
-from jb_one_runtime.contracts import INVALIDATION_CHANNEL
+from jb_one_runtime.contracts import INVALIDATION_CHANNEL, Environment
 from jb_one_runtime.logging import get_logger
 
 logger = get_logger(__name__)
@@ -34,13 +36,14 @@ class AppEntry:
     code: str
     name: str
     description: str | None
-    test_version_id: uuid.UUID
+    environment: Environment
+    version_id: uuid.UUID  # 這個環境目前的版本（測試 test_version_id、正式 current_version_id）
     version: int
     dsl_version: str
 
 
 class AppCache:
-    """應用代碼 → `AppEntry`，有 TTL，並用世代計數避免「失效後寫回舊結果」。
+    """（應用代碼, 環境）→ `AppEntry`，有 TTL，並用世代計數避免「失效後寫回舊結果」。
 
     查資料庫前先取 `generation(code)`，查完用 `set(entry, generation=...)` 寫入；期間若有
     `invalidate(code)` 或 `clear()`，世代已經改變，這次寫入會被拒絕（下一個請求重新查詢）。
@@ -48,20 +51,20 @@ class AppCache:
 
     def __init__(self, ttl_seconds: float) -> None:
         self._ttl = ttl_seconds
-        self._items: dict[str, tuple[float, AppEntry]] = {}
+        self._items: dict[tuple[str, Environment], tuple[float, AppEntry]] = {}
         self._epoch = 0  # clear() 時遞增
         self._code_generations: dict[str, int] = {}  # invalidate(code) 時遞增
 
     def generation(self, code: str) -> tuple[int, int]:
         return self._epoch, self._code_generations.get(code, 0)
 
-    def get(self, code: str) -> AppEntry | None:
-        item = self._items.get(code)
+    def get(self, code: str, environment: Environment = "test") -> AppEntry | None:
+        item = self._items.get((code, environment))
         if item is None:
             return None
         expires_at, entry = item
         if time.monotonic() >= expires_at:
-            del self._items[code]
+            del self._items[(code, environment)]
             return None
         return entry
 
@@ -69,11 +72,13 @@ class AppCache:
         """寫入快取；`generation` 和目前不同（查詢期間被失效）時不寫入並回傳 False。"""
         if generation is not None and generation != self.generation(entry.code):
             return False
-        self._items[entry.code] = (time.monotonic() + self._ttl, entry)
+        self._items[(entry.code, entry.environment)] = (time.monotonic() + self._ttl, entry)
         return True
 
     def invalidate(self, code: str) -> None:
-        self._items.pop(code, None)
+        """兩個環境一起失效（部署任何一個環境都可能改變應用的名稱與狀態）。"""
+        for key in [key for key in self._items if key[0] == code]:
+            del self._items[key]
         self._code_generations[code] = self._code_generations.get(code, 0) + 1
 
     def clear(self) -> None:
@@ -82,19 +87,27 @@ class AppCache:
 
 
 class DslCache:
+    """key 含環境：同一個版本在兩個環境各自一份（版本內容不可變，只是讓兩邊的淘汰互不影響）。"""
+
     def __init__(self, size: int = DSL_CACHE_SIZE) -> None:
         self._size = size
-        self._items: OrderedDict[uuid.UUID, ApplicationDsl] = OrderedDict()
+        self._items: OrderedDict[tuple[Environment, uuid.UUID], ApplicationDsl] = OrderedDict()
 
-    def get(self, version_id: uuid.UUID) -> ApplicationDsl | None:
-        dsl = self._items.get(version_id)
+    def get(
+        self, version_id: uuid.UUID, environment: Environment = "test"
+    ) -> ApplicationDsl | None:
+        key = (environment, version_id)
+        dsl = self._items.get(key)
         if dsl is not None:
-            self._items.move_to_end(version_id)
+            self._items.move_to_end(key)
         return dsl
 
-    def set(self, version_id: uuid.UUID, dsl: ApplicationDsl) -> None:
-        self._items[version_id] = dsl
-        self._items.move_to_end(version_id)
+    def set(
+        self, version_id: uuid.UUID, dsl: ApplicationDsl, environment: Environment = "test"
+    ) -> None:
+        key = (environment, version_id)
+        self._items[key] = dsl
+        self._items.move_to_end(key)
         while len(self._items) > self._size:
             self._items.popitem(last=False)
 

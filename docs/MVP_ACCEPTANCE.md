@@ -93,7 +93,7 @@
 
 ## 5. 組裝與自動部署
 
-**預期畫面**：進度面板的「產生版本與測試部署」（`app_release`；細項：組裝並驗證應用定義、建立應用版本、檢查資料結構變更、部署到測試環境）執行，結束後對話出現 Agent 訊息「應用「IT 工作需求管理系統」v1 已部署到測試環境。」（列出這一版的內容），結尾是連結 `/apps/<code>`（版本卡另有「開啟測試環境」）；接著「架構設計」（A03 的服務合約）判斷沒有任何程式碼服務，資料庫設計、後端、前端、建置與檢查、測試環境部署這幾格**被略過**（`skipped`，後端與前端顯示「Metadata 應用不需要（沒有程式碼服務）」）——這個系統不需要程式碼服務，任務整體 `succeeded`。若 AI 認為需要程式碼服務，任務會停在「待確認服務合約」：那已超出 MVP 的範圍，記在結果裡，按「確認合約」之前先回報 owner。
+**預期畫面**：進度面板的「產生版本與測試部署」（`app_release`；細項：組裝並驗證應用定義、建立應用版本、檢查資料結構變更、部署到測試環境）執行，結束後對話出現 Agent 訊息「應用「IT 工作需求管理系統」v1 已部署到測試環境。」（列出這一版的內容），結尾是連結 `/apps/<code>/test`（版本卡另有「開啟測試環境」）；接著「架構設計」（A03 的服務合約）判斷沒有任何程式碼服務，資料庫設計、後端、前端、建置與檢查、測試環境部署這幾格**被略過**（`skipped`，後端與前端顯示「Metadata 應用不需要（沒有程式碼服務）」）——這個系統不需要程式碼服務，任務整體 `succeeded`。若 AI 認為需要程式碼服務，任務會停在「待確認服務合約」：那已超出 MVP 的範圍，記在結果裡，按「確認合約」之前先回報 owner。
 
 **檢查點**：
 
@@ -122,7 +122,7 @@
 
 ## 7. 開啟測試環境與角色視角
 
-**操作**：分別用 `sales01`、`sales_mgr`、`it01` 開 `http://127.0.0.1:3000/apps/<code>`。
+**操作**：分別用 `sales01`、`sales_mgr`、`it01` 開 `http://127.0.0.1:3000/apps/<code>/test`（測試環境；`/apps/<code>` 是正式環境，應用發布前只顯示「這個應用尚未發布」）。
 
 **預期畫面**（頂端都有警示色的「測試環境・資料可能被重設」條）：
 
@@ -132,7 +132,7 @@
 | `sales_mgr` | 需求管理 › 需求單；需求總覽 | 沒有「提出需求」（只有申請人能新增） |
 | `it01` | 需求管理 › 需求單；需求總覽 | |
 
-**檢查點**：`GET /runtime/apps/<code>/manifest?env=test`（Bearer 該使用者的 access token）三人的 `menu`、`entities[0].actions`、`scope` 與上表一致：`sales01` 是 `create/read/update` 與 `own`；`sales_mgr` 是 `read` 與 `department`；`it01` 是 `read` 與 `all`。
+**檢查點**：`GET /runtime/test/apps/<code>/manifest`（Bearer 該使用者的 access token；舊路徑 `/runtime/apps/<code>/manifest?env=test` 仍可用，是測試環境的別名）三人的 `menu`、`entities[0].actions`、`scope` 與上表一致：`sales01` 是 `create/read/update` 與 `own`；`sales_mgr` 是 `read` 與 `department`；`it01` 是 `read` 與 `all`。
 
 ## 8. 兩個部門各送一張需求
 
@@ -177,7 +177,7 @@ docker compose exec postgres psql -U jb_one -d jb_one -c \
 
 ```bash
 curl -s -H "Authorization: Bearer $SALES01_TOKEN" \
-  "http://127.0.0.1:8001/runtime/apps/<code>/entities/work_request/records/<財務單 id>?env=test"
+  "http://127.0.0.1:8001/runtime/test/apps/<code>/entities/work_request/records/<財務單 id>"
 ```
 
 **檢查點**：回 **404**「找不到這筆資料」，且與「id 不存在」「已刪除」的回應完全一樣（不洩漏資料存在）；列表 API `…/records?env=test` 的 `meta.total` 是 1。`sales_mgr` 讀財務單明細同樣 404——**但**「待簽」例外：核准人（`fin_mgr`）即使沒有 read 範圍也能開自己要簽的那張單。
@@ -282,7 +282,7 @@ AI 產出與範例 DSL 的差異（缺漏的功能）：
 | 任務一直排隊中 | worker 沒起來或沒有 `ANTHROPIC_API_KEY` | `make ps`、`docker compose logs worker`；模型管理頁「測試連線」 |
 | 任務失敗，原因 `dsl_invalid` | 模型連續幾次交不出合格的 DSL | 在任務管理頁重新執行；仍失敗就把任務明細的錯誤路徑貼進結果 |
 | 部署失敗、日誌列出破壞性變更 | 同一個應用重新生成後欄位被移除或改型別（ADR-0015） | 應用明細 →「重設測試資料」後再部署，或用新欄位代碼 |
-| `/apps/<code>` 顯示「你沒有這個應用的使用權限」 | 沒有任何應用角色（預設角色只在 DSL 宣告 `default: true` 時有） | 第 6 步指派 |
+| `/apps/<code>/test` 顯示「你沒有這個應用的使用權限」 | 沒有任何應用角色（預設角色只在 DSL 宣告 `default: true` 時有） | 第 6 步指派 |
 | 送出簽核回 422 `APPROVER_UNRESOLVED` | 申請人的部門（含上層）沒有設主管，或主管已停用 | 在 `/settings/departments` 設定主管 |
 | 待簽是 0 但單在簽核中 | 核准人不是你，或簽核單屬於別的關卡 | 明細的簽核鏈看這一關的核准人 |
 | 儀表板的「等我簽核」不出現 | runtime 沒設定內部密鑰或連不上（那兩個欄位會整組不出現，其他數字照常） | 確認 `RUNTIME_INTERNAL_SECRET` 在 api、worker、runtime 相同 |

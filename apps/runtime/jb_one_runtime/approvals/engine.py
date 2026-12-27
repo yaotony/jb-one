@@ -188,7 +188,7 @@ def _set_values(
 async def _active_instance(
     conn: AsyncConnection, ctx: RequestContext, et: EntityTable, record_id: uuid.UUID
 ) -> dict[str, Any] | None:
-    instances = instances_table(ctx.app_code)
+    instances = instances_table(ctx.target)
     row = (
         await conn.execute(
             sa.select(instances)
@@ -303,7 +303,7 @@ async def run_transition(
     failed = {error.field for error in errors}
     now = datetime.now(UTC)
 
-    async with app_role_connection(ctx.engine, ctx.app_code) as conn:
+    async with app_role_connection(ctx.engine, ctx.target) as conn:
         row = await lock_row(conn, et, rid, read, ctx)
         if row is None:
             raise record_not_found()
@@ -384,6 +384,7 @@ async def run_transition(
         )
         base = {
             "app_code": ctx.app_code,
+            "environment": ctx.target.environment,
             "entity": et.code,
             "record_id": rid,
             "title": _title(et, merged),
@@ -415,7 +416,7 @@ async def run_transition(
             events.append(("record.transitioned", outbox.event_payload(**base)))
         if new_state != state and _is_final(et, new_state):
             events.append(("record.closed", outbox.event_payload(**base)))
-        await outbox.emit(conn, ctx.app_code, events)
+        await outbox.emit(conn, ctx.target, events)
         result_row, data = await _result(conn, ctx, et, rid, now)
     return await _respond(ctx, et, result_row, data)
 
@@ -431,7 +432,7 @@ async def _create_instance(
     from_state: str | None,
     now: datetime,
 ) -> uuid.UUID:
-    instances = instances_table(ctx.app_code)
+    instances = instances_table(ctx.target)
     done = not resolved
     instance_id = await conn.scalar(
         sa.insert(instances)
@@ -472,7 +473,7 @@ async def _create_instance(
                 for user in users
             ]
     if rows:
-        await conn.execute(sa.insert(steps_table(ctx.app_code)), rows)
+        await conn.execute(sa.insert(steps_table(ctx.target)), rows)
     return instance_id
 
 
@@ -493,8 +494,8 @@ async def decide(
     now = datetime.now(UTC)
     read = action_scopes(ctx.dsl, et.code, ctx.role_codes).get("read")
 
-    async with app_role_connection(ctx.engine, ctx.app_code) as conn:
-        approver = await is_approver(conn, ctx.app_code, et.code, rid, ctx.user_id)
+    async with app_role_connection(ctx.engine, ctx.target) as conn:
+        approver = await is_approver(conn, ctx.target, et.code, rid, ctx.user_id)
         if not approver and not ctx.has_roles:
             raise app_access_denied()
         if read is None and not approver:
@@ -505,7 +506,7 @@ async def decide(
         instance = await _active_instance(conn, ctx, et, rid)
         if instance is None:
             raise _invalid("這筆資料目前沒有進行中的簽核")
-        steps_t = steps_table(ctx.app_code)
+        steps_t = steps_table(ctx.target)
         step_rows = [
             dict(r._mapping)
             for r in await conn.execute(
@@ -568,7 +569,7 @@ async def decide(
                 .where(steps_t.c.instance_id == instance["id"], steps_t.c.seq == next_seq)
                 .values(status=PENDING, activated_at=now)
             )
-        instances_t = instances_table(ctx.app_code)
+        instances_t = instances_table(ctx.target)
         await conn.execute(
             sa.update(instances_t)
             .where(instances_t.c.id == instance["id"])
@@ -599,6 +600,7 @@ async def decide(
         )
         base = {
             "app_code": ctx.app_code,
+            "environment": ctx.target.environment,
             "entity": et.code,
             "record_id": rid,
             "title": _title(et, row),
@@ -635,7 +637,7 @@ async def decide(
             )
         if new_state != state and _is_final(et, new_state):
             events.append(("record.closed", outbox.event_payload(**base)))
-        await outbox.emit(conn, ctx.app_code, _stringify(events))
+        await outbox.emit(conn, ctx.target, _stringify(events))
         result_row, data = await _result(conn, ctx, et, rid, now)
     return await _respond(ctx, et, result_row, data)
 
@@ -742,7 +744,7 @@ async def _write_step_updates(
     comment: str | None,
     now: datetime,
 ) -> None:
-    steps_t = steps_table(ctx.app_code)
+    steps_t = steps_table(ctx.target)
     for step_id, status in updates.items():
         values: dict[str, Any] = {"status": status}
         if status in (APPROVED, REJECTED):
@@ -756,7 +758,7 @@ async def _write_step_updates(
 async def approval_view(ctx: RequestContext, entity_code: str, record_id: str) -> dict[str, Any]:
     et = entity_table(ctx, entity_code)
     now = datetime.now(UTC)
-    async with app_role_connection(ctx.engine, ctx.app_code) as conn:
+    async with app_role_connection(ctx.engine, ctx.target) as conn:
         _, where, _ = await visible_record_conditions(conn, ctx, et, record_id)
         rows = await fetch_rows(conn, ctx, et, where)
         if not rows:

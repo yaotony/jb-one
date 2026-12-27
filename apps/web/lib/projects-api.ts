@@ -3,6 +3,7 @@ import type {
   CreateProjectRequest,
   DashboardSummary,
   MeInbox,
+  RuntimeEnv,
   Project,
   ProjectMember,
   ProjectStatus,
@@ -85,8 +86,10 @@ export function getDashboardSummary(options?: AuthedClientOptions) {
 }
 
 /** 我的待簽：跨所有應用等我處理的簽核（#84）。 */
-export function getMeInbox(limit = 50, options?: AuthedClientOptions) {
-  return authedFetch<MeInbox>(`/api/v1/me/inbox?limit=${limit}`, {}, options);
+export function getMeInbox(limit = 50, options?: AuthedClientOptions, environment?: RuntimeEnv) {
+  // 沒指定環境時不帶 query，由後端挑（有已發布的應用就是 production，否則 test）。
+  const env = environment ? `&environment=${environment}` : "";
+  return authedFetch<MeInbox>(`/api/v1/me/inbox?limit=${limit}${env}`, {}, options);
 }
 
 /** 把失敗結果轉成給使用者看的一句話（含怎麼辦）。 */

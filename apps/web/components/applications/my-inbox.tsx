@@ -1,5 +1,6 @@
 "use client";
 
+import type { MeInbox, RuntimeEnv } from "@jb-one/shared-types";
 import Link from "next/link";
 import * as React from "react";
 
@@ -7,6 +8,7 @@ import { Table, Td, Th, Tr } from "@/components/admin/table";
 import { useLoader } from "@/components/admin/use-loader";
 import { formatDateTime } from "@/components/runtime/field-format";
 import { pageHref } from "@/components/runtime/navigation";
+import { Button } from "@/components/ui/button";
 import { EmptyState, ErrorState, LoadingState } from "@/components/ui/state";
 import type { AuthedClientOptions } from "@/lib/projects-api";
 import { describeFailure, getMeInbox } from "@/lib/projects-api";
@@ -15,8 +17,48 @@ const LIMIT = 50;
 
 /** 我的待簽：跨應用等我處理的簽核（`GET /api/v1/me/inbox`），點一列進該記錄的明細頁。 */
 export function MyInbox({ clientOptions }: { clientOptions?: AuthedClientOptions }) {
-  const loader = useLoader(() => getMeInbox(LIMIT, clientOptions), []);
+  // 預設不指定環境，讓後端決定；使用者切換後才帶 `environment`。
+  const [selected, setSelected] = React.useState<RuntimeEnv | undefined>(undefined);
+  const loader = useLoader(() => getMeInbox(LIMIT, clientOptions, selected), [selected]);
   const state = loader.state;
+  const current = selected ?? (state.status === "ready" ? state.data.environment : undefined);
+  return (
+    <div>
+      <EnvironmentSwitch current={current} onSelect={setSelected} />
+      <InboxBody state={state} />
+    </div>
+  );
+}
+
+const ENV_OPTIONS: { value: RuntimeEnv; label: string }[] = [
+  { value: "production", label: "正式環境" },
+  { value: "test", label: "測試環境" },
+];
+
+function EnvironmentSwitch({
+  current,
+  onSelect,
+}: {
+  current: RuntimeEnv | undefined;
+  onSelect: (environment: RuntimeEnv) => void;
+}) {
+  return (
+    <div role="group" aria-label="待簽環境" className="mb-3 flex gap-1.5">
+      {ENV_OPTIONS.map((option) => (
+        <Button
+          key={option.value}
+          variant={current === option.value ? "primary" : "secondary"}
+          aria-pressed={current === option.value}
+          onClick={() => onSelect(option.value)}
+        >
+          {option.label}
+        </Button>
+      ))}
+    </div>
+  );
+}
+
+function InboxBody({ state }: { state: ReturnType<typeof useLoader<MeInbox>>["state"] }) {
   if (state.status === "loading") return <LoadingState label="正在載入待簽項目…" />;
   if (state.status === "error") {
     const unconfigured = state.result.kind === "http" && state.result.status === 503;
@@ -26,7 +68,7 @@ export function MyInbox({ clientOptions }: { clientOptions?: AuthedClientOptions
       </ErrorState>
     );
   }
-  const { items, pending_total: total, unavailable_apps: unavailable } = state.data;
+  const { items, pending_total: total, unavailable_apps: unavailable, environment } = state.data;
   const appNames = new Map(state.data.apps.map((app) => [app.code, app.name]));
   return (
     <div>
@@ -63,7 +105,7 @@ export function MyInbox({ clientOptions }: { clientOptions?: AuthedClientOptions
                   <Td>
                     {item.detail_page ? (
                       <Link
-                        href={pageHref(item.app.code, item.detail_page, item.record_id)}
+                        href={pageHref(item.app.code, environment, item.detail_page, item.record_id)}
                         className="font-bold underline-offset-2 hover:underline"
                       >
                         {item.title ?? "（未命名）"}

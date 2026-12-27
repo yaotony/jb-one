@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -22,6 +23,7 @@ from tests.runtime_helpers import (
     RuntimeDb,
     create_app_fixture,
     dispose_runtime_app,
+    execute,
     fetch_all,
     internal_headers,
     make_runtime_app,
@@ -267,16 +269,32 @@ async def test_me_inbox_aggregates_apps_and_dashboard_numbers(
             configure=configure, runtime_internal_secret=TEST_INTERNAL_SECRET
         ) as client:
             pm = await sign_in(client, world.users["pm"])
-            data = ok(await pm.get("/api/v1/me/inbox"))
+            # 兩個應用都只部署到測試環境：明確查測試環境（P5-e1 #139 起待簽依環境分開；
+            # 同一個資料庫裡別的測試發布過應用時，不指定環境會看正式環境）
+            data = ok(await pm.get("/api/v1/me/inbox", environment="test"))
+            assert data["environment"] == "test"
             assert data["pending_total"] == 2 and len(data["items"]) == 2
-            assert data["my_apps_count"] >= 2
             assert {i["app"]["code"] for i in data["items"]} == {world.app.code, second.code}
             assert {i["detail_page"] for i in data["items"]} == {"request_detail"}
-            limited = ok(await pm.get("/api/v1/me/inbox", limit=1))
+            limited = ok(await pm.get("/api/v1/me/inbox", limit=1, environment="test"))
             assert limited["pending_total"] == 2 and len(limited["items"]) == 1
+            # Dashboard 的待簽與 me/inbox 不指定環境時看同一個環境；我的應用數兩邊一致
+            default = ok(await pm.get("/api/v1/me/inbox"))
             summary_data = ok(await pm.get("/api/v1/dashboard/summary"))
-            assert summary_data["approvals_waiting_me"] == 2
+            assert summary_data["approvals_waiting_me"] == default["pending_total"]
             assert summary_data["my_apps_count"] == data["my_apps_count"]
+            # 我的應用：只部署到測試環境的應用要是 Project 成員才算
+            before = data["my_apps_count"]
+            for app in (world.app, second):
+                await execute(
+                    world.db.database_url,
+                    "INSERT INTO project_members (project_id, user_id, role) "
+                    "VALUES ($1, $2, 'member')",
+                    uuid.UUID(str(app.project["id"])),
+                    world.users["pm"].id,
+                )
+            after = ok(await pm.get("/api/v1/me/inbox", environment="test"))
+            assert after["my_apps_count"] == before + 2
 
             a1_actor = await sign_in(client, world.users["a1"])
             assert ok(await a1_actor.get("/api/v1/me/inbox"))["pending_total"] == 0

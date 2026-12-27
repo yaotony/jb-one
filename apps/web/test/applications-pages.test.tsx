@@ -156,8 +156,41 @@ describe("我的應用 /applications/mine", () => {
     const rows = within(table).getAllByRole("row").slice(1);
     expect(within(rows[0]!).getByRole("link", { name: "開啟測試環境：IT 需求單" })).toHaveAttribute(
       "href",
-      "/apps/it_request",
+      "/apps/it_request/test",
     );
+    expect(within(rows[0]!).queryByRole("link", { name: "開啟：IT 需求單" })).not.toBeInTheDocument();
+    expect(within(rows[1]!).queryByRole("link", { name: /開啟測試環境/ })).not.toBeInTheDocument();
+  });
+
+  it("已發布的應用：「開啟」連到 /apps/{code}（正式），有測試版本時另有「開啟測試環境」", async () => {
+    mockApi({
+      "GET /api/v1/applications": () =>
+        ok(
+          [
+            makeApplication({ status: "published", current_version_id: "v-2", current_version: 2 }),
+            makeApplication({
+              id: "a-3",
+              code: "asset",
+              name: "資產管理",
+              status: "published",
+              current_version_id: "v-9",
+              current_version: 9,
+              test_version_id: null,
+              test_version: null,
+            }),
+          ],
+          page(2),
+        ),
+    });
+    render(<MyApplicationsPage />);
+    const table = await screen.findByRole("table", { name: "應用列表" });
+    const rows = within(table).getAllByRole("row").slice(1);
+    expect(within(rows[0]!).getByRole("link", { name: "開啟：IT 需求單" })).toHaveAttribute("href", "/apps/it_request");
+    expect(within(rows[0]!).getByRole("link", { name: "開啟測試環境：IT 需求單" })).toHaveAttribute(
+      "href",
+      "/apps/it_request/test",
+    );
+    expect(within(rows[1]!).getByRole("link", { name: "開啟：資產管理" })).toHaveAttribute("href", "/apps/asset");
     expect(within(rows[1]!).queryByRole("link", { name: /開啟測試環境/ })).not.toBeInTheDocument();
   });
 

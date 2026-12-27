@@ -15,11 +15,14 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 from app.schemas.project import DepartmentRef, UserRef
 from jb_one_codegen.contract import is_reserved_secret
 
-ApplicationStatus = Literal["draft", "testing"]
+ApplicationStatus = Literal["draft", "testing", "published"]
 AppVersionStatus = Literal["validated", "deployed", "superseded", "rejected"]
 AppVersionScanStatus = Literal["not_run", "passed", "failed", "not_applicable"]
-DeploymentEnvironment = Literal["test"]
+AppVersionQaStatus = Literal["not_run", "running", "passed", "failed"]
+DeploymentEnvironment = Literal["test", "production"]
 DeploymentStatus = Literal["queued", "running", "succeeded", "failed", "waiting_secrets"]
+DeploymentTrigger = Literal["user", "agent", "release", "auto_rollback", "maintenance"]
+SecretEnvironment = Literal["test", "production"]
 RepoStatus = Literal["pending", "ready", "failed"]
 
 
@@ -46,7 +49,17 @@ class ApplicationData(BaseModel):
     test_environment_status: DeploymentStatus | None = Field(
         description="測試環境最新一筆部署的狀態；還沒有部署為 null"
     )
-    current_version_id: uuid.UUID | None = Field(description="正式環境版本（Phase 5 才有）")
+    current_version_id: uuid.UUID | None = Field(
+        description="正式環境目前的版本（P5-e1 #139）；還沒發布為 null"
+    )
+    current_version: int | None = Field(description="`current_version_id` 對應的版本號")
+    published_at: datetime | None = Field(description="第一次正式部署成功的時間；還沒發布為 null")
+    production_environment_status: DeploymentStatus | None = Field(
+        description="正式環境最新一筆部署的狀態；還沒有正式部署為 null"
+    )
+    production_deployed_at: datetime | None = Field(
+        description="正式環境最後一次部署成功的完成時間；還沒有為 null"
+    )
     gitea_repo: str | None = Field(
         description="Gitea 上的應用 repo（owner/name）；repo、分支保護、Agent token 都完成才有值"
     )
@@ -78,6 +91,9 @@ class AppVersionData(BaseModel):
         description="資安掃描（P5-c #74）：合併建置的 trivy_image 結果；"
         "沒有程式碼服務為 not_applicable"
     )
+    qa_status: AppVersionQaStatus = Field(
+        description="QA 結果（P5-b1 寫入、P5-e2 讀取；P5-e1 #139 只建欄位，預設 not_run）"
+    )
     created_at: datetime
 
 
@@ -90,7 +106,13 @@ class DeploymentData(BaseModel):
     environment: DeploymentEnvironment
     status: DeploymentStatus
     deployed_by: UserRef | None
+    triggered_by: DeploymentTrigger = Field(
+        description="觸發來源：user（畫面操作）、agent（AI 任務）、release（發布核准）、"
+        "auto_rollback（部署當下的自動回復）、maintenance（維運）"
+    )
     rollback_from: uuid.UUID | None = Field(description="回復部署時，從哪個版本切回來")
+    rollback_reason: str | None = Field(description="回復的原因（失敗碼與摘要，或人工填寫的理由）")
+    backup_path: str | None = Field(description="正式部署前的應用 schema 備份檔（只有正式部署有）")
     started_at: datetime | None
     completed_at: datetime | None
     created_at: datetime
@@ -107,7 +129,11 @@ class DeploymentDetailData(DeploymentData):
 
 
 class DeploymentCreate(BaseModel):
-    """部署一個版本到測試環境。"""
+    """部署一個版本到測試環境。
+
+    `environment` 只接受 `test`：正式部署沒有公開端點，只由平台內部函式
+    （`jb_one_worker.production`）建立（ADR-0008、ADR-0020）。
+    """
 
     app_version_id: uuid.UUID
     environment: Literal["test"] = "test"
@@ -297,6 +323,7 @@ class AppSecretItem(BaseModel):
 
 
 class AppSecretsData(BaseModel):
+    environment: SecretEnvironment = Field(description="這份清單的環境（test／production）")
     items: list[AppSecretItem]
     missing: list[str] = Field(description="服務需要但還沒設定的名稱")
     can_edit: bool = Field(description="能否修改：app_secrets.manage（IT Admin）")

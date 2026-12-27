@@ -65,18 +65,66 @@ def recreate_column_sql(schema: str, entity: str, field: str, column: PhysicalCo
     )
 
 
-def create_role_script(role: str) -> str:
-    """建立應用角色（NOLOGIN、NOINHERIT）並讓 runtime_admin 與 runtime 能 `SET ROLE` 成它。
-
-    `runtime_admin` 自己建的角色在 PG16+ 會自動有 ADMIN OPTION；先授權給自己 SET 才能
-    `CREATE SCHEMA ... AUTHORIZATION`。
-    """
+def _create_role_if_missing(role: str) -> str:
     quoted = quote(role)
     return (
         "DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = "  # noqa: S608 - 角色名已驗證
-        f"'{role}') THEN CREATE ROLE {quoted} NOLOGIN NOINHERIT; END IF; END $$;\n"
+        f"'{role}') THEN CREATE ROLE {quoted} NOLOGIN NOINHERIT; END IF; END $$"
+    )
+
+
+def create_role_script(role: str) -> str:
+    """測試環境：建立應用角色（NOLOGIN、NOINHERIT），讓 runtime_admin 與 runtime 能 `SET ROLE`。
+
+    測試環境的角色同時是 schema 與表的擁有者和請求角色（ADR-0016）。`runtime_admin` 自己建的角色
+    在 PG16+ 會自動有 ADMIN OPTION；先授權給自己 SET 才能 `CREATE SCHEMA ... AUTHORIZATION`。
+    """
+    quoted = quote(role)
+    return (
+        f"{_create_role_if_missing(role)};\n"
         f"GRANT {quoted} TO runtime_admin WITH SET TRUE, INHERIT FALSE;\n"
         f"GRANT {quoted} TO runtime WITH SET TRUE, INHERIT FALSE"
+    )
+
+
+def create_owner_role_script(role: str) -> str:
+    """正式環境的擁有者角色 `app_<code>_owner`（ADR-0020）：只給 runtime_admin `SET ROLE`（部署時
+    做 DDL），**不** GRANT 給 runtime，所以處理請求的連線永遠拿不到 DDL 權限。"""
+    return (
+        f"{_create_role_if_missing(role)};\n"
+        f"GRANT {quote(role)} TO runtime_admin WITH SET TRUE, INHERIT FALSE"
+    )
+
+
+def create_request_role_script(role: str) -> str:
+    """正式環境的請求角色 `app_<code>`：只 GRANT 給 runtime（`SET LOCAL ROLE` 處理請求）。
+
+    權限只有 schema USAGE 與表、sequence 的 DML（`grant_request_privileges_sql`）；runtime_admin
+    建立它時自動有 ADMIN OPTION（才能 GRANT 給 runtime），但沒有 SET。
+    """
+    return (
+        f"{_create_role_if_missing(role)};\n"
+        f"GRANT {quote(role)} TO runtime WITH SET TRUE, INHERIT FALSE"
+    )
+
+
+def grant_request_privileges_sql(schema: str, owner: str, request: str) -> str:
+    """以擁有者身分執行：請求角色的 schema USAGE，以及擁有者之後建的表與 sequence 自動授權 DML。"""
+    target = f"IN SCHEMA {quote(schema)}"
+    return (
+        f"GRANT USAGE ON SCHEMA {quote(schema)} TO {quote(request)};\n"
+        f"ALTER DEFAULT PRIVILEGES FOR ROLE {quote(owner)} {target} "
+        f"GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO {quote(request)};\n"
+        f"ALTER DEFAULT PRIVILEGES FOR ROLE {quote(owner)} {target} "
+        f"GRANT USAGE, SELECT ON SEQUENCES TO {quote(request)}"
+    )
+
+
+def revoke_schema_meta_writes_sql(schema: str, request: str) -> str:
+    """`schema_meta`（部署紀錄）只給請求角色讀：收回預設權限給的寫入。"""
+    return (
+        f"REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON {qualified(schema, 'schema_meta')} "
+        f"FROM {quote(request)}"
     )
 
 

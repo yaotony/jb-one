@@ -13,7 +13,12 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import PurePosixPath
 
-from jb_one_worker.backups.commands import BackupError, BackupFile, DumpResult
+from jb_one_worker.backups.commands import (
+    BackupError,
+    BackupFile,
+    DumpResult,
+    is_app_backup_name,
+)
 
 DEFAULT_TABLE_COUNTS = {"public.users": 3, "public.roles": 7, "public.alembic_version": 1}
 
@@ -34,6 +39,9 @@ class FakeBackupCommands:
         self.files: dict[str, BackupFile] = {}
         self.dumps: list[tuple[str, str, float]] = []
         self.deleted: list[str] = []
+        # 應用 schema 備份（P5-e1 #139）
+        self.schemas: set[str] = set()  # 「存在」的 schema
+        self.schema_dumps: list[tuple[str, str]] = []
 
     def add_file(
         self, directory: str, name: str, *, modified_at: datetime, size_bytes: int = 1024
@@ -43,8 +51,12 @@ class FakeBackupCommands:
         self.files[location] = entry
         return entry
 
-    async def dump(self, database_url: str, target: str, *, timeout_seconds: float) -> DumpResult:
+    async def dump(
+        self, database_url: str, target: str, *, timeout_seconds: float, schema: str | None = None
+    ) -> DumpResult:
         self.dumps.append((database_url, target, timeout_seconds))
+        if schema is not None:
+            self.schema_dumps.append((schema, target))
         if self.fail_with is not None:
             raise BackupError(self.fail_with)
         path = PurePosixPath(target)
@@ -59,5 +71,25 @@ class FakeBackupCommands:
         )
 
     async def delete_file(self, location: str) -> None:
+        self.deleted.append(location)
+        self.files.pop(location, None)
+
+    async def schema_exists(self, database_url: str, schema: str) -> bool:
+        return schema in self.schemas
+
+    async def list_app_backups(self, directory: str) -> list[BackupFile]:
+        base = PurePosixPath(directory)
+        return sorted(
+            (
+                f
+                for f in self.files.values()
+                if PurePosixPath(f.location).parent == base and is_app_backup_name(f.name)
+            ),
+            key=lambda f: (f.modified_at, f.name),
+        )
+
+    async def delete_app_backup(self, location: str) -> None:
+        if not is_app_backup_name(PurePosixPath(location).name):
+            raise BackupError(f"拒絕刪除不是應用備份檔的檔案：{location}")
         self.deleted.append(location)
         self.files.pop(location, None)

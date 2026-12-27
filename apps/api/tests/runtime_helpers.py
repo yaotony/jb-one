@@ -2,7 +2,8 @@
 
 - `runtime_db`（function scope）：每個測試開始前用 superuser 重設 `runtime`、`runtime_admin` 的密碼
   （角色屬於整個 cluster，`test_runtime_db_roles.py` 每次會把密碼改成隨機值），回傳兩條連線字串；
-  測試結束時刪除這個測試建出來的應用 schema 與應用角色（`app_<code>_test`）。
+  測試結束時刪除這個測試建出來的應用 schema 與應用角色（測試 `app_<code>_test`、正式 `app_<code>`
+  與 `app_<code>_owner`，P5-e1 #139）。
 - `make_runtime_settings`／`make_runtime_app`／`runtime_client`：建立指向測試資料庫的 runtime app，
   用 `httpx.ASGITransport` 直接呼叫（不需要真的啟動伺服器）。
 - `create_app_fixture`：用平台 API 建立 Project 與 Application（取得 `applications.code`），
@@ -62,7 +63,7 @@ class RuntimeDb:
 
 
 async def _app_roles(conn: asyncpg.Connection) -> set[str]:
-    rows = await conn.fetch("SELECT rolname FROM pg_roles WHERE rolname ~ '^app_.+_test$'")
+    rows = await conn.fetch("SELECT rolname FROM pg_roles WHERE rolname ~ '^app_[a-z0-9_]+$'")
     return {row["rolname"] for row in rows}
 
 
@@ -195,6 +196,10 @@ class AppFixture:
     def schema(self) -> str:
         return f"app_{self.code}_test"
 
+    @property
+    def production_schema(self) -> str:
+        return f"app_{self.code}"
+
 
 async def create_app_fixture(
     client: httpx.AsyncClient, database_url: str, *, user: AccountFixture | None = None
@@ -230,6 +235,7 @@ async def post_deploy(
     *,
     dry_run: bool = False,
     deployment_id: uuid.UUID | None = None,
+    environment: str | None = None,
 ) -> httpx.Response:
     """呼叫 runtime 內部介面部署一個版本（回傳原始回應，由測試決定怎麼斷言）。"""
     body: dict[str, Any] = {
@@ -237,6 +243,8 @@ async def post_deploy(
         "app_version_id": str(version_id),
         "dry_run": dry_run,
     }
+    if environment is not None:
+        body["environment"] = environment
     if deployment_id is not None:
         body["deployment_id"] = str(deployment_id)
     return await client.post("/runtime/internal/deployments", headers=internal_headers(), json=body)

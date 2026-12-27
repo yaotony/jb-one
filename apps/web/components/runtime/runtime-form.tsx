@@ -1,5 +1,6 @@
 "use client";
 
+import { useRuntimeEnvironment } from "./runtime-environment";
 import type {
   Dsl,
   RuntimeEntity,
@@ -110,7 +111,8 @@ function EditLoader({
   recordId: string;
   clientOptions?: ApiClientOptions;
 }) {
-  const loader = useLoader(() => getRecord(code, entity.code, recordId, clientOptions), [code, entity.code, recordId]);
+  const env = useRuntimeEnvironment();
+  const loader = useLoader(() => getRecord(code, env, entity.code, recordId, clientOptions), [code, env, entity.code, recordId]);
   const state = loader.state;
   if (state.status === "loading") return <LoadingState label="正在載入資料…" />;
   if (state.status === "error") {
@@ -158,6 +160,7 @@ function FormBody({
   record?: RuntimeRecord;
   clientOptions?: ApiClientOptions;
 }) {
+  const env = useRuntimeEnvironment();
   const router = useRouter();
   const sections = page.sections.map((section) => ({
     title: section.title,
@@ -212,20 +215,20 @@ function FormBody({
       }
     }
     if (record && Object.keys(body).length === 0) {
-      router.push(afterSaveHref(manifest, code, entity.code, record.id));
+      router.push(afterSaveHref(manifest, code, env, entity.code, record.id));
       return;
     }
     setSubmitting(true);
     setFailure(null);
     const result = record
-      ? await updateRecord(code, entity.code, record.id, body, clientOptions)
-      : await createRecord(code, entity.code, body, clientOptions);
+      ? await updateRecord(code, env, entity.code, record.id, body, clientOptions)
+      : await createRecord(code, env, entity.code, body, clientOptions);
     setSubmitting(false);
     if (!result.ok) {
       setFailure(result);
       return;
     }
-    router.push(afterSaveHref(manifest, code, entity.code, result.data.id));
+    router.push(afterSaveHref(manifest, code, env, entity.code, result.data.id));
   }
 
   const user = manifest.user;
@@ -313,7 +316,7 @@ function FormBody({
             {record ? "儲存" : "送出"}
           </Button>
           <Button asChild variant="secondary">
-            <Link href={record ? afterSaveHref(manifest, code, entity.code, record.id) : afterDeleteHref(manifest, code, entity.code)}>
+            <Link href={record ? afterSaveHref(manifest, code, env, entity.code, record.id) : afterDeleteHref(manifest, code, env, entity.code)}>
               取消
             </Link>
           </Button>

@@ -12,7 +12,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from jb_one_runtime.contracts import ResetResult, ResetTable
-from jb_one_runtime.db import app_role_connection, app_role_name
+from jb_one_runtime.db import AppTarget, app_role_connection
 from jb_one_runtime.ddl.sql import qualified, truncate_sql
 from jb_one_runtime.errors import ErrorCode, RuntimeAppError
 
@@ -37,15 +37,16 @@ async def application_exists(engine: AsyncEngine, code: str) -> bool:
 
 async def reset_test_data(engine: AsyncEngine, code: str) -> ResetResult:
     try:
-        schema = app_role_name(code)
+        target = AppTarget(code, "test")  # 只有測試環境可以重設（正式環境沒有這條退路，ADR-0020）
     except ValueError:
         raise RuntimeAppError(404, ErrorCode.APP_NOT_FOUND, "找不到這個應用") from None
     if not await application_exists(engine, code):
         raise RuntimeAppError(404, ErrorCode.APP_NOT_FOUND, "找不到這個應用")
+    schema = target.schema
     if not await schema_exists(engine, schema):
         raise RuntimeAppError(409, ErrorCode.APP_NOT_DEPLOYED, "這個應用還沒有部署到測試環境")
 
-    async with app_role_connection(engine, code) as conn:
+    async with app_role_connection(engine, target) as conn:
         names = (
             await conn.scalars(
                 text(

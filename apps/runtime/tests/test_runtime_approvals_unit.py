@@ -18,6 +18,7 @@ from jb_one_dsl.v1_0 import models as m
 from jb_one_runtime.approvals.engine import _apply_decision, _parse_body
 from jb_one_runtime.approvals.inbox import detail_page
 from jb_one_runtime.approvals.view import step_status
+from jb_one_runtime.db import AppTarget
 from jb_one_runtime.ddl.fixed_tables import (
     RUNTIME_SCHEMA_VERSION,
     fixed_table_operations,
@@ -30,7 +31,7 @@ DSL = load_dsl(mvp_example())
 
 
 def _work_request() -> EntityTable:
-    et = build_entity_table(DSL, "demo", "work_request")
+    et = build_entity_table(DSL, AppTarget("demo"), "work_request")
     assert et is not None
     return et
 

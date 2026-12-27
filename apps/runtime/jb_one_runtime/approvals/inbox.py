@@ -4,7 +4,9 @@
 
 - `collect`：在應用交易內查原始資料（應用角色）。
 - `render`：交易結束後用平台連線查申請人與部門名稱，組成回應。
-- `user_summary`：給內部介面用，跨所有已部署的應用彙總（`GET /runtime/internal/users/{id}/inbox`）。
+- `user_summary`：給內部介面用，跨某個環境所有已部署的應用彙總
+  （`GET /runtime/internal/users/{id}/inbox?environment=`；正式環境看 `current_version_id`、
+  測試環境看 `test_version_id`，兩個環境的待簽分開算，P5-e1 #139）。
 """
 
 from __future__ import annotations
@@ -23,7 +25,8 @@ from jb_one_dsl import ApplicationDsl, load_dsl
 from jb_one_dsl.v1_0 import models as m
 from jb_one_runtime.approvals.tables import IN_PROGRESS, PENDING, instances_table, steps_table
 from jb_one_runtime.cache import DslCache
-from jb_one_runtime.db import app_role_connection, app_role_name
+from jb_one_runtime.contracts import Environment
+from jb_one_runtime.db import AppTarget, app_role_connection
 from jb_one_runtime.identity import resolve_app_roles
 from jb_one_runtime.logging import get_logger
 from jb_one_runtime.records import directory
@@ -38,13 +41,13 @@ _TS = FieldSpec("ts", "datetime")
 
 
 async def collect(
-    conn: AsyncConnection, app_code: str, dsl: ApplicationDsl, user_id: uuid.UUID
+    conn: AsyncConnection, target: AppTarget, dsl: ApplicationDsl, user_id: uuid.UUID
 ) -> list[dict[str, Any]]:
-    instances = instances_table(app_code)
-    steps = steps_table(app_code)
+    instances = instances_table(target)
+    steps = steps_table(target)
     items: list[dict[str, Any]] = []
     for approval in dsl.approvals:
-        et = build_entity_table(dsl, app_code, approval.entity)
+        et = build_entity_table(dsl, target, approval.entity)
         if et is None:
             continue
         title_field = et.entity.title_field
@@ -162,20 +165,31 @@ async def render(
 
 # ---- 跨應用彙總（內部介面） ----
 
-_APPS_SQL = text(
-    """
-    SELECT a.id, a.code, a.name, a.test_version_id
-    FROM applications a
-    WHERE a.test_version_id IS NOT NULL
-    ORDER BY a.name, a.code
-    """
-)
+_APPS_SQL: dict[Environment, Any] = {
+    "test": text(
+        """
+        SELECT a.id, a.code, a.name, a.test_version_id AS version_id
+        FROM applications a
+        WHERE a.test_version_id IS NOT NULL
+        ORDER BY a.name, a.code
+        """
+    ),
+    "production": text(
+        """
+        SELECT a.id, a.code, a.name, a.current_version_id AS version_id
+        FROM applications a
+        WHERE a.current_version_id IS NOT NULL
+        ORDER BY a.name, a.code
+        """
+    ),
+}
 _DSL_SQL = text("SELECT dsl FROM app_versions WHERE id = :vid")
 _SCHEMA_SQL = text("SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = :schema)")
 
 
 @dataclass
 class UserSummary:
+    environment: Environment = "test"
     apps: list[dict[str, Any]] = field(default_factory=list)
     items: list[dict[str, Any]] = field(default_factory=list)
     pending_total: int = 0
@@ -184,6 +198,7 @@ class UserSummary:
     def as_dict(self, user_id: uuid.UUID) -> dict[str, Any]:
         return {
             "user_id": str(user_id),
+            "environment": self.environment,
             "pending_total": self.pending_total,
             "my_apps_count": sum(1 for app in self.apps if app["has_access"]),
             "apps": self.apps,
@@ -193,33 +208,39 @@ class UserSummary:
 
 
 async def user_summary(
-    engine: AsyncEngine, dsl_cache: DslCache, user_id: uuid.UUID, limit: int
+    engine: AsyncEngine,
+    dsl_cache: DslCache,
+    user_id: uuid.UUID,
+    limit: int,
+    environment: Environment = "test",
 ) -> UserSummary:
-    """使用者在所有已部署（有測試版本）的應用：角色、待簽數與待簽清單（最多 `limit` 筆）。
+    """使用者在這個環境所有已部署的應用：角色、待簽數與待簽清單（最多 `limit` 筆）。
 
     單一應用出錯（例如 schema 還沒建好）只記 log 並列在 `unavailable_apps`，不影響其他應用。
+    兩個環境共用同一份應用角色指派，角色依該環境目前版本的 DSL 解析。
     """
-    summary = UserSummary()
+    summary = UserSummary(environment=environment)
     raw_items: list[tuple[Mapping[str, str] | None, ApplicationDsl, Mapping[str, Any]]] = []
     async with engine.connect() as conn:
-        apps = list(await conn.execute(_APPS_SQL))
+        apps = list(await conn.execute(_APPS_SQL[environment]))
     for app in apps:
         try:
-            dsl = dsl_cache.get(app.test_version_id)
+            target = AppTarget(app.code, environment)
+            dsl = dsl_cache.get(app.version_id, environment)
             async with engine.connect() as conn:
                 if dsl is None:
-                    dsl = load_dsl(await conn.scalar(_DSL_SQL, {"vid": app.test_version_id}))
-                    dsl_cache.set(app.test_version_id, dsl)
+                    dsl = load_dsl(await conn.scalar(_DSL_SQL, {"vid": app.version_id}))
+                    dsl_cache.set(app.version_id, dsl, environment)
                 roles = await resolve_app_roles(
                     conn, application_id=app.id, user_id=user_id, dsl=dsl
                 )
                 if roles is None:  # 使用者不存在或已停用
-                    return UserSummary()
-                deployed = bool(await conn.scalar(_SCHEMA_SQL, {"schema": app_role_name(app.code)}))
+                    return UserSummary(environment=environment)
+                deployed = bool(await conn.scalar(_SCHEMA_SQL, {"schema": target.schema}))
             items: list[dict[str, Any]] = []
             if deployed and dsl.approvals:
-                async with app_role_connection(engine, app.code) as app_conn:
-                    items = await collect(app_conn, app.code, dsl, user_id)
+                async with app_role_connection(engine, target) as app_conn:
+                    items = await collect(app_conn, target, dsl, user_id)
         except (SQLAlchemyError, ValueError) as exc:
             logger.warning(
                 "runtime_inbox_app_unavailable", code=app.code, error_type=type(exc).__name__

@@ -27,8 +27,8 @@ const COUNT_LABEL: Record<string, string> = {
   version: "版本",
 };
 
-/** 只接受 `/apps/<code>`（測試環境入口）；其他一律不連結。 */
-const APP_LINK = /^\/apps\/[a-z][a-z0-9_]{1,39}$/;
+/** 只接受 `/apps/<code>/test`（測試環境入口）與 `/apps/<code>`（正式環境，舊訊息）；其他一律不連結。 */
+const APP_LINK = /^\/apps\/[a-z][a-z0-9_]{1,39}(?:\/test)?$/;
 
 export function safeAppLink(link: string | null | undefined): string | null {
   return link && APP_LINK.test(link) ? link : null;

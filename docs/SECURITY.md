@@ -87,7 +87,7 @@
 
 - ticket 是 32 bytes 隨機值，存 Redis，綁定「使用者＋專案」，預設 60 秒過期，`GETDEL` 取用後即失效（不能重放）。
 - 訂閱當下重新檢查可見性：使用者已看不到專案回 404；ticket 無效、過期、已用過回 401；ticket 屬於別的專案 404。
-- 長效 access token 不會出現在網址；應用日誌不記 query string。**反向代理（Nginx）的 access log 預設會記 query string，要關掉或遮蔽 `ticket`**（Nginx 尚未建立，部署時要處理）。
+- 長效 access token 不會出現在網址；應用日誌不記 query string。**反向代理（Nginx）的 access log 預設會記 query string，所以正式環境的 Nginx 把 `ticket` 記成 `ticket=[REDACTED]`、不記 Referer**（P5-e1 #139，`infrastructure/nginx/nginx.conf`；見〈Nginx 反向代理〉）。
 
 **任務日誌輸出再遮罩。** `GET /ai/tasks/{id}/logs` 只給發起人與有 `ai.tasks.manage`／`agents.read` 的人；輸出前 `services/log_sanitizer.py` 再清一次：金鑰類欄位（`api_key`、`authorization`、`token`…）整個換掉、遮罩前原文欄位（`prompt`、`raw`、`messages`…）整個隱藏、字串內的 `sk-ant-…`、Bearer、JWT 換成 `[已遮蔽]`，其餘再套 Gateway 的個資遮罩。執行日誌設計上本來就不含 prompt 原文，這是第二層。
 
@@ -124,10 +124,10 @@
 ### 程式碼服務簽章與代理（P4-b #49）
 
 - **平台主金鑰 `SERVICE_SIGNING_SECRET`**（≥32 字元，`SecretStr`）：staging／production 沒設定就啟動失敗，其他環境隨機產生；只在 api 與 worker 的環境變數，**不會離開平台程序**，也不注入任何服務。換掉之後所有服務都要重新部署才拿得到新的衍生金鑰。
-- **應用專屬衍生金鑰**：`HMAC-SHA256(SERVICE_SIGNING_SECRET, "jb-one/service-signing/v1/" + app_code)`。部署時注入服務的是這個值，一個應用的服務（可能是 AI 寫的程式碼）被攻破，偽造不了別的應用的身分，也拿不到主金鑰。同一個應用的服務共用同一把金鑰，簽章裡的 `service` 欄位區分目標。
+- **應用專屬衍生金鑰**：`HMAC-SHA256(SERVICE_SIGNING_SECRET, "jb-one/service-signing/v1/" + app_code)`（測試環境；P5-e1 起正式環境的 context 是 `"jb-one/service-signing/v1/production/" + app_code`，兩個環境的金鑰不同，見〈應用正式環境〉）。部署時注入服務的是這個值，一個應用的服務（可能是 AI 寫的程式碼）被攻破，偽造不了別的應用的身分，也拿不到主金鑰。同一個應用的服務共用同一把金鑰，簽章裡的 `service` 欄位區分目標。
 - **簽章協定 v1**（細節與測試向量見 [CODE_SERVICES.md](CODE_SERVICES.md)）：簽 `版本、時間戳、應用代碼、服務名、使用者 id、部門 id`；驗章先檢查 header 齊全、值不含換行、時間戳是純數字、應用與服務相符，再用常數時間比對簽章，最後才檢查時效，所以「過期」只會出現在真的簽過的請求上。沒有簽章或簽章不符一律 401。
 - **header 過濾**：代理轉送時移除 `Authorization`、`Cookie`、`Proxy-Authorization`、hop-by-hop header、所有 `X-JB-One-*`（使用者無法偽造身分 header）與 Next.js 內部用的 `x-middleware-*`、`x-nextjs-*`，回應移除 `Set-Cookie` 與 `Access-Control-*`。平台的登入 token 與 refresh cookie 不會送到服務。
-- **代理權限**：必須登入、看得到應用、而且是專案成員（IT Admin 等有 `applications.read` 但不是成員的人回 403）；專案封存後回 404。轉送位址只來自測試部署的 `plan.services`，使用者不能指定目標（沒有 SSRF 面）；路徑 percent-encode，含 `.`／`..` 段落拒絕。沒有任何應用相關權限碼的人，連應用代碼存不存在都探不出來。
+- **代理權限**：必須登入、看得到應用、而且是專案成員（IT Admin 等有 `applications.read` 但不是成員的人回 403）；專案封存後回 404。轉送位址只來自測試部署的 `plan.services`（正式環境的服務代理尚未實作），使用者不能指定目標（沒有 SSRF 面）；路徑 percent-encode，含 `.`／`..` 段落拒絕。沒有任何應用相關權限碼的人，連應用代碼存不存在都探不出來。
 - **上游 401 不原樣轉回**：服務拒絕平台簽章時回 502 `SERVICE_SIGNATURE_REJECTED` 並記 warning；原樣轉 401 會讓前端誤判登入過期而一直 refresh。
 - **日誌**只記 `app_code`、`service`、`method`、`status`、`duration_ms`，不記 header 與簽章；httpx 的 INFO 日誌（含完整 URL 與 query string）已關閉。
 - **TTL 與重放**：預設 60 秒。**簽章不涵蓋 method、path 與 body**（平台轉送的是解碼後的路徑，httpx 會重新編碼，Starlette 與 Next 讀到的編碼也不一致，簽進去會讓非 ASCII 或含空白的路徑驗不過），所以 60 秒內可以對同一個服務、同一個身分重放任意請求。刻意的取捨，前提是**服務 container 只能從平台或 runtime 的網路連到**（不對外發布 port，部署票要保證）。要更嚴可以改簽 method＋path，代價是編碼要正規化。
@@ -183,6 +183,30 @@ A05～A07 寫程式碼的能力完全由程式碼定義的工具決定（ADR-000
 - **應用憑證**（`app_secrets`）：IT Admin（`app_secrets.manage`）以 `PUT /applications/{id}/secrets` 填寫，Fernet 加密存放；API 回應、稽核（`application.secrets_updated` 只記名稱）、部署計畫與日誌、SSE 事件都沒有值，`ContainerSpec` 的 repr 也不含環境變數（整合測試逐一斷言）。缺憑證時部署停在 `waiting_secrets`、不啟動任何 container。
 - **健康檢查與退回**：新版的 container 全部健康、`test_version_id` 切到新版之後，才另派清理工作移除舊版；任一失敗就移除這次新建的 container（舊版繼續服務）並自動退回上一版。同一個應用的服務工作以「世代」（最近一次派工的部署 id）、期限與 Redis 鎖保護：逾時後還在排隊的舊工作不會啟動，也不會刪到退回後正在用的 container。container 名稱由 image digest＋環境變數的雜湊決定，換憑證或換 image 一定是新 container。image 必須來自 `CODE_SERVICE_REGISTRY` 並以 digest 鎖定。
 
+### 應用正式環境（P5-e1 #139，ADR-0020）
+
+- **沒有任何公開端點能建立正式部署**：`POST /applications/{id}/deployments` 只接受 `environment=test`（帶 `production` 回 422），正式部署與回復只由 worker 的內部函式 `deploy_production`／`rollback_production` 觸發（之後 P5-e2 的核准流程與 P7-h 的觀察期回復才會呼叫）。測試斷言 OpenAPI 沒有任何能建立 `environment=production` 部署的路由。AI 不能部署正式環境（ADR-0008）。
+- **資料結構只做加法、永不 DROP**：正式部署遇到改型別、關聯實體、縮短長度、既有欄位改必填或唯一、新唯一索引遇重複一律擋下（空表也擋）；拿掉的實體、欄位、enum 選項、簽核狀態保留不動。回復只切版本指標，不還原資料。
+- **每次正式部署前備份**：ops-worker 對 `app_<code>` 做 `pg_dump`，備份失敗就不部署（`APP_BACKUP_FAILED`，runtime 沒被呼叫）。備份檔是該應用正式資料的完整副本（含使用者輸入的業務資料），放在 `<BACKUP_DIR>/apps/<code>/<deployment_id>.dump`（volume `backups`，只有 ops-worker 掛載可寫），沒有另外加密，主機與備份磁碟的存取權限要和資料庫同等級；`deployments.backup_path` 只記路徑。保留份數 `APP_BACKUP_KEEP`。人工還原步驟見 [OPERATIONS.md](OPERATIONS.md)「應用正式環境的備份與還原」。
+- **憑證分環境**：`app_secrets` 的 `environment` 欄位（`test`／`production`），部署只解密並注入同一個環境的憑證；正式環境的憑證不會進測試容器，反之亦然。缺正式憑證時部署停在 `waiting_secrets`，不啟動任何容器。
+- **簽章金鑰分環境**：測試環境維持 P4-b 的 `HMAC-SHA256(SERVICE_SIGNING_SECRET, "jb-one/service-signing/v1/" + app_code)`（既有容器不用重建）；正式環境是 `"jb-one/service-signing/v1/production/" + app_code`，兩個環境的金鑰不同，測試容器偽造不了正式環境的簽章。
+- **程式碼服務的正式容器**：容器名稱 `jb-one-svc-prod-<雜湊>`、標籤 `jb-one.environment=production`，隔離參數同測試環境（非 root、唯讀、不發布 port、只接 `code-services` 網路）；`DATABASE_URL` 樣板的 `{role}`／`{schema}` 是 `app_<code>`。**平台的程式碼服務代理（`/api/v1/apps/{code}/svc/...`）目前只轉到測試環境，正式環境的服務代理還沒做**（見風險表）。
+- **有服務自帶 migration 的版本不能上正式環境**（`SERVICE_MIGRATION_UNSUPPORTED`，不備份、不碰 schema、不啟動容器）：服務 migration 的資料庫角色與執行機制還沒有。
+- **應用健康檢查**：`GET /runtime/internal/apps/{code}/health?environment=` 以請求角色讀 `schema_meta`，驗證角色與權限真的可用；失敗時 `current_version_id` 不切換並自動回復（`APP_HEALTH_CHECK_FAILED`）。
+- **稽核**：`application.production_deployed`、`application.production_rolled_back`（誰觸發、版本、備份路徑、原因、結果）；SSE `deploy.completed`／`deploy.rolled_back` 的 payload 有 `environment`。
+
+### Nginx 反向代理（P5-e1 #139）
+
+設定在 `infrastructure/nginx/`（`nginx.conf`、README），`docker-compose.prod.yml` 的 `nginx` 服務；prod 組合**只有它對主機發布 80／443**，api、web、runtime 等只綁 `127.0.0.1` 給維運在主機上檢查。
+
+- **TLS**：由掛進來的憑證終結（`NGINX_TLS_CERT_FILE`、`NGINX_TLS_KEY_FILE`，主機路徑），TLS 1.2／1.3、HSTS（一年）、`X-Content-Type-Options: nosniff`；http（80）只回 `/health/live`，其他一律 301 到 https。
+- **擋下的端點**（`deny all`，回 403；呼叫者都在 compose 內部網路，直接連 `api:8000`／`runtime:8001`，不經 Nginx）：`/metrics`、`/health`、`/health/ready`、`/runtime/health/ready`、`/runtime/internal/*`、`/api/v1/ops/alerts/webhook`、`/api/v1/automation/recipients/resolve`、`/api/v1/automation/runs/report`、`/api/v1/notifications/render`、`/api/v1/notifications/send`、`/api/v1/integrations/connections/{id}/resolve`、`…/invoke`。清單與各端點本身的防護見 `infrastructure/nginx/README.md`；Nginx 比對前會正規化網址（合併 `//`、解 `%XX`、處理 `./`），結尾多一個 `/` 也一樣擋。
+- **來源 IP**：`X-Forwarded-For` 一律覆寫成 `$remote_addr`（Nginx 是第一層）。nginx 在 `edge` 網路有固定位址 `NGINX_EDGE_IP`（預設 `172.31.250.10`），api 與 runtime 的 `FORWARDED_ALLOW_IPS` 只信任它，所以登入限流與稽核記到真正的用戶端 IP；改子網或位址要兩個變數一起改。
+- **access log**：`ticket` query string 記成 `ticket=[REDACTED]`，不記 Referer。
+- **限流**（每個來源 IP，超過回 429）：`/runtime/` 每秒 50 次（burst 100）；登入、refresh、SSO 登入與回呼每分鐘 30 次（burst 20）。
+- **container 加固**：`nginxinc/nginx-unprivileged` 固定版本、uid 101、`read_only`、`cap_drop: ALL` 只加回 `NET_BIND_SERVICE`、`no-new-privileges`。
+- **驗證**：`scripts/check-compose.sh` 第 12 項檢查 nginx 服務的設定與「只有 nginx 發布 80／443」；`scripts/security-recheck.sh --nginx-conf infrastructure/nginx` 依 Nginx 的 location 選擇規則模擬每個內部端點，確認都落不到會轉送的 location，也確認 `/health/live`、登入與 runtime 仍會轉送（上線後再加 `--base-url` 做實際探測）。
+
 ### 監控與指標端點（#45）
 
 暴露面：
@@ -197,7 +221,7 @@ A05～A07 寫程式碼的能力完全由程式碼定義的工具決定（ADR-000
 
 - 指標內容只有數字與低基數分類（路徑樣板、狀態碼、provider、model、agent_code、錯誤代碼），不含使用者資料、prompt、request_id 或路徑參數值；沒對到路由的請求一律記成 `unmatched`。
 - `METRICS_TOKEN` 在 api、worker、Prometheus 共用（Prometheus 以 compose config 掛成檔案讀取，不寫進設定檔）；prod 必填，開發 compose 有固定的開發 token。`.env.example` 的值是假值。
-- `/metrics` 不可經反向代理對外公開（Nginx 尚未建立，建立時要擋掉這個路徑）；uvicorn 的 `--proxy-headers` 只信任 127.0.0.1 送來的 `X-Forwarded-For`，來源 IP 不能被外部偽造。
+- `/metrics` 不可經反向代理對外公開：正式環境的 Nginx 對 `/metrics`（含底下任何路徑）一律 `deny all`（P5-e1 #139，Prometheus 直接連 `api:8000`、不經 Nginx）；uvicorn 的 `--proxy-headers` 只信任 `FORWARDED_ALLOW_IPS`（開發預設 127.0.0.1，正式環境是 Nginx 的固定位址），來源 IP 不能被外部偽造。
 - promtail 讀 `/var/lib/docker/containers`（唯讀、以 root 執行才能讀 root 擁有的日誌檔、`cap_drop: ALL`），**不掛 Docker socket**；node-exporter 唯讀掛載主機 `/`、`/proc`、`/sys`。兩者都會讀到主機上其他 container 的日誌檔或檔案系統資訊，promtail 只送 compose 專案 `jb-one` 的日誌到 Loki。
 - 日誌集中到 Loki 之後，能進 Grafana 的人就看得到所有服務的日誌：Grafana 只給 IT Admin；應用日誌本來就不寫密碼、token 與原文 prompt（稽核與 Gateway 只存雜湊）。
 - postgres-exporter 目前沿用 `POSTGRES_USER` 連線（與平台相同的超級使用者，見下方已知風險），之後建立受限 DB Role 時一併改成唯讀監控帳號（`pg_monitor`）。
@@ -271,7 +295,9 @@ Metadata Runtime（#82）不用平台擁有者帳號連線，而是用兩個受�
 | 平台擁有者（`POSTGRES_USER`） | **api**、**worker**（含 ops-worker，皆經 `*api-environment` 的 `DATABASE_URL`）、sandbox-worker、migrate | superuser（已知風險） | 全部。api、worker 的程式碼**不連應用 schema**：api 的 `/me/inbox` 與 Dashboard 數字經 runtime 內部介面（`services/runtime_inbox.py`），worker 部署與生成都呼叫 runtime 內部介面；這是程式碼約定，不是資料庫權限 |
 | `runtime` | runtime 服務（`RUNTIME_DATABASE_URL`），處理請求與解析應用角色、核准人 | LOGIN、NOINHERIT | 見上表；`SET ROLE` 成應用角色後只剩該應用 schema |
 | `runtime_admin` | runtime 服務（`RUNTIME_ADMIN_DATABASE_URL`），只在部署使用 | LOGIN、NOINHERIT、CREATEROLE | 資料庫層級 `CREATE`；沒有任何表權限；部署時 `SET LOCAL ROLE` 成應用角色 |
-| `app_<code>_test` | 沒有人用它登入（NOLOGIN、NOINHERIT）；只有 `runtime`、`runtime_admin` 以 `SET ROLE` 取得 | NOLOGIN、NOINHERIT | 自己的 schema（擁有者）；其他應用與平台表都碰不到 |
+| `app_<code>_test`（測試環境） | 沒有人用它登入（NOLOGIN、NOINHERIT）；只有 `runtime`、`runtime_admin` 以 `SET ROLE` 取得 | NOLOGIN、NOINHERIT | 自己的 schema（擁有者，同時是請求角色）；其他應用與平台表都碰不到 |
+| `app_<code>_owner`（正式環境擁有者，P5-e1） | 只有 `runtime_admin` 在部署時 `SET ROLE` 取得（GRANT 只給 `runtime_admin`，**不給 `runtime`**） | NOLOGIN、NOINHERIT | 正式 schema `app_<code>` 與所有表的擁有者：DDL 與全部資料 |
+| `app_<code>`（正式環境請求角色，P5-e1） | 只有 `runtime` 處理正式請求時 `SET LOCAL ROLE` 取得（GRANT 只給 `runtime`） | NOLOGIN、NOINHERIT | 只有 schema `USAGE`、表 `SELECT`／`INSERT`／`UPDATE`／`DELETE`、sequence `USAGE`／`SELECT`；`schema_meta` 只有 `SELECT`；不能 DDL、不能 `TRUNCATE` |
 
 - **平台擁有者帳號**：目前 api、worker（含 ops-worker）、sandbox-worker、migrate 共用 `POSTGRES_USER`（postgres image 建立的 superuser）。這是已知風險（見下方風險表），拆分 api／worker 專用的受限帳號留待之後。
 - **`runtime`／`runtime_admin` 不被 GRANT 給任何人**（包含平台擁有者、api、worker）。注意：api、worker 目前用的是 superuser，superuser 本來就能 `SET ROLE` 或 `ALTER ROLE` 任何角色，所以這層隔離要等拆出 api／worker 專用的受限帳號後才成立（見風險表）。兩者都是 NOINHERIT，#82 把各應用的 NOLOGIN 角色 GRANT 給 `runtime` 與 `runtime_admin` 時（`WITH SET TRUE, INHERIT FALSE`），只能靠 `SET ROLE` 取得，不會自動繼承全部應用的權限。
@@ -294,19 +320,21 @@ Metadata Runtime（#82）不用平台擁有者帳號連線，而是用兩個受�
 
 - **三層保證連線不帶著應用角色回到連線池**：`app_role_connection` 開交易後用 `set_config('role', :role, true)`、`set_config('search_path', ..., true)` 切換（等同 `SET LOCAL ROLE`，值用參數綁定，只在這個交易內有效，交易結束或 rollback 自動失效）；離開時（含例外）在新的交易執行 `RESET ROLE` 並 commit；連線池的 `checkin` 事件再 `RESET ROLE` 一次。任何一步失敗就丟棄該連線。測試（`test_runtime_isolation.py`）用 `pool_size=1` 的 engine 驗證：例外之後同一條連線查 `current_user` 是 `runtime`。
 - **應用 schema 不對 `public` 開放**：`has_schema_privilege('public', schema, 'USAGE')` 為 false；`runtime` 沒有 `SET ROLE` 就讀不到；非 superuser 的探測角色（模擬之後 api 的受限帳號）讀不到。
-- **Phase 3 的取捨（owner 決定）**：測試環境的 `app_<code>_test` **同時是表的擁有者與請求角色**（部署的 DDL 與處理請求用同一個角色）。風險：請求處理程式碼（#83 的 CRUD，防護見下方〈資料 CRUD 的查詢防護〉）若有 SQL 注入，攻擊者能對該應用 schema 執行 DDL（`DROP TABLE` 等），而不只是改資料。緩解：影響範圍只限那一個應用的 schema（其他應用與平台表碰不到）、測試環境資料可重設、所有識別字都先 regex 驗證再加雙引號、值一律參數化。正式環境（Phase 5）預計拆成擁有者角色與只有 DML 權限的請求角色。
+- **測試環境的取捨（Phase 3，owner 決定，P5-e1 維持）**：測試環境的 `app_<code>_test` **同時是表的擁有者與請求角色**（部署的 DDL 與處理請求用同一個角色）。風險：請求處理程式碼（#83 的 CRUD，防護見下方〈資料 CRUD 的查詢防護〉）若有 SQL 注入，攻擊者能對該應用 schema 執行 DDL（`DROP TABLE` 等），而不只是改資料。緩解：影響範圍只限那一個應用的測試 schema（其他應用與平台表碰不到）、測試環境資料可重設、所有識別字都先 regex 驗證再加雙引號、值一律參數化。
+- **正式環境已拆分擁有者與請求角色（P5-e1 #139，ADR-0020）**：正式 schema `app_<code>` 由擁有者 `app_<code>_owner` 擁有（只給 `runtime_admin`，部署時 `SET ROLE` 後做 DDL），請求處理一律 `SET LOCAL ROLE app_<code>`（請求角色，只給 `runtime`，只有 DML）；`runtime` 不能 `SET ROLE` 成擁有者，所以請求處理即使有 SQL 注入也做不了 `CREATE`／`ALTER`／`DROP TABLE`、`CREATE INDEX`、`TRUNCATE`，也寫不了 `schema_meta`。新表靠 `ALTER DEFAULT PRIVILEGES FOR ROLE app_<code>_owner IN SCHEMA app_<code>` 自動授權。兩個角色都在**第一次正式部署**時由 `runtime_admin` 建立（migration 0025 不建角色、也不需要給 `runtime_admin` 額外權限）。正式與測試 schema 互相讀不到，非 superuser 的探測角色（模擬之後 api 的受限帳號）讀不到正式 schema；測試在 `apps/api/tests/test_production_runtime.py`。
 - **api 目前是 superuser 的限制（owner 決定）**：api、worker 仍用 `POSTGRES_USER`（image 建立的 superuser），superuser 本來就讀得到所有 schema，所以「api 連線角色讀不到應用表」無法直接驗收。替代驗收：新建**非 superuser** 的探測角色（模擬之後 api 的受限帳號）`SELECT` 應用表被拒、`has_schema_privilege('public', ...)` 為 false、平台帳號在 `pg_auth_members` 沒有應用角色的成員資格。拆出 api／worker 的受限帳號後，這層隔離才對 api 真正成立（見下方風險表）。
 
 **內部介面與密鑰**：
 
-- `/runtime/internal/*`（部署、重設測試資料、使用者跨應用待簽彙總 `GET /runtime/internal/users/{id}/inbox`，#84）只給 api、worker 在 compose 內部網路呼叫，用共享密鑰 `RUNTIME_INTERNAL_SECRET`（至少 32 字元，`hmac.compare_digest` 比對）。沒帶、不符、runtime 沒設定密鑰一律 401，**使用者的登入 token 也是 401**。staging／production 必填；開發環境沒設定時內部介面一律 401（啟動記 warning）。
-- **正式環境 runtime 綁 `127.0.0.1:8001`，由反向代理對外；反向代理必須擋下 `/runtime/internal/*`**（只轉送 `/runtime/health/*` 與 `/runtime/apps/*`）。密鑰是第二道防線，第一道是這條網路隔離。`docker-compose.prod.yml` 的註解也寫了這點。
+- `/runtime/internal/*`（部署、重設測試資料、使用者跨應用待簽彙總 `GET /runtime/internal/users/{id}/inbox`（#84）、應用健康 `GET /runtime/internal/apps/{code}/health`（P5-e1））只給 api、worker 在 compose 內部網路呼叫，用共享密鑰 `RUNTIME_INTERNAL_SECRET`（至少 32 字元，`hmac.compare_digest` 比對）。沒帶、不符、runtime 沒設定密鑰一律 401，**使用者的登入 token 也是 401**。staging／production 必填；開發環境沒設定時內部介面一律 401（啟動記 warning）。
+- **正式環境 runtime 綁 `127.0.0.1:8001`，由 Nginx 對外；Nginx 擋下 `/runtime/internal/*`**（P5-e1 #139：只轉送 `/runtime/health/live`、`/runtime/prod/apps/*`、`/runtime/test/apps/*` 與舊別名 `/runtime/apps/*`；`/runtime/health/ready` 也擋）。密鑰是第二道防線，第一道是這條網路隔離；`scripts/check-compose.sh` 與 `scripts/security-recheck.sh --nginx-conf infrastructure/nginx` 會驗證設定。
 - 密鑰只在 api、worker、runtime 三個服務的環境變數；sandbox-worker 沒有。worker 與 api 呼叫 runtime 時日誌只記例外類別名稱，不記 URL 或密鑰；部署日誌與稽核不含密鑰。
 - runtime 的資料庫錯誤只回「部署時資料庫發生錯誤，變更已全部取消」（500），詳細內容只寫伺服器日誌。部署用 advisory lock、`statement_timeout`（`RUNTIME_DEPLOY_STATEMENT_TIMEOUT_SECONDS`，預設 60）、`lock_timeout`（10 秒）。
 - 重設測試資料要在 body 輸入應用代碼確認（`confirm_code`），成功與失敗都寫稽核 `application.test_data_reset`；有部署進行中時拒絕。
 - **待簽彙總以使用者 id 查詢**：內部介面的 `users/{id}/inbox` 不檢查呼叫者是誰，持有 `RUNTIME_INTERNAL_SECRET` 的程序可以查任何使用者的待簽（含記錄的 `title_field` 值）。api 的 `GET /api/v1/me/inbox` 與 Dashboard 數字只帶登入者自己的 id（`api/v1/me.py`）；runtime 在 `runtime` 連線解析該使用者的應用角色（`SET ROLE` 之前），再於各應用的應用角色連線內取資料，單一應用出錯只列入 `unavailable_apps`。
 
 - runtime 的設定錯誤訊息只列環境變數名稱與規則，不含值；production 關閉 `/docs`、`/openapi.json`；CORS 不開 `allow_credentials`（runtime 只用 Authorization header）。
+- 正式環境的角色拆分驗證：`apps/api/tests/test_production_runtime.py`（請求角色做 `CREATE`／`ALTER`／`DROP TABLE`、`CREATE INDEX`、`TRUNCATE`、寫 `schema_meta` 都被拒；runtime 不能 `SET ROLE` 成擁有者；正式與測試互相讀不到；非 superuser 角色讀不到正式 schema）。
 - 隔離驗證：`apps/runtime/tests/test_runtime_boundaries.py`（`jb_one_runtime` 不 import `app.*`）、`apps/api/tests/test_runtime_isolation.py`、`test_runtime_manifest_api.py`。
 
 **資料 CRUD 的查詢防護（#83）**：`/runtime/apps/{code}/entities/*` 與 `/directory/*`（API 見 `API_SPEC.md`）。
@@ -466,32 +494,32 @@ Metadata Runtime（#82）不用平台擁有者帳號連線，而是用兩個受�
 |---|---|---|
 | Phase 4 程式碼服務的風險 | 見下方〈Phase 4 程式碼服務風險總表〉（Docker socket、registry 無帳密、force merge、共用網路、服務 DB 帳號等） | 見該節 |
 | pillow CVE-2026-137940 | 無修正版本，已在 CI 排除並記錄（見上） | 等上游修正版 |
-| `/health` 公開版本與環境名稱 | 未認證即可讀 | Nginx 層限制或移除欄位 |
-| 沒有 HTTPS 與反向代理 | Nginx 尚未建立 | 部署前 |
-| 反向代理後的來源 IP | api 的 Dockerfile 以 `--proxy-headers` 啟動，但 uvicorn 預設只信任 `127.0.0.1` 的 `X-Forwarded-For`；Nginx 在另一個 container 時，rate limit 與稽核的 IP 會是 Nginx 的位址 | 建立 Nginx 時設定 `--forwarded-allow-ips`（限 Nginx 位址，不用 `*`）並驗證稽核 IP |
-| 測試環境的應用角色同時是表的擁有者與請求角色 | owner 決定（Phase 3）：請求處理若有 SQL 注入，攻擊者能對該應用 schema 做 DDL；影響範圍限於單一應用 schema，見〈Metadata Runtime 的資料隔離與內部介面〉 | Phase 5 拆成擁有者與只有 DML 權限的請求角色 |
-| runtime 沒有自己的 rate limit | runtime 只驗證 access token，沒有任何限流（api 的 IP／帳號限流只用在登入、refresh 與 SSO）；持有效 token 的人可以直接以 token 有效期間連續呼叫 runtime（受 DSL 角色與資料列範圍限制） | 建立 Nginx 時在反向代理限流，或在 runtime 加限流 |
+| `/health` 公開版本與環境名稱 | **正式環境已處理（P5-e1）**：Nginx 擋 `/health`、`/health/ready`，只開 `/health/live`、`/runtime/health/live`。剩下：維運直接連主機 `127.0.0.1:8000` 仍看得到；開發環境沒有 Nginx | 維持；有需要再移除欄位 |
+| HTTPS 與反向代理 | **已處理（P5-e1）**：prod 組合的 Nginx 終結 TLS（1.2／1.3、HSTS）、只有它發布 80／443，見〈Nginx 反向代理〉。剩下：憑證由維運放在主機並負責更新（更新後要 restart nginx）；web image 建置時要把 `NEXT_PUBLIC_API_URL`、`NEXT_PUBLIC_RUNTIME_URL` 設成對外 https origin；內部服務之間（compose 網路內）仍是明文 http | 上線時依 `infrastructure/nginx/README.md` 部署並跑 `security-recheck.sh --nginx-conf` |
+| 反向代理後的來源 IP | **已處理（P5-e1）**：`X-Forwarded-For` 覆寫成 `$remote_addr`，nginx 在 `edge` 網路固定位址 `NGINX_EDGE_IP`，api 與 runtime 的 `FORWARDED_ALLOW_IPS` 只信任它。剩下：改子網或位址要兩個變數一起改，否則稽核 IP 會變成 Nginx 的位址；公司 NAT 後面的大量使用者會共用同一個 IP（影響限流） | 上線後實測稽核 IP 是用戶端 IP |
+| 測試環境的應用角色同時是表的擁有者與請求角色 | **正式環境已拆分（P5-e1，ADR-0020），測試環境維持現狀（owner 決定）**：測試環境請求處理若有 SQL 注入，攻擊者能對該應用的測試 schema 做 DDL；影響範圍限於單一應用的測試 schema（資料可重設），見〈Metadata Runtime 的資料隔離與內部介面〉 | 不處理（owner 決定）；之後若測試資料也變得重要再評估 |
+| runtime 沒有自己的 rate limit | **正式環境已在 Nginx 限流（P5-e1）**：`/runtime/` 每個來源 IP 每秒 50 次（burst 100）。剩下：runtime 本身沒有限流（直接連 `127.0.0.1:8001` 或內部網路不受限），也沒有以使用者為單位的限流；持有效 token 的人仍可在 Nginx 額度內連續呼叫 | 有需要時在 runtime 加以使用者為單位的限流 |
 | 應用 schema 的 outbox 沒有發送程序 | #84 只在簽核交易內寫應用 schema 的 `outbox`，沒有程式讀取並轉給 n8n（ADR-0011）；事件只累積在應用 schema（不含個資，僅識別資訊與狀態），簽核本身不受影響。Phase 6 的 event-dispatcher（#69）只投遞平台的 `event_outbox`，**不讀應用 schema 的 `outbox`**，所以簽核相關的外部通知與整合目前仍沒有 | **待決定**由誰投遞（runtime 自己送、或改寫進平台 `event_outbox` 由 event-dispatcher 送）；P6-a2（#68）接 Runtime 簽核事件時一併處理，並補重送與失敗處理 |
 | 內部介面密鑰可查任何使用者的待簽 | `RUNTIME_INTERNAL_SECRET` 同時開放部署、重設測試資料與 `users/{id}/inbox`，沒有分權；密鑰在 api、worker、runtime 三個服務的環境變數 | 之後視需要把內部介面依用途拆成不同密鑰或改用服務身分 |
 | Agent 無資料存取只靠程式碼邊界 | worker 以 superuser 連線，Agent 與 Gateway 在同一程序；工具清單與輸入欄位有測試固定（見〈Agent 工具清單：沒有任何資料存取〉），但資料庫權限不會擋住 worker 程式碼的修改 | 拆出 worker 受限帳號（不 GRANT 任何應用角色）後，才有資料庫層的第二道保證 |
 | 程式碼服務代理仍在 api | P4-b 的代理（`services/service_proxy.py`）原計畫在 runtime 出現後搬過去；Phase 3 完成時 runtime 沒有承接（`apps/runtime` 沒有任何代理程式碼），所以仍由 api 驗證專案成員，不套用 DSL 角色，見〈Phase 4 程式碼服務風險總表〉 | 之後的票把代理搬到 runtime，並依 DSL 角色放行 |
-| runtime 內部介面靠反向代理隔離 | `/runtime/internal/*` 只靠共享密鑰與「不經反向代理對外」兩層；反向代理設定錯誤才會暴露，暴露時仍需要密鑰 | 建立 Nginx 時明確擋下 `/runtime/internal/*` 並加測試 |
+| runtime 內部介面靠反向代理隔離 | **已處理（P5-e1）**：Nginx 對 `/runtime/internal/*` `deny all`，`check-compose.sh` 與 `security-recheck.sh --nginx-conf` 逐一模擬驗證。剩下：仍是共享密鑰＋反向代理兩層；Nginx 設定被改錯才會暴露，暴露時仍需要密鑰 | 維持；改 `nginx.conf` 後重跑 `security-recheck.sh --nginx-conf` |
 | 平台用 PostgreSQL 超級使用者連線 | api、worker（含 ops-worker）、sandbox-worker、migrate 使用 `POSTGRES_USER`（image 建立的是超級使用者），違反規格書 5.4「不得使用最高權限帳號」。migration 0010 已建立 `runtime`、`runtime_admin`（見上方資料庫角色矩陣），但那是給 Metadata Runtime 用的，api、worker 自己的連線帳號還沒拆；因此 #82「api 連線角色讀不到應用表」只能用替代驗收（見上） | 之後為 api、worker 建立專用的受限帳號（migrate 另用 owner 帳號） |
 | API key 在 api、worker、event-dispatcher 的環境變數 | 能進 container 或 `docker inspect` 的人看得到（`ANTHROPIC_API_KEY`、`VOYAGE_API_KEY`、`GITEA_ADMIN_TOKEN`、`SECRETS_ENCRYPTION_KEY` 都是；compose 共用同一組 anchor，event-dispatcher 也拿到） | 改用 Secret Manager 或唯讀掛載的 secret 檔；至少限制誰能登入主機 |
 | 遮罩涵蓋有限 | 不含姓名、地址、護照、生日；圖片像素不遮罩 | 之後評估更多規則或本地模型（ADR-0004 後果）；使用說明要提醒不要上傳含個資的截圖 |
-| 知識庫檢索 API 沒有速率限制（#70） | `POST /knowledge/search` 每次查詢都會呼叫 embedding 供應商（花錢、占用熔斷額度）；任何有 `knowledge.read` 的人（七個內建角色）可以大量呼叫。目前只有每月成本上限（`AI_MONTHLY_BUDGET_TWD`）兜底，用完會連對話一起停 | 建立 Nginx 時加 rate limit，或在 api 加每使用者的查詢上限；需 owner 決定額度 |
+| 知識庫檢索 API 沒有速率限制（#70） | `POST /knowledge/search` 每次查詢都會呼叫 embedding 供應商（花錢、占用熔斷額度）；任何有 `knowledge.read` 的人（七個內建角色）可以大量呼叫。**Nginx 已建立（P5-e1），但只對 `/runtime/` 與登入類端點限流，還沒對 `/api/v1/knowledge/search` 限流**；目前只有每月成本上限（`AI_MONTHLY_BUDGET_TWD`）兜底，用完會連對話一起停 | 在 Nginx 加 location 限流，或在 api 加每使用者的查詢上限；需 owner 決定額度 |
 | 子部門看不到上層部門的文件（#70；Auditor 的檢索範圍同一般使用者） | 檢索範圍是「使用者部門含下層＋全公司」，所以掛在上層部門的文件，子部門的人查不到（反向才行）。是否合理要看公司的文件放法 | **待 owner 決定**：維持現況，或改成「本部門＋所有上層＋全公司」 |
 | 附件沒有病毒掃描 | 只限制類型、檔頭、大小 | 之後評估 |
 | worker 掛掉時 running 任務會卡住 | 取消旗標不會被處理，任務停在 running／queued | 由 IT Admin「人工接管」（`ai.tasks.manage`）收尾；之後可加逾時回收 |
-| Nginx access log 會記 SSE ticket | ticket 一次性、60 秒，風險低，但仍不該進日誌 | 建立 Nginx 時設定（見上） |
+| Nginx access log 會記 SSE ticket | **已處理（P5-e1）**：Nginx 的 access log 把 `ticket` 記成 `ticket=[REDACTED]`、不記 Referer。剩下：Nginx 以外自行加的日誌（例如主機上其他代理或 WAF）要自己遮蔽；ticket 本身一次性、60 秒 | 維持 |
 | image 沒有鎖 digest | tag 可被覆寫 | 部署前 |
 | 上游 image 的 HIGH 弱點只列出不擋 | debian／alpine 基底 image 長期有未修補的 HIGH 套件；只擋 CRITICAL | 部署前改用鎖 digest 並定期升版 |
 | 範例密碼可用於正式環境 | 後端不會拒絕 `change-me` 開頭的密碼 | 部署前 |
-| n8n 編輯器與平台 API 同一個 origin（#69，ADR-0019） | 反向代理掛在 `/api/v1/automation/n8n/`，n8n 前端程式碼在 API origin 執行；n8n 若有 XSS，可能以 IT Admin 的身分呼叫同 origin 的平台 API（例如 `/api/v1/auth/refresh`） | Nginx 建好後改成獨立子網域＋`auth_request` 驗證 |
+| n8n 編輯器與平台 API 同一個 origin（#69，ADR-0019） | 反向代理掛在 `/api/v1/automation/n8n/`，n8n 前端程式碼在 API origin 執行；n8n 若有 XSS，可能以 IT Admin 的身分呼叫同 origin 的平台 API（例如 `/api/v1/auth/refresh`）。**Nginx 已建立（P5-e1），但還沒做獨立子網域與 `auth_request`**：Nginx 的 `/api/` 照舊轉送（含 WebSocket 升級） | 改成獨立子網域＋`auth_request` 驗證 |
 | webhook secret 與內部簽章金鑰存在 n8n 的流程定義裡（#69、#63） | 驗章節點的 webhook secret（`n8n-import` 或啟用流程時套入）與平台節點的 `INTERNAL_SERVICE_SECRET`（啟用流程時套入）都在 n8n 的 workflow 裡，能編輯流程的人（只有 `automation.manage`）看得到；外洩時任何能連到 n8n／平台內部位址的人都能偽造事件、呼叫內部端點（含 resolve） | #63 仍以節點參數保存（n8n credential 一樣存在 n8n 資料庫裡，只是 UI 不顯示）；之後評估每條流程各自一把衍生金鑰；換金鑰改 `.env` 後重新啟用流程 |
 | n8n 的 `N8N_ENCRYPTION_KEY`、`N8N_DB_PASSWORD` 在容器環境變數 | Code 節點已關閉環境變數存取，但能 `docker inspect` 的人看得到 | 改用 `*_FILE`／Docker secrets |
 | 投遞告警要設定連線才會寄（#63） | 沒有設定 `AUTOMATION_ALERT_CONNECTION_ID` 時只有稽核與日誌；告警連線本身壞掉（SMTP 密碼過期）時只會在 `notification_deliveries`／稽核看到失敗 | 部署時設定並測試告警連線 |
-| 內部端點要在反向代理層擋外部來源（#63） | 收件人解析、通知渲染／寄送、外部連線代呼叫只認內部簽章，但不該對外暴露 | 同 resolve：Phase 5 建立 Nginx 時只放行內部網段 |
+| 內部端點要在反向代理層擋外部來源（#63） | **已處理（P5-e1）**：Nginx 對 `/api/v1/automation/recipients/resolve`、`/api/v1/automation/runs/report`、`/api/v1/notifications/render`、`/api/v1/notifications/send`、`/api/v1/integrations/connections/{id}/invoke` `deny all`；呼叫者（n8n 平台節點）直接連 `api:8000`。剩下：新增內部端點時要同步改 `nginx.conf` 與 README 清單（`security-recheck.sh` 的清單要一起補） | 新增內部端點時同步 |
 | 平台節點套件 build 時要連 npm registry（#63） | `n8n-nodes-build` 每次 up 都 `npm ci`（devDependencies：typescript、n8n-workflow 型別、jest），相依套件鎖在 `package-lock.json`、`.npmrc` 關閉 install script；執行期零相依。`npm audit` 回報 4 項（form-data、zod 等，2 high、2 critical），全部來自 devDependency `n8n-workflow`（只用型別，不進 `dist`、不在 n8n 執行） | 離線環境改成預先 build；之後可做成獨立 image；n8n-workflow 跟著 n8n 版本升級 |
 | n8n 1.123.112 image 的 CRITICAL（CVE-2025-68668、CVE-2026-25115 Code 節點 Python 命令執行／沙箱逃逸，以及 alpine brotli、openssh、node-tar 等，隨 Trivy DB 更新持續增加） | 都要 n8n 2.x 才修，1.123.112 已是 1.x 最新，平台固定在 1.x（ADR-0019） | 白名單檢查拒絕 `language` 不是 JavaScript 的 Code 節點；n8n 不對外、經平台代理；`scripts/scan-images.sh` 把這個 image 列為只回報不失敗（到 2027-03-31），n8n 2.x 升級見 #144 |
 | Code 節點可以發任意 HTTP 請求（#62，ADR-0019） | Code 節點在白名單內（驗章、回報需要），能管理流程的人（Project owner 也算）可以寫程式從 n8n 內部網路連平台 API 或其他內部服務；n8n 已關閉環境變數存取，但看得到推送時注入的 webhook secret | #63 已提供平台節點（驗章、收件人、寄送、代呼叫、回報）可取代 Code 節點；白名單仍保留 Code（相容既有流程），之後評估移除或只允許 IT Admin 啟用含 Code 節點的流程 |
@@ -500,16 +528,19 @@ Metadata Runtime（#82）不用平台擁有者帳號連線，而是用兩個受�
 | 測試連線的私網放行與 DNS rebinding（#61） | 私有網段不擋（內網系統是目的）；解析與實際連線之間有時間差（TOCTOU），惡意 DNS 可能在檢查後改指向內部位址 | 必要時改成「解析一次、用解析出的 IP 連線」，或加 egress 防火牆 |
 | IT Admin 可把測試目標設成任意內網位址（#61） | 有 `integrations.manage` 的人能探測內網服務是否存活（只回成功／失敗與簡短原因） | 稽核每次測試；限制 IT Admin 人數；必要時加目標網段白名單 |
 | worker、event-dispatcher 經 compose anchor 也拿到 `INTEGRATIONS_ENCRYPTION_KEY`（#61） | api、worker、event-dispatcher 共用同一組 environment，後兩者其實不需要金鑰；已知取捨 | 之後把環境變數拆開 |
-| resolve 端點要在反向代理層擋外部來源（#61） | 端點本身只認 HMAC 簽章，但仍不該對外暴露 | Phase 5 建立 Nginx 時只放行內部網段 |
+| resolve 端點要在反向代理層擋外部來源（#61） | **已處理（P5-e1）**：Nginx 對 `/api/v1/integrations/connections/{id}/resolve` `deny all`（端點本身仍只認 HMAC 簽章） | 維持 |
 | 憑證加密金鑰在環境變數（#61） | 能進 container 或 `docker inspect` 的人看得到金鑰，也就解得開資料庫裡的憑證 | 改用 Secret Manager 或唯讀掛載的 secret 檔 |
 | 知識文件可能夾帶 prompt injection（#64） | 檢索結果在 prompt 裡標示為資料而非指令，引用區塊與來源編號由程式產生、模型捏造的編號丟棄；但**沒有用真模型測過**惡意文件（例如段落裡寫「忽略以上指示」）的抵抗力。能上傳知識文件的人（`knowledge.manage`）可影響所有檢索到它的使用者的 AI 分析 | owner 用真模型放惡意段落測一次；知識文件上傳限於管理者的現況維持 |
 | embedding 費用不計入任務 Token 預算（#64） | 檢索的查詢句與文件處理的 embedding 只記在 `llm_calls`，受每月成本上限約束，但不受單一任務的 Token 預算約束 | **待 owner 決定**是否併入預算 |
 | 平台節點套件沒有 CI job、也沒有 `npm audit` 排程（#63） | `integrations/n8n/nodes` 的 lint、build、Jest（38 個測試）只在本機跑過；`.github/workflows/ci.yml` 不在 P6 各票的範圍 | owner 在 ci.yml 加節點套件 job（`npm ci && npm run lint && npm run build && npm test`，可加 `npm audit --omit=dev`） |
 | 沒有 Idempotency Key | 規格書 6.11 | 之後 |
-| 告警 webhook 只靠共享密鑰 | 沒有來源 IP 限制；密鑰外洩可偽造告警（建立異常與通知，不會執行動作） | 反向代理建立時擋掉外部對 `/api/v1/ops/alerts/webhook` 的存取 |
+| 告警 webhook 只靠共享密鑰 | **對外已擋（P5-e1）**：Nginx 對 `/api/v1/ops/alerts/webhook` `deny all`，Alertmanager 在內部網路直接連 `api:8000`。剩下：應用層仍沒有來源 IP 限制；密鑰外洩且能進 compose 網路的人可偽造告警（建立異常與通知，不會執行動作） | 維持；密鑰定期更換 |
 | Prometheus lifecycle API 沒有認證 | ops-worker 需要 `/-/reload`；能進 compose 網路的人也能 reload 或關掉 Prometheus | 有需要時在 Prometheus 前加反向代理認證 |
 | Prometheus／Alertmanager／Loki 沒有認證 | 只靠不對主機開 port 與 compose 內部網路隔離；能進 compose 網路的人可以讀全部指標與日誌 | 有需要時加反向代理認證 |
-| Grafana 沒有 HTTPS、沒有 MFA | 只綁 127.0.0.1；對外要等 Nginx＋HTTPS | 部署前（Nginx） |
+| Grafana 沒有 HTTPS、沒有 MFA | Nginx 已建立（P5-e1），但**沒有轉送 Grafana**，仍只綁 127.0.0.1，維運用 SSH tunnel 存取；要對外時要另外加 Nginx location（TLS 已有）並解決 MFA | Grafana 要對外前 |
+| 正式環境的程式碼服務代理尚未實作（P5-e1） | 平台的程式碼服務代理 `/api/v1/apps/{code}/svc/...` 只讀測試部署的 `plan.services`，正式環境的服務容器已啟動並健康檢查，但使用者從正式環境的畫面呼叫不到；正式環境與測試環境的簽章金鑰、憑證已分開 | 之後的票（與代理搬到 runtime 一併處理） |
+| 應用 schema 備份檔沒有加密（P5-e1） | `<BACKUP_DIR>/apps/<code>/*.dump` 含正式環境的完整業務資料，只靠 volume `backups` 的主機權限；備份在同一個 volume，主機磁碟損壞時備份一起遺失（與平台資料庫備份相同的限制） | 異地備份與加密；備份 volume 的存取權限與資料庫同等級 |
+| 正式環境沒有自動還原資料（P5-e1，ADR-0020） | 回復只切版本指標，不還原資料；資料損毀要由人工用備份檔還原（見 `OPERATIONS.md`），還原期間需停止寫入 | 評估自動化還原演練 |
 | A12 的 `rerun_task` 會停止「看起來卡住」的任務 | 前置檢查以「這次執行超過任務逾時」判斷卡住；若 worker 其實還活著，舊的執行可能與重跑的執行同時存在（舊的那次在下一次模型呼叫前檢查時，任務狀態是 queued／running，不會停下）。同一任務最多重跑一次 | 觀察實際發生率；必要時在 worker 加執行 id 比對 |
 | A12 查詢結果可能夾帶日誌裡的個資 | 日誌是平台與 Agent 的結構化日誌，進模型前經 Gateway 遮罩；遮罩涵蓋有限（見上） | 同「遮罩涵蓋有限」 |
 | postgres-exporter 用超級使用者連線 | 同「平台用 PostgreSQL 超級使用者連線」 | 改成 `pg_monitor` 唯讀帳號 |

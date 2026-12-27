@@ -7,9 +7,13 @@
 - 權限：讀（名稱與是否已設定）＝專案 owner、`applications.manage` 或 `app_secrets.manage`；
   寫＝`app_secrets.manage`（IT Admin、System Admin）。
 - 需要哪些名稱：測試版本與最新版本的 `app_versions.services[*].required_secrets` 聯集
-  （manifest 的值在合併 PR 產生版本時寫入）。
-- 補齊後重試：`waiting_secrets` 的部署若需要的名稱都設定了，改回 `queued` 並重新交給 worker；
-  它若是 AI 任務「測試環境部署」階段在等的部署，就讓那個階段重新排入（父任務接續）。
+  （manifest 的值在合併 PR 產生版本時寫入）；正式環境另外加上正式版本（`current_version_id`）。
+- **環境**（P5-e1 #139）：測試與正式環境的憑證分開存放（`app_secrets.environment`），
+  `GET|PUT /applications/{id}/secrets?environment=`（預設 `test`）。部署時只解密並注入**同一個
+  環境**的憑證，正式 container 拿不到測試環境的值，反之亦然。
+- 補齊後重試：`waiting_secrets` 的部署若需要的名稱（**該部署的環境**）都設定了，改回 `queued` 並重新
+  交給 worker；它若是 AI 任務「測試環境部署」階段在等的部署，就讓那個階段重新排入（父任務接續）。
+  正式部署（只有平台內部函式會建立，沒有公開端點）補齊後同樣重新交給 worker，走正式部署流程。
 """
 
 from __future__ import annotations
@@ -18,7 +22,7 @@ import uuid
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -46,6 +50,8 @@ DEPLOYMENT_STAGE = "deployment"
 _READ_DENIED = "只有專案 owner、應用管理者或 IT Admin 可以檢視應用憑證設定"
 _WRITE_DENIED = "只有 IT Admin（app_secrets.manage）可以設定應用憑證"
 
+SecretEnvironment = Literal["test", "production"]
+
 
 def required_secret_names(services: Mapping[str, Any] | None) -> dict[str, list[str]]:
     """`app_versions.services` → {憑證名稱: [需要它的服務]}（依名稱排序）。"""
@@ -59,36 +65,55 @@ def required_secret_names(services: Mapping[str, Any] | None) -> dict[str, list[
     return dict(sorted(needed.items()))
 
 
-async def stored_secrets(session: AsyncSession, application_id: uuid.UUID) -> dict[str, AppSecret]:
+async def stored_secrets(
+    session: AsyncSession, application_id: uuid.UUID, environment: str = "test"
+) -> dict[str, AppSecret]:
     rows = await session.scalars(
-        select(AppSecret).where(AppSecret.application_id == application_id)
+        select(AppSecret).where(
+            AppSecret.application_id == application_id, AppSecret.environment == environment
+        )
     )
     return {row.name: row for row in rows}
 
 
 async def missing_secrets(
-    session: AsyncSession, application_id: uuid.UUID, services: Mapping[str, Any] | None
+    session: AsyncSession,
+    application_id: uuid.UUID,
+    services: Mapping[str, Any] | None,
+    environment: str = "test",
 ) -> list[str]:
-    """這個版本的服務需要、但還沒設定的憑證名稱。"""
-    stored = await stored_secrets(session, application_id)
+    """這個版本的服務需要、但這個環境還沒設定的憑證名稱。"""
+    stored = await stored_secrets(session, application_id, environment)
     return [name for name in required_secret_names(services) if name not in stored]
 
 
 async def decrypt_secrets(
-    session: AsyncSession, cipher: SecretCipher, application_id: uuid.UUID, names: Iterable[str]
+    session: AsyncSession,
+    cipher: SecretCipher,
+    application_id: uuid.UUID,
+    names: Iterable[str],
+    environment: str = "test",
 ) -> dict[str, str]:
-    """解密指定名稱的憑證（只給 worker 部署時用；回傳值不可寫進日誌）。"""
-    stored = await stored_secrets(session, application_id)
+    """解密這個環境指定名稱的憑證（只給 worker 部署時用；回傳值不可寫進日誌）。"""
+    stored = await stored_secrets(session, application_id, environment)
     return {name: cipher.decrypt(stored[name].value_ciphertext) for name in names if name in stored}
 
 
-async def _relevant_versions(session: AsyncSession, access: ApplicationAccess) -> list[AppVersion]:
+async def _relevant_versions(
+    session: AsyncSession, access: ApplicationAccess, environment: str = "test"
+) -> list[AppVersion]:
+    """需要列出憑證名稱的版本：測試版本與最新版本；正式環境再加上正式版本。"""
     application = access.application
     versions: list[AppVersion] = []
-    if application.test_version_id is not None:
-        test = await session.get(AppVersion, application.test_version_id)
-        if test is not None:
-            versions.append(test)
+    pointers = [application.test_version_id]
+    if environment == "production":
+        pointers.insert(0, application.current_version_id)
+    for version_id in pointers:
+        if version_id is None or any(v.id == version_id for v in versions):
+            continue
+        found = await session.get(AppVersion, version_id)
+        if found is not None:
+            versions.append(found)
     latest = await session.scalar(
         select(AppVersion)
         .where(AppVersion.application_id == application.id)
@@ -105,15 +130,18 @@ def _can_read(current: CurrentUser, access: ApplicationAccess) -> bool:
 
 
 async def get_app_secrets(
-    session: AsyncSession, current: CurrentUser, access: ApplicationAccess
+    session: AsyncSession,
+    current: CurrentUser,
+    access: ApplicationAccess,
+    environment: SecretEnvironment = "test",
 ) -> AppSecretsData:
     if not _can_read(current, access):
         raise AppError(403, ErrorCode.FORBIDDEN, _READ_DENIED)
     required: dict[str, set[str]] = {}
-    for version in await _relevant_versions(session, access):
+    for version in await _relevant_versions(session, access, environment):
         for name, services in required_secret_names(version.services).items():
             required.setdefault(name, set()).update(services)
-    stored = await stored_secrets(session, access.application.id)
+    stored = await stored_secrets(session, access.application.id, environment)
     user_ids = {row.updated_by for row in stored.values() if row.updated_by is not None}
     users = (
         {u.id: u for u in await session.scalars(select(User).where(User.id.in_(user_ids)))}
@@ -138,6 +166,7 @@ async def get_app_secrets(
             )
         )
     return AppSecretsData(
+        environment=environment,
         items=items,
         missing=[item.name for item in items if item.required_by and not item.is_set],
         can_edit=current.has(SECRETS_PERMISSION),
@@ -189,7 +218,7 @@ async def requeue_waiting_deployments(
     for deployment in list(waiting):
         version = await session.get(AppVersion, deployment.app_version_id)
         services = version.services if version is not None else {}
-        if await missing_secrets(session, application_id, services):
+        if await missing_secrets(session, application_id, services, deployment.environment):
             continue
         deployment.status = "queued"
         deployment.log = [
@@ -215,8 +244,9 @@ async def update_app_secrets(
     access: ApplicationAccess,
     cipher: SecretCipher,
     payload: AppSecretsUpdate,
+    environment: SecretEnvironment = "test",
 ) -> ResumePlan:
-    """設定或刪除憑證並 commit；回傳要重新派送的部署與任務（由呼叫端派送）。"""
+    """設定或刪除這個環境的憑證並 commit；回傳要重新派送的部署與任務（由呼叫端派送）。"""
     if not current.has(SECRETS_PERMISSION):
         raise AppError(403, ErrorCode.FORBIDDEN, _WRITE_DENIED)
     if access.project.status == ARCHIVED:
@@ -229,7 +259,7 @@ async def update_app_secrets(
         .with_for_update()
         .execution_options(populate_existing=True)
     )
-    stored = await stored_secrets(session, application_id)
+    stored = await stored_secrets(session, application_id, environment)
     changed: list[str] = []
     removed: list[str] = []
     for name, value in sorted(payload.secrets.items()):
@@ -244,6 +274,7 @@ async def update_app_secrets(
             session.add(
                 AppSecret(
                     application_id=application_id,
+                    environment=environment,
                     name=name,
                     value_ciphertext=ciphertext,
                     updated_by=current.user.id,
@@ -262,6 +293,7 @@ async def update_app_secrets(
         "application",
         application_id,
         {
+            "environment": environment,
             "set": changed,
             "removed": removed,
             "requeued_deployments": [str(i) for i in plan.deployment_ids],

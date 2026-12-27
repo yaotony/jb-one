@@ -111,7 +111,7 @@ async def _reference_titles(
     conn: AsyncConnection, ctx: RequestContext, spec: FieldSpec, ids: Collection[uuid.UUID]
 ) -> dict[uuid.UUID, str]:
     target_code = spec.field.entity if isinstance(spec.field, m.ReferenceField) else ""
-    target = build_entity_table(ctx.dsl, ctx.app_code, target_code) if target_code else None
+    target = build_entity_table(ctx.dsl, ctx.target, target_code) if target_code else None
     read = action_scopes(ctx.dsl, target_code, ctx.role_codes).get("read")
     title = target.entity.title_field if target else None
     if target is None or read is None or title is None or not ids:
@@ -203,7 +203,7 @@ async def _fill_labels(
     for widget in dashboard.widgets:
         if not isinstance(widget, m.GroupByWidget):
             continue
-        et = build_entity_table(ctx.dsl, ctx.app_code, widget.entity)
+        et = build_entity_table(ctx.dsl, ctx.target, widget.entity)
         spec = et.spec(widget.group_by) if et else None
         if spec is None or spec.type not in _NAMED:
             continue
@@ -243,9 +243,9 @@ async def dashboard_data(ctx: RequestContext, code: str) -> dict[str, Any]:
     now = datetime.now(UTC)
     results: list[dict[str, Any]] = []
     titles: dict[str, dict[uuid.UUID, str]] = {}
-    async with app_role_connection(ctx.engine, ctx.app_code) as conn:
+    async with app_role_connection(ctx.engine, ctx.target) as conn:
         for widget in dashboard.widgets:
-            et = build_entity_table(ctx.dsl, ctx.app_code, widget.entity)
+            et = build_entity_table(ctx.dsl, ctx.target, widget.entity)
             assert et is not None  # noqa: S101 - DSL 驗證已確認實體存在
             base = {
                 "code": widget.code,

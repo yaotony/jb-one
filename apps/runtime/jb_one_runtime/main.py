@@ -10,11 +10,12 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from redis.asyncio import Redis
 
 from jb_one_runtime.api import approvals, apps, directory, health, internal, records
+from jb_one_runtime.api.environment import APP_PREFIXES, environment_dependency
 from jb_one_runtime.cache import AppCache, DslCache, InvalidationSubscriber
 from jb_one_runtime.db import create_admin_engine, create_runtime_engine
 from jb_one_runtime.errors import register_exception_handlers
@@ -97,9 +98,14 @@ def create_app(settings: RuntimeSettings | None = None) -> FastAPI:
     app.add_middleware(RequestContextMiddleware)
 
     app.include_router(health.router)
-    app.include_router(apps.router)
-    app.include_router(records.router)
-    app.include_router(approvals.router)
-    app.include_router(directory.router)
+    # 應用的對外 API：同一組路由掛在正式、測試與（即將移除的）舊前綴底下，環境由前綴決定
+    for prefix, environment, deprecated in APP_PREFIXES:
+        for router in (apps.router, records.router, approvals.router, directory.router):
+            app.include_router(
+                router,
+                prefix=prefix,
+                dependencies=[Depends(environment_dependency(environment))],
+                deprecated=deprecated or None,
+            )
     app.include_router(internal.router)
     return app

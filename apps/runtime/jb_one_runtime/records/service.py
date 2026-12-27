@@ -80,7 +80,7 @@ def _target_code(spec: FieldSpec) -> str:
 
 
 def entity_table(ctx: RequestContext, entity_code: str) -> EntityTable:
-    et = build_entity_table(ctx.dsl, ctx.app_code, entity_code)
+    et = build_entity_table(ctx.dsl, ctx.target, entity_code)
     if et is None:
         # 沒有應用角色的人（只可能是核准人）不透露實體是否存在
         raise _entity_not_found() if ctx.has_roles else app_access_denied()
@@ -108,7 +108,7 @@ async def visible_record_conditions(
     approver = (
         rid is not None
         and et.approval is not None
-        and await is_approver(conn, ctx.app_code, et.code, rid, ctx.user_id)
+        and await is_approver(conn, ctx.target, et.code, rid, ctx.user_id)
     )
     if read is None and not approver:
         if not ctx.has_roles:
@@ -157,7 +157,7 @@ def _display_joins(
         if spec.type != "reference" or spec.field is None:
             continue
         target_code = _target_code(spec)
-        target = build_entity_table(ctx.dsl, ctx.app_code, target_code) if target_code else None
+        target = build_entity_table(ctx.dsl, ctx.target, target_code) if target_code else None
         title = target.entity.title_field if target else None
         read = action_scopes(ctx.dsl, target_code, ctx.role_codes).get("read") if target else None
         if target is None or title is None or read is None:
@@ -310,7 +310,7 @@ async def list_records(
         scope_condition(et.table, read, ctx),
         *lq.conditions,
     ]
-    async with app_role_connection(ctx.engine, ctx.app_code) as conn:
+    async with app_role_connection(ctx.engine, ctx.target) as conn:
         total = await conn.scalar(sa.select(sa.func.count()).select_from(et.table).where(*where))
         rows = await fetch_rows(
             conn, ctx, et, where, order_by=lq.order_by, limit=lq.page_size, offset=lq.offset
@@ -321,7 +321,7 @@ async def list_records(
 
 async def get_record(ctx: RequestContext, entity_code: str, record_id: str) -> dict[str, Any]:
     et = entity_table(ctx, entity_code)
-    async with app_role_connection(ctx.engine, ctx.app_code) as conn:
+    async with app_role_connection(ctx.engine, ctx.target) as conn:
         _, where, scopes = await visible_record_conditions(conn, ctx, et, record_id)
         rows = await fetch_rows(conn, ctx, et, where)
     if not rows:
@@ -374,7 +374,7 @@ async def reference_errors(
         if value is None or spec is None or spec.type != "reference" or spec.field is None:
             continue
         target_code = _target_code(spec)
-        target = build_entity_table(ctx.dsl, ctx.app_code, target_code)
+        target = build_entity_table(ctx.dsl, ctx.target, target_code)
         read = action_scopes(ctx.dsl, target_code, ctx.role_codes).get("read")
         found = False
         if target is not None and read is not None:
@@ -458,7 +458,7 @@ async def write_history(
     transition: str | None = None,
     step_code: str | None = None,
 ) -> None:
-    history = history_table(ctx.app_code)
+    history = history_table(ctx.target)
     await conn.execute(
         sa.insert(history).values(
             entity=et.code,
@@ -486,7 +486,7 @@ async def create_record(ctx: RequestContext, entity_code: str, body: Any) -> dic
     )
     errors += await platform_checks(ctx, et, values)
     state = et.approval.initial_state if et.approval else None
-    async with app_role_connection(ctx.engine, ctx.app_code) as conn:
+    async with app_role_connection(ctx.engine, ctx.target) as conn:
         touched = {code for code, value in values.items() if value is not None}
         errors += await reference_errors(conn, ctx, et, values)
         errors += await unique_errors(conn, et, values, touched, None)
@@ -558,7 +558,7 @@ async def update_record(
     values, errors = validate_update(et.entity, body)
     errors += await platform_checks(ctx, et, values)
     failed = {error.field for error in errors}
-    async with app_role_connection(ctx.engine, ctx.app_code) as conn:
+    async with app_role_connection(ctx.engine, ctx.target) as conn:
         row = await load_for_write(conn, ctx, et, rid, read, scopes, "update")
         changes = {
             code: (row[code], value)
@@ -604,7 +604,7 @@ async def delete_record(ctx: RequestContext, entity_code: str, record_id: str) -
     et = entity_table(ctx, entity_code)
     scopes, read = require_scopes(ctx, entity_code, "read", "你沒有讀取這個資料類型的權限")
     rid = parse_record_id(record_id)
-    async with app_role_connection(ctx.engine, ctx.app_code) as conn:
+    async with app_role_connection(ctx.engine, ctx.target) as conn:
         row = await load_for_write(conn, ctx, et, rid, read, scopes, "delete")
         deleted_at: Any = None
         if et.entity.soft_delete:
@@ -643,7 +643,7 @@ async def _reference_titles(
     for code, ids in wanted.items():
         spec = et.fields.get(code)
         target_code = _target_code(spec) if spec else ""
-        target = build_entity_table(ctx.dsl, ctx.app_code, target_code)
+        target = build_entity_table(ctx.dsl, ctx.target, target_code)
         read = action_scopes(ctx.dsl, target_code, ctx.role_codes).get("read")
         title = target.entity.title_field if target else None
         if target is None or read is None or title is None or not ids:
@@ -670,8 +670,8 @@ async def record_history(
     ctx: RequestContext, entity_code: str, record_id: str
 ) -> list[dict[str, Any]]:
     et = entity_table(ctx, entity_code)
-    history = history_table(ctx.app_code)
-    async with app_role_connection(ctx.engine, ctx.app_code) as conn:
+    history = history_table(ctx.target)
+    async with app_role_connection(ctx.engine, ctx.target) as conn:
         rid, where, _ = await visible_record_conditions(conn, ctx, et, record_id)
         visible = await conn.scalar(sa.select(et.col("id")).where(*where))
         if visible is None:

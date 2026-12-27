@@ -9,6 +9,9 @@
 - `<備份檔>.manifest.json`：同一個 snapshot 下每張表的筆數（還原演練用來比對）。pg_dump 以
   `--snapshot` 匯入計數用交易匯出的 snapshot，兩者看到的資料完全一致。
 - 密碼只經環境變數 `PGPASSWORD` 傳給 pg_dump，不出現在指令列、日誌或錯誤訊息。
+- 應用正式 schema 的備份（P5-e1 #139，ADR-0020）：`dump(..., schema="app_<code>")` 只 dump 那個
+  schema（`pg_dump --schema`），清單也只算那個 schema 的表；檔名是 `<部署 id>.dump`，放在
+  `<BACKUP_DIR>/apps/<應用代碼>/`（平台備份的清除只看 `jb-one-platform-*.dump`，不會動到它們）。
 """
 
 from __future__ import annotations
@@ -16,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -30,6 +34,11 @@ MANIFEST_SUFFIX = ".manifest.json"
 PARTIAL_SUFFIX = ".partial"
 MANIFEST_FORMAT = 1
 _STDERR_TAIL = 1500
+# 應用 schema 備份檔：`<部署 id（uuid）>.dump`
+_APP_BACKUP_NAME = re.compile(
+    r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.dump$"
+)
+_SCHEMA_NAME = re.compile(r"^app_[a-z][a-z0-9_]{1,45}$")
 
 
 class BackupError(Exception):
@@ -60,8 +69,22 @@ class DumpResult:
 
 
 class BackupCommands(Protocol):
-    async def dump(self, database_url: str, target: str, *, timeout_seconds: float) -> DumpResult:
-        """把整個資料庫 dump 到 `target`（完整路徑）；失敗丟 `BackupError`。"""
+    async def dump(
+        self, database_url: str, target: str, *, timeout_seconds: float, schema: str | None = None
+    ) -> DumpResult:
+        """把整個資料庫（或只有 `schema`）dump 到 `target`（完整路徑）；失敗丟 `BackupError`。"""
+        ...
+
+    async def schema_exists(self, database_url: str, schema: str) -> bool:
+        """資料庫裡有沒有這個 schema（第一次正式部署時還沒有，不需要備份）。"""
+        ...
+
+    async def list_app_backups(self, directory: str) -> list[BackupFile]:
+        """應用 schema 的備份檔（`<部署 id>.dump`），依修改時間舊到新。"""
+        ...
+
+    async def delete_app_backup(self, location: str) -> None:
+        """刪除一個應用 schema 備份檔（連同 manifest）；檔名不符合規則就拒絕。"""
         ...
 
     async def list_files(self, directory: str) -> list[BackupFile]:
@@ -79,6 +102,17 @@ def backup_filename(now: datetime) -> str:
 
 def is_backup_name(name: str) -> bool:
     return name.startswith(BACKUP_PREFIX) and name.endswith(BACKUP_SUFFIX)
+
+
+def is_app_backup_name(name: str) -> bool:
+    return _APP_BACKUP_NAME.fullmatch(name) is not None
+
+
+def check_schema_name(schema: str) -> str:
+    """只接受 `app_<代碼>` 形式的 schema 名稱（會放進 pg_dump 參數與 SQL 識別字）。"""
+    if _SCHEMA_NAME.fullmatch(schema) is None:
+        raise BackupError(f"不接受的 schema 名稱：{schema!r}")
+    return schema
 
 
 def manifest_path(dump_path: Path) -> Path:
@@ -157,6 +191,7 @@ WHERE c.relkind IN ('r', 'p')
   AND n.nspname NOT IN ('pg_catalog', 'information_schema')
   AND n.nspname NOT LIKE 'pg\\_toast%'
   AND n.nspname NOT LIKE 'pg\\_temp%'
+  AND ($1::text IS NULL OR n.nspname = $1::text)
 ORDER BY 1, 2
 """
 
@@ -165,10 +200,13 @@ def quote_ident(name: str) -> str:
     return '"' + name.replace('"', '""') + '"'
 
 
-async def count_rows(conn: Any) -> dict[str, int]:
-    """`{"schema.table": 筆數}`；在呼叫端的交易（snapshot）內執行。"""
+async def count_rows(conn: Any, schema: str | None = None) -> dict[str, int]:
+    """`{"schema.table": 筆數}`（`schema` 有給就只算那個 schema）。
+
+    在呼叫端的交易（snapshot）內執行。
+    """
     counts: dict[str, int] = {}
-    for row in await conn.fetch(_TABLES_SQL):
+    for row in await conn.fetch(_TABLES_SQL, schema):
         schema, table = str(row["schema_name"]), str(row["table_name"])
         qualified = f"{quote_ident(schema)}.{quote_ident(table)}"
         # 名稱來自系統目錄並經 quote_ident，不是使用者輸入
@@ -216,8 +254,11 @@ class PgDumpCommands:
     def __init__(self, pg_dump: str = "pg_dump") -> None:
         self._pg_dump = pg_dump
 
-    async def dump(self, database_url: str, target: str, *, timeout_seconds: float) -> DumpResult:
+    async def dump(
+        self, database_url: str, target: str, *, timeout_seconds: float, schema: str | None = None
+    ) -> DumpResult:
         info = PgConnection.from_url(database_url)
+        schema_args = [f"--schema={check_schema_name(schema)}"] if schema is not None else []
         target_path = Path(target)
         partial = target_path.with_name(target_path.name + PARTIAL_SUFFIX)
         await asyncio.to_thread(target_path.parent.mkdir, parents=True, exist_ok=True)
@@ -233,7 +274,7 @@ class PgDumpCommands:
                 try:
                     snapshot = str(await conn.fetchval("SELECT pg_export_snapshot()"))
                     server_version = str(await conn.fetchval("SHOW server_version"))
-                    counts = await count_rows(conn)
+                    counts = await count_rows(conn, schema)
                     await run_command(
                         [
                             self._pg_dump,
@@ -241,6 +282,7 @@ class PgDumpCommands:
                             f"--file={partial}",
                             f"--snapshot={snapshot}",
                             "--no-password",
+                            *schema_args,
                         ],
                         env=info.libpq_env(),
                         timeout_seconds=timeout_seconds,
@@ -253,6 +295,7 @@ class PgDumpCommands:
             manifest = {
                 "format": MANIFEST_FORMAT,
                 "database": info.database,
+                "schema": schema,
                 "server_version": server_version,
                 "created_at": datetime.now(UTC).isoformat(),
                 "table_count": len(counts),
@@ -273,6 +316,29 @@ class PgDumpCommands:
 
     async def delete_file(self, location: str) -> None:
         await asyncio.to_thread(_delete_backup, Path(location))
+
+    async def schema_exists(self, database_url: str, schema: str) -> bool:
+        info = PgConnection.from_url(database_url)
+        try:
+            conn = await info.connect()
+        except Exception as exc:
+            reason = info.scrub(str(exc)) or type(exc).__name__
+            raise BackupError(f"無法連線資料庫 {info.label}：{reason}") from None
+        try:
+            return bool(
+                await conn.fetchval(
+                    "SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = $1)",
+                    check_schema_name(schema),
+                )
+            )
+        finally:
+            await conn.close()
+
+    async def list_app_backups(self, directory: str) -> list[BackupFile]:
+        return await asyncio.to_thread(_list_app_backups, Path(directory))
+
+    async def delete_app_backup(self, location: str) -> None:
+        await asyncio.to_thread(_delete_app_backup, Path(location))
 
 
 def _finalize(partial: Path, target: Path, manifest: dict[str, Any]) -> int:
@@ -307,5 +373,31 @@ def _list_backups(directory: Path) -> list[BackupFile]:
 def _delete_backup(path: Path) -> None:
     if not is_backup_name(path.name):
         raise BackupError(f"拒絕刪除不是備份檔的檔案：{path.name}")
+    path.unlink(missing_ok=True)
+    manifest_path(path).unlink(missing_ok=True)
+
+
+def _list_app_backups(directory: Path) -> list[BackupFile]:
+    if not directory.is_dir():
+        return []
+    files: list[BackupFile] = []
+    for path in directory.iterdir():
+        if not path.is_file() or not is_app_backup_name(path.name):
+            continue
+        stat = path.stat()
+        files.append(
+            BackupFile(
+                name=path.name,
+                location=str(path),
+                size_bytes=stat.st_size,
+                modified_at=datetime.fromtimestamp(stat.st_mtime, UTC),
+            )
+        )
+    return sorted(files, key=lambda f: (f.modified_at, f.name))
+
+
+def _delete_app_backup(path: Path) -> None:
+    if not is_app_backup_name(path.name):
+        raise BackupError(f"拒絕刪除不是應用備份檔的檔案：{path.name}")
     path.unlink(missing_ok=True)
     manifest_path(path).unlink(missing_ok=True)

@@ -20,6 +20,10 @@ export function makeApplication(over: Partial<Application> = {}): Application {
     latest_version: 3,
     test_environment_status: "succeeded",
     current_version_id: null,
+    current_version: null,
+    published_at: null,
+    production_environment_status: null,
+    production_deployed_at: null,
     gitea_repo: "apps/it_request",
     repo: {
       status: "ready",
@@ -49,6 +53,7 @@ export function makeVersion(over: Partial<AppVersionSummary> = {}): AppVersionSu
     services: {},
     git_commit_hash: null,
     scan_status: "not_run",
+    qa_status: "not_run",
     created_at: "2026-12-21T03:00:00Z",
     ...over,
   };
@@ -72,6 +77,9 @@ export function makeDeployment(over: Partial<DeploymentSummary> = {}): Deploymen
     status: "succeeded",
     deployed_by: { id: "u-1", employee_no: "E001", username: "alice" },
     rollback_from: null,
+    triggered_by: "user",
+    rollback_reason: null,
+    backup_path: null,
     started_at: "2026-12-21T03:00:00Z",
     completed_at: "2026-12-21T03:05:00Z",
     created_at: "2026-12-21T03:00:00Z",

@@ -24,6 +24,14 @@ worker 中途死掉時，`running` 的部署不會自動轉成失敗（owner 決
 注意：部署任務跑在一般 worker（`agents` 佇列），**它沒有掛 Docker socket**。需要操作容器的步驟
 （例如啟動程式碼服務）不能在這裡直接做，要把工作派到 `sandbox` 佇列
 （只有 sandbox-worker 掛 socket），再輪詢結果；範本見 `DispatchAndPollStep`。
+
+**環境**（P5-e1 #139）：部署紀錄的 `environment` 決定 runtime 套用到哪個 schema，以及成功時切換
+哪個指標——測試環境切 `test_version_id`（狀態改 `testing`，已發布的應用維持 `published`）；正式環境
+切 `current_version_id`、狀態改 `published`、第一次時寫 `published_at`，版本的 `status`
+（deployed／superseded 是測試環境的狀態）不動。**前置步驟**（`pre_steps`）在呼叫 runtime 之前執行
+（正式環境的備份與回復前的 dry-run）；前置步驟失敗時 runtime 完全沒被呼叫。稽核：測試環境
+`application.deployed`；正式環境 `application.production_deployed`，回復（`rollback_from` 非 NULL）
+`application.production_rolled_back`。
 """
 
 from __future__ import annotations
@@ -51,6 +59,7 @@ from jb_one_runtime.contracts import (
     INVALIDATION_CHANNEL,
     DeployRequest,
     DeployResult,
+    Environment,
 )
 from jb_one_worker.deploy_runtime import DeployResources
 
@@ -105,15 +114,20 @@ def _plan_of(result: DeployResult) -> dict[str, Any]:
 class DeployContext:
     """傳給每個 `DeployStep` 的部署狀態。
 
-    `plan`、`log` 會寫進 `deployments.plan`／`deployments.log`。
+    `plan`、`log` 會寫進 `deployments.plan`／`deployments.log`；`backup_path`
+    （正式環境備份步驟寫入）寫進 `deployments.backup_path`。前置步驟執行時 runtime 還沒被呼叫，
+    `result` 是 None。
     """
 
     deployment_id: uuid.UUID
     application_id: uuid.UUID
     app_version_id: uuid.UUID
-    result: DeployResult
+    result: DeployResult | None
     plan: dict[str, Any]
     log: list[dict[str, Any]] = field(default_factory=list)
+    environment: Environment = "test"
+    rollback_from: uuid.UUID | None = None
+    backup_path: str | None = None
 
 
 class DeployStep(Protocol):
@@ -192,7 +206,7 @@ class DispatchAndPollStep(ABC):
         ctx.log.append(_entry("info", f"{self.name}_succeeded", f"步驟 {self.name} 完成"))
 
 
-class _RuntimeCallError(Exception):
+class RuntimeCallError(Exception):
     """呼叫 runtime 失敗（連線、HTTP 錯誤、回應格式不對）；訊息已整理成可寫進日誌的簡短說明。"""
 
     def __init__(self, error_code: str, message: str, fields: list[Any] | None = None) -> None:
@@ -202,60 +216,124 @@ class _RuntimeCallError(Exception):
         self.fields = fields
 
 
+def runtime_headers(resources: DeployResources) -> dict[str, str]:
+    """內部介面的 header：Bearer 內部密鑰與目前的 request id。"""
+    secret = resources.settings.runtime_internal_secret.get_secret_value()
+    headers = {"Authorization": f"Bearer {secret}"}
+    request_id = structlog.contextvars.get_contextvars().get("request_id")
+    if request_id:
+        headers["X-Request-ID"] = str(request_id)
+    return headers
+
+
+async def call_runtime_deploy(resources: DeployResources, request: DeployRequest) -> DeployResult:
+    """`POST /runtime/internal/deployments`；失敗丟 `RuntimeCallError`。"""
+    try:
+        async with resources.client_factory() as client:
+            response = await client.post(
+                DEPLOYMENTS_PATH,
+                json=request.model_dump(mode="json"),
+                headers=runtime_headers(resources),
+            )
+    except httpx.HTTPError as exc:
+        raise RuntimeCallError(
+            RUNTIME_UNAVAILABLE, f"無法連線到 runtime（{type(exc).__name__}）"
+        ) from None
+    if response.status_code != 200:
+        raise _http_failure(response)
+    try:
+        return DeployResult.model_validate(response.json()["data"])
+    except (ValueError, KeyError, TypeError, ValidationError):
+        raise RuntimeCallError(RUNTIME_INVALID_RESPONSE, "runtime 回應的格式不正確") from None
+
+
+@dataclass(frozen=True)
+class _Started:
+    application_id: uuid.UUID
+    app_version_id: uuid.UUID
+    environment: Environment
+    rollback_from: uuid.UUID | None
+
+
 class DeploymentRunner:
-    def __init__(self, resources: DeployResources, steps: Sequence[DeployStep] = ()) -> None:
+    def __init__(
+        self,
+        resources: DeployResources,
+        steps: Sequence[DeployStep] = (),
+        *,
+        pre_steps: Sequence[DeployStep] = (),
+    ) -> None:
         self._res = resources
         self._steps = tuple(steps)
+        self._pre_steps = tuple(pre_steps)
 
     async def run(self, deployment_id: uuid.UUID) -> str:
         started = await self._start(deployment_id)
         if started is None:
             return SKIPPED
-        application_id, app_version_id = started
+        ctx = DeployContext(
+            deployment_id,
+            started.application_id,
+            started.app_version_id,
+            None,
+            {},
+            environment=started.environment,
+            rollback_from=started.rollback_from,
+        )
         try:
-            result = await self._call_runtime(deployment_id, application_id, app_version_id)
+            for step in self._pre_steps:
+                try:
+                    await step(ctx)
+                except DeployStepError as exc:
+                    await self._finish_failed(
+                        ctx,
+                        error_code=exc.error_code,
+                        event=f"pre_step_failed:{step.name}",
+                        message=exc.message,
+                        fields=exc.fields,
+                    )
+                    return FAILED
+            result = await call_runtime_deploy(
+                self._res,
+                DeployRequest(
+                    application_id=ctx.application_id,
+                    app_version_id=ctx.app_version_id,
+                    deployment_id=deployment_id,
+                    environment=ctx.environment,
+                ),
+            )
+            ctx.result = result
+            ctx.plan = {**_plan_of(result), **ctx.plan}
             if result.status in ("applied", "noop"):
-                ctx = DeployContext(
-                    deployment_id, application_id, app_version_id, result, _plan_of(result)
-                )
                 for step in self._steps:
                     try:
                         await step(ctx)
                     except DeployStepError as exc:
                         await self._finish_failed(
-                            deployment_id,
-                            application_id,
-                            app_version_id,
+                            ctx,
                             error_code=exc.error_code,
                             event=f"step_failed:{step.name}",
                             message=exc.message,
                             fields=exc.fields,
-                            result=result,
-                            ctx=ctx,
                         )
                         return FAILED
                 await self._succeed(ctx)
                 return SUCCEEDED
             if result.status == "rejected":
                 await self._finish_failed(
-                    deployment_id,
-                    application_id,
-                    app_version_id,
+                    ctx,
                     error_code=REJECTED,
                     event="rejected",
                     message="有破壞性變更，部署未套用",
                     fields=[d.model_dump(mode="json") for d in result.destructive],
-                    result=result,
                 )
                 return FAILED
-            raise _RuntimeCallError(
+            raise RuntimeCallError(
                 RUNTIME_INVALID_RESPONSE, f"runtime 回報了非預期的狀態 {result.status}"
             )
-        except _RuntimeCallError as exc:
+        except RuntimeCallError as exc:
             await self._finish_failed(
-                deployment_id,
-                application_id,
-                app_version_id,
+                ctx,
                 error_code=exc.error_code,
                 event="failed",
                 message=exc.message,
@@ -264,9 +342,7 @@ class DeploymentRunner:
         except Exception as exc:
             logger.exception("deployment_unexpected_error", deployment_id=str(deployment_id))
             await self._finish_failed(
-                deployment_id,
-                application_id,
-                app_version_id,
+                ctx,
                 error_code=INTERNAL_ERROR,
                 event="failed",
                 message=f"部署時發生未預期的錯誤（{type(exc).__name__}）",
@@ -275,7 +351,7 @@ class DeploymentRunner:
 
     # ---- 1. 開始 ----
 
-    async def _start(self, deployment_id: uuid.UUID) -> tuple[uuid.UUID, uuid.UUID] | None:
+    async def _start(self, deployment_id: uuid.UUID) -> _Started | None:
         async with self._res.session_factory() as session:
             deployment = await session.scalar(
                 select(Deployment)
@@ -289,46 +365,22 @@ class DeploymentRunner:
             deployment.status = "running"
             deployment.started_at = datetime.now(UTC)
             deployment.log = [*deployment.log, _entry("info", "started", "開始部署")]
-            ids = (deployment.application_id, deployment.app_version_id)
+            started = _Started(
+                deployment.application_id,
+                deployment.app_version_id,
+                "production" if deployment.environment == "production" else "test",
+                deployment.rollback_from,
+            )
             await session.commit()
-            return ids
-
-    # ---- 2. 呼叫 runtime ----
-
-    async def _call_runtime(
-        self, deployment_id: uuid.UUID, application_id: uuid.UUID, app_version_id: uuid.UUID
-    ) -> DeployResult:
-        request = DeployRequest(
-            application_id=application_id,
-            app_version_id=app_version_id,
-            deployment_id=deployment_id,
-        )
-        secret = self._res.settings.runtime_internal_secret.get_secret_value()
-        headers = {"Authorization": f"Bearer {secret}"}
-        request_id = structlog.contextvars.get_contextvars().get("request_id")
-        if request_id:
-            headers["X-Request-ID"] = str(request_id)
-        try:
-            async with self._res.client_factory() as client:
-                response = await client.post(
-                    DEPLOYMENTS_PATH, json=request.model_dump(mode="json"), headers=headers
-                )
-        except httpx.HTTPError as exc:
-            raise _RuntimeCallError(
-                RUNTIME_UNAVAILABLE, f"無法連線到 runtime（{type(exc).__name__}）"
-            ) from None
-        if response.status_code != 200:
-            raise _http_failure(response)
-        try:
-            return DeployResult.model_validate(response.json()["data"])
-        except (ValueError, KeyError, TypeError, ValidationError):
-            raise _RuntimeCallError(RUNTIME_INVALID_RESPONSE, "runtime 回應的格式不正確") from None
+            return started
 
     # ---- 3. 成功 ----
 
     async def _succeed(self, ctx: DeployContext) -> None:
         deployment_id, application_id = ctx.deployment_id, ctx.application_id
         app_version_id, result = ctx.app_version_id, ctx.result
+        assert result is not None  # noqa: S101 - runtime 回 applied／noop 才會走到這裡
+        production = ctx.environment == "production"
         async with self._res.session_factory() as session:
             deployment = await session.get(Deployment, deployment_id, populate_existing=True)
             application = await session.get(Application, application_id, populate_existing=True)
@@ -336,45 +388,54 @@ class DeploymentRunner:
             assert deployment is not None  # noqa: S101 - 剛剛才鎖過
             assert application is not None  # noqa: S101 - FK CASCADE 保證存在
             assert version is not None  # noqa: S101 - FK RESTRICT 保證存在
+            now = datetime.now(UTC)
             deployment.status = "succeeded"
-            deployment.completed_at = datetime.now(UTC)
+            deployment.completed_at = now
             deployment.plan = ctx.plan
+            if ctx.backup_path is not None:
+                deployment.backup_path = ctx.backup_path
+            noop_message = "這個版本已經是正式版本" if production else "這個版本已經是測試版本"
             deployment.log = [
                 *deployment.log,
                 *ctx.log,
                 _entry(
                     "info",
                     "succeeded",
-                    "部署完成" if result.status == "applied" else "這個版本已經是測試版本",
+                    "部署完成" if result.status == "applied" else noop_message,
                     status=result.status,
                     operations=len(result.operations),
                 ),
             ]
-            application.test_version_id = app_version_id
-            application.status = "testing"
-            version.status = "deployed"
-            await session.execute(
-                update(AppVersion)
-                .where(
-                    AppVersion.application_id == application_id,
-                    AppVersion.status == "deployed",
-                    AppVersion.id != app_version_id,
+            if production:
+                application.current_version_id = app_version_id
+                application.status = "published"
+                if application.published_at is None:
+                    application.published_at = now
+            else:
+                application.test_version_id = app_version_id
+                if application.status != "published":
+                    application.status = "testing"
+                version.status = "deployed"
+                await session.execute(
+                    update(AppVersion)
+                    .where(
+                        AppVersion.application_id == application_id,
+                        AppVersion.status == "deployed",
+                        AppVersion.id != app_version_id,
+                    )
+                    .values(status="superseded")
                 )
-                .values(status="superseded")
-            )
             code = application.code
             version_number = version.version
-            rollback_from = deployment.rollback_from
-            deployed_by = deployment.deployed_by
+            audit = _AuditInfo.of(deployment)
             await session.commit()
         await self._publish_invalidation(code, application_id)
         await self._audit(
             application_id,
-            deployed_by,
+            audit,
             deployment_id=deployment_id,
             app_version_id=app_version_id,
             version=version_number,
-            rollback_from=rollback_from,
             result=SUCCEEDED,
             operations_count=len(result.operations),
             destructive_count=0,
@@ -392,48 +453,42 @@ class DeploymentRunner:
 
     async def _finish_failed(
         self,
-        deployment_id: uuid.UUID,
-        application_id: uuid.UUID,
-        app_version_id: uuid.UUID,
+        ctx: DeployContext,
         *,
         error_code: str,
         event: str,
         message: str,
         fields: list[Any] | None = None,
-        result: DeployResult | None = None,
-        ctx: DeployContext | None = None,
     ) -> None:
+        result = ctx.result
         extra: dict[str, Any] = {"error_code": error_code}
         if fields is not None:
             extra["fields"] = fields
         async with self._res.session_factory() as session:
-            deployment = await session.get(Deployment, deployment_id, populate_existing=True)
+            deployment = await session.get(Deployment, ctx.deployment_id, populate_existing=True)
             version_number = await session.scalar(
-                select(AppVersion.version).where(AppVersion.id == app_version_id)
+                select(AppVersion.version).where(AppVersion.id == ctx.app_version_id)
             )
             assert deployment is not None  # noqa: S101 - 剛剛才鎖過
             deployment.status = FAILED
             deployment.completed_at = datetime.now(UTC)
-            if ctx is not None:
+            if ctx.plan:
                 deployment.plan = ctx.plan
-            elif result is not None:
-                deployment.plan = _plan_of(result)
-            step_log = ctx.log if ctx is not None else []
+            if ctx.backup_path is not None:
+                deployment.backup_path = ctx.backup_path
             deployment.log = [
                 *deployment.log,
-                *step_log,
+                *ctx.log,
                 _entry("error", event, message, **extra),
             ]
-            rollback_from = deployment.rollback_from
-            deployed_by = deployment.deployed_by
+            audit = _AuditInfo.of(deployment)
             await session.commit()
         await self._audit(
-            application_id,
-            deployed_by,
-            deployment_id=deployment_id,
-            app_version_id=app_version_id,
+            ctx.application_id,
+            audit,
+            deployment_id=ctx.deployment_id,
+            app_version_id=ctx.app_version_id,
             version=version_number,
-            rollback_from=rollback_from,
             result=FAILED,
             operations_count=len(result.operations) if result else 0,
             destructive_count=len(result.destructive) if result else 0,
@@ -445,12 +500,11 @@ class DeploymentRunner:
     async def _audit(
         self,
         application_id: uuid.UUID,
-        user_id: uuid.UUID | None,
+        info: _AuditInfo,
         *,
         deployment_id: uuid.UUID,
         app_version_id: uuid.UUID,
         version: int | None,
-        rollback_from: uuid.UUID | None,
         result: str,
         operations_count: int,
         destructive_count: int,
@@ -461,16 +515,24 @@ class DeploymentRunner:
             "app_version_id": app_version_id,
             "version": version,
             "result": result,
-            "rollback_from": rollback_from,
+            "rollback_from": info.rollback_from,
             "operations_count": operations_count,
             "destructive_count": destructive_count,
         }
         if error_code is not None:
             details["error_code"] = error_code
+        if info.environment == "production":
+            details.update(
+                environment="production",
+                triggered_by=info.triggered_by,
+                backup_path=info.backup_path,
+                rollback_reason=info.rollback_reason,
+                release_request_id=info.release_request_id,
+            )
         request_id = structlog.contextvars.get_contextvars().get("request_id")
         entry = AuditLog(
-            user_id=user_id,
-            action="application.deployed",
+            user_id=info.user_id,
+            action=info.action,
             resource_type="application",
             resource_id=str(application_id),
             request_id=str(request_id) if request_id else None,
@@ -485,7 +547,40 @@ class DeploymentRunner:
             logger.exception("deployment_audit_failed", deployment_id=str(deployment_id))
 
 
-def _http_failure(response: httpx.Response) -> _RuntimeCallError:
+@dataclass(frozen=True)
+class _AuditInfo:
+    """寫稽核需要的部署欄位（在 commit 之前從 ORM 物件取出）。"""
+
+    user_id: uuid.UUID | None
+    environment: str
+    triggered_by: str
+    rollback_from: uuid.UUID | None
+    rollback_reason: str | None
+    backup_path: str | None
+    release_request_id: uuid.UUID | None
+
+    @classmethod
+    def of(cls, deployment: Deployment) -> _AuditInfo:
+        return cls(
+            deployment.deployed_by,
+            deployment.environment,
+            deployment.triggered_by,
+            deployment.rollback_from,
+            deployment.rollback_reason,
+            deployment.backup_path,
+            deployment.release_request_id,
+        )
+
+    @property
+    def action(self) -> str:
+        if self.environment != "production":
+            return "application.deployed"
+        if self.rollback_from is not None:
+            return "application.production_rolled_back"
+        return "application.production_deployed"
+
+
+def _http_failure(response: httpx.Response) -> RuntimeCallError:
     error_code = f"HTTP_{response.status_code}"
     fields: list[Any] | None = None
     try:
@@ -495,6 +590,6 @@ def _http_failure(response: httpx.Response) -> _RuntimeCallError:
             fields = error["details"]
     except (ValueError, KeyError, TypeError):
         pass
-    return _RuntimeCallError(
+    return RuntimeCallError(
         error_code, f"runtime 回傳錯誤（HTTP {response.status_code}，{error_code}）", fields
     )

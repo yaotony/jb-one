@@ -23,10 +23,10 @@ export type ThreadMessage =
     };
 
 /**
- * 訊息裡的 `/apps/<code>`（測試環境入口）轉成站內連結；只認這個 pattern，
+ * 訊息裡的 `/apps/<code>/test`（測試環境入口）與 `/apps/<code>`（舊訊息，會連到正式環境）轉成站內連結；只認這個 pattern，
  * 不對任意 URL 自動連結。前後不可緊接其他路徑或代碼字元，避免連到外部網址的一部分。
  */
-const APP_PATH = /(?<![A-Za-z0-9_./:-])\/apps\/[a-z][a-z0-9_]{1,39}(?![A-Za-z0-9_/-])/g;
+const APP_PATH = /(?<![A-Za-z0-9_./:-])\/apps\/[a-z][a-z0-9_]{1,39}(?:\/test)?(?![A-Za-z0-9_/-])/g;
 
 export function linkifyAppPaths(content: string): ReactNode[] {
   const nodes: ReactNode[] = [];

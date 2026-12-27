@@ -193,8 +193,9 @@ async def test_not_deployed_and_deployment_in_progress_conflict(
     await world.deploy(redis_url)
     await execute(
         world.db.database_url,
-        "INSERT INTO deployments (application_id, app_version_id, environment, status) "
-        "SELECT $1, test_version_id, 'test', 'running' FROM applications WHERE id = $1",
+        "INSERT INTO deployments "
+        "(application_id, app_version_id, environment, status, triggered_by) "
+        "SELECT $1, test_version_id, 'test', 'running', 'user' FROM applications WHERE id = $1",
         world.application_id,
     )
     busy = await world.reset(world.owner)

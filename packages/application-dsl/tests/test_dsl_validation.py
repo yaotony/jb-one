@@ -379,6 +379,12 @@ VIOLATIONS: list[tuple[str, Mutation, str, str]] = [
         "ref.reserved_entity",
     ),
     (
+        "頁面代碼不能用 test（測試環境的網址）",
+        lambda d: d["pages"][0].__setitem__("code", "test"),
+        "$.pages[0].code",
+        "ref.reserved_page",
+    ),
+    (
         "default 角色最多一個",
         lambda d: d["roles"][1].__setitem__("default", True),
         "$.roles[1].default",

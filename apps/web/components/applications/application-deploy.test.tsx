@@ -254,6 +254,38 @@ describe("部署紀錄分頁", () => {
     expect(within(rows[1]!).getByText("部署")).toBeInTheDocument();
   });
 
+  it("「環境」欄顯示測試／正式，「來源」欄顯示觸發來源，回復原因顯示在類型欄", async () => {
+    mockApi({
+      "GET /api/v1/applications/a-1/deployments": () =>
+        ok(
+          [
+            makeDeployment({
+              id: "d-3",
+              environment: "production",
+              triggered_by: "auto_rollback",
+              rollback_from: "v-3",
+              rollback_reason: "健康檢查失敗",
+            }),
+            makeDeployment({ id: "d-2", environment: "production", triggered_by: "release" }),
+            makeDeployment({ id: "d-1", environment: "test", triggered_by: "agent" }),
+          ],
+          page(3),
+        ),
+    });
+    render(<ApplicationDeployments applicationId="a-1" pollIntervalMs={10} />);
+    const table = await screen.findByRole("table", { name: "部署紀錄" });
+    expect(within(table).getByRole("columnheader", { name: "來源" })).toBeInTheDocument();
+    const rows = within(table).getAllByRole("row").slice(1);
+    expect(rows[0]).toHaveTextContent("正式");
+    expect(rows[0]).toHaveTextContent("自動回復");
+    expect(rows[0]).toHaveTextContent("原因：健康檢查失敗");
+    expect(rows[1]).toHaveTextContent("正式");
+    expect(rows[1]).toHaveTextContent("發布核准");
+    expect(rows[2]).toHaveTextContent("測試");
+    expect(rows[2]).toHaveTextContent("AI 任務");
+    expect(rows[2]).not.toHaveTextContent("原因");
+  });
+
   it("有排隊中的列時自動重新載入，直到都結束", async () => {
     let calls = 0;
     mockApi({
@@ -280,10 +312,11 @@ describe("應用明細頂部：開啟測試環境與重設測試資料", () => {
     "GET /api/v1/applications/a-1": () => ok(makeApplication(over)),
   });
 
-  it("「開啟測試環境」連到 /apps/{code}，只在有測試版本時出現", async () => {
+  it("「開啟測試環境」連到 /apps/{code}/test，只在有測試版本時出現", async () => {
     mockApi(detailRoutes());
     const { unmount } = render(<ApplicationDetail applicationId="a-1" />);
-    expect(await screen.findByRole("link", { name: "開啟測試環境" })).toHaveAttribute("href", "/apps/it_request");
+    expect(await screen.findByRole("link", { name: "開啟測試環境" })).toHaveAttribute("href", "/apps/it_request/test");
+    expect(screen.queryByRole("link", { name: "開啟正式環境" })).not.toBeInTheDocument();
     unmount();
 
     mockApi(detailRoutes({ test_version_id: null, test_version: null, status: "draft" }));
@@ -291,6 +324,13 @@ describe("應用明細頂部：開啟測試環境與重設測試資料", () => {
     await screen.findByRole("heading", { level: 1, name: "IT 需求單" });
     expect(screen.queryByRole("link", { name: "開啟測試環境" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "重設測試資料" })).not.toBeInTheDocument();
+  });
+
+  it("已發布：多一個「開啟正式環境」連到 /apps/{code}", async () => {
+    mockApi(detailRoutes({ status: "published", current_version_id: "v-2", current_version: 2 }));
+    render(<ApplicationDetail applicationId="a-1" />);
+    expect(await screen.findByRole("link", { name: "開啟正式環境" })).toHaveAttribute("href", "/apps/it_request");
+    expect(screen.getByRole("link", { name: "開啟測試環境" })).toHaveAttribute("href", "/apps/it_request/test");
   });
 
   it("can_manage=false：沒有重設測試資料按鈕，但仍可開啟測試環境", async () => {

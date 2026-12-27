@@ -70,9 +70,12 @@ export interface RuntimeEntity {
   initial_state: string | null;
 }
 
+/** 應用執行環境：測試（/runtime/test）與正式（/runtime/prod）。 */
+export type RuntimeEnv = "test" | "production";
+
 export interface RuntimeManifest {
   app: { code: string; name: string; description: string | null };
-  environment: "test";
+  environment: RuntimeEnv;
   version: { id: string; version: number; dsl_version: string };
   user: {
     id: string;
@@ -341,6 +344,8 @@ export interface MeInboxApp {
 
 /** `GET /api/v1/me/inbox`。 */
 export interface MeInbox {
+  /** 這份待簽來自哪個環境（沒指定時由後端挑：有已發布的應用就是 production）。 */
+  environment: RuntimeEnv;
   /** 全部待簽數（不受 limit 影響）。 */
   pending_total: number;
   my_apps_count: number;

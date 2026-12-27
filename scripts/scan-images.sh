@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 用 Trivy 掃平台用到的 container image（P5-g #71）：
 #   - Dockerfile 的 ARG *_IMAGE 基底 image（python、node、uv）
-#   - docker-compose.yml 直接指定的 image（postgres、redis）
+#   - docker-compose.yml 與 docker-compose.prod.yml 直接指定的 image（postgres、redis、只在 prod 的 nginx 等；去重）
 # CRITICAL（且上游已有修正版）→ 失敗；HIGH 只列出，因為上游 debian／alpine 基底 image 幾乎永遠有
 # HIGH 等級的未修補套件，擋下來只會讓 CI 長期紅燈。忽略清單在 .trivyignore.yaml（每筆要寫理由與到期日）。
 # 需要：trivy 在 PATH（CI 由 ci.yml 下載並驗 checksum）。
@@ -12,9 +12,10 @@ images=()
 while IFS= read -r line; do
   images+=("${line#*=}")
 done < <(grep -hE '^ARG [A-Z_]*_IMAGE=' apps/api/Dockerfile apps/web/Dockerfile)
-while IFS= read -r line; do
-  images+=("$(echo "$line" | sed -E 's/^[[:space:]]*image:[[:space:]]*//')")
-done < <(grep -E '^[[:space:]]+image: [a-z]' docker-compose.yml)
+while IFS= read -r image; do
+  images+=("$image")
+done < <(grep -hE '^[[:space:]]+image: [a-z]' docker-compose.yml docker-compose.prod.yml \
+  | sed -E 's/^[[:space:]]*image:[[:space:]]*//' | sort -u)
 
 # 只回報、不失敗的 image（格式 image=到期日）：上游 1.x 維護線已無修正版、要等大版本升級的 image。
 # 到期後恢復失敗，逼著處理。每筆要在 docs/SECURITY.md 風險表寫理由。
