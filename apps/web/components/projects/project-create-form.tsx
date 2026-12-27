@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Copy } from "@/components/ui/copy";
 import { Input, Label } from "@/components/ui/field";
 import { ErrorState } from "@/components/ui/state";
+import { navigateFullPage } from "@/lib/navigate";
 import { createProject, describeFailure, type AuthedClientOptions } from "@/lib/projects-api";
 
 /** 建立專案：名稱必填；所屬部門預設為建立者的部門，建立者自動成為 owner 成員。 */
@@ -33,7 +34,7 @@ export function ProjectCreateForm({ clientOptions }: { clientOptions?: AuthedCli
       clientOptions,
     );
     if (result.ok) {
-      router.push(`/projects/${result.data.id}`);
+      navigateFullPage(`/projects/${encodeURIComponent(result.data.id)}`);
       return;
     }
     setSubmitting(false);

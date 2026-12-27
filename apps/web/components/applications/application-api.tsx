@@ -30,6 +30,7 @@ import {
   revokeApiKey,
 } from "@/lib/api-keys-api";
 import type { ApiResult } from "@/lib/api-client";
+import { RUNTIME_URL } from "@/lib/config";
 import { describeFailure } from "@/lib/projects-api";
 import { cn } from "@/lib/utils";
 
@@ -333,7 +334,8 @@ function DocsBody({
   environment: ApiKeyEnvironment;
   doc: OpenApiDocument;
 }) {
-  const baseUrl = `${window.location.origin}${doc.servers?.[0]?.url ?? ""}`;
+  // API 由 runtime 服務提供，不是 web 的 origin（#162）；設成空字串（同網域部署）才退回目前 origin
+  const baseUrl = `${RUNTIME_URL || window.location.origin}${doc.servers?.[0]?.url ?? ""}`;
   const groups = parseOperations(doc);
   const examples = curlExamples(doc, baseUrl);
 

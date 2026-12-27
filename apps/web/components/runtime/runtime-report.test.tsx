@@ -337,6 +337,28 @@ describe("ReportChart", () => {
     expect(screen.getByRole("list", { name: "圖例" })).toHaveTextContent("已結案");
   });
 
+  it("line：最後一個 X 軸標籤留得下，不超出 viewBox（#162）", () => {
+    const months = ["2026年度第一季度營運", "2026年度第二季度營運", "2026年度第三季度營運"];
+    const columnsOf: RuntimeReportData["columns"] = [
+      { key: "month", label: "季度", kind: "group", type: "string" },
+      { key: "total", label: "件數", kind: "measure", type: "integer" },
+    ];
+    const { container } = render(
+      <ReportChart
+        data={chartOf(
+          { type: "line", measure: "total", category: "month", series: null },
+          { columns: columnsOf, rows: months.map((month, index) => [cell(month, month), cell(index + 1)]) },
+        )}
+      />,
+    );
+    const width = Number(container.querySelector("svg")!.getAttribute("viewBox")!.split(" ")[2]);
+    const last = Array.from(container.querySelectorAll("svg text")).at(-1)!;
+    // 標籤置中對齊：右半邊（全形字，每字約等於字級）不可超出右緣
+    const half = (last.textContent!.length * Number(last.getAttribute("font-size"))) / 2;
+    expect(last.textContent).toMatch(/…$/);
+    expect(Number(last.getAttribute("x")) + half).toBeLessThanOrEqual(width);
+  });
+
   it("pie：切片數量、百分比與圖例（類別、數值）", () => {
     const { container } = render(<ReportChart data={chartOf({ type: "pie", measure: "total", category: "category", series: null })} />);
     expect(container.querySelectorAll('[data-testid="pie-slice"]')).toHaveLength(3);

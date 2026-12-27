@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ApiResult } from "@/lib/api-client";
 import * as api from "@/lib/api-keys-api";
+import { RUNTIME_URL } from "@/lib/config";
 import { makeApplication } from "@/test/application-fixtures";
 
 import { ApplicationApi } from "./application-api";
@@ -123,7 +124,9 @@ beforeEach(() => {
 describe("應用 API 分頁", () => {
   it("顯示操作、Base URL 與 curl 範例（含完整網址與認證標頭）", async () => {
     render(<ApplicationApi application={makeApplication()} />);
-    const base = `${window.location.origin}/runtime/test/apps/it_request`;
+    // Base URL 用 runtime 的位址，不是 web 自己的 origin（#162）
+    const base = `${RUNTIME_URL}/runtime/test/apps/it_request`;
+    expect(RUNTIME_URL).not.toBe(window.location.origin);
     expect(await screen.findByText("IT 需求單 API")).toBeInTheDocument();
     expect(screen.getByText(base)).toBeInTheDocument();
     const docs = within(screen.getByRole("region", { name: "API 文件與呼叫範例" }));

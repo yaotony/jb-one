@@ -282,6 +282,19 @@ export function Workspace({
     })();
   }, [selectedId, clientOptions, updateThread, loadProgress]);
 
+  // 重抓這段對話的產出文件：REQUIREMENTS.json（structured）後端不推 document.created（#162）
+  const reloadDocuments = useCallback(
+    async (conversationId: string) => {
+      const docs = await listSpecifications(projectId, conversationId, clientOptions);
+      if (!docs.ok) return;
+      setDocuments((current) => ({
+        ...current,
+        [conversationId]: docs.data.reduce(upsertDocument, current[conversationId] ?? []),
+      }));
+    },
+    [projectId, clientOptions],
+  );
+
   const setTask = useCallback((conversationId: string, task: AgentTask) => {
     setTaskViews((current) => ({
       ...current,
@@ -351,6 +364,9 @@ export function Workspace({
           const conversationId = payload.conversation_id ?? conversationOfTask(payload.task_id);
           if (!conversationId) break;
           const known = views[conversationId]?.task.id === payload.task_id;
+          // 確認文件閘門（#86）：需求文件做完停在 waiting_user。清單要含全部六份，閘門才數得到（#162）
+          const gateReached = payload.status === "waiting_user" && payload.waiting_reason === "confirm_documents";
+          if (gateReached) void reloadDocuments(conversationId);
           if (known) {
             updateView(conversationId, (view) => ({
               ...view,
@@ -369,8 +385,7 @@ export function Workspace({
               payload.status === "queued" &&
               before?.status === "running" &&
               before.children.some((c) => CODE_STAGES.includes(c.stage ?? "") && c.implemented);
-            // 確認文件閘門（#86）：需求文件做完停在 waiting_user，事件不帶 result（文件清單與版本），重抓才有
-            const gateReached = payload.status === "waiting_user" && payload.waiting_reason === "confirm_documents";
+            // 到達確認文件閘門時事件也不帶 result（文件清單與版本），重抓才有
             if ((payload.status === "queued" && before?.status === "waiting_user") || holdAfterCode || gateReached) {
               void getTask(payload.task_id, clientOptions).then((result) => {
                 if (result.ok) setTask(conversationId, result.data);
@@ -413,7 +428,12 @@ export function Workspace({
             lastStep: event.event_type === "stage.started" ? null : view.lastStep,
             steps: event.event_type === "stage.started" && payload.steps?.length ? payload.steps : view.steps,
             stepsStage: event.event_type === "stage.started" && payload.steps?.length ? payload.stage : view.stepsStage,
-            task: patchChild(view.task, payload.task_id, { status: payload.status, error: payload.error }),
+            task: patchChild(view.task, payload.task_id, {
+              status: payload.status,
+              error: payload.error,
+              // stage.completed 帶這個階段的 result（例如自動化流程草稿），不用重新整理就能顯示（#162）
+              ...(payload.result ? { result: payload.result } : {}),
+            }),
           }));
           break;
         }
@@ -612,7 +632,7 @@ export function Workspace({
         }
       }
     },
-    [clientOptions, setTask],
+    [clientOptions, setTask, reloadDocuments],
   );
 
   const handleEventRef = useRef(handleEvent);
@@ -832,9 +852,13 @@ export function Workspace({
 
   // ---- 文件確認（#28）：同類型原本已確認的版本改成 superseded ----
   const markConfirmed = (spec: SpecificationItem) => {
-    setDocuments((current) =>
-      Object.fromEntries(Object.entries(current).map(([id, list]) => [id, applyConfirmed(list, spec)])),
-    );
+    setDocuments((current) => {
+      const next = Object.fromEntries(Object.entries(current).map(([id, list]) => [id, applyConfirmed(list, spec)]));
+      // 清單裡還沒有這份（SSE 沒推過它）也要記下來，閘門的已確認份數才會到齊（#162）
+      const id = spec.conversation_id;
+      if (id && !next[id]?.some((d) => d.id === spec.id)) next[id] = upsertDocument(next[id] ?? [], spec);
+      return next;
+    });
     // 合約確認後後端把 architecture 轉 succeeded、父任務轉 queued：重抓任務讓工單更新（SSE 也會推）
     const taskId = spec.document_type === "service_contract" ? taskViewsRef.current[spec.conversation_id ?? ""]?.task.id : null;
     if (taskId && spec.conversation_id) {

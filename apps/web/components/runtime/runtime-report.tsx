@@ -208,7 +208,8 @@ function BarChart({ model, label }: { model: ChartModel; label: string }) {
 
 const W = 640;
 const H = 280;
-const M = { left: 64, right: 16, top: 16, bottom: 44 };
+// right 要容得下最後一個置中的 X 軸標籤的一半（truncate 後最多 9 字 × 11px，#162）
+const M = { left: 64, right: 56, top: 16, bottom: 44 };
 
 function truncate(text: string, length = 8): string {
   return text.length > length ? `${text.slice(0, length)}…` : text;

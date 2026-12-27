@@ -193,6 +193,127 @@ describe("確認文件閘門（#86）", () => {
   });
 });
 
+describe("SSE 事件後不用重新整理（#162）", () => {
+  it("REQUIREMENTS.json 沒有 document.created：到閘門時重抓清單，確認後顯示 6/6", async () => {
+    const world = newWorld();
+    world.messages["c-1"] = [makeMessage({ id: "m-1", task_id: "t-g" })];
+    world.tasks["t-g"] = makeGenerationTask({ id: "t-g", status: "running" }, { requirement: { status: "running" } });
+    const { sources } = setup(world);
+    const source = await connected(sources);
+    await screen.findByTestId("task-progress");
+
+    // 文件在載入之後才產出；後端只推五份 Markdown 的 document.created
+    world.specs = gateSpecs(0);
+    world.tasks["t-g"] = gateTask();
+    act(() => {
+      for (const specification of world.specs.filter((s) => s.document_type !== "structured")) {
+        source.emit(sse("document.created", { task_id: "t-g-r", parent_task_id: "t-g", specification }, "t-g-r"));
+      }
+      source.emit(
+        sse(
+          "task.status",
+          {
+            task_id: "t-g",
+            parent_task_id: null,
+            conversation_id: "c-1",
+            stage: null,
+            status: "waiting_user",
+            error: null,
+            waiting_reason: "confirm_documents",
+          },
+          "t-g",
+        ),
+      );
+    });
+
+    const gate = await screen.findByTestId("generation-gate");
+    await waitFor(() => expect(within(gate).getByRole("button", { name: "REQUIREMENTS.json" })).toBeInTheDocument());
+    await userEvent.click(within(gate).getByRole("button", { name: "確認這一版文件" }));
+    await waitFor(() => expect(screen.getByTestId("gate-progress")).toHaveTextContent("已確認 6/6"));
+    expect(startButton()).toBeEnabled();
+  });
+
+  it("清單裡沒有的文件確認後也算進已確認份數", async () => {
+    const world = gateWorld(5);
+    const all = world.specs;
+    // 重抓清單時沒有 structured；確認端點仍認得它
+    const backend = fakeBackend(world);
+    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      world.specs = url.pathname.endsWith("/specifications") ? all.filter((s) => s.document_type !== "structured") : all;
+      return backend(input, init);
+    }) as typeof fetch;
+    render(<Workspace projectId="p-1" viewer={OWNER} clientOptions={clientOptions(fetchImpl)} />);
+    await screen.findByTestId("generation-gate");
+    expect(screen.getByTestId("gate-progress")).toHaveTextContent("已確認 5/6");
+
+    await userEvent.click(screen.getByRole("button", { name: "確認這一版文件" }));
+    await waitFor(() => expect(screen.getByTestId("gate-progress")).toHaveTextContent("已確認 6/6"));
+  });
+
+  it("automation 階段 stage.completed 帶 result：自動化流程草稿直接出現", async () => {
+    const world = newWorld();
+    world.messages["c-1"] = [makeMessage({ id: "m-1", task_id: "t-a" })];
+    const base = makeGenerationTask({ id: "t-a", status: "running" });
+    const child: AgentTask = {
+      ...base.children[0]!,
+      id: "t-a-automation",
+      stage: "automation",
+      name: "自動化流程",
+      agent_code: "A08",
+      order_index: base.children.length,
+      status: "running",
+      result: null,
+    };
+    world.tasks["t-a"] = { ...base, children: [...base.children, child] };
+    const { sources } = setup(world);
+    const source = await connected(sources);
+    await screen.findByTestId("task-progress");
+    expect(screen.queryByTestId("automation-drafts")).not.toBeInTheDocument();
+
+    act(() =>
+      source.emit(
+        sse(
+          "stage.completed",
+          {
+            task_id: child.id,
+            parent_task_id: "t-a",
+            conversation_id: "c-1",
+            stage: "automation",
+            status: "succeeded",
+            error: null,
+            agent_code: "A08",
+            name: "自動化流程",
+            order_index: child.order_index,
+            result: {
+              summary: "產生 1 條流程",
+              manual_inputs: [],
+              flows: [
+                {
+                  id: "f-1",
+                  key: "overdue_reminder",
+                  name: "簽核逾期提醒",
+                  trigger_event_type: "schedule.tick",
+                  trigger_label: "排程",
+                  cron: null,
+                  summary: "寄出逾期清單",
+                  manual_inputs: [],
+                  connections: [],
+                  version: 1,
+                  change: "created",
+                  status: "draft",
+                },
+              ],
+            },
+          },
+          child.id,
+        ),
+      ),
+    );
+    expect(await screen.findByTestId("automation-flow-f-1")).toHaveTextContent("簽核逾期提醒");
+  });
+});
+
 const ARTIFACTS: Record<string, GenerationArtifact> = {
   app_skeleton: {
     kind: "app_skeleton",

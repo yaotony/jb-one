@@ -83,6 +83,20 @@ async function renderVersions(over: Parameters<typeof makeApplication>[0] = {}, 
   return { row };
 }
 
+describe("版本頁：修改摘要（#162）", () => {
+  it("長摘要截成兩行，完整內容放在 title", async () => {
+    const summary = "新增請假天數欄位並調整簽核流程，".repeat(10);
+    mockApi({
+      "GET /api/v1/applications/a-1/versions": () =>
+        ok([makeVersion({ id: "v-1", version: 1, change_summary: summary })], page(1)),
+    });
+    await renderVersions();
+    const cell = screen.getByTitle(summary);
+    expect(cell).toHaveTextContent(summary);
+    expect(cell).toHaveClass("line-clamp-2");
+  });
+});
+
 describe("版本頁：QA 狀態（P5-b1）", () => {
   it("每版顯示 qa_status：未執行／執行中／通過／未通過", async () => {
     mockApi({
