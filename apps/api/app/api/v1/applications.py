@@ -11,7 +11,7 @@ import uuid
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Query, Request
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import CurrentUserDep
@@ -42,8 +42,9 @@ from app.services.applications import (
     NOT_CONFIGURED_CODE,
     accesses_for,
     application_visibility,
-    assigned_application_ids,
+    my_application_ids,
     provision_with_audit,
+    published_with_default_role,
     serialize_application,
     serialize_applications,
     serialize_deployments,
@@ -95,17 +96,22 @@ async def list_applications(
     page_size: Annotated[int, Query(ge=1, le=PAGE_SIZE_MAX)] = 20,
     q: Annotated[str | None, Query(max_length=SEARCH_MAX_LENGTH)] = None,
     department_id: uuid.UUID | None = None,
-    status: Literal["draft", "testing"] | None = None,
+    status: Literal["draft", "testing", "published"] | None = None,
     mine: bool = False,
 ) -> SuccessResponse[list[ApplicationData]]:
     """應用程式中心列表（依 `updated_at` 新到舊）。
 
     只列目前使用者看得到的應用；`q` 比對名稱或代碼（不分大小寫）；
-    `mine=true` 只列自己有應用角色指派的應用。
+    `mine=true` 只列「我的應用」：自己有應用角色指派的應用，加上已發布、而且正式版本有 DSL 預設角色
+    的應用（P5-e1 #139；這些應用所有人都能使用，所以即使看不到所屬 Project 也列出）。
     """
     visibility = await application_visibility(session, current)
     stmt = select(Application, Project).join(Project, Project.id == Application.project_id)
-    if visibility is not None:
+    if mine:
+        stmt = stmt.where(await my_application_ids(session, current))
+        if visibility is not None:
+            stmt = stmt.where(or_(visibility, published_with_default_role()))
+    elif visibility is not None:
         stmt = stmt.where(visibility)
     if q is not None and q.strip():
         pattern = f"%{_escape_like(q.strip())}%"
@@ -117,8 +123,6 @@ async def list_applications(
         stmt = stmt.where(Application.department_id == department_id)
     if status is not None:
         stmt = stmt.where(Application.status == status)
-    if mine:
-        stmt = stmt.where(Application.id.in_(await assigned_application_ids(session, current)))
     total = await session.scalar(select(func.count()).select_from(stmt.subquery())) or 0
     rows = await session.execute(
         stmt.order_by(Application.updated_at.desc(), Application.id)
