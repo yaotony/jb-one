@@ -25,6 +25,9 @@ const COUNT_LABEL: Record<string, string> = {
   states: "狀態",
   transitions: "轉換",
   version: "版本",
+  flows: "條流程",
+  nodes: "個節點",
+  manual_inputs: "項需人工提供",
 };
 
 /** 只接受 `/apps/<code>/test`（測試環境入口）與 `/apps/<code>`（正式環境，舊訊息）；其他一律不連結。 */

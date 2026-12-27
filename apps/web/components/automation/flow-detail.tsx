@@ -1,6 +1,6 @@
 "use client";
 
-import type { FlowData } from "@jb-one/shared-types";
+import type { AgentFlowInfo, AutomationConnectionType, FlowData } from "@jb-one/shared-types";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import * as React from "react";
@@ -190,8 +190,58 @@ function Detail({ initial }: { initial: FlowData }) {
         </dl>
       </Copy>
 
+      {flow.agent ? <AgentInfo agent={flow.agent} /> : null}
+
       <FlowVersions flow={flow} onSaved={() => void refresh()} />
       <FlowRuns flow={flow} />
     </div>
+  );
+}
+
+const CONNECTION_TYPE_LABEL: Record<AutomationConnectionType, string> = {
+  smtp: "SMTP 寄信",
+  teams_webhook: "Teams Webhook",
+  http: "HTTP API",
+};
+
+/** AI 產生的流程說明（A08）：摘要、需要的外部連線、需人工提供的項目。 */
+function AgentInfo({ agent }: { agent: AgentFlowInfo }) {
+  return (
+    <Copy paper="white" className="mt-4" data-testid="flow-agent-info">
+      <h3 className="mb-2">AI 產生</h3>
+      {agent.summary ? <p className="text-ink-2">{agent.summary}</p> : null}
+      <dl className="mt-2 grid grid-cols-[8rem_1fr] gap-x-4 gap-y-2">
+        <dt className="text-ink-2">外部連線</dt>
+        <dd>
+          {agent.connections.length ? (
+            <ul className="m-0 list-none p-0">
+              {agent.connections.map((connection) => (
+                <li key={connection.key}>
+                  {connection.purpose}
+                  <span className="data ml-2 text-ink-3">{CONNECTION_TYPE_LABEL[connection.type] ?? connection.type}</span>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            "不需要"
+          )}
+        </dd>
+        <dt className="text-ink-2">需人工提供</dt>
+        <dd>
+          {agent.manual_inputs.length ? (
+            <ul className="m-0 list-disc pl-4">
+              {agent.manual_inputs.map((input, index) => (
+                <li key={index}>
+                  {input.item}
+                  {input.reason ? <span className="text-ink-3">（{input.reason}）</span> : null}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            "沒有"
+          )}
+        </dd>
+      </dl>
+    </Copy>
   );
 }

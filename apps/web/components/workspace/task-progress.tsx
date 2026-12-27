@@ -10,6 +10,7 @@ import { getSpecification } from "@/lib/tasks-api";
 import { describeFailure } from "@/lib/projects-api";
 import { Button } from "@/components/ui/button";
 import { ArtifactCards } from "./artifact-cards";
+import { AutomationDrafts } from "./automation-drafts";
 import {
   CodeStages,
   SecretsLink,
@@ -210,6 +211,7 @@ export function TaskProgress({
       {actions ? <TaskControls task={task} actions={actions} /> : null}
 
       <ArtifactCards task={task} />
+      <AutomationDrafts task={task} projectId={projectId} clientOptions={clientOptions} />
       <QaStageCard task={task} live={view.qa} />
 
       {showCode ? (
