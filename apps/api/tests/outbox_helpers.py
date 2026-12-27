@@ -72,7 +72,9 @@ class FakeN8n:
     def app(self) -> FastAPI:
         app = FastAPI()
 
+        # 廣播事件與流程副本（`jb-one-flows/{flow_id}`，#62）用同一套驗章與回應
         @app.post("/webhook/jb-one-events")
+        @app.post("/webhook/jb-one-flows/{flow_id}")
         async def receive(request: Request) -> JSONResponse:
             body = await request.body()
             headers = {k.lower(): v for k, v in request.headers.items()}

@@ -1,0 +1,157 @@
+{
+  "name": "排程寄送報表給主管（示範）",
+  "nodes": [
+    {
+      "name": "平台事件觸發",
+      "type": "n8n-nodes-jb-one.jbOneEventTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "path": "jb-one-event",
+        "secret": "__JB_ONE_WEBHOOK_SECRET__"
+      }
+    },
+    {
+      "name": "收件人解析",
+      "type": "n8n-nodes-jb-one.jbOneRecipients",
+      "typeVersion": 1,
+      "position": [
+        260,
+        0
+      ],
+      "parameters": {
+        "rules": {
+          "rule": [
+            {
+              "type": "app_role",
+              "applicationCode": "__JB_ONE_APP_CODE__",
+              "appEnvironment": "production",
+              "roleCode": "manager"
+            }
+          ]
+        },
+        "channels": [
+          "email"
+        ],
+        "baseUrl": "http://api:8000",
+        "internalSecret": "__JB_ONE_INTERNAL_SECRET__"
+      }
+    },
+    {
+      "name": "匯出報表",
+      "type": "n8n-nodes-jb-one.jbOneExternalCall",
+      "typeVersion": 1,
+      "position": [
+        520,
+        0
+      ],
+      "parameters": {
+        "operation": "reportExport",
+        "applicationCode": "__JB_ONE_APP_CODE__",
+        "appEnvironment": "production",
+        "report": "requests_by_department",
+        "format": "xlsx",
+        "range": "last_month",
+        "userId": "={{ $json.recipient.user_id }}",
+        "projectId": "={{ $json.project_id }}",
+        "baseUrl": "http://api:8000",
+        "internalSecret": "__JB_ONE_INTERNAL_SECRET__"
+      }
+    },
+    {
+      "name": "送 Email",
+      "type": "n8n-nodes-jb-one.jbOneSendEmail",
+      "typeVersion": 1,
+      "position": [
+        780,
+        0
+      ],
+      "parameters": {
+        "connectionId": "__JB_ONE_SMTP_CONNECTION_ID__",
+        "attachments": "={{ $json.attachments }}",
+        "baseUrl": "http://api:8000",
+        "internalSecret": "__JB_ONE_INTERNAL_SECRET__"
+      }
+    },
+    {
+      "name": "回報執行結果",
+      "type": "n8n-nodes-jb-one.jbOneReportRun",
+      "typeVersion": 1,
+      "position": [
+        1040,
+        0
+      ],
+      "parameters": {
+        "status": "succeeded",
+        "secret": "__JB_ONE_WEBHOOK_SECRET__",
+        "flowId": "__JB_ONE_FLOW_ID__",
+        "eventId": "={{ $('平台事件觸發').first().json.event_id }}",
+        "baseUrl": "http://api:8000"
+      }
+    }
+  ],
+  "connections": {
+    "平台事件觸發": {
+      "main": [
+        [
+          {
+            "node": "收件人解析",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "收件人解析": {
+      "main": [
+        [
+          {
+            "node": "匯出報表",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "匯出報表": {
+      "main": [
+        [
+          {
+            "node": "送 Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "送 Email": {
+      "main": [
+        [
+          {
+            "node": "回報執行結果",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Taipei"
+  },
+  "meta": {
+    "jbOne": {
+      "trigger_event_type": "schedule.tick",
+      "cron": "0 8 1 * *",
+      "description": "每月 1 日 08:00（Asia/Taipei）把上個月的「各部門需求統計」報表（Excel）寄給應用的 manager 角色。每位主管的附件以他自己的權限匯出（manager 的資料列範圍是本部門），看不到報表的人不寄。",
+      "placeholders": {
+        "__JB_ONE_APP_CODE__": "要寄送報表的應用代碼（必須屬於這條流程的 Project；MVP 範例應用的報表代碼是 requests_by_department）",
+        "__JB_ONE_SMTP_CONNECTION_ID__": "smtp 外部連線的 ID（連線的允許 Project 要包含這條流程的 Project）"
+      }
+    }
+  }
+}

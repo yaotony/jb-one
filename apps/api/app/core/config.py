@@ -455,6 +455,16 @@ class NotificationSettings(BaseSettings):
     )
     notifications_send_timeout_seconds: float = Field(default=15.0, gt=0, le=120)
     web_base_url: str | None = Field(default=None, description="通知開啟連結的前端網址")
+    # ---- 排程寄送報表（P6-e #66）：匯出檔暫存在 Redis，送 Email 時以附件 ID 取用 ----
+    report_attachment_ttl_seconds: int = Field(
+        default=3600, ge=60, le=86400, description="報表附件在 Redis 保留幾秒（過期後不能再寄）"
+    )
+    report_attachment_max_bytes: int = Field(
+        default=10 * 1024 * 1024,
+        ge=64 * 1024,
+        le=50 * 1024 * 1024,
+        description="平台接受的報表附件大小上限（runtime 另有 RUNTIME_REPORT_EXPORT_MAX_BYTES）",
+    )
 
     @field_validator("automation_alert_connection_id", "web_base_url", mode="before")
     @classmethod

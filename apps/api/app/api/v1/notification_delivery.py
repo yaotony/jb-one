@@ -5,7 +5,8 @@
 | `GET/PUT /me/notification-preferences` | 任何登入者（Bearer），只能讀改自己的 |
 | `POST /automation/recipients/resolve` | 內部簽章（`X-JB-Internal-*`）；不吃 Bearer |
 | `POST /notifications/render` | 內部簽章 |
-| `POST /notifications/send` | 內部簽章 |
+| `POST /notifications/send` | 內部簽章（可帶報表附件，P6-e #66） |
+| `POST /automation/reports/export` | 內部簽章（排程寄送報表，P6-e #66） |
 
 內部端點給 n8n 的平台節點（`integrations/n8n/nodes`）呼叫，正式環境要在反向代理層擋掉外部來源
 （同 resolve 端點，見 docs/SECURITY.md）。
@@ -33,6 +34,8 @@ from app.schemas.notifications import (
     RecipientResolveResult,
     RenderRequest,
     RenderResult,
+    ReportExportRequest,
+    ReportExportResult,
     SendRequest,
     SendResult,
 )
@@ -40,7 +43,7 @@ from app.services.audit import AuditRecorder, get_audit_recorder
 from app.services.integration_crypto import CredentialCipher
 from app.services.integration_probe import ConnectionProber
 from app.services.internal_auth import verify_internal_api_request
-from app.services.notification_delivery import NotificationSender, SendInput
+from app.services.notification_delivery import AttachmentFile, NotificationSender, SendInput
 from app.services.notification_preferences import NotificationPreferenceService
 from app.services.notification_render import event_content, render
 from app.services.recipients import (
@@ -49,6 +52,7 @@ from app.services.recipients import (
     limited_payload,
     recipient_visibility,
 )
+from app.services.report_exports import ReportExporter, load_attachment, runtime_role_members
 from app.services.runtime_approvers import runtime_approver_lookup
 
 router = APIRouter(tags=["notifications"])
@@ -139,7 +143,13 @@ async def resolve_recipients(
         request.app.state.runtime_transport,
         request_id=str(request_id) if request_id else None,
     )
-    return SuccessResponse(data=await RecipientResolver(session, lookup).resolve(payload))
+    role_members = runtime_role_members(
+        _settings(request),
+        request.app.state.runtime_transport,
+        request_id=str(request_id) if request_id else None,
+    )
+    resolver = RecipientResolver(session, lookup, role_members)
+    return SuccessResponse(data=await resolver.resolve(payload))
 
 
 async def _filtered_for(
@@ -200,8 +210,14 @@ def _cipher(request: Request) -> CredentialCipher:
     responses=_errors(401, 403, 404, 409, 422, 503),
 )
 async def send_notification(request: Request, session: SessionDep) -> SuccessResponse[SendResult]:
-    """平台解出 SMTP／Teams 憑證後代為寄送；部分失敗也回 200（看 `failed`），每封寫寄送紀錄。"""
+    """平台解出 SMTP／Teams 憑證後代為寄送；部分失敗也回 200（看 `failed`），每封寫寄送紀錄。
+
+    `attachments`（報表附件 ID）：只能是 email、單一位有 `user_id` 的收件人，附件必須是同一個
+    Project、而且是以這位收件人的身分匯出的（否則 403）；過期或不存在 404。帶附件時收件地址一律用
+    平台帳號的 email（不採用請求裡的 `email`）。
+    """
     payload = await _internal_body(request, SendRequest)
+    attachments = await _attachments(request, payload)
     prober: ConnectionProber = request.app.state.integration_prober
     sender = NotificationSender(session, _cipher(request), prober, _settings(request))
     result = await sender.send(
@@ -214,6 +230,69 @@ async def send_notification(request: Request, session: SessionDep) -> SuccessRes
             event_id=payload.event_id,
             event_type=payload.event_type,
             flow_id=payload.flow_id,
+            attachments=attachments,
         )
     )
     return SuccessResponse(data=result)
+
+
+def _invalid_body(loc: list[str | int], msg: str) -> AppError:
+    return AppError(
+        422,
+        ErrorCode.VALIDATION_ERROR,
+        "請求資料驗證失敗",
+        details=[{"loc": ["body", *loc], "msg": msg, "type": "value_error"}],
+    )
+
+
+async def _attachments(request: Request, payload: SendRequest) -> list[AttachmentFile]:
+    if not payload.attachments:
+        return []
+    if payload.channel != "email":
+        raise _invalid_body(["attachments"], "附件只能用在 email")
+    if len(payload.recipients) != 1 or payload.recipients[0].user_id is None:
+        raise _invalid_body(["recipients"], "帶附件時只能寄給單一位平台使用者")
+    recipient = payload.recipients[0].user_id
+    files: list[AttachmentFile] = []
+    for index, attachment_id in enumerate(payload.attachments):
+        found = await load_attachment(
+            request.app.state.redis.client, _settings(request), attachment_id
+        )
+        if found is None:
+            raise AppError(
+                404, ErrorCode.NOT_FOUND, f"附件 {index + 1} 不存在或已過期，請重新匯出報表"
+            )
+        if found.project_id != payload.project_id or found.user_id != recipient:
+            raise AppError(
+                403,
+                ErrorCode.FORBIDDEN,
+                "報表附件只能寄給匯出時的檢視者本人（同一個專案）",
+            )
+        files.append(AttachmentFile(found.filename, found.maintype, found.subtype, found.content))
+    return files
+
+
+@router.post(
+    "/automation/reports/export",
+    response_model=SuccessResponse[ReportExportResult],
+    responses=_errors(401, 404, 413, 422, 503, 504),
+)
+async def export_report(
+    request: Request, session: SessionDep
+) -> SuccessResponse[ReportExportResult]:
+    """以 `user_id` 的身分匯出應用報表並暫存成附件（n8n「呼叫外部連線」節點的「匯出應用報表」）。
+
+    應用必須屬於 `project_id`；這位使用者看不到這份報表時回 200 `skipped=true`（不產生附件）。
+    其他錯誤沿用 runtime：404（應用沒部署或沒有這份報表）、422（參數）、413、504；
+    runtime 連不上 503。
+    """
+    payload = await _internal_body(request, ReportExportRequest)
+    request_id = getattr(request.state, "request_id", None)
+    exporter = ReportExporter(
+        session,
+        request.app.state.redis.client,
+        _settings(request),
+        request.app.state.runtime_transport,
+        request_id=str(request_id) if request_id else None,
+    )
+    return SuccessResponse(data=await exporter.export(payload))

@@ -33,6 +33,7 @@ from app.services.events import (
     EVENT_LABELS,
     QA_COMPLETED,
     RELEASE_EVENT_TYPES,
+    SCHEDULE_TICK,
     SPECIFICATION_CONFIRMED,
 )
 
@@ -162,6 +163,12 @@ def event_content(
         link = _release_highlights(event_type, data, highlights, link_base) or link
     elif event_type == QA_COMPLETED:
         link = _qa_highlights(data, highlights, link_base) or link
+    elif event_type == SCHEDULE_TICK and not limited:
+        # 排程（例如排程寄送報表，P6-e #66）：流程名稱與應觸發的時間
+        if data.get("flow_name"):
+            highlights.append(Highlight("流程", _short(data["flow_name"])))
+        if data.get("scheduled_for"):
+            highlights.append(Highlight("排程時間", _short(data["scheduled_for"])))
     elif event_type in APP_EVENT_TYPES and not limited:
         app_name, link = _app_highlights(event_type, data, highlights, link_base)
         if app_name:

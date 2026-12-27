@@ -7,16 +7,26 @@
 from __future__ import annotations
 
 import uuid
-from typing import Any, Literal
+from datetime import datetime
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 Channel = Literal["email", "teams"]
 CHANNELS: tuple[Channel, ...] = ("email", "teams")
 CHANNEL_LABELS: dict[str, str] = {"email": "Email", "teams": "Teams"}
-RuleType = Literal["applicant", "department_manager", "role", "users", "current_approver"]
+RuleType = Literal[
+    "applicant", "department_manager", "role", "users", "current_approver", "app_role"
+]
 Visibility = Literal["full", "limited"]
 DeliveryStatus = Literal["sent", "failed", "skipped"]
+
+AppEnvironment = Literal["test", "production"]
+APP_CODE_PATTERN = r"^[a-z][a-z0-9_]{1,39}$"
+DSL_CODE_PATTERN = r"^[a-z][a-z0-9_]{0,47}$"
+# 報表附件 ID（`secrets.token_urlsafe(24)`）
+ATTACHMENT_ID_PATTERN = r"^[A-Za-z0-9_-]{32}$"
+MAX_ATTACHMENTS = 5
 
 MAX_RULES = 20
 MAX_RULE_USERS = 200
@@ -53,6 +63,9 @@ class RecipientRule(BaseModel):
     type: RuleType
     role_code: str | None = Field(default=None, min_length=1, max_length=60)
     user_ids: list[uuid.UUID] = Field(default_factory=list, max_length=MAX_RULE_USERS)
+    # `app_role`（P6-e #66）：應用（必須屬於這個 Project）在某個環境的 DSL 角色
+    application_code: str | None = Field(default=None, pattern=APP_CODE_PATTERN)
+    environment: AppEnvironment = "production"
 
 
 class RecipientResolveRequest(BaseModel):
@@ -138,6 +151,11 @@ class SendRequest(BaseModel):
     flow_id: uuid.UUID | None = None
     recipients: list[RecipientRef] = Field(min_length=1, max_length=MAX_RECIPIENTS)
     rendered: RenderedContent
+    # 報表附件（P6-e #66，`POST /automation/reports/export` 回的 ID）；只能用在 email、
+    # 單一位收件人，而且必須是匯出時的檢視者本人
+    attachments: list[Annotated[str, Field(pattern=ATTACHMENT_ID_PATTERN)]] = Field(
+        default_factory=list, max_length=MAX_ATTACHMENTS
+    )
 
 
 class DeliveryItem(BaseModel):
@@ -194,3 +212,44 @@ class PreferencesData(BaseModel):
     channels: list[Option]
     event_types: list[Option]
     preferences: list[PreferenceItem]
+
+
+# ---- 排程寄送報表（P6-e #66）----
+
+
+class ReportExportRequest(BaseModel):
+    """`POST /automation/reports/export`：以 `user_id` 的身分與權限匯出應用報表，暫存成附件。"""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    project_id: uuid.UUID
+    application_code: str = Field(pattern=APP_CODE_PATTERN)
+    environment: AppEnvironment = "production"
+    report: str = Field(pattern=DSL_CODE_PATTERN)
+    format: Literal["xlsx", "pdf"] = "xlsx"
+    user_id: uuid.UUID
+    range: str | None = Field(default=None, max_length=20)
+    from_: str | None = Field(default=None, alias="from", max_length=20)
+    to: str | None = Field(default=None, max_length=20)
+    department_id: uuid.UUID | None = None
+    flow_id: uuid.UUID | None = None
+    event_id: uuid.UUID | None = None
+
+
+class ReportAttachmentInfo(BaseModel):
+    id: str
+    filename: str
+    content_type: str
+    size: int
+    expires_at: datetime
+
+
+class ReportExportResult(BaseModel):
+    """`skipped=true`：這位使用者看不到這份報表（沒有應用角色、報表的 roles 或實體的 read），
+    沒有產生附件（n8n 節點會略過這位收件人）。"""
+
+    skipped: bool
+    reason: str | None = None
+    attachment: ReportAttachmentInfo | None = None
+    rows: int | None = None
+    truncated: bool | None = None

@@ -26,9 +26,10 @@ import contextlib
 import smtplib
 import ssl
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from email.message import EmailMessage
+from html import escape as html_escape
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -71,6 +72,16 @@ CONNECTION_TYPES = {"email": "smtp", "teams": "teams_webhook"}
 _ERROR_MAX = 500
 
 
+@dataclass(frozen=True)
+class AttachmentFile:
+    """Email 附件（報表匯出檔，P6-e #66）。"""
+
+    filename: str
+    maintype: str
+    subtype: str
+    content: bytes
+
+
 @dataclass
 class SendInput:
     channel: str
@@ -81,6 +92,7 @@ class SendInput:
     event_id: uuid.UUID | None = None
     event_type: str | None = None
     flow_id: uuid.UUID | None = None
+    attachments: list[AttachmentFile] = field(default_factory=list)
 
 
 @dataclass
@@ -220,15 +232,17 @@ class NotificationSender:
         return eligible, skipped
 
     def _email_targets(
-        self, eligible: list[tuple[RecipientRef, User | None]]
+        self, eligible: list[tuple[RecipientRef, User | None]], *, account_email: bool = False
     ) -> tuple[list[_Target], list[_Row]]:
+        """`account_email=True`（帶報表附件）：一律用平台帳號的 email，不採用請求帶來的地址。"""
         settings = self._settings
         entries = settings.allowlist_entries
         redirect = settings.redirect_addresses
         targets: list[_Target] = []
         skipped: list[_Row] = []
         for ref, user in eligible:
-            address = (ref.email or (user.email if user else "") or "").strip()
+            requested = None if account_email else ref.email
+            address = (requested or (user.email if user else "") or "").strip()
             if not address or "@" not in address:
                 skipped.append(
                     _Row(ref.user_id, ref.display_name or "（未知）", None, "skipped", "沒有 email")
@@ -245,7 +259,11 @@ class NotificationSender:
     # ---- Email ----
 
     def _message(
-        self, from_address: str, target: _Target, rendered: RenderedContent
+        self,
+        from_address: str,
+        target: _Target,
+        rendered: RenderedContent,
+        attachments: list[AttachmentFile] | None = None,
     ) -> EmailMessage:
         message = EmailMessage()
         message["From"] = from_address
@@ -257,9 +275,26 @@ class NotificationSender:
             text = f"{target.notice}\n\n{text}"
             if html:
                 html = with_redirect_notice_html(html, target.notice)
+        if attachments:
+            names = "、".join(attachment.filename for attachment in attachments)
+            text = f"{text}\n\n附件：{names}"
+            if html:
+                note = f'<p style="margin-top:16px">附件：{html_escape(names)}</p>'
+                html = (
+                    html.replace("</body>", note + "</body>", 1)
+                    if "</body>" in html
+                    else html + note
+                )
         message.set_content(text)
         if html:
             message.add_alternative(html, subtype="html")
+        for attachment in attachments or []:
+            message.add_attachment(
+                attachment.content,
+                maintype=attachment.maintype,
+                subtype=attachment.subtype,
+                filename=attachment.filename,
+            )
         return message
 
     async def _send_email(
@@ -268,6 +303,7 @@ class NotificationSender:
         secret: str | None,
         targets: list[_Target],
         rendered: RenderedContent,
+        attachments: list[AttachmentFile] | None = None,
     ) -> list[_Row]:
         config = connection.config
         host = str(config["host"])
@@ -290,7 +326,10 @@ class NotificationSender:
             await self._prober.ensure_allowed(host, port)
         except BlockedTargetError as exc:
             return [row(target, "failed", str(exc)) for target in targets]
-        messages = [(target, self._message(from_address, target, rendered)) for target in targets]
+        messages = [
+            (target, self._message(from_address, target, rendered, attachments))
+            for target in targets
+        ]
 
         def run() -> list[tuple[_Target, str | None]]:
             client = self._prober.smtp_client(security, host, port, timeout)
@@ -396,10 +435,14 @@ class NotificationSender:
             data.flow_id = None  # 流程已刪除（或 ID 錯）：紀錄照寫，只是不關聯
         eligible, rows = await self._eligible(data)
         if data.channel == "email":
-            targets, skipped = self._email_targets(eligible)
+            targets, skipped = self._email_targets(eligible, account_email=bool(data.attachments))
             rows.extend(skipped)
             if targets:
-                rows.extend(await self._send_email(connection, secret, targets, data.rendered))
+                rows.extend(
+                    await self._send_email(
+                        connection, secret, targets, data.rendered, data.attachments
+                    )
+                )
         elif eligible:
             rows.extend(await self._send_teams(connection, secret, eligible, data.rendered))
         return await self._record(data, connection, rows)
