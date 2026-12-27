@@ -13,6 +13,26 @@ vulnerabilities:
       不對主機發布，也不經反向代理。上游出新版就升級並移除這筆；promtail 已停止開發，長期改用 Grafana Alloy
       （Phase 7 整合時記錄，待 owner 決定）。
     expired_at: 2027-03-31
+  - id: CVE-2026-115563
+    paths: ["infrastructure/docker/sandbox-security/requirements.txt"]
+    statement: >-
+      semgrep 1.146.0 精確鎖定相依 mcp==1.23.3（每個 semgrep 版本都鎖死，無法單獨升到 1.30.0／2.2.0）。
+      mcp 只供 semgrep 的 MCP server 子命令使用；掃描容器（P5-c #74）只跑 `semgrep scan`、network_mode=none、
+      不啟動任何 server，所以 OAuth client、HTTP／WebSocket transport 的弱點都碰不到。semgrep 升級到相依
+      mcp>=1.30.0 的版本時更新 requirements 並移除這四筆。
+    expired_at: 2027-03-31
+  - id: CVE-2026-52869
+    paths: ["infrastructure/docker/sandbox-security/requirements.txt"]
+    statement: 同 CVE-2026-115563（semgrep 鎖定 mcp==1.23.3，掃描容器不啟動 MCP server）。
+    expired_at: 2027-03-31
+  - id: CVE-2026-52870
+    paths: ["infrastructure/docker/sandbox-security/requirements.txt"]
+    statement: 同 CVE-2026-115563（semgrep 鎖定 mcp==1.23.3，掃描容器不啟動 MCP server）。
+    expired_at: 2027-03-31
+  - id: CVE-2026-59950
+    paths: ["infrastructure/docker/sandbox-security/requirements.txt"]
+    statement: 同 CVE-2026-115563（semgrep 鎖定 mcp==1.23.3，掃描容器不啟動 MCP server）。
+    expired_at: 2027-03-31
 misconfigurations:
   - id: DS-0002
     paths:

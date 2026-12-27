@@ -42,6 +42,7 @@ MANAGE_PERMISSION = "automation.manage"
 
 WEBHOOK_NODE = "n8n-nodes-base.webhook"
 EVENT_TRIGGER_NODE = "n8n-nodes-jb-one.jbOneEventTrigger"
+CODE_NODE = "n8n-nodes-base.code"
 ALLOWED_NODE_TYPES: frozenset[str] = frozenset(
     {
         WEBHOOK_NODE,
@@ -50,7 +51,7 @@ ALLOWED_NODE_TYPES: frozenset[str] = frozenset(
         "n8n-nodes-base.set",
         "n8n-nodes-base.wait",
         # Code 節點可以發任意 HTTP 請求，是已知風險（docs/SECURITY.md）；流程只有管理者能建立與啟用
-        "n8n-nodes-base.code",
+        CODE_NODE,
         "n8n-nodes-base.noOp",
         "n8n-nodes-base.merge",
         "n8n-nodes-base.respondToWebhook",
@@ -182,6 +183,20 @@ def validate_definition(raw: Any) -> NormalizedDefinition:
         {"name": node["name"], "type": node["type"]}
         for node in nodes
         if node["type"] not in ALLOWED_NODE_TYPES
+    ]
+    # Code 節點只准 JavaScript：Python（Pyodide）有 CVE-2025-68668（任意命令執行，n8n 2.0 才修），
+    # 平台固定在 1.x（ADR-0019），所以在白名單這層擋下，不靠 n8n 的設定
+    not_allowed += [
+        {
+            "name": node["name"],
+            "type": node["type"],
+            "language": node["parameters"]["language"],
+            "problem": "Code 節點只允許 JavaScript",
+        }
+        for node in nodes
+        if node["type"] == CODE_NODE
+        and isinstance(node.get("parameters"), dict)
+        and node["parameters"].get("language") not in (None, "javaScript")
     ]
     if not_allowed:
         raise AppError(
