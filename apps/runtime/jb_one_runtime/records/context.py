@@ -166,6 +166,16 @@ async def load_request_context(
     if token is not None:
         return await _api_key_context(request, token, code)
     user_id = authenticate(request)
+    return await user_context(request, code, user_id, allow_no_roles=allow_no_roles)
+
+
+async def user_context(
+    request: Request, code: str, user_id: uuid.UUID, *, allow_no_roles: bool = False
+) -> RequestContext:
+    """已確認身分的使用者在這個應用的 context（內部介面代使用者執行時也用這個，例如排程寄送報表）。
+
+    環境由 `request.state.environment` 決定（對外路由由前綴設定，內部介面由呼叫端指定）。
+    """
     entry, dsl = await load_application(request, code)
     engine: AsyncEngine = request.app.state.runtime_engine
     identity = identity_source(request)

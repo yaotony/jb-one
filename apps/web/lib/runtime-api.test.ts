@@ -10,6 +10,10 @@ import {
   getManifest,
   getRecord,
   getRecordHistory,
+  buildReportParams,
+  downloadReport,
+  getReportData,
+  parseContentDispositionFilename,
   listDirectoryDepartments,
   listRecords,
   searchDirectoryUsers,
@@ -238,5 +242,84 @@ describe("runtime-api：資料列與名錄", () => {
       `${API_URL}/api/v1/auth/refresh`,
       `${base}/directory/departments`,
     ]);
+  });
+});
+
+describe("報表 API", () => {
+  it("buildReportParams：range 與 from／to 互斥（有 range 就只送 range），空字串不送", () => {
+    expect(buildReportParams({}).toString()).toBe("");
+    expect(buildReportParams({ range: "last_month", department_id: "d-1" }).toString()).toBe(
+      "range=last_month&department_id=d-1",
+    );
+    expect(buildReportParams({ range: "all", from: "2026-01-01", to: "2026-01-31" }).toString()).toBe("range=all");
+    expect(buildReportParams({ from: "2026-01-01", to: "", page: 2, page_size: 50 }).toString()).toBe(
+      "from=2026-01-01&page=2&page_size=50",
+    );
+  });
+
+  it("getReportData：打 reports/{report}，meta 轉成數字與布林", async () => {
+    setAccessToken("tok");
+    const fetchImpl = vi.fn(async () =>
+      jsonResponse({
+        success: true,
+        data: { code: "r", rows: [] },
+        meta: { total: 3, truncated: true, max_rows: 5000, page: 2, page_size: 50 },
+      }),
+    );
+    const result = await getReportData("it_request", "production", "a/b", { range: "this_year", page_size: 50 }, {
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    });
+    expect((fetchImpl.mock.calls[0] as unknown as [string])[0]).toBe(
+      `${RUNTIME_URL}/runtime/prod/apps/it_request/reports/a%2Fb?range=this_year&page_size=50`,
+    );
+    expect(result.ok && result.data.meta).toEqual({ total: 3, truncated: true, max_rows: 5000, page: 2, page_size: 50 });
+  });
+
+  it("parseContentDispositionFilename：filename* 優先、只有 filename、都沒有是 null", () => {
+    expect(
+      parseContentDispositionFilename(`attachment; filename="r_20261228.xlsx"; filename*=UTF-8''%E5%88%86%E9%A1%9E.xlsx`),
+    ).toBe("分類.xlsx");
+    expect(parseContentDispositionFilename('attachment; filename="r_20261228.xlsx"')).toBe("r_20261228.xlsx");
+    expect(parseContentDispositionFilename("attachment; filename=plain.pdf")).toBe("plain.pdf");
+    expect(parseContentDispositionFilename("attachment")).toBeNull();
+    expect(parseContentDispositionFilename(null)).toBeNull();
+  });
+
+  it("downloadReport：帶 token 與 format、不帶分頁；沒有 Content-Disposition 用預設檔名", async () => {
+    setAccessToken("tok");
+    const fetchImpl = vi.fn(async () => new Response("bytes", { status: 200, headers: { "X-Report-Truncated": "true" } }));
+    const result = await downloadReport("it_request", "test", "by_cat", "pdf", { range: "last_month", page: 3, page_size: 50 }, {
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    });
+    const [url, init] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe(`${RUNTIME_URL}/runtime/test/apps/it_request/reports/by_cat/export?range=last_month&format=pdf`);
+    expect(init.headers).toMatchObject({ Authorization: "Bearer tok" });
+    expect(result).toMatchObject({ ok: true, filename: "by_cat.pdf", truncated: true });
+  });
+
+  it("downloadReport：401 時 refresh 一次再重試", async () => {
+    setAccessToken("old");
+    const fetchImpl = vi.fn(async (url: string, init: RequestInit) => {
+      if (url === `${API_URL}/api/v1/auth/refresh`) {
+        return jsonResponse(apiOk({ access_token: "new", token_type: "bearer", expires_in: 900 }));
+      }
+      const auth = (init.headers as Record<string, string>).Authorization;
+      return auth === "Bearer new"
+        ? new Response("x", { status: 200, headers: { "Content-Disposition": 'attachment; filename="a.xlsx"' } })
+        : jsonResponse(apiFail("UNAUTHORIZED", "expired"), 401);
+    });
+    const result = await downloadReport("it_request", "production", "r", "xlsx", {}, {
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    });
+    expect(result).toMatchObject({ ok: true, filename: "a.xlsx" });
+    expect(getAccessToken()).toBe("new");
+  });
+
+  it("downloadReport：失敗回 status 與錯誤碼", async () => {
+    const fetchImpl = vi.fn(async () => jsonResponse(apiFail("REPORT_TOO_LARGE", "檔案太大"), 413));
+    const result = await downloadReport("it_request", "production", "r", "xlsx", {}, {
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    });
+    expect(result).toEqual({ ok: false, status: 413, code: "REPORT_TOO_LARGE", message: "檔案太大" });
   });
 });

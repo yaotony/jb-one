@@ -11,10 +11,20 @@ interface RuleInput {
   type: string;
   roleCode?: string;
   userIds?: string;
+  applicationCode?: string;
+  appEnvironment?: string;
 }
 
 const toRule = (rule: RuleInput): Record<string, unknown> => {
   if (rule.type === 'role') return { type: 'role', role_code: (rule.roleCode ?? '').trim() };
+  if (rule.type === 'app_role') {
+    return {
+      type: 'app_role',
+      application_code: (rule.applicationCode ?? '').trim(),
+      role_code: (rule.roleCode ?? '').trim(),
+      environment: rule.appEnvironment === 'test' ? 'test' : 'production',
+    };
+  }
   if (rule.type === 'users') {
     return {
       type: 'users',
@@ -62,15 +72,36 @@ export class JbOneRecipients implements INodeType {
                   { name: '指定角色', value: 'role' },
                   { name: '指定使用者', value: 'users' },
                   { name: '目前簽核人', value: 'current_approver' },
+                  { name: '應用角色', value: 'app_role' },
                 ],
+              },
+              {
+                displayName: '應用代碼',
+                name: 'applicationCode',
+                type: 'string',
+                default: '',
+                description: '這個 Project 的應用代碼（應用中心可查）',
+                displayOptions: { show: { type: ['app_role'] } },
+              },
+              {
+                displayName: '應用環境',
+                name: 'appEnvironment',
+                type: 'options',
+                default: 'production',
+                options: [
+                  { name: '正式環境', value: 'production' },
+                  { name: '測試環境', value: 'test' },
+                ],
+                displayOptions: { show: { type: ['app_role'] } },
               },
               {
                 displayName: '角色代碼',
                 name: 'roleCode',
                 type: 'string',
                 default: '',
-                description: 'project:owner、project:member 或平台角色代碼',
-                displayOptions: { show: { type: ['role'] } },
+                description:
+                  '指定角色：project:owner、project:member 或平台角色代碼；應用角色：DSL 的角色代碼（例如 manager）',
+                displayOptions: { show: { type: ['role', 'app_role'] } },
               },
               {
                 displayName: '使用者 ID',

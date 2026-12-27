@@ -498,6 +498,38 @@ flowchart LR
 - **呼叫紀錄**：`ApiCallLogMiddleware` 在回應後把紀錄丟進記憶體佇列，lifespan 的背景任務每秒批次寫入（不拖慢請求、失敗只記 warning）；保留期限由 ops-worker 清除（runtime 沒有 DELETE 權限）。
 - **OpenAPI**：`jb_one_runtime/openapi.py` 由環境目前版本的 DSL 產生（實體 CRUD、查詢參數、錯誤格式、Bearer 安全定義），api 的 `GET /applications/{id}/openapi.json` 提供給前端的「API」分頁。
 
+## 應用報表與排程寄送（P6-e #66）
+
+DSL 的 `reports` 由 runtime 即時查詢應用 schema（沒有預先彙總的表），畫面、Dashboard widget、匯出檔與排程寄送共用同一段查詢程式與同一種結果格式。
+
+```mermaid
+flowchart LR
+    WEB["web：報表頁、Dashboard 的 report widget"] -->|"Bearer access token<br/>GET …/reports/{report}、/export"| RT["runtime<br/>reports/（params → query → export）"]
+    RT -->|"SET LOCAL ROLE 請求角色<br/>SET LOCAL statement_timeout<br/>資料列範圍＋日期／部門參數"| APP[("應用 schema")]
+    RT -->|"使用者、部門名稱"| PG[("平台 users／departments")]
+    SCH["平台排程<br/>schedule.tick"] --> N8N["n8n 流程"]
+    N8N -->|"收件人解析（app_role）"| API["api"]
+    N8N -->|"匯出應用報表（每位收件人）"| API
+    API -->|"RUNTIME_INTERNAL_SECRET<br/>POST /runtime/internal/apps/{code}/reports/{report}/export<br/>（以收件人身分）"| RT
+    API -->|"附件（base64，TTL）"| RD[("Redis")]
+    N8N -->|"送 Email（附件 ID）"| API
+    API -->|"SMTP（附件只寄給檢視者本人）"| MAIL["郵件伺服器"]
+```
+
+- **查詢**（`apps/runtime/jb_one_runtime/reports/query.py`）：DSL 報表 → SQLAlchemy Core。統計報表是 `GROUP BY` 分組欄位（日期欄位用 `date_trunc` 換算 Asia/Taipei 的期間）加聚合（count、sum、avg、min、max），明細報表是欄位清單；WHERE 一律含 `deleted_at IS NULL`、資料列範圍（`records/access.scope_condition`，和列表同一套）、報表的固定條件（`records/conditions.to_sql`，和 Dashboard 同一套）、日期區間與部門子樹。筆數先 `count(*)`（統計報表是分組數）再 `LIMIT/OFFSET`，上限 `min(max_rows, RUNTIME_REPORT_MAX_ROWS)`。查詢在 `app_role_connection` 的交易內先 `set_config('statement_timeout', …, true)`，PostgreSQL 取消查詢（SQLSTATE 57014）時回 504。
+- **結果格式**：`columns[]`＋`rows[][]`（每格 `{value, label}`），值的格式和 Record 相同，`label` 是顯示文字（選項名稱、使用者與部門名稱、reference 的 title、日期期間）。前端的表格與圖表、Excel、PDF 都從這一份產生。
+- **匯出**（`reports/export.py`）：openpyxl（write-only）與 reportlab（PDF 內建 CID 字型或設定的 TrueType），純 Python、在背景執行緒產生，和 api 同一個 image 已有的相依，不需要系統套件。
+- **排程寄送**：沒有新的排程機制，用 #62 的 `schedule.tick` 自動化流程；平台節點只多了「收件人解析」的 `app_role` 規則、「呼叫外部連線」的「匯出應用報表」操作、「送 Email」的附件參數。api 經 runtime 內部介面以**收件人本人**的身分匯出（`records.context.user_context`），附件暫存 Redis、不進 n8n 與資料庫，寄送時再確認附件的檢視者就是收件人。資料保護見 `docs/SECURITY.md`「報表與匯出的資料保護」。
+- **前端**（`apps/web/components/runtime/runtime-report.tsx`）：篩選列（日期區間、部門）、表格（分頁）、自製 SVG 圖表（長條、折線、圓餅、數字卡；不引入圖表函式庫）、匯出按鈕（帶 Bearer 取 blob 後下載）。
+
+| 元件 | 位置 |
+|---|---|
+| DSL | `packages/application-dsl`（`Report*` 模型、Schema、引用檢查） |
+| runtime | `apps/runtime/jb_one_runtime/reports/`、`api/reports.py`、`api/internal.py`（內部匯出、角色成員） |
+| api | `apps/api/app/services/report_exports.py`、`api/v1/notification_delivery.py`（`/automation/reports/export`、`/notifications/send` 的附件） |
+| n8n | `integrations/n8n/nodes/`（三個節點的擴充）、`integrations/n8n/workflows/jb-one-scheduled-report.json` |
+| web | `apps/web/components/runtime/runtime-report.tsx`、`lib/runtime-api.ts` |
+
 ## 程式碼服務的合併與測試環境部署（P4-f #54）
 
 ```mermaid
@@ -787,9 +819,10 @@ flowchart LR
 | 內部簽章 | `apps/api/app/services/internal_auth.py` |
 | 收件人、偏好、版型、寄送、告警 | `apps/api/app/services/{recipients,notification_preferences,notification_render,notification_delivery,automation_alerts}.py`、`apps/api/app/templates/notifications/` |
 | 外部連線代呼叫 | `apps/api/app/services/integration_invoke.py` |
+| 匯出應用報表（排程寄送，P6-e #66） | `apps/api/app/services/report_exports.py`（見〈應用報表與排程寄送〉） |
 | API | `apps/api/app/api/v1/notification_delivery.py`、`apps/api/app/api/v1/integrations.py`（invoke） |
 | 前端 | `apps/web/components/settings/notification-preferences.tsx`（設定頁；側欄使用者區有入口） |
-| 示範流程 | `integrations/n8n/workflows/jb-one-spec-confirmed-notify.json`（seed 寫成草稿） |
+| 示範流程 | `integrations/n8n/workflows/jb-one-spec-confirmed-notify.json`（seed 寫成草稿）、`jb-one-scheduled-report.json`（排程寄送報表，手動建立） |
 
 ## 部署原則
 

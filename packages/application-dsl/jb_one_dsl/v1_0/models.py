@@ -46,6 +46,21 @@ RowScope = Literal["own", "department", "department_tree", "all"]
 ApprovalMode = Literal["all", "any"]
 SortDirection = Literal["asc", "desc"]
 WidgetAggregate = Literal["count", "sum"]
+ReportAggregate = Literal["count", "sum", "avg", "min", "max"]
+ReportPeriod = Literal["day", "week", "month", "year"]
+ReportChartType = Literal["table", "bar", "line", "pie", "number"]
+# 報表的日期區間關鍵字（Asia/Taipei 日曆）：條件的 within 值再加上「上一個」週、月、年
+ReportRange = Literal[
+    "today",
+    "this_week",
+    "this_month",
+    "this_year",
+    "last_7_days",
+    "last_30_days",
+    "last_week",
+    "last_month",
+    "last_year",
+]
 HttpMethod = Literal["GET", "POST", "PUT", "PATCH", "DELETE"]
 ServiceKind = Literal["api", "page"]
 
@@ -290,8 +305,16 @@ class EmbeddedServicePage(_Model):
     path: str
 
 
+class ReportPage(_Model):
+    code: str
+    type: Literal["report"]
+    title: str
+    roles: list[str] = Field(default_factory=list)
+    report: str
+
+
 Page = Annotated[
-    ListPage | FormPage | DetailPage | DashboardPage | EmbeddedServicePage,
+    ListPage | FormPage | DetailPage | DashboardPage | EmbeddedServicePage | ReportPage,
     Field(discriminator="type"),
 ]
 
@@ -445,13 +468,74 @@ class GroupByWidget(_Model):
     field: str | None = None
 
 
-Widget = Annotated[CountWidget | SumWidget | GroupByWidget, Field(discriminator="type")]
+class ReportWidget(_Model):
+    code: str
+    type: Literal["report"]
+    title: str
+    report: str
+
+
+Widget = Annotated[
+    CountWidget | SumWidget | GroupByWidget | ReportWidget, Field(discriminator="type")
+]
 
 
 class Dashboard(_Model):
     code: str
     name: str
     widgets: list[Widget]
+
+
+# ---- 報表（P6-e） ----
+
+
+class ReportParameters(_Model):
+    date_field: str | None = None
+    default_range: ReportRange | None = None
+    department_field: str | None = None
+
+
+class ReportGroup(_Model):
+    field: str
+    period: ReportPeriod | None = None
+
+
+class ReportMeasure(_Model):
+    code: str
+    label: str
+    aggregate: ReportAggregate
+    field: str | None = None
+
+
+class ReportSort(_Model):
+    by: str
+    direction: SortDirection
+
+
+class ReportChart(_Model):
+    type: ReportChartType
+    measure: str | None = None
+
+
+class Report(_Model):
+    code: str
+    name: str
+    description: str | None = None
+    entity: str
+    roles: list[str] = Field(default_factory=list)
+    condition: Condition | None = None
+    parameters: ReportParameters | None = None
+    group_by: list[ReportGroup] = Field(default_factory=list)
+    measures: list[ReportMeasure] = Field(default_factory=list)
+    columns: list[str] = Field(default_factory=list)
+    sort: list[ReportSort] = Field(default_factory=list)
+    max_rows: int | None = None
+    chart: ReportChart | None = None
+
+    @property
+    def is_aggregate(self) -> bool:
+        """統計報表（有 measures）；否則是明細報表（columns）。"""
+        return bool(self.measures)
 
 
 # ---- 程式碼服務（ADR-0002、P4-b） ----
@@ -491,6 +575,8 @@ class ApplicationDsl(_Model):
     permissions: list[Permission]
     approvals: list[Approval]
     dashboards: list[Dashboard]
+    # P6-e 新增的選填段落：舊版本的 DSL 沒有這一段，省略等於空陣列
+    reports: list[Report] = Field(default_factory=list)
     services: list[Service]
 
     def to_json(self) -> dict[str, object]:
@@ -498,5 +584,5 @@ class ApplicationDsl(_Model):
         return self.model_dump(mode="json", by_alias=True, exclude_unset=True)
 
 
-for _model in (AndCondition, OrCondition, NotCondition, ApprovalStep, Transition):
+for _model in (AndCondition, OrCondition, NotCondition, ApprovalStep, Transition, Report):
     _model.model_rebuild()

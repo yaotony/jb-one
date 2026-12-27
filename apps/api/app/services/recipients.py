@@ -11,6 +11,9 @@ n8n 的「收件人解析」節點以內部簽章呼叫 `POST /automation/recipi
   （含 `projects.owner_id`）／一般成員；平台角色代碼（例：`it_admin`）＝ 這個 Project 的成員中
   具該角色者，**一個都沒有時退回全平台具該角色的人**（例如 IT Admin 通常不是專案成員）。
 - `users`：指定的使用者 ID。
+- `app_role`（P6-e #66）：應用（`application_code`，必須屬於這個 Project）在某個環境（預設
+  production）擁有 DSL 角色 `role_code` 的啟用中使用者，經 runtime 內部介面解析（指派規則同簽核的
+  `role` 核准人）。可以用在任何事件（例如 `schedule.tick` 的排程寄送報表）。
 - `current_approver`：只能用在應用事件。先確認 payload 的應用（`application.code`）屬於請求的
   Project（否則 422），再經 runtime 內部介面查這筆記錄**目前**還在等的核准人
   （`services/runtime_approvers.py`；沒有進行中的單＝空）。runtime 連不上 503。
@@ -53,6 +56,7 @@ from app.services.department_tree import department_subtree_ids
 from app.services.events import APP_EVENT_TYPES
 from app.services.notification_preferences import effective_channels, load_preferences
 from app.services.project_scope import MEMBER, OWNER
+from app.services.report_exports import RoleMemberLookup
 from app.services.runtime_approvers import ApproverLookup
 
 PROJECT_ROLE_PREFIX = "project:"
@@ -186,10 +190,14 @@ async def recipient_visibility(
 
 class RecipientResolver:
     def __init__(
-        self, session: AsyncSession, approver_lookup: ApproverLookup | None = None
+        self,
+        session: AsyncSession,
+        approver_lookup: ApproverLookup | None = None,
+        role_member_lookup: RoleMemberLookup | None = None,
     ) -> None:
         self._session = session
         self._approver_lookup = approver_lookup
+        self._role_member_lookup = role_member_lookup
         self._approvers: set[uuid.UUID] = set()
 
     async def _active_users(self, user_ids: list[uuid.UUID]) -> dict[uuid.UUID, User]:
@@ -303,6 +311,8 @@ class RecipientResolver:
             if used_fallback:
                 fallbacks.append(ResolveFallback(rule_index=index, reason="no_department_manager"))
             return managers
+        if rule.type == "app_role":
+            return await self._app_role_members(index, rule, project)
         if rule.type == "users":
             if not rule.user_ids:
                 raise _invalid(["rules", index, "user_ids"], "指定使用者規則需要 user_ids")
@@ -319,6 +329,29 @@ class RecipientResolver:
         members = set(await self._project_members(project, None))
         in_project = [user_id for user_id in holders if user_id in members]
         return in_project or holders
+
+    async def _app_role_members(
+        self, index: int, rule: RecipientRule, project: Project
+    ) -> list[uuid.UUID]:
+        """應用角色的成員（P6-e #66，例如排程寄送報表給 manager 角色的人）。"""
+        if not rule.application_code:
+            raise _invalid(
+                ["rules", index, "application_code"], "應用角色規則需要 application_code"
+            )
+        if not rule.role_code or not _ENTITY_CODE.fullmatch(rule.role_code):
+            raise _invalid(["rules", index, "role_code"], "應用角色規則需要 DSL 的角色代碼")
+        owner = await self._session.scalar(
+            select(Application.project_id).where(Application.code == rule.application_code)
+        )
+        if owner != project.id:
+            raise _invalid(["rules", index, "application_code"], "應用不屬於這個專案")
+        if self._role_member_lookup is None:
+            raise AppError(
+                503, ErrorCode.RUNTIME_NOT_CONFIGURED, "沒有設定 runtime，無法解析應用角色"
+            )
+        return await self._role_member_lookup(
+            rule.application_code, rule.environment, rule.role_code
+        )
 
     async def _current_approvers(
         self, index: int, project: Project, event: EventEnvelope

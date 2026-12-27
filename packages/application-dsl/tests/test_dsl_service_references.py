@@ -88,16 +88,16 @@ def test_service_missing_from_manifest_is_reported_with_available_names() -> Non
 
 def test_malformed_service_reference_fails_before_manifest_is_consulted() -> None:
     dsl = _dsl()
-    dsl["pages"][4]["path"] = "no-leading-slash"
+    dsl["pages"][7]["path"] = "no-leading-slash"
 
-    assert _issues(dsl, _manifest()) == [("$.pages[4].path", "schema.pattern")]
+    assert _issues(dsl, _manifest()) == [("$.pages[7].path", "schema.pattern")]
 
 
 def test_unknown_service_in_dsl_fails_even_when_manifest_is_fine() -> None:
     dsl = _dsl()
-    dsl["pages"][4]["service"] = "ghost"
+    dsl["pages"][7]["service"] = "ghost"
 
-    assert ("$.pages[4].service", "ref.unknown_service") in _issues(dsl, _manifest())
+    assert ("$.pages[7].service", "ref.unknown_service") in _issues(dsl, _manifest())
 
 
 def test_declared_kind_must_match_manifest() -> None:
@@ -133,9 +133,9 @@ def test_references_are_rechecked_against_manifest_kind() -> None:
 
     issues = _issues(dsl, manifest)
 
-    assert ("$.pages[4].service", "ref.service_kind_mismatch") in issues
+    assert ("$.pages[7].service", "ref.service_kind_mismatch") in issues
     assert ("$.pages[0].actions[0].service", "ref.service_kind_mismatch") in issues
-    assert ("$.menu[2].service_page.service", "ref.service_kind_mismatch") in issues
+    assert ("$.menu[3].service_page.service", "ref.service_kind_mismatch") in issues
 
 
 def test_invalid_manifest_is_reported() -> None:

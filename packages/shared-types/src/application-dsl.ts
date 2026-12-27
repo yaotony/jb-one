@@ -46,7 +46,7 @@ export const CONDITION_OPS = [
 ] as const;
 export type ConditionOp = (typeof CONDITION_OPS)[number];
 
-export const PAGE_TYPES = ["list", "form", "detail", "dashboard", "service"] as const;
+export const PAGE_TYPES = ["list", "form", "detail", "dashboard", "service", "report"] as const;
 export type PageType = (typeof PAGE_TYPES)[number];
 
 export const PERMISSION_ACTIONS = ["create", "read", "update", "delete"] as const;
@@ -65,11 +65,34 @@ export type ApprovalMode = (typeof APPROVAL_MODES)[number];
 export const SORT_DIRECTIONS = ["asc", "desc"] as const;
 export type SortDirection = (typeof SORT_DIRECTIONS)[number];
 
-export const WIDGET_TYPES = ["count", "sum", "group_by"] as const;
+export const WIDGET_TYPES = ["count", "sum", "group_by", "report"] as const;
 export type WidgetType = (typeof WIDGET_TYPES)[number];
 
 export const WIDGET_AGGREGATES = ["count", "sum"] as const;
 export type WidgetAggregate = (typeof WIDGET_AGGREGATES)[number];
+
+/** 報表（P6-e）的聚合、日期分組粒度、圖表型別與日期區間關鍵字（Asia/Taipei 日曆）。 */
+export const REPORT_AGGREGATES = ["count", "sum", "avg", "min", "max"] as const;
+export type ReportAggregate = (typeof REPORT_AGGREGATES)[number];
+
+export const REPORT_PERIODS = ["day", "week", "month", "year"] as const;
+export type ReportPeriod = (typeof REPORT_PERIODS)[number];
+
+export const REPORT_CHART_TYPES = ["table", "bar", "line", "pie", "number"] as const;
+export type ReportChartType = (typeof REPORT_CHART_TYPES)[number];
+
+export const REPORT_RANGES = [
+  "today",
+  "this_week",
+  "this_month",
+  "this_year",
+  "last_7_days",
+  "last_30_days",
+  "last_week",
+  "last_month",
+  "last_year",
+] as const;
+export type ReportRange = (typeof REPORT_RANGES)[number];
 
 export const HTTP_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"] as const;
 export type HttpMethod = (typeof HTTP_METHODS)[number];
@@ -299,7 +322,12 @@ export interface EmbeddedServicePage extends PageBase<"service"> {
   path: string;
 }
 
-export type Page = ListPage | FormPage | DetailPage | DashboardPage | EmbeddedServicePage;
+/** 報表頁：顯示 reports 段落的一份報表（篩選列、表格與圖表、匯出）。 */
+export interface ReportPage extends PageBase<"report"> {
+  report: string;
+}
+
+export type Page = ListPage | FormPage | DetailPage | DashboardPage | EmbeddedServicePage | ReportPage;
 
 // ---- 選單 ----
 
@@ -414,7 +442,7 @@ export interface Approval {
 
 // ---- Dashboard ----
 
-interface WidgetBase<T extends WidgetType> {
+interface WidgetBase<T extends Exclude<WidgetType, "report">> {
   code: string;
   type: T;
   title: string;
@@ -434,12 +462,73 @@ export interface GroupByWidget extends WidgetBase<"group_by"> {
   field?: string;
 }
 
-export type Widget = CountWidget | SumWidget | GroupByWidget;
+/** 在 Dashboard 顯示一份報表（依報表的圖表型別呈現）。 */
+export interface ReportWidget {
+  code: string;
+  type: "report";
+  title: string;
+  report: string;
+}
+
+export type Widget = CountWidget | SumWidget | GroupByWidget | ReportWidget;
 
 export interface Dashboard {
   code: string;
   name: string;
   widgets: Widget[];
+}
+
+// ---- 報表（P6-e） ----
+
+export interface ReportParameters {
+  /** 日期區間套用的欄位（date／datetime）。 */
+  date_field?: string;
+  /** 沒有帶日期參數時的預設區間；需要 date_field。 */
+  default_range?: ReportRange;
+  /** 部門參數套用的欄位（department），含下層部門。 */
+  department_field?: string;
+}
+
+export interface ReportGroup {
+  field: string;
+  /** 只用在 date／datetime 欄位，而且日期欄位必填。 */
+  period?: ReportPeriod;
+}
+
+export interface ReportMeasure {
+  code: string;
+  label: string;
+  aggregate: ReportAggregate;
+  /** sum／avg：integer、decimal；min／max：數字或日期；count 不寫。 */
+  field?: string;
+}
+
+export interface ReportSort {
+  /** 統計報表是 measure 代碼或分組欄位；明細報表是欄位代碼。 */
+  by: string;
+  direction: SortDirection;
+}
+
+export interface ReportChart {
+  type: ReportChartType;
+  measure?: string;
+}
+
+/** 統計報表（measures，可加 group_by）或明細報表（columns），兩者擇一。 */
+export interface Report {
+  code: string;
+  name: string;
+  description?: string;
+  entity: string;
+  roles?: string[];
+  condition?: Condition;
+  parameters?: ReportParameters;
+  group_by?: ReportGroup[];
+  measures?: ReportMeasure[];
+  columns?: string[];
+  sort?: ReportSort[];
+  max_rows?: number;
+  chart?: ReportChart;
 }
 
 // ---- 程式碼服務（ADR-0002、P4-b） ----
@@ -478,5 +567,7 @@ export interface ApplicationDsl {
   permissions: Permission[];
   approvals: Approval[];
   dashboards: Dashboard[];
+  /** P6-e 新增，選填（舊版本的 DSL 沒有這一段）。 */
+  reports?: Report[];
   services: Service[];
 }

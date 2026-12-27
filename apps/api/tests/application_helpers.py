@@ -23,6 +23,19 @@ def dsl_for(code: str, **app_overrides: Any) -> dict[str, Any]:
     return copy.deepcopy(dsl)
 
 
+def generated_dsl_for(code: str, **app_overrides: Any) -> dict[str, Any]:
+    """生成流程（假 Provider 交出的範例片段）會產生的 DSL：MVP 範例去掉報表（P6-e；報表留待 #72）。
+
+    要和「AI 生成的下一版」比對 DSL 是否相同的測試用這一份當上一版。
+    """
+    from jb_one_agents.agents.generation.fragments import example_dsl
+
+    dsl = example_dsl()
+    dsl["app"]["code"] = code
+    dsl["app"].update(app_overrides)
+    return copy.deepcopy(dsl)
+
+
 async def application_of(actor: Actor, project: dict[str, Any]) -> dict[str, Any]:
     response = await actor.get(f"/api/v1/projects/{project['id']}/application")
     assert response.status_code == 200, response.text

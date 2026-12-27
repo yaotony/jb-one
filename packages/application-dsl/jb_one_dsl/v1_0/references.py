@@ -105,6 +105,16 @@ _NUMERIC = {"integer", "decimal"}
 _ORDERED = {"integer", "decimal", "date", "datetime"}
 _TEXTUAL = {"string", "text"}
 _GROUPABLE = {"enum", "boolean", "user", "department", "reference", "state"}
+_DATES = {"date", "datetime"}
+# 報表：各聚合可以用的欄位型別（count 不帶欄位）
+_REPORT_AGGREGATE_TYPES = {"sum": _NUMERIC, "avg": _NUMERIC, "min": _ORDERED, "max": _ORDERED}
+# 報表的圖表型別需要的形狀：(需要統計報表, 分組欄位數的最小值, 最大值)
+_CHART_SHAPES = {
+    "bar": (1, 2),
+    "line": (1, 2),
+    "pie": (1, 1),
+    "number": (0, 0),
+}
 # 這些型別的值是平台或應用裡的資料 id，DSL 不能寫死，只能由 runtime 帶入
 _NO_LITERAL_TYPES = {"user", "department", "reference"}
 _CONTEXT_SOURCE_TYPES = {
@@ -131,6 +141,7 @@ class _Checker:
         self.entities: dict[str, m.Entity] = {}
         self.approvals: dict[str, m.Approval] = {}
         self.dashboards: set[str] = set()
+        self.reports: set[str] = set()
         self.services: dict[str, m.Service] = {}
 
     # ---- 共用 ----
@@ -231,6 +242,7 @@ class _Checker:
         self.dashboards = self.unique(
             (d.code for d in dsl.dashboards), ("dashboards",), "code", "Dashboard"
         )
+        self.reports = self.unique((r.code for r in dsl.reports), ("reports",), "code", "報表")
         self.unique((s.code for s in dsl.services), ("services",), "code", "服務")
         self.services = {}
         for service in dsl.services:
@@ -256,6 +268,8 @@ class _Checker:
             self.check_menu_item(item, ("menu", i))
         for i, dashboard in enumerate(dsl.dashboards):
             self.check_dashboard(dashboard, ("dashboards", i))
+        for i, report in enumerate(dsl.reports):
+            self.check_report(report, ("reports", i))
         for i, service in enumerate(dsl.services):
             self.check_service(service, ("services", i))
         if not dsl.permissions and not any(r.default for r in dsl.roles):
@@ -541,6 +555,9 @@ class _Checker:
                     f"引用了不存在的 Dashboard {page.dashboard!r}",
                 )
             return
+        if isinstance(page, m.ReportPage):
+            self.need_report(page.report, (*path, "report"))
+            return
         entity = self.need_entity(page.entity, (*path, "entity"))
         if entity is None:
             return
@@ -600,6 +617,9 @@ class _Checker:
         self.unique((w.code for w in dashboard.widgets), (*path, "widgets"), "code", "widget ")
         for i, widget in enumerate(dashboard.widgets):
             wpath = (*path, "widgets", i)
+            if isinstance(widget, m.ReportWidget):
+                self.need_report(widget.report, (*wpath, "report"))
+                continue
             entity = self.need_entity(widget.entity, (*wpath, "entity"))
             if entity is None:
                 continue
@@ -632,6 +652,176 @@ class _Checker:
                         "ref.invalid_field_type",
                         f"只能加總數字欄位，{sum_field!r} 是 {info.type}",
                     )
+
+    # ---- reports（P6-e） ----
+
+    def need_report(self, report: str, path: Sequence[PathPart]) -> None:
+        if report not in self.reports:
+            self.add(path, "ref.unknown_report", f"引用了不存在的報表 {report!r}")
+
+    def check_report(self, report: m.Report, path: tuple[PathPart, ...]) -> None:
+        self.need_roles(report.roles, (*path, "roles"))
+        entity = self.need_entity(report.entity, (*path, "entity"))
+        if report.measures and report.columns:
+            self.add(
+                (*path, "columns"),
+                "ref.invalid_report",
+                "報表只能是統計（measures）或明細（columns）其中一種，不能兩者都寫",
+            )
+        elif not report.measures and not report.columns:
+            self.add(
+                path,
+                "ref.invalid_report",
+                "報表必須有 measures（統計報表）或 columns（明細報表）其中之一",
+            )
+        if report.group_by and not report.measures:
+            self.add(
+                (*path, "group_by"),
+                "ref.invalid_report",
+                "group_by 只能用在統計報表（有 measures）",
+            )
+        measures = self.unique(
+            (x.code for x in report.measures), (*path, "measures"), "code", "measure "
+        )
+        if entity is None:
+            self.check_report_chart(report, measures, path)
+            return
+        if report.condition is not None:
+            self.check_condition(report.condition, entity, (*path, "condition"))
+        if report.parameters is not None:
+            self.check_report_parameters(report.parameters, entity, (*path, "parameters"))
+        group_codes: list[str] = []
+        for i, group in enumerate(report.group_by):
+            gpath = (*path, "group_by", i)
+            if group.field in group_codes:
+                self.add((*gpath, "field"), "ref.duplicate_code", f"分組欄位 {group.field!r} 重複")
+            group_codes.append(group.field)
+            info = self.need_field(entity, group.field, (*gpath, "field"))
+            if info is None:
+                continue
+            if info.type in _DATES:
+                if group.period is None:
+                    self.add(
+                        (*gpath, "period"),
+                        "ref.invalid_value",
+                        f"日期欄位 {group.field!r} 分組必須指定 period（day、week、month、year）",
+                    )
+            elif info.type not in _GROUPABLE:
+                self.add(
+                    (*gpath, "field"),
+                    "ref.invalid_field_type",
+                    f"不能依 {info.type} 型別的欄位 {group.field!r} 分組",
+                )
+            elif group.period is not None:
+                self.add(
+                    (*gpath, "period"),
+                    "ref.invalid_value",
+                    f"period 只能用在日期欄位，{group.field!r} 是 {info.type}",
+                )
+        for i, measure in enumerate(report.measures):
+            mpath = (*path, "measures", i)
+            if measure.code in group_codes:
+                self.add(
+                    (*mpath, "code"),
+                    "ref.duplicate_code",
+                    f"measure 代碼 {measure.code!r} 和分組欄位同名，請換一個代碼",
+                )
+            if measure.aggregate == "count":
+                if measure.field is not None:
+                    self.add((*mpath, "field"), "ref.invalid_value", "count 不需要 field")
+                continue
+            if measure.field is None:
+                self.add(
+                    (*mpath, "field"),
+                    "ref.invalid_value",
+                    f"aggregate 為 {measure.aggregate} 時必須指定 field",
+                )
+                continue
+            info = self.need_field(entity, measure.field, (*mpath, "field"))
+            allowed = _REPORT_AGGREGATE_TYPES[measure.aggregate]
+            if info is not None and info.type not in allowed:
+                kinds = "數字" if allowed == _NUMERIC else "數字或日期"
+                self.add(
+                    (*mpath, "field"),
+                    "ref.invalid_field_type",
+                    f"{measure.aggregate} 只能用在{kinds}欄位，{measure.field!r} 是 {info.type}",
+                )
+        for i, code in enumerate(report.columns):
+            self.need_field(entity, code, (*path, "columns", i))
+        for i, sort in enumerate(report.sort):
+            spath = (*path, "sort", i, "by")
+            if report.measures:
+                if sort.by not in measures and sort.by not in group_codes:
+                    self.add(
+                        spath,
+                        "ref.unknown_measure",
+                        f"排序 {sort.by!r} 必須是這份報表的 measure 代碼或分組欄位",
+                    )
+            else:
+                self.need_field(entity, sort.by, spath)
+        self.check_report_chart(report, measures, path)
+
+    def check_report_parameters(
+        self, params: m.ReportParameters, entity: m.Entity, path: tuple[PathPart, ...]
+    ) -> None:
+        if params.date_field is not None:
+            info = self.need_field(entity, params.date_field, (*path, "date_field"))
+            if info is not None and info.type not in _DATES:
+                self.add(
+                    (*path, "date_field"),
+                    "ref.invalid_field_type",
+                    "date_field 必須是 date 或 datetime 欄位，"
+                    f"{params.date_field!r} 是 {info.type}",
+                )
+        elif params.default_range is not None:
+            self.add(
+                (*path, "default_range"),
+                "ref.invalid_value",
+                "default_range 需要 date_field（日期區間套用在哪個欄位）",
+            )
+        if params.department_field is not None:
+            info = self.need_field(entity, params.department_field, (*path, "department_field"))
+            if info is not None and info.type != "department":
+                self.add(
+                    (*path, "department_field"),
+                    "ref.invalid_field_type",
+                    "department_field 必須是 department 欄位，"
+                    f"{params.department_field!r} 是 {info.type}",
+                )
+
+    def check_report_chart(
+        self, report: m.Report, measures: set[str], path: tuple[PathPart, ...]
+    ) -> None:
+        chart = report.chart
+        if chart is None:
+            return
+        cpath = (*path, "chart")
+        if chart.measure is not None:
+            if not report.measures:
+                self.add(
+                    (*cpath, "measure"),
+                    "ref.invalid_report",
+                    "明細報表沒有 measures，chart 不能指定 measure",
+                )
+            elif chart.measure not in measures:
+                self.add(
+                    (*cpath, "measure"),
+                    "ref.unknown_measure",
+                    f"chart 引用了這份報表沒有的 measure {chart.measure!r}",
+                )
+        shape = _CHART_SHAPES.get(chart.type)
+        if shape is None:  # table：任何報表都可以
+            return
+        low, high = shape
+        groups = len(report.group_by)
+        if not report.measures or not low <= groups <= high:
+            need = {
+                "bar": "統計報表、1～2 個分組欄位",
+                "line": "統計報表、1～2 個分組欄位",
+                "pie": "統計報表、剛好 1 個分組欄位",
+                "number": "統計報表、沒有分組欄位",
+            }[chart.type]
+            self.add((*cpath, "type"), "ref.invalid_report", f"{chart.type} 圖需要{need}")
 
     # ---- services ----
 

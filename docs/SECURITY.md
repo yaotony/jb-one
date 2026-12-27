@@ -419,7 +419,7 @@ QA 不跑在 Project Owner 試用的 `app_<code>_test`，而是跑在**每次重
 - **產生與儲存**：`jbk_<test|prod>_` 加 `secrets.token_urlsafe(32)`（256 bits）。資料庫只存 SHA-256 雜湊（`app_api_keys.key_hash`，unique）與前 17 字元（`key_prefix`，畫面辨識用）。金鑰本身是高熵隨機值，不加鹽的 SHA-256 查表即可（與 refresh token 相同），不需要 bcrypt 之類的慢雜湊；資料庫外洩也無法還原金鑰。
 - **只顯示一次**：明文只出現在 `POST /applications/{id}/api-keys` 的回應；列表、稽核（`api_key.created` 只有前綴）、日誌、呼叫紀錄都沒有。前端只放在元件 state，關閉後清掉，不寫 localStorage、URL。遺失只能撤銷後重建。
 - **誰能管理**：Project owner 或 `applications.manage`（沿用應用管理權，不另設權限碼）；建立、撤銷寫稽核。每個應用每個環境最多 20 把有效金鑰。
-- **權限碼與範圍**：金鑰只能做 `<實體>:<動作>` 列出的事，而且只能核發 DSL 至少一個角色有的組合；請求時再和目前版本的 DSL 取交集。金鑰不是人，有權限碼就是該動作的 `all` 範圍——**一把 `<實體>:read` 金鑰讀得到該實體在這個環境的全部記錄**，這是建立時要想清楚的事（介面上按實體與動作勾選，預設不勾）。金鑰不能呼叫 manifest、簽核、待簽、Dashboard、名錄，不會是核准人，也不能用在 QA 環境。
+- **權限碼與範圍**：金鑰只能做 `<實體>:<動作>` 列出的事，而且只能核發 DSL 至少一個角色有的組合；請求時再和目前版本的 DSL 取交集。金鑰不是人，有權限碼就是該動作的 `all` 範圍——**一把 `<實體>:read` 金鑰讀得到該實體在這個環境的全部記錄**，這是建立時要想清楚的事（介面上按實體與動作勾選，預設不勾）。金鑰不能呼叫 manifest、簽核、待簽、Dashboard、報表（P6-e）、名錄，不會是核准人，也不能用在 QA 環境。
 - **環境隔離**：金鑰綁定一個應用的一個環境；測試金鑰打正式環境（或反過來）一律 401，前綴 `jbk_test_`／`jbk_prod_` 讓人一眼分辨。
 - **代表誰寫入**：寫入的 `created_by`、異動紀錄的操作人、事件的 actor 是建立金鑰的人，異動紀錄的 `comment` 註明是哪一把金鑰；呼叫紀錄另外記錄金鑰、來源 IP、Request ID。建立者停用或被刪除後金鑰一律 401（要由其他管理者重建）。
 - **撤銷與過期立即生效**：runtime 每次請求都查資料庫（不快取金鑰），撤銷或過期後的下一個請求就是 401。
@@ -514,6 +514,25 @@ QA 不跑在 Project Owner 試用的 `app_<code>_test`，而是跑在**每次重
   `integration.connection_invoked`／`integration.connection_invoke_denied`。稽核與寄送紀錄都不含憑證與內文。
 - **投遞告警**：事件投遞連續失敗時，除了稽核，也用 `AUTOMATION_ALERT_CONNECTION_ID` 指定的連線寄給具
   `automation.manage` 的使用者（系統告警：不看偏好、不受連線的 Project 清單限制；沒設定就只有稽核）。
+
+### 報表與匯出的資料保護（P6-e #66）
+
+報表（DSL `reports`）把應用資料彙整成表格、圖表與 Excel／PDF 檔，檔案離開系統之後就不受平台權限控管，所以匯出前的每一步都和使用者自己在畫面上看資料一樣嚴格：
+
+- **和列表同一套權限**：要有應用角色、報表的 `roles` 與使用者角色有交集、對報表實體有 `read`；資料一律套用讀取範圍（各角色範圍的聯集，`records/access.py`），軟刪除的記錄不算。部門參數只會**縮小**範圍（`department_field IN 部門子樹`，再 AND 資料列範圍），不會放寬；不存在的部門 422。reference 欄位的顯示名稱同樣受被參照實體的讀取範圍限制（範圍外為 null）。
+- **API 金鑰不能用**：金鑰沒有應用角色，`<實體>:read` 金鑰又是 `all` 範圍；報表端點一律只接受使用者的 access token（金鑰 401），避免金鑰變成大量匯出的管道。
+- **SQL 注入**：識別字只來自已驗證的 DSL 代碼（`^[a-z][a-z0-9_]*$`）並由 SQLAlchemy 加引號；日期分組的期間與時區是固定的 SQL 常數（查表，不接受使用者字串）；參數值一律綁定。查詢在應用的**請求角色**底下執行（正式環境只有 DML），交易內 `SET LOCAL statement_timeout`，逾時 504。
+- **大小上限**：筆數上限（`min(max_rows, RUNTIME_REPORT_MAX_ROWS)`）與匯出檔大小上限（`RUNTIME_REPORT_EXPORT_MAX_BYTES`）防止一次拖走整張表或拖垮 runtime；超過的部分不輸出並在檔案中註明。
+- **Excel 公式注入**：所有文字一律寫成文字格（`data_type="s"`），`=`、`+`、`-`、`@` 開頭的值不會被 Excel 當成公式或 DDE；只有數字欄位寫成數值格。
+- **回應標頭**：匯出回應 `Cache-Control: no-store`、`X-Content-Type-Options: nosniff`，檔名用 RFC 5987 編碼（報表名稱裡的路徑字元換成 `_`）。
+- **紀錄**：runtime 日誌 `runtime_report_queried`、`runtime_report_exported`（應用、環境、報表、使用者、列數、大小；不含資料）。
+- **排程寄送**（`POST /api/v1/automation/reports/export` → `POST /notifications/send`，內部簽章）：
+  - 平台**以每位收件人自己的身分**匯出（runtime 內部介面帶 `user_id`，走同一套權限），不是用流程建立者或某個管理者的身分——主管群每個人收到的只有自己資料列範圍內的資料；看不到報表的人 `skipped`、不產生附件。
+  - 附件只存在 Redis（base64，TTL `REPORT_ATTACHMENT_TTL_SECONDS`，預設 1 小時），不進資料庫、不進 n8n（n8n 只拿到附件 ID 與檔名）。附件 ID 是 `secrets.token_urlsafe(24)`。
+  - `send` 帶附件時：只能 email、只能一位有 `user_id` 的收件人、附件必須是同一個 Project 而且是**以這位收件人的身分**匯出的，否則 403；收件地址一律用平台帳號的 email（不採用請求裡的 `email`）。所以即使能編輯流程的人改了節點參數，也不能把 A 的報表寄給 B 或寄到外部信箱；`userId` 參數改成別人時，附件也只會寄給那個人本人（他本來就看得到的資料）。
+  - 應用必須屬於請求的 `project_id`（`application_code` 對不上 422），`project_id` 已被內部簽章綁住。
+  - 每次匯出寫稽核 `report.exported`（應用、報表、格式、檢視者、流程、大小；不含資料）。
+  - 已知取捨：測試環境改寄（`NOTIFICATIONS_REDIRECT_TO`）時，附件跟著改寄到測試信箱；正式環境不要設定這個變數。附件經 SMTP 寄出後就是一般郵件，收件人轉寄不受平台控管——要寄的報表請只放主管本來就該看的欄位（明細報表的 `columns`）。
 
 ### CI 與供應鏈
 

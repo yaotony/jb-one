@@ -22,8 +22,13 @@ const manifest: RuntimeManifest = {
       ],
     },
     { type: "page", name: "報表", page: "report" },
+    { type: "page", name: "分類報表", page: "category_report" },
   ],
-  pages: [...base.pages, { code: "report", type: "dashboard", title: "統計報表", dashboard: "overview" }],
+  pages: [
+    ...base.pages,
+    { code: "report", type: "dashboard", title: "統計報表", dashboard: "overview" },
+    { code: "category_report", type: "report", title: "分類報表", report: "by_category" },
+  ],
 };
 
 const RECORDS = `${RT_TEST}/entities/work_request/records`;
@@ -48,6 +53,27 @@ function render_(
           widgets: [{ code: "total", type: "count", title: "需求總數", entity: "work_request", value: 0 }],
         }),
       );
+    }
+    if (url.includes(`${RT_TEST}/reports/by_category`)) {
+      return jsonResponse({
+        success: true,
+        data: {
+          code: "by_category",
+          name: "各分類需求",
+          description: null,
+          entity: { code: "work_request", name: "需求單" },
+          kind: "aggregate",
+          chart: { type: "table", measure: "total", category: "category", series: null },
+          parameters: { date_field: null, department_field: null, default_range: null, from: null, to: null, range: null, department: null },
+          columns: [
+            { key: "category", label: "分類", kind: "group", type: "enum" },
+            { key: "total", label: "件數", kind: "measure", type: "integer" },
+          ],
+          rows: [[{ value: "report", label: "報表需求" }, { value: 7, label: null }]],
+          generated_at: "2026-12-28T03:00:00+00:00",
+        },
+        meta: { total: 1, truncated: false, max_rows: 5000, page: 1, page_size: 50 },
+      });
     }
     if (url.includes(`${RECORDS}/r-1`)) return jsonResponse(apiOk(makeRecord()));
     return listResponse([]);
@@ -116,6 +142,13 @@ describe("RuntimeShell", () => {
     expect(await screen.findByTestId("widget-total")).toHaveTextContent("0");
     expect(fetchImpl.mock.calls.some(([url]) => String(url).includes(`${RT_TEST}/dashboards/overview`))).toBe(true);
     expect(screen.getByRole("link", { name: "報表" })).toHaveAttribute("aria-current", "page");
+  });
+
+  it("report 頁：依 DSL 的 report 代碼查詢報表並顯示表格", async () => {
+    const fetchImpl = render_(() => jsonResponse(apiOk(manifest)), "category_report");
+    expect(await screen.findByRole("heading", { level: 1, name: "分類報表" })).toBeInTheDocument();
+    expect(await screen.findByText("報表需求")).toBeInTheDocument();
+    expect(fetchImpl.mock.calls.some(([url]) => String(url).includes(`${RT_TEST}/reports/by_category`))).toBe(true);
   });
 
   it("指定的 page 不在選單也不在頁面清單：顯示找不到頁面", async () => {

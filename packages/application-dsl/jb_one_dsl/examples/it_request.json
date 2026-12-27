@@ -199,6 +199,27 @@
       "title": "需求總覽",
       "roles": ["manager", "it_staff"],
       "dashboard": "overview"
+    },
+    {
+      "code": "department_report",
+      "type": "report",
+      "title": "各部門需求統計",
+      "roles": ["manager", "it_staff"],
+      "report": "requests_by_department"
+    },
+    {
+      "code": "trend_report",
+      "type": "report",
+      "title": "每月需求趨勢",
+      "roles": ["manager", "it_staff"],
+      "report": "monthly_trend"
+    },
+    {
+      "code": "closed_report",
+      "type": "report",
+      "title": "結案明細",
+      "roles": ["manager", "it_staff"],
+      "report": "closed_requests"
     }
   ],
   "menu": [
@@ -213,6 +234,15 @@
       "name": "需求總覽",
       "page": "overview_dashboard",
       "roles": ["manager", "it_staff"]
+    },
+    {
+      "name": "報表",
+      "roles": ["manager", "it_staff"],
+      "children": [
+        { "name": "各部門需求統計", "page": "department_report" },
+        { "name": "每月需求趨勢", "page": "trend_report" },
+        { "name": "結案明細", "page": "closed_report" }
+      ]
     }
   ],
   "permissions": [
@@ -351,8 +381,75 @@
               { "field": "closed_at", "op": "within", "value": "this_month" }
             ]
           }
+        },
+        {
+          "code": "trend",
+          "type": "report",
+          "title": "每月需求趨勢",
+          "report": "monthly_trend"
         }
       ]
+    }
+  ],
+  "reports": [
+    {
+      "code": "requests_by_department",
+      "name": "各部門需求統計",
+      "description": "依申請部門統計需求件數與預估工時，日期區間以提出時間計算。",
+      "entity": "work_request",
+      "roles": ["manager", "it_staff"],
+      "parameters": {
+        "date_field": "created_at",
+        "default_range": "this_month",
+        "department_field": "created_department_id"
+      },
+      "group_by": [{ "field": "created_department_id" }],
+      "measures": [
+        { "code": "total", "label": "件數", "aggregate": "count" },
+        { "code": "hours", "label": "預估工時合計", "aggregate": "sum", "field": "estimated_hours" },
+        { "code": "avg_hours", "label": "平均預估工時", "aggregate": "avg", "field": "estimated_hours" }
+      ],
+      "sort": [{ "by": "total", "direction": "desc" }],
+      "chart": { "type": "bar", "measure": "total" }
+    },
+    {
+      "code": "monthly_trend",
+      "name": "每月需求趨勢",
+      "entity": "work_request",
+      "roles": ["manager", "it_staff"],
+      "parameters": {
+        "date_field": "created_at",
+        "default_range": "this_year",
+        "department_field": "created_department_id"
+      },
+      "group_by": [{ "field": "created_at", "period": "month" }],
+      "measures": [{ "code": "total", "label": "件數", "aggregate": "count" }],
+      "chart": { "type": "line" }
+    },
+    {
+      "code": "closed_requests",
+      "name": "結案明細",
+      "description": "指定期間內結案的需求單。",
+      "entity": "work_request",
+      "roles": ["manager", "it_staff"],
+      "condition": { "field": "state", "op": "eq", "value": "closed" },
+      "parameters": {
+        "date_field": "closed_at",
+        "default_range": "last_month",
+        "department_field": "created_department_id"
+      },
+      "columns": [
+        "title",
+        "category",
+        "created_by",
+        "created_department_id",
+        "assignee",
+        "actual_hours",
+        "closed_at"
+      ],
+      "sort": [{ "by": "closed_at", "direction": "desc" }],
+      "max_rows": 1000,
+      "chart": { "type": "table" }
     }
   ],
   "services": []

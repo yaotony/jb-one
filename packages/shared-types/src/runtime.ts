@@ -4,7 +4,7 @@
  * 錯誤碼：401 `UNAUTHORIZED`、403 `APP_ACCESS_DENIED`、404 `APP_NOT_FOUND`／`APP_NOT_DEPLOYED`。
  */
 
-import type { Page } from "./application-dsl";
+import type { Page, Report, ReportAggregate, ReportChartType, ReportPeriod, ReportRange } from "./application-dsl";
 
 export interface RuntimeRoleRef {
   code: string;
@@ -90,6 +90,8 @@ export interface RuntimeManifest {
   entities: RuntimeEntity[];
   /** 只含看得到的 dashboard 頁引用到的 dashboard，DSL 原樣。 */
   dashboards: Record<string, unknown>[];
+  /** 使用者能看的報表（P6-e；報表的 `roles` 與使用者角色有交集或沒寫），DSL 原樣。舊版 runtime 沒有這個鍵。 */
+  reports?: Report[];
 }
 
 // ---- 資料列 CRUD、名錄（#83） ----
@@ -390,10 +392,19 @@ export interface RuntimeGroupByWidgetResult extends RuntimeDashboardWidgetBase {
   groups: RuntimeDashboardGroup[];
 }
 
+/** 報表 widget（P6-e）：只回引用，資料由前端呼叫 `GET …/reports/{report}`。 */
+export interface RuntimeReportWidgetResult {
+  code: string;
+  title: string;
+  type: "report";
+  report: string;
+}
+
 export type RuntimeWidgetResult =
   | RuntimeCountWidgetResult
   | RuntimeSumWidgetResult
-  | RuntimeGroupByWidgetResult;
+  | RuntimeGroupByWidgetResult
+  | RuntimeReportWidgetResult;
 
 /** `GET /runtime/apps/{code}/dashboards/{dashboard}`。 */
 export interface RuntimeDashboardData {
@@ -401,4 +412,88 @@ export interface RuntimeDashboardData {
   name: string;
   generated_at: string;
   widgets: RuntimeWidgetResult[];
+}
+
+// ---- 報表（P6-e #66） ----
+// 後端對應：jb_one_runtime/api/reports.py、reports/（query、params、export）。
+// 錯誤碼：403 `FORBIDDEN`（報表的 roles 或實體沒有 read）、404、422 `VALIDATION_ERROR`（參數）、
+// 413 `REPORT_TOO_LARGE`（匯出檔太大）、504 `REPORT_TIMEOUT`（查詢逾時）。
+
+/** 日期區間關鍵字（Asia/Taipei 日曆）；`all`＝不限日期（覆蓋 DSL 的 default_range）。 */
+export type RuntimeReportRange = ReportRange | "all";
+
+/** `GET …/reports/{report}` 的 query（全部選填）。`range` 不能和 `from`／`to` 一起給。 */
+export interface RuntimeReportQuery {
+  /** `YYYY-MM-DD`，含頭含尾。 */
+  from?: string;
+  to?: string;
+  range?: RuntimeReportRange;
+  department_id?: string;
+  page?: number;
+  /** 1～1000，預設 100。 */
+  page_size?: number;
+}
+
+export type RuntimeReportExportFormat = "xlsx" | "pdf";
+
+export interface RuntimeReportColumn {
+  /** 分組／明細是欄位代碼，統計值是 measure 代碼。 */
+  key: string;
+  label: string;
+  kind: "group" | "measure" | "field";
+  /** 欄位邏輯型別；日期分組是 `date`，count 是 `integer`，avg 是 `decimal`。 */
+  type: string;
+  aggregate?: ReportAggregate;
+  /** 統計值引用的欄位（count 是 null）。 */
+  field?: string | null;
+  period?: ReportPeriod;
+  /** decimal 的小數位數。 */
+  scale?: number;
+}
+
+/** 一格：`value` 是和 Record 相同格式的 JSON 值；`label` 是顯示文字（enum／state／boolean／user／department／reference／日期分組），其他型別是 null。 */
+export interface RuntimeReportCell {
+  value: string | number | boolean | null;
+  label: string | null;
+}
+
+export interface RuntimeReportData {
+  code: string;
+  name: string;
+  description: string | null;
+  entity: RuntimeCodeName;
+  /** aggregate：統計（group_by＋measures）；detail：明細（columns）。 */
+  kind: "aggregate" | "detail";
+  chart: {
+    type: ReportChartType;
+    /** 圖表用的 measure 代碼（明細報表是 null）。 */
+    measure: string | null;
+    /** 類別軸＝第一個分組欄位。 */
+    category: string | null;
+    /** 第二個分組欄位（bar／line 的系列）。 */
+    series: string | null;
+  };
+  parameters: {
+    date_field: string | null;
+    department_field: string | null;
+    default_range: ReportRange | null;
+    /** 實際套用的區間（已換算 range／default_range），沒有就是 null。 */
+    from: string | null;
+    to: string | null;
+    range: RuntimeReportRange | null;
+    department: { id: string; name: string | null } | null;
+  };
+  columns: RuntimeReportColumn[];
+  rows: RuntimeReportCell[][];
+  generated_at: string;
+}
+
+export interface RuntimeReportMeta {
+  /** 筆數（已套用 max_rows 上限）。 */
+  total: number;
+  /** 資料超過 max_rows，超過的列不回傳。 */
+  truncated: boolean;
+  max_rows: number;
+  page: number;
+  page_size: number;
 }

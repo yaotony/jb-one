@@ -83,7 +83,7 @@ def test_mvp_example_covers_the_it_request_scenario() -> None:
 
     scopes = {p["role"]: p["scope"] for p in dsl["permissions"]}
     assert scopes == {"applicant": "own", "manager": "department", "it_staff": "all"}
-    assert len(dsl["dashboards"][0]["widgets"]) == 3
+    assert len(dsl["dashboards"][0]["widgets"]) == 4
     assert dsl["services"] == []
 
 
@@ -192,7 +192,7 @@ VIOLATIONS: list[tuple[str, Mutation, str, str]] = [
         lambda d: d["menu"].append(
             {"name": "報表", "service_page": {"service": "report", "page": "main"}}
         ),
-        "$.menu[2].service_page.service",
+        "$.menu[3].service_page.service",
         "ref.unknown_service",
     ),
     # 引用不存在的實體
@@ -306,7 +306,7 @@ VIOLATIONS: list[tuple[str, Mutation, str, str]] = [
                 "field": "title",
             }
         ),
-        "$.dashboards[0].widgets[3].field",
+        "$.dashboards[0].widgets[4].field",
         "ref.invalid_field_type",
     ),
     (
@@ -326,7 +326,7 @@ VIOLATIONS: list[tuple[str, Mutation, str, str]] = [
                 "field": "cost",
             }
         ),
-        "$.dashboards[0].widgets[3].field",
+        "$.dashboards[0].widgets[4].field",
         "ref.unknown_field",
     ),
     (
@@ -562,7 +562,7 @@ def test_service_page_must_exist_in_service() -> None:
             {"name": "報表", "service_page": {"service": "report_page", "page": "main"}}
         )
 
-    assert ("$.menu[2].service_page.page", "ref.unknown_page") in _issues(mutate)
+    assert ("$.menu[3].service_page.page", "ref.unknown_page") in _issues(mutate)
 
 
 def _fix_actions_path(d: Dsl, path: str) -> None:
@@ -574,26 +574,26 @@ def _fix_actions_path(d: Dsl, path: str) -> None:
     [
         (
             "嵌入頁引用未宣告的服務",
-            lambda d: d["pages"][4].__setitem__("service", "ghost"),
-            "$.pages[4].service",
+            lambda d: d["pages"][7].__setitem__("service", "ghost"),
+            "$.pages[7].service",
             "ref.unknown_service",
         ),
         (
             "嵌入頁指到 api 服務",
-            lambda d: d["pages"][4].__setitem__("service", "report_api"),
-            "$.pages[4].service",
+            lambda d: d["pages"][7].__setitem__("service", "report_api"),
+            "$.pages[7].service",
             "ref.invalid_service_kind",
         ),
         (
             "嵌入頁的路徑沒有宣告",
-            lambda d: d["pages"][4].__setitem__("path", "/other"),
-            "$.pages[4].path",
+            lambda d: d["pages"][7].__setitem__("path", "/other"),
+            "$.pages[7].path",
             "ref.unknown_service_path",
         ),
         (
             "嵌入頁引用不存在的角色",
-            lambda d: d["pages"][4].__setitem__("roles", ["boss"]),
-            "$.pages[4].roles[0]",
+            lambda d: d["pages"][7].__setitem__("roles", ["boss"]),
+            "$.pages[7].roles[0]",
             "ref.unknown_role",
         ),
         (
@@ -713,14 +713,14 @@ def test_service_reference_violations(title: str, mutate: Mutation, path: str, c
 )
 def test_malformed_service_path_is_a_schema_error(bad_path: str) -> None:
     dsl = _with_services(mvp_example())
-    dsl["pages"][4]["path"] = bad_path
+    dsl["pages"][7]["path"] = bad_path
     dsl["services"][0]["endpoints"][0]["path"] = bad_path
     dsl["pages"][0]["actions"][0]["path"] = bad_path
 
     result = validate(dsl)
 
     codes = {(i.path, i.code) for i in result.issues}
-    assert ("$.pages[4].path", "schema.pattern") in codes
+    assert ("$.pages[7].path", "schema.pattern") in codes
     assert ("$.services[0].endpoints[0].path", "schema.pattern") in codes
     assert ("$.pages[0].actions[0].path", "schema.pattern") in codes
     assert all(i.code.startswith("schema.") for i in result.issues)

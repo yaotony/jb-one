@@ -95,9 +95,34 @@ def tool_schema(model: type[BaseModel]) -> dict[str, Any]:
     return inlined
 
 
+def example_dsl() -> dict[str, Any]:
+    """`jb_one_dsl.mvp_example()` 去掉報表（P6-e #66）的版本：prompt 範例與測試樣本都用這一份。
+
+    生成流程還不產生 `reports`（留待 #72）；範例裡有報表頁、報表 widget，模型會照著寫出引用不存在
+    報表的頁面。拿掉：`reports` 段落、`type: report` 的頁面與 widget、指到報表頁的選單項目
+    （群組只剩空的就整個拿掉）。
+    """
+    dsl = mvp_example()
+    report_pages = {p["code"] for p in dsl["pages"] if p.get("type") == "report"}
+    dsl["pages"] = [p for p in dsl["pages"] if p["code"] not in report_pages]
+    menu: list[Any] = []
+    for item in dsl["menu"]:
+        if "children" in item:
+            children = [c for c in item["children"] if c.get("page") not in report_pages]
+            if children:
+                menu.append({**item, "children": children})
+        elif item.get("page") not in report_pages:
+            menu.append(item)
+    dsl["menu"] = menu
+    for dashboard in dsl["dashboards"]:
+        dashboard["widgets"] = [w for w in dashboard["widgets"] if w.get("type") != "report"]
+    dsl.pop("reports", None)
+    return dsl
+
+
 def example_json(*keys: str) -> str:
-    """`jb_one_dsl.mvp_example()` 的對應段落（prompt 範例從套件讀，不複製進程式碼）。"""
-    example = mvp_example()
+    """`example_dsl()` 的對應段落（prompt 範例從套件讀，不複製進程式碼）。"""
+    example = example_dsl()
     return json.dumps({key: example[key] for key in keys}, ensure_ascii=False, indent=1)
 
 
@@ -130,6 +155,24 @@ def _skeleton(fragments: Mapping[str, Any]) -> dict[str, Any]:
 def previous_services(inputs: GenerationInputs) -> list[Any]:
     services = (inputs.previous_dsl or {}).get("services")
     return _list(services)
+
+
+def _with_previous_reports(
+    dsl: dict[str, Any], previous_dsl: Mapping[str, Any] | None
+) -> dict[str, Any]:
+    """`reports`（P6-e #66）不由生成階段產生，沿用上一版（沒有就不放這一段）。
+
+    放在 `services` 之前，欄位順序同 `ApplicationDsl`。報表引用的欄位在新版被拿掉時，
+    `app_release` 的完整驗證會回 `$.reports[...]` 的錯誤（`AI_DSL_INVALID`）；Agent 產生與修改報表
+    留待 #72。
+    """
+    reports = _list((previous_dsl or {}).get("reports"))
+    if not reports:
+        return dsl
+    services = dsl.pop("services")
+    dsl["reports"] = reports
+    dsl["services"] = services
+    return dsl
 
 
 def _stub_dashboard(entity: str) -> dict[str, Any]:
@@ -207,6 +250,9 @@ def provisional_dsl(
         dsl["approvals"] = []
     elif stage == STAGE_UI:
         dsl["approvals"] = _stub_approvals(_skeleton(fragments), roles)
+    if stage != STAGE_DATA_MODEL:
+        # data_model 階段的頁面與 Dashboard 是 stub，上一版的報表頁面不在裡面，不放報表也能驗
+        _with_previous_reports(dsl, inputs.previous_dsl)
     return dsl
 
 
@@ -226,7 +272,7 @@ def assemble_dsl(
         if key != "code":
             app[key] = value
     services = (previous_dsl or {}).get("services")
-    return {
+    assembled: dict[str, Any] = {
         "dsl_version": "1.0",
         "app": app,
         "roles": _list(skeleton.get("roles")),
@@ -238,6 +284,7 @@ def assemble_dsl(
         "dashboards": _list(ui.get("dashboards")),
         "services": _list(services),
     }
+    return _with_previous_reports(assembled, previous_dsl)
 
 
 # ---- 驗證 ----

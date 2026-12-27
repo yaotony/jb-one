@@ -152,7 +152,8 @@ def unit_dsl_json() -> dict[str, Any]:
         }
     ]
     dsl["dashboards"] = []
-    # 範例的 dashboard 頁、選單項目已移除，避免引用不存在的 dashboard
+    dsl["reports"] = []
+    # 範例的 dashboard 頁、報表頁、選單項目已移除，避免引用不存在的 dashboard 與報表
     return dsl
 
 

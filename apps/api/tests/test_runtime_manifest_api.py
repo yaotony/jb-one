@@ -150,7 +150,13 @@ async def test_ancestor_department_with_descendants_assignment(world: World) -> 
         data = response.json()["data"]
         assert [r["code"] for r in data["user"]["roles"]] == ["manager"]
         # manager 看得到 Dashboard 頁，看不到只給 applicant 的表單頁
-        assert menu_pages(data) == ["request_list", "overview_dashboard"]
+        assert menu_pages(data) == [
+            "request_list",
+            "overview_dashboard",
+            "department_report",
+            "trend_report",
+            "closed_report",
+        ]
         assert "request_form" not in [p["code"] for p in data["pages"]]
         assert [d["code"] for d in data["dashboards"]] == ["overview"]
 
@@ -185,7 +191,13 @@ async def test_platform_role_and_user_assignments(world: World) -> None:
     assert response.status_code == 200, response.text
     data = response.json()["data"]
     assert [r["code"] for r in data["user"]["roles"]] == ["it_staff"]
-    assert menu_pages(data) == ["request_list", "overview_dashboard"]
+    assert menu_pages(data) == [
+        "request_list",
+        "overview_dashboard",
+        "department_report",
+        "trend_report",
+        "closed_report",
+    ]
     [entity] = data["entities"]
     assert entity["actions"] == ["read"] and entity["scope"] == "all"
     assert (await get(world, outsider)).status_code == 403

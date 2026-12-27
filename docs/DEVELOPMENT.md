@@ -225,6 +225,7 @@ make sandbox-images-push     # 選用：推到內部 registry（127.0.0.1:5001�
 | `INTEGRATIONS_INVOKE_TIMEOUT_SECONDS`、`INTEGRATIONS_INVOKE_MAX_RESPONSE_BYTES` | 15、262144 | 平台代呼叫 HTTP 連線的逾時與回應大小上限 |
 | `NOTIFICATIONS_REDIRECT_TO`、`NOTIFICATIONS_ALLOWLIST` | 空 | 測試環境改寄／白名單（見下），正式環境不要設 |
 | `NOTIFICATIONS_SEND_TIMEOUT_SECONDS`、`WEB_BASE_URL` | 15、空（用 `FRONTEND_URL`） | 寄送逾時、通知「開啟」連結的前端網址 |
+| `REPORT_ATTACHMENT_TTL_SECONDS`、`REPORT_ATTACHMENT_MAX_BYTES` | 3600、10485760 | 排程寄送報表（P6-e #66）：匯出檔在 Redis 暫存的秒數、平台接受的附件大小上限 |
 | `SEED_DEMO_FLOW_PROJECT_ID`、`SEED_DEMO_FLOW_SMTP_CONNECTION_ID` | 空 | seed 把示範流程（文件確認通知 Project Owner）以草稿寫進這個 Project，並取代流程裡的 SMTP 連線佔位字串 |
 
 進階變數（程式讀得到，但 `.env.example` 與 compose 都沒有列，要用就自己加進 `environment`）：`INTERNAL_SIGNATURE_MAX_SKEW_SECONDS`（內部簽章允許的時間差，預設 300）、`N8N_PROXY_TICKET_TTL_SECONDS`、`N8N_PROXY_TIMEOUT_SECONDS`（編輯器代理的 ticket 有效秒數與上游逾時）、`ANTHROPIC_BASE_URL`、`VOYAGE_BASE_URL`（`.env.example` 只有註解說明，compose 同樣不傳），以及各功能的 Redis key 前綴（`AUTOMATION_REDIS_KEY_PREFIX`、`INTEGRATIONS_REDIS_KEY_PREFIX`、`SSE_REDIS_KEY_PREFIX`）。
@@ -282,6 +283,7 @@ worker 沒有 hot reload；改了 `apps/worker` 或 `apps/agent-engine` 要重�
 | `QA_CASE_TIMEOUT_SECONDS`、`QA_RUN_TIMEOUT_SECONDS`、`QA_MAX_CASES` | 30、900、500 | worker | QA 執行（P5-b1 #75）：每個案例的時限、整次的時限（超過結果是 `error`、`error_code=QA_RUN_TIMEOUT`）、一次最多執行幾個案例（超過的標 skipped）。任務樹 `testing` 階段的逾時＝A09 的逾時與 `QA_RUN_TIMEOUT_SECONDS`＋60 取大者 |
 | `QA_LOG_ROOT`、`QA_LOG_TAIL_BYTES` | `/data/qa-logs`、512 KB | worker、api | QA 完整日誌目錄（compose 固定為 volume `qa-logs`，worker 寫、api 唯讀）與 `GET /qa/runs/{id}/logs` 回傳的結尾長度 |
 | `APPROVAL_OVERDUE_HOURS`、`APPROVAL_OVERDUE_SCAN_INTERVAL_SECONDS` | 24、300 | runtime | 簽核的某一關等待超過幾小時發 `approval.overdue`（同一關只提醒一次，換關重新計時；0＝不提醒、不啟動背景任務）；背景任務多久掃一次（秒，10～86400）。只掃測試與正式環境（P6-a2 #68） |
+| `RUNTIME_REPORT_STATEMENT_TIMEOUT_MS`、`RUNTIME_REPORT_MAX_ROWS`、`RUNTIME_REPORT_EXPORT_MAX_BYTES`、`RUNTIME_REPORT_PDF_FONT_PATH` | 10000、10000、10485760、空 | runtime | 報表（P6-e #66）：查詢的 `SET LOCAL statement_timeout`（毫秒）、最多幾列、匯出檔大小上限、PDF 內嵌字型（空白＝內建 CID 字型 MSung-Light），見 [OPERATIONS.md](OPERATIONS.md)「報表」 |
 | `QA_KEEP_SCHEMA`、`QA_SESSION_TTL_SECONDS` | false、7200 | runtime | true＝QA 結束時不刪 `app_<code>_qa` 與角色（保留到下一次 prepare，除錯用）；`prepare` 登記的身分夾具在 Redis 保留的秒數（過期後 `execute` 回 409 `QA_NOT_PREPARED`） |
 | `APP_BACKUP_KEEP`、`APP_BACKUP_TIMEOUT_SECONDS` | 10、1800 | worker | 正式部署前的應用 schema 備份：每個應用保留最近幾份、worker 等 ops-worker 備份完成的上限（秒）；備份目錄沿用 ops-worker 的 `BACKUP_DIR`，檔案在 `<BACKUP_DIR>/apps/<應用代碼>/`，見 [OPERATIONS.md](OPERATIONS.md)「應用正式環境的備份與還原」 |
 | `NGINX_TLS_CERT_FILE`、`NGINX_TLS_KEY_FILE`、`NGINX_HTTP_PORT`、`NGINX_HTTPS_PORT`、`NGINX_EDGE_IP`、`EDGE_SUBNET` | 見 `.env.example`（憑證路徑必填） | compose（nginx 服務） | **只在 `docker-compose.prod.yml`**，開發環境沒有 Nginx；TLS 憑證主機路徑、對外 port、nginx 在 `edge` 網路的固定位址與子網（api、runtime 的 `FORWARDED_ALLOW_IPS` 只信任它），說明見 [`infrastructure/nginx/README.md`](../infrastructure/nginx/README.md) |

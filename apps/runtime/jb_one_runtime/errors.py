@@ -41,6 +41,9 @@ class ErrorCode:
     APPROVER_INACTIVE = "APPROVER_INACTIVE"
     # API 金鑰超過速率限制（P6-d2 #67）
     RATE_LIMITED = "RATE_LIMITED"
+    # 報表（P6-e #66）：查詢超過 statement_timeout（504）、匯出檔超過大小上限（413）
+    REPORT_TIMEOUT = "REPORT_TIMEOUT"
+    REPORT_TOO_LARGE = "REPORT_TOO_LARGE"
     # QA 執行環境（P5-b1 #75）：execute 之前沒有 prepare，或登記已過期、已 teardown
     QA_NOT_PREPARED = "QA_NOT_PREPARED"
 

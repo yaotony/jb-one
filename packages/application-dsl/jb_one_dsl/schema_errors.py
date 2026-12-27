@@ -163,6 +163,8 @@ def _to_issue(error: ValidationError) -> ValidationIssue:
         return ValidationIssue(json_path(path), "schema.const", f"值必須是 {value!r}")
     if validator == "minItems":
         return ValidationIssue(json_path(path), "schema.min_items", f"至少要有 {value} 個項目")
+    if validator == "maxItems":
+        return ValidationIssue(json_path(path), "schema.max_items", f"最多 {value} 個項目")
     if validator == "uniqueItems":
         return ValidationIssue(json_path(path), "schema.unique_items", "項目不可重複")
     if validator == "pattern":
