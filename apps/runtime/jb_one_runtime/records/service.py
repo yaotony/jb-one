@@ -32,7 +32,7 @@ from jb_one_runtime.approvals.access import is_approver
 from jb_one_runtime.db import app_role_connection
 from jb_one_runtime.ddl.sql import index_name
 from jb_one_runtime.errors import ErrorCode, RuntimeAppError
-from jb_one_runtime.records.access import action_scopes, record_allows, scope_condition
+from jb_one_runtime.records.access import record_allows, scope_condition
 from jb_one_runtime.records.context import RequestContext, app_access_denied
 from jb_one_runtime.records.query import ListQuery, parse_list_query
 from jb_one_runtime.records.serialize import (
@@ -106,12 +106,14 @@ async def visible_record_conditions(
     回傳（記錄 id、WHERE 條件、使用者的動作範圍）。錯誤順序和 #83 相同：沒有 read 而且不是核准人
     → 403（沒有應用角色時 `APP_ACCESS_DENIED`）→ id 不合法、不存在、已刪除、不在範圍 → 404。
     """
-    scopes = action_scopes(ctx.dsl, et.code, ctx.role_codes)
+    scopes = ctx.action_scopes(et.code)
     read = scopes.get("read")
     rid = _maybe_uuid(record_id)
+    # API 金鑰不是人，不會是核准人（否則會沿用建立者的核准身分讀到範圍外的記錄）
     approver = (
         rid is not None
         and et.approval is not None
+        and not ctx.via_api_key
         and await is_approver(conn, ctx.target, et.code, rid, ctx.user_id)
     )
     if read is None and not approver:
@@ -137,7 +139,7 @@ def parse_record_id(record_id: str) -> uuid.UUID:
 def require_scopes(
     ctx: RequestContext, entity_code: str, action: str, message: str
 ) -> tuple[dict[str, frozenset[str]], frozenset[str]]:
-    scopes = action_scopes(ctx.dsl, entity_code, ctx.role_codes)
+    scopes = ctx.action_scopes(entity_code)
     allowed = scopes.get(action)
     if allowed is None:
         raise _forbidden(message)
@@ -163,7 +165,7 @@ def _display_joins(
         target_code = _target_code(spec)
         target = build_entity_table(ctx.dsl, ctx.target, target_code) if target_code else None
         title = target.entity.title_field if target else None
-        read = action_scopes(ctx.dsl, target_code, ctx.role_codes).get("read") if target else None
+        read = ctx.action_scopes(target_code).get("read") if target else None
         if target is None or title is None or read is None:
             continue
         joins.append((code, target.table.alias(f"ref_{code}"), target, title))
@@ -184,7 +186,7 @@ async def fetch_rows(
     columns = _select_columns(et)
     source: sa.FromClause = et.table
     for code, alias, target, title in _display_joins(ctx, et):
-        read = action_scopes(ctx.dsl, target.code, ctx.role_codes)["read"]
+        read = ctx.action_scopes(target.code)["read"]
         source = sa.join(
             source,
             alias,
@@ -379,7 +381,7 @@ async def reference_errors(
             continue
         target_code = _target_code(spec)
         target = build_entity_table(ctx.dsl, ctx.target, target_code)
-        read = action_scopes(ctx.dsl, target_code, ctx.role_codes).get("read")
+        read = ctx.action_scopes(target_code).get("read")
         found = False
         if target is not None and read is not None:
             stmt = (
@@ -463,6 +465,8 @@ async def write_history(
     step_code: str | None = None,
 ) -> None:
     history = history_table(ctx.target)
+    if comment is None and ctx.api_key is not None:
+        comment = f"經由{ctx.api_key.label}"
     await conn.execute(
         sa.insert(history).values(
             entity=et.code,
@@ -686,7 +690,7 @@ async def _reference_titles(
         spec = et.fields.get(code)
         target_code = _target_code(spec) if spec else ""
         target = build_entity_table(ctx.dsl, ctx.target, target_code)
-        read = action_scopes(ctx.dsl, target_code, ctx.role_codes).get("read")
+        read = ctx.action_scopes(target_code).get("read")
         title = target.entity.title_field if target else None
         if target is None or read is None or title is None or not ids:
             continue

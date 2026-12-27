@@ -444,6 +444,9 @@ async def test_no_public_endpoint_creates_production_deployments(world: World) -
         "/api/v1/applications/{application_id}/environments/production/rollback",
         "/api/v1/applications/{application_id}/environments/production/rollback-preview",
     }
+    # body 可以帶 environment=production、但不會部署也不會改正式資料的端點：建立正式環境的
+    # API 金鑰（P6-d2 #67；Project owner 或 applications.manage，只核發憑證、寫稽核）
+    allowed_body = {("post", "/api/v1/applications/{application_id}/api-keys")}
     for path, methods in schema["paths"].items():
         if path in allowed:
             continue
@@ -457,7 +460,7 @@ async def test_no_public_endpoint_creates_production_deployments(world: World) -
                 continue
             component = schema["components"]["schemas"][ref.rsplit("/", 1)[-1]]
             environment = component.get("properties", {}).get("environment")
-            if environment is not None:
+            if environment is not None and (method, path) not in allowed_body:
                 assert "production" not in str(environment), (method, path)
 
 

@@ -27,6 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from jb_one_dsl import ApplicationDsl, load_dsl
 from jb_one_runtime.api.environment import request_environment
+from jb_one_runtime.api_keys.codes import looks_like_api_key
 from jb_one_runtime.cache import AppCache, AppEntry, DslCache
 from jb_one_runtime.contracts import Environment
 from jb_one_runtime.db import AppTarget
@@ -71,22 +72,33 @@ def _unauthorized(message: str) -> RuntimeAppError:
     )
 
 
+def bearer_token(request: Request) -> str | None:
+    """`Authorization: Bearer <token>` 的 token；沒有或格式不對回 None。"""
+    header = request.headers.get("Authorization", "")
+    scheme, _, token = header.partition(" ")
+    if scheme.lower() != "bearer" or not token.strip():
+        return None
+    return token.strip()
+
+
 def authenticate(request: Request) -> uuid.UUID:
     """從 `Authorization: Bearer` 取出並驗證 access token，回傳使用者 id。
 
-    QA 模式回傳 `execute` 指定的合成使用者（子請求沒有 token）。
+    QA 模式回傳 `execute` 指定的合成使用者（子請求沒有 token）。API 金鑰（`jbk_`）只能呼叫資料 API
+    的 records 路由（`records.context.load_request_context(allow_api_key=True)`），到這裡一律 401。
     """
     qa = qa_state(request)
     if qa is not None:
         return qa.user_id
-    header = request.headers.get("Authorization", "")
-    scheme, _, token = header.partition(" ")
-    if scheme.lower() != "bearer" or not token.strip():
+    token = bearer_token(request)
+    if token is None:
         raise _unauthorized("請先登入")
+    if looks_like_api_key(token):
+        raise _unauthorized("API 金鑰只能呼叫資料 API（entities/{entity}/records）")
     settings: RuntimeSettings = request.app.state.settings
     try:
         return decode_access_token(
-            token.strip(),
+            token,
             secret=settings.jwt_secret_value,
             algorithm=settings.jwt_algorithm,
             issuer=settings.jwt_issuer,

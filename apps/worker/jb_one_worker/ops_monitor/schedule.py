@@ -4,6 +4,8 @@
 - `jb_one.ops.scan_incidents`：每 `OPS_MONITOR_INTERVAL_SECONDS` 秒掃描任務卡住與熔斷。
 - `jb_one.ops.sync_alert_rules`：每 `OPS_RULES_SYNC_INTERVAL_SECONDS` 秒重新產生規則檔（內容
   沒變且上次 reload 成功就不動作）；IT Admin 改規則時 API 也會立刻排一次。
+- `jb_one.ops.purge_api_calls`：每小時刪除超過 `API_CALL_RETENTION_DAYS` 天的應用 API 金鑰呼叫紀錄
+  （P6-d2 #67）。
 """
 
 from __future__ import annotations
@@ -18,6 +20,9 @@ SCAN_INCIDENTS = "jb_one.ops.scan_incidents"
 SYNC_ALERT_RULES = "jb_one.ops.sync_alert_rules"
 SCAN_ENTRY = "ops-scan-internal-incidents"
 SYNC_ENTRY = "ops-sync-alert-rules"
+PURGE_API_CALLS = "jb_one.ops.purge_api_calls"
+PURGE_API_CALLS_ENTRY = "ops-purge-api-calls"
+PURGE_API_CALLS_INTERVAL_SECONDS = 3600
 
 
 def ops_monitor_celery_settings(config: OpsConfig) -> dict[str, Any]:
@@ -33,6 +38,11 @@ def ops_monitor_celery_settings(config: OpsConfig) -> dict[str, Any]:
                 "task": SYNC_ALERT_RULES,
                 "schedule": timedelta(seconds=config.ops_rules_sync_interval_seconds),
                 "options": {"queue": OPS_QUEUE, "expires": config.ops_rules_sync_interval_seconds},
+            },
+            PURGE_API_CALLS_ENTRY: {
+                "task": PURGE_API_CALLS,
+                "schedule": timedelta(seconds=PURGE_API_CALLS_INTERVAL_SECONDS),
+                "options": {"queue": OPS_QUEUE, "expires": PURGE_API_CALLS_INTERVAL_SECONDS},
             },
         },
     }

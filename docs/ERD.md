@@ -1,6 +1,6 @@
 # 資料庫 ERD
 
-反映 Alembic migration `0001`～`0007`、`0009`～`0028`（`database/migrations/versions/`；套用順序 0001～0007 → 0009 → 0011～0016 → 0010 → 0017 → 0018 → 0019 → 0020 → 0021 → 0022 → 0023 → 0024 → 0025 → 0026 → 0027 → 0028，`0008` 未使用（原本保留給 #69 的 event_outbox，最後接在 main 之後編為 `0019`）；Phase 7 的四個 migration 整合時從 `0008`～`0011` 重編為 `0013`～`0016`）與 ORM（`apps/api/app/models/`）。目前共 **56 張資料表**（不含 Alembic 自己的 `alembic_version`），以 PostgreSQL 實際 `alembic upgrade head` 後的結構核對過。改 schema 一律新增 migration，並同步本文件。
+反映 Alembic migration `0001`～`0007`、`0009`～`0029`（`database/migrations/versions/`；套用順序 0001～0007 → 0009 → 0011～0016 → 0010 → 0017 → 0018 → 0019 → 0020 → 0021 → 0022 → 0023 → 0024 → 0025 → 0026 → 0027 → 0028 → 0029，`0008` 未使用（原本保留給 #69 的 event_outbox，最後接在 main 之後編為 `0019`）；Phase 7 的四個 migration 整合時從 `0008`～`0011` 重編為 `0013`～`0016`）與 ORM（`apps/api/app/models/`）。目前共 **58 張資料表**（不含 Alembic 自己的 `alembic_version`），以 PostgreSQL 實際 `alembic upgrade head` 後的結構核對過。改 schema 一律新增 migration，並同步本文件。
 
 | migration | 新增 |
 |---|---|
@@ -31,6 +31,7 @@
 | `0026` | 發布申請與兩段核准（P5-e2 #77，ADR-0008；新增 2 張表）：`release_requests`（部分唯一索引 `uq_release_requests_application_active`：同一個應用只能有一筆進行中的申請）、`release_approvals`；`app_versions.change_class`（可 NULL）；補上 `deployments.release_request_id` 的 FK（SET NULL）與索引（既有的值先清成 NULL）；`agents` 的 A11 改為已實作、啟用。新權限碼 `releases.approve.admin` 由 seed 寫入 |
 | `0028` | Metadata Runtime 寫平台事件 outbox（P6-a2 #68，ADR-0021；資料表數不變）：`runtime` 角色對 `event_outbox` 的欄位層級 INSERT（`id`、`event_type`、`occurred_at`、`project_id`、`actor_user_id`、`payload`、`target_flow_id`）、對 `automation_flows` 的欄位層級 SELECT（`id`、`project_id`、`trigger_event_type`、`status`、`created_at`）；`event_outbox` 啟用 Row Level Security，policy `runtime_app_events`（只對 `runtime` 的 INSERT：`record.%`／`approval.%`、`project_id` 屬於某個應用、`target_flow_id` 為 NULL 或同 Project 同型別的 active 流程） |
 | `0027` | QA 執行與測試案例（P5-b1 #75；新增 3 張表）：`qa_runs`（部分唯一索引 `uq_qa_runs_application_active`：同一個應用只能有一筆 `queued`／`running`）、`test_cases`（unique `(app_version_id, fingerprint)`）、`test_results`（unique `(qa_run_id, test_case_id)`）；`agents` 的 A09 改為已實作、啟用。`app_versions.qa_status`（0025）由這一版起寫入。不建 DB 角色（QA schema 的角色由 runtime 在執行時建立與刪除） |
+| `0029` | 應用對外 API 金鑰與呼叫紀錄（P6-d2 #67；新增 2 張表）：`app_api_keys`（unique `key_hash`）、`app_api_calls`；`runtime` 角色對 `app_api_keys` 的欄位層級 SELECT 與 `last_used_at` 的 UPDATE、對 `app_api_calls` 的欄位層級 INSERT |
 
 ```mermaid
 erDiagram
@@ -102,6 +103,10 @@ erDiagram
     roles |o--o{ app_role_assignments : "platform_role_code"
     applications ||--|| app_repositories : "application_id"
     applications ||--o{ app_secrets : "application_id"
+    applications ||--o{ app_api_keys : "application_id"
+    users |o--o{ app_api_keys : "created_by／revoked_by（SET NULL）"
+    app_api_keys ||--o{ app_api_calls : "key_id"
+    applications ||--o{ app_api_calls : "application_id"
     users |o--o{ app_secrets : "updated_by"
     users |o--o{ app_versions : "created_by"
     users |o--o{ deployments : "deployed_by"
@@ -598,6 +603,42 @@ CHECK：`user_id`、`department_id`、`platform_role_code` 恰好一個有值。
 | `name` | varchar(64) | NOT NULL，CHECK `^[A-Z][A-Z0-9_]{1,63}$`（保留名稱由 API 擋：`JB_ONE_*`、`DATABASE_URL`、`APP_DB_SCHEMA`、`API_SERVICE_URL`、`PORT`） |
 | `value_ciphertext` | text | NOT NULL；Fernet 密文（金鑰 `SECRETS_ENCRYPTION_KEY`）。只有部署時的 worker 解密，再加密後交給 sandbox-worker 注入 container |
 | `updated_by` | uuid | 可 NULL，FK → `users.id`（SET NULL），索引 |
+
+## app_api_keys（0029）
+
+應用對外 API 的金鑰（P6-d2 #67）。只存雜湊與前綴，明文只在建立的回應出現一次；撤銷是軟刪除。runtime 以欄位層級 SELECT 驗證金鑰、只能更新 `last_used_at`（見 SECURITY.md「應用 API 金鑰」）。
+
+| 欄位 | 型別 | 限制 |
+|---|---|---|
+| `application_id` | uuid | NOT NULL，FK → `applications.id`（CASCADE）；索引 `(application_id, environment, created_at)` |
+| `environment` | varchar(20) | NOT NULL，只能是 `test`／`production` |
+| `name` | varchar(100) | NOT NULL，用途說明 |
+| `key_prefix` | varchar(24) | NOT NULL，金鑰前 17 字元（例如 `jbk_test_AbCd1234`），畫面辨識用 |
+| `key_hash` | varchar(64) | NOT NULL，unique，CHECK 長度 64；金鑰的 SHA-256（十六進位） |
+| `permissions` | jsonb | NOT NULL，預設 `[]`；權限碼陣列（`<實體>:<動作>`） |
+| `rate_limit_per_minute` | integer | NOT NULL，預設 60，CHECK 1～3000 |
+| `expires_at` | timestamptz | 可 NULL（不過期） |
+| `created_by` | uuid | 可 NULL，FK → `users.id`（SET NULL），索引；金鑰寫入的記錄以他為建立者，NULL 或停用時金鑰 401 |
+| `revoked_at` | timestamptz | 可 NULL；有值＝已撤銷 |
+| `revoked_by` | uuid | 可 NULL，FK → `users.id`（SET NULL），索引 |
+| `last_used_at` | timestamptz | 可 NULL；runtime 批次更新（只算認證通過的呼叫） |
+
+## app_api_calls（0029）
+
+用 API 金鑰呼叫資料 API 的紀錄（P6-d2 #67），runtime 以佇列批次寫入（只有 INSERT 權限）；保留 `API_CALL_RETENTION_DAYS` 天，ops-worker 每小時清除。沒有 `created_at`／`updated_at`。
+
+| 欄位 | 型別 | 限制 |
+|---|---|---|
+| `key_id` | uuid | NOT NULL，FK → `app_api_keys.id`（CASCADE）；索引 `(key_id, occurred_at)` |
+| `application_id` | uuid | NOT NULL，FK → `applications.id`（CASCADE）；從金鑰複製，索引 `(application_id, environment, occurred_at)` |
+| `environment` | varchar(20) | NOT NULL，`test`／`production`（金鑰的環境） |
+| `occurred_at` | timestamptz | NOT NULL，請求開始時間；索引（保留期限清除用） |
+| `method` | varchar(10) | NOT NULL |
+| `path` | varchar(500) | NOT NULL，不含 query string |
+| `status` | integer | NOT NULL，回應狀態碼（含 401、403、429） |
+| `duration_ms` | integer | NOT NULL |
+| `source_ip` | varchar(45) | 可 NULL；Nginx 之後的真實來源 IP |
+| `request_id` | varchar(128) | 可 NULL；`X-Request-ID` |
 
 ## code_services（0011）
 

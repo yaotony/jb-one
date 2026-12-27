@@ -296,10 +296,12 @@ Metadata Runtime（#82）不用平台擁有者帳號連線，而是用兩個受�
 | `users` | 全部 | R，僅限欄位 `id`、`employee_no`、`username`、`email`、`department_id`、`status`、`created_at`、`updated_at`（**不含** `password_hash`、`external_subject`、`auth_provider`、`password_login_enabled`、`last_login_at`） | — |
 | `event_outbox`（P6-a2 #68，migration 0028） | 全部（擁有者，不受 RLS 限制） | **只有 INSERT**，欄位限 `id`、`event_type`、`occurred_at`、`project_id`、`actor_user_id`、`payload`、`target_flow_id`；Row Level Security 只放行 `record.*`／`approval.*`、`project_id` 屬於某個應用、`target_flow_id` 是 NULL 或同 Project 同型別的 active 流程。沒有 SELECT／UPDATE／DELETE | — |
 | `automation_flows` | 全部 | R，僅限欄位 `id`、`project_id`、`trigger_event_type`、`status`、`created_at`（寫流程副本用） | — |
+| `app_api_keys`（P6-d2 #67，migration 0029） | 全部 | R，僅限欄位 `id`、`application_id`、`environment`、`name`、`key_prefix`、`key_hash`、`permissions`、`rate_limit_per_minute`、`expires_at`、`revoked_at`、`created_by`、`last_used_at`（金鑰認證）；**UPDATE 只限 `last_used_at`**。不能新增、刪除金鑰，改不了權限碼、速率、到期與撤銷狀態 | — |
+| `app_api_calls`（P6-d2 #67，migration 0029） | 全部 | **只有 INSERT**，欄位限 `key_id`、`application_id`、`environment`、`occurred_at`、`method`、`path`、`status`、`duration_ms`、`source_ip`、`request_id`；沒有 SELECT／UPDATE／DELETE（看不到、也刪不了呼叫紀錄；保留期限由 ops-worker 以平台帳號清除） | — |
 | `app_repositories`（加密的 Agent token） | 全部 | — | — |
 | `audit_logs`、`llm_calls` | 全部 | — | — |
 | 其他平台表 | 全部 | — | — |
-| 寫入任何平台表 | 是 | 只有 `event_outbox` 的 INSERT（上列；應用事件，ADR-0021） | 否 |
+| 寫入任何平台表 | 是 | 只有 `event_outbox`、`app_api_calls` 的 INSERT 與 `app_api_keys.last_used_at` 的 UPDATE（上列） | 否 |
 | `CREATE SCHEMA`（資料庫層級 `CREATE`） | 是 | 否 | **是**（部署時建 `app_<code>_test`、`app_<code>` schema，#82、P5-e1；QA 執行前建 `app_<code>_qa`，P5-b1） |
 | `CREATEROLE` | 是（superuser） | 否 | **是**（部署時建應用角色，#82） |
 | 屬性 | **superuser（已知風險）** | LOGIN、NOINHERIT，其餘皆無 | LOGIN、NOINHERIT、CREATEROLE，其餘皆無 |
@@ -409,6 +411,21 @@ QA 不跑在 Project Owner 試用的 `app_<code>_test`，而是跑在**每次重
 - **Secret**：`N8N_ENCRYPTION_KEY`、`N8N_DB_PASSWORD`、`N8N_WEBHOOK_SECRET` 由 `.env` 注入，compose 缺值拒絕啟動；
   webhook secret 在環境變數層只給一次性的 `n8n-import`（套進驗章節點），n8n 主容器的環境變數沒有它（但平台啟用流程時會把它寫進 workflow 定義，見下方「自動化流程」與風險表）；
   `N8N_API_KEY`（P6-b 起使用）也只從環境變數讀取。
+
+### 應用 API 金鑰（P6-d2 #67）
+
+外部系統呼叫應用資料 API（runtime 的 `entities/{entity}/records`）的憑證。規格見 API_SPEC.md「應用對外 API 金鑰、呼叫紀錄與 OpenAPI」。
+
+- **產生與儲存**：`jbk_<test|prod>_` 加 `secrets.token_urlsafe(32)`（256 bits）。資料庫只存 SHA-256 雜湊（`app_api_keys.key_hash`，unique）與前 17 字元（`key_prefix`，畫面辨識用）。金鑰本身是高熵隨機值，不加鹽的 SHA-256 查表即可（與 refresh token 相同），不需要 bcrypt 之類的慢雜湊；資料庫外洩也無法還原金鑰。
+- **只顯示一次**：明文只出現在 `POST /applications/{id}/api-keys` 的回應；列表、稽核（`api_key.created` 只有前綴）、日誌、呼叫紀錄都沒有。前端只放在元件 state，關閉後清掉，不寫 localStorage、URL。遺失只能撤銷後重建。
+- **誰能管理**：Project owner 或 `applications.manage`（沿用應用管理權，不另設權限碼）；建立、撤銷寫稽核。每個應用每個環境最多 20 把有效金鑰。
+- **權限碼與範圍**：金鑰只能做 `<實體>:<動作>` 列出的事，而且只能核發 DSL 至少一個角色有的組合；請求時再和目前版本的 DSL 取交集。金鑰不是人，有權限碼就是該動作的 `all` 範圍——**一把 `<實體>:read` 金鑰讀得到該實體在這個環境的全部記錄**，這是建立時要想清楚的事（介面上按實體與動作勾選，預設不勾）。金鑰不能呼叫 manifest、簽核、待簽、Dashboard、名錄，不會是核准人，也不能用在 QA 環境。
+- **環境隔離**：金鑰綁定一個應用的一個環境；測試金鑰打正式環境（或反過來）一律 401，前綴 `jbk_test_`／`jbk_prod_` 讓人一眼分辨。
+- **代表誰寫入**：寫入的 `created_by`、異動紀錄的操作人、事件的 actor 是建立金鑰的人，異動紀錄的 `comment` 註明是哪一把金鑰；呼叫紀錄另外記錄金鑰、來源 IP、Request ID。建立者停用或被刪除後金鑰一律 401（要由其他管理者重建）。
+- **撤銷與過期立即生效**：runtime 每次請求都查資料庫（不快取金鑰），撤銷或過期後的下一個請求就是 401。
+- **速率限制**：每把金鑰 `rate_limit_per_minute`（1～3000，預設 60），Redis 滑動視窗（`api_keys/rate_limit.py`），超過 429＋`Retry-After`。Redis 不可用時放行（fail-open，記 warning），外層還有 Nginx 依來源 IP 的限流。
+- **輪替**：建立新金鑰 → 外部系統換上新金鑰 → 從呼叫紀錄確認舊金鑰已經沒有呼叫（`last_used_at` 停止更新）→ 撤銷舊金鑰。建議都設定到期時間（介面預設 90 天，最長兩年）；人員異動時檢查他建立的金鑰。
+- **runtime 的資料庫權限**：`app_api_keys` 只能讀認證需要的欄位與更新 `last_used_at`，`app_api_calls` 只能 INSERT（見〈資料庫角色矩陣〉）；runtime 被攻破也改不了金鑰權限、刪不了呼叫紀錄。
 
 ### 外部連線憑證（Phase 6，#61）
 
@@ -529,7 +546,8 @@ QA 不跑在 Project Owner 試用的 `app_<code>_test`，而是跑在**每次重
 | HTTPS 與反向代理 | **已處理（P5-e1）**：prod 組合的 Nginx 終結 TLS（1.2／1.3、HSTS）、只有它發布 80／443，見〈Nginx 反向代理〉。剩下：憑證由維運放在主機並負責更新（更新後要 restart nginx）；web image 建置時要把 `NEXT_PUBLIC_API_URL`、`NEXT_PUBLIC_RUNTIME_URL` 設成對外 https origin；內部服務之間（compose 網路內）仍是明文 http | 上線時依 `infrastructure/nginx/README.md` 部署並跑 `security-recheck.sh --nginx-conf` |
 | 反向代理後的來源 IP | **已處理（P5-e1）**：`X-Forwarded-For` 覆寫成 `$remote_addr`，nginx 在 `edge` 網路固定位址 `NGINX_EDGE_IP`，api 與 runtime 的 `FORWARDED_ALLOW_IPS` 只信任它。剩下：改子網或位址要兩個變數一起改，否則稽核 IP 會變成 Nginx 的位址；公司 NAT 後面的大量使用者會共用同一個 IP（影響限流） | 上線後實測稽核 IP 是用戶端 IP |
 | 測試環境的應用角色同時是表的擁有者與請求角色 | **正式環境已拆分（P5-e1，ADR-0020），測試環境維持現狀（owner 決定）**：測試環境請求處理若有 SQL 注入，攻擊者能對該應用的測試 schema 做 DDL；影響範圍限於單一應用的測試 schema（資料可重設），見〈Metadata Runtime 的資料隔離與內部介面〉 | 不處理（owner 決定）；之後若測試資料也變得重要再評估 |
-| runtime 沒有自己的 rate limit | **正式環境已在 Nginx 限流（P5-e1）**：`/runtime/` 每個來源 IP 每秒 50 次（burst 100）。剩下：runtime 本身沒有限流（直接連 `127.0.0.1:8001` 或內部網路不受限），也沒有以使用者為單位的限流；持有效 token 的人仍可在 Nginx 額度內連續呼叫 | 有需要時在 runtime 加以使用者為單位的限流 |
+| 應用 API 金鑰（P6-d2 #67） | 金鑰權限碼是實體層級的 `all` 範圍（沒有資料列範圍），讀取權限碼等於整個實體在該環境的資料；金鑰以建立者的身分寫入，建立者停用後金鑰失效（整合會中斷）；速率限制在 Redis 故障時放行；呼叫紀錄在 runtime 記憶體佇列，異常結束時最多遺失幾秒的紀錄；沒有 IP 白名單；金鑰外洩只能靠撤銷與呼叫紀錄追查 | 視需要加：金鑰的 IP 白名單、欄位或資料列層級的金鑰範圍、建立者以外的「服務帳號」身分、到期前通知 |
+| runtime 沒有自己的 rate limit | **正式環境已在 Nginx 限流（P5-e1）**：`/runtime/` 每個來源 IP 每秒 50 次（burst 100）；**API 金鑰另有每把金鑰的限流（P6-d2 #67）**。剩下：使用平台 token 的請求在 runtime 本身沒有限流（直接連 `127.0.0.1:8001` 或內部網路不受限），也沒有以使用者為單位的限流；持有效 token 的人仍可在 Nginx 額度內連續呼叫 | 有需要時在 runtime 加以使用者為單位的限流 |
 | runtime 可寫平台 `event_outbox` | **P6-a2（#68，ADR-0021）決定**：runtime 在應用交易裡直接寫平台 `event_outbox`，由 event-dispatcher 投遞（重送、退避、告警沿用 #69）。`runtime` 因此第一次有平台表的寫入權限：只限 `event_outbox` 的欄位層級 INSERT，RLS 只放行 `record.*`／`approval.*`、應用 Project、同 Project 的 active 流程副本。剩下：runtime 被攻破時仍能為任何「有應用的 Project」灌入大量 `record.*`／`approval.*` 假事件（會送到 n8n、可能寄出通知）；RLS 依賴平台擁有者是 superuser／表擁有者（不受 RLS 限制），之後拆出 api／worker 的受限帳號（非擁有者）時要為它們另加 policy，否則投遞程序讀不到事件 | 之後若要再收緊：為 runtime 寫入加速率限制或改走 SECURITY DEFINER 函式；拆帳號時一併處理 policy |
 | 測試環境的應用事件也會送出 | 測試環境的 `record.*`／`approval.*` 和正式環境一樣進 outbox 並送到 n8n（payload 帶 `environment`，主旨標「測試環境」）；流程沒有過濾環境時，測試資料的通知會寄到真人（核准人、申請人）。平台層的 `NOTIFICATIONS_REDIRECT_TO`／`NOTIFICATIONS_ALLOWLIST` 是整個平台一起改寄，不分應用環境 | 待 owner 決定是否預設只送正式環境、或讓流程依環境過濾（`PHASE_6_REPORT.md`） |
 | 內部介面密鑰可查任何使用者的待簽 | `RUNTIME_INTERNAL_SECRET` 同時開放部署、重設測試資料與 `users/{id}/inbox`，沒有分權；密鑰在 api、worker、runtime 三個服務的環境變數 | 之後視需要把內部介面依用途拆成不同密鑰或改用服務身分 |

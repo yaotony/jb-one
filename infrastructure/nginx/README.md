@@ -66,6 +66,16 @@ Nginx 比對前會正規化網址（合併 `//`、解 `%XX`、處理 `./`），�
 - **限流**（每個來源 IP，超過回 429）：`/runtime/` 每秒 50 次（burst 100）；登入、refresh、SSO
   登入與回呼每分鐘 30 次（burst 20）。api 本身另有每個 IP／帳號的登入限流。公司 NAT 後面大量使用者
   共用同一個 IP 時，請依實際流量調高 `nginx.conf` 的 `rate`／`burst`。
+- **應用 API 金鑰（P6-d2 #67）**：外部系統用 `Authorization: Bearer jbk_…` 呼叫
+  `/runtime/prod/apps/{code}/entities/...`（或 `/runtime/test/...`），走的就是上面的 `/runtime/`
+  location：Nginx 原樣轉送 `Authorization` header，**不需要另外設定**。限流分兩層：
+  - Nginx：依**來源 IP**，擋單一來源的洪水（不分金鑰、平台 token）；Nginx 的 429 是它自己的錯誤頁，
+    不是 JSON，也沒有 `Retry-After`。
+  - runtime：依**金鑰**，Redis 滑動視窗，每把金鑰的 `rate_limit_per_minute`（1～3000），超過回
+    JSON 的 429 `RATE_LIMITED` 並帶 `Retry-After`、`X-RateLimit-Limit`、`X-RateLimit-Remaining`。
+    Redis 故障時放行，靠 Nginx 這一層兜底。
+  - 金鑰速率上限 3000 次／分（＝ Nginx 每秒 50 次）：同一個來源 IP 的所有呼叫加起來超過 Nginx 的
+    額度時，先被 Nginx 擋。整合流量大的來源要同時調高 `nginx.conf` 的 `rate`／`burst`。
 - **TLS**：TLS 1.2／1.3、HSTS（一年）、`X-Content-Type-Options: nosniff`。
 - **上傳大小**：`client_max_body_size 25m`（附件與知識文件上限 20 MB）。
 - **container 加固**：`nginxinc/nginx-unprivileged` 固定版本、uid 101、`read_only`（暫存都在 tmpfs

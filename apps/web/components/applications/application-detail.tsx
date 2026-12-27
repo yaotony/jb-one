@@ -15,6 +15,7 @@ import { describeFailure } from "@/lib/projects-api";
 import { cn } from "@/lib/utils";
 
 import { applicationStatusLabel } from "./application-status";
+import { ApplicationApi } from "./application-api";
 import { ApplicationDeployments } from "./application-deployments";
 import { ApplicationOverview } from "./application-overview";
 import { ApplicationReleases } from "./application-releases";
@@ -32,13 +33,14 @@ const TABS = [
   { id: "tests", label: "測試" },
   { id: "releases", label: "發布" },
   { id: "roles", label: "應用角色指派" },
+  { id: "api", label: "API" },
   /** 只有 `app_secrets.manage` 看得到 */
   { id: "secrets", label: "憑證設定" },
 ] as const;
 
 type TabId = (typeof TABS)[number]["id"];
 
-/** 應用明細：概覽、版本、部署紀錄、測試（QA）、發布、應用角色指派分頁，加上有 `app_secrets.manage` 才看得到的憑證設定（頁內切換）。 */
+/** 應用明細：概覽、版本、部署紀錄、測試（QA）、發布、應用角色指派、API（OpenAPI 文件、API 金鑰與呼叫紀錄；`?tab=api` 可直接開啟）分頁，加上有 `app_secrets.manage` 才看得到的憑證設定（頁內切換）。 */
 export function ApplicationDetail({
   applicationId,
   pollIntervalMs,
@@ -182,6 +184,7 @@ export function ApplicationDetail({
         ) : null}
         {tab === "releases" ? <ApplicationReleases application={application} onRolledBack={onDeployed} /> : null}
         {tab === "roles" ? <ApplicationRoles applicationId={application.id} /> : null}
+        {tab === "api" ? <ApplicationApi application={application} /> : null}
         {tab === "secrets" ? <ApplicationSecrets applicationId={application.id} /> : null}
       </div>
     </>

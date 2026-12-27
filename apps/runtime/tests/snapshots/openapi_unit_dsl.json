@@ -1,0 +1,2165 @@
+{
+  "components": {
+    "responses": {
+      "Error401": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        },
+        "description": "API 金鑰無效、已撤銷、已過期、不屬於這個應用或環境，或建立金鑰的使用者已停用"
+      },
+      "Error403": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        },
+        "description": "金鑰沒有這個動作的權限碼"
+      },
+      "Error404": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        },
+        "description": "實體或記錄不存在（不在範圍內的記錄也回 404）"
+      },
+      "Error409": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        },
+        "description": "記錄目前的簽核狀態不可修改或刪除"
+      },
+      "Error422": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        },
+        "description": "資料驗證失敗；`details` 逐一列出 `{field, code, message}`"
+      },
+      "Error429": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        },
+        "description": "超過金鑰的速率限制；`Retry-After` 是幾秒後可以重試",
+        "headers": {
+          "Retry-After": {
+            "description": "幾秒後可以重試",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "DeletedRecord": {
+        "properties": {
+          "deleted_at": {
+            "description": "軟刪除的時間；實體不做軟刪除時是 null",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "deleted_at"
+        ],
+        "type": "object"
+      },
+      "Error": {
+        "properties": {
+          "error": {
+            "properties": {
+              "code": {
+                "examples": [
+                  "VALIDATION_ERROR"
+                ],
+                "type": "string"
+              },
+              "details": {
+                "items": {
+                  "properties": {
+                    "code": {
+                      "type": "string"
+                    },
+                    "field": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "message",
+              "details"
+            ],
+            "type": "object"
+          },
+          "success": {
+            "const": false
+          }
+        },
+        "required": [
+          "success",
+          "error"
+        ],
+        "type": "object"
+      },
+      "HistoryEntry": {
+        "properties": {
+          "action": {
+            "examples": [
+              "create",
+              "update",
+              "delete"
+            ],
+            "type": "string"
+          },
+          "actor": {
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "changes": {
+            "items": {
+              "properties": {
+                "field": {
+                  "type": "string"
+                },
+                "from": {},
+                "from_display": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "to": {},
+                "to_display": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "comment": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "from_state": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "integer"
+          },
+          "step": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "to_state": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "transition": {
+            "type": [
+              "object",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "ItemCreate": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "description": "時間（ISO 8601，必須含時區）",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "by": {
+            "description": "指定人",
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "bydept": {
+            "description": "指定部門",
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "code": {
+            "description": "代碼",
+            "maxLength": 8,
+            "pattern": "^[A-Z]{2}-[0-9]+$",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "day": {
+            "description": "日",
+            "format": "date",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "dept": {
+            "description": "部門",
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "due": {
+            "description": "到期日",
+            "format": "date",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "flag": {
+            "description": "旗標",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "free": {
+            "description": "整數",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "kind": {
+            "description": "種類（a＝甲、b＝乙）",
+            "enum": [
+              "a",
+              "b",
+              null
+            ],
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "description": "名稱",
+            "maxLength": 60,
+            "type": "string"
+          },
+          "note": {
+            "description": "備註",
+            "maxLength": 20,
+            "minLength": 2,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ok": {
+            "description": "是否",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "order": {
+            "description": "順序",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "owner": {
+            "description": "負責人",
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pair_a": {
+            "description": "組合甲",
+            "maxLength": 255,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pair_b": {
+            "description": "組合乙",
+            "maxLength": 255,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "parent": {
+            "description": "上層（參照 item 的記錄 id）",
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "price": {
+            "description": "單價",
+            "format": "decimal",
+            "maximum": 1000.0,
+            "minimum": 0.0,
+            "type": [
+              "number",
+              "string",
+              "null"
+            ],
+            "x-jb-scale": 2
+          },
+          "prio": {
+            "description": "優先（a＝甲、b＝乙）",
+            "enum": [
+              "a",
+              "b",
+              null
+            ],
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "qty": {
+            "description": "數量",
+            "format": "int64",
+            "maximum": 10,
+            "minimum": 1,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "ratio": {
+            "description": "比率",
+            "format": "decimal",
+            "type": [
+              "number",
+              "string",
+              "null"
+            ],
+            "x-jb-scale": 2
+          },
+          "stamp": {
+            "description": "戳記（ISO 8601，必須含時區）",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "uniq": {
+            "description": "唯一",
+            "maxLength": 255,
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "ItemRecord": {
+        "description": "項目",
+        "properties": {
+          "actions": {
+            "description": "這把金鑰對這筆記錄還能做的動作",
+            "items": {
+              "enum": [
+                "update",
+                "delete"
+              ],
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "display": {
+            "properties": {
+              "by": {
+                "description": "顯示名稱（看不到時是 null）",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "bydept": {
+                "description": "顯示名稱（看不到時是 null）",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "created_by": {
+                "description": "顯示名稱（看不到時是 null）",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "created_department_id": {
+                "description": "顯示名稱（看不到時是 null）",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "dept": {
+                "description": "顯示名稱（看不到時是 null）",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "owner": {
+                "description": "顯示名稱（看不到時是 null）",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "parent": {
+                "description": "顯示名稱（看不到時是 null）",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "values": {
+            "$ref": "#/components/schemas/ItemValues"
+          }
+        },
+        "required": [
+          "id",
+          "values",
+          "display",
+          "actions"
+        ],
+        "type": "object"
+      },
+      "ItemUpdate": {
+        "additionalProperties": false,
+        "description": "只送要改的欄位；必填欄位不可改成 null",
+        "minProperties": 1,
+        "properties": {
+          "at": {
+            "description": "時間（ISO 8601，必須含時區）",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "by": {
+            "description": "指定人",
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "bydept": {
+            "description": "指定部門",
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "code": {
+            "description": "代碼",
+            "maxLength": 8,
+            "pattern": "^[A-Z]{2}-[0-9]+$",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "day": {
+            "description": "日",
+            "format": "date",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "dept": {
+            "description": "部門",
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "due": {
+            "description": "到期日",
+            "format": "date",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "flag": {
+            "description": "旗標",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "free": {
+            "description": "整數",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "kind": {
+            "description": "種類（a＝甲、b＝乙）",
+            "enum": [
+              "a",
+              "b",
+              null
+            ],
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "description": "名稱",
+            "maxLength": 60,
+            "type": "string"
+          },
+          "note": {
+            "description": "備註",
+            "maxLength": 20,
+            "minLength": 2,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ok": {
+            "description": "是否",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "order": {
+            "description": "順序",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "owner": {
+            "description": "負責人",
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pair_a": {
+            "description": "組合甲",
+            "maxLength": 255,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pair_b": {
+            "description": "組合乙",
+            "maxLength": 255,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "parent": {
+            "description": "上層（參照 item 的記錄 id）",
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "price": {
+            "description": "單價",
+            "format": "decimal",
+            "maximum": 1000.0,
+            "minimum": 0.0,
+            "type": [
+              "number",
+              "string",
+              "null"
+            ],
+            "x-jb-scale": 2
+          },
+          "prio": {
+            "description": "優先（a＝甲、b＝乙）",
+            "enum": [
+              "a",
+              "b",
+              null
+            ],
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "qty": {
+            "description": "數量",
+            "format": "int64",
+            "maximum": 10,
+            "minimum": 1,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "ratio": {
+            "description": "比率",
+            "format": "decimal",
+            "type": [
+              "number",
+              "string",
+              "null"
+            ],
+            "x-jb-scale": 2
+          },
+          "stamp": {
+            "description": "戳記（ISO 8601，必須含時區）",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "uniq": {
+            "description": "唯一",
+            "maxLength": 255,
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "ItemValues": {
+        "properties": {
+          "at": {
+            "description": "時間",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "by": {
+            "description": "指定人",
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "bydept": {
+            "description": "指定部門",
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "code": {
+            "description": "代碼",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_at": {
+            "description": "建立時間（UTC）",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_by": {
+            "description": "建立者的使用者 id（用 API 金鑰新增時是建立金鑰的人）",
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_department_id": {
+            "description": "建立者當時的部門 id",
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "day": {
+            "description": "日",
+            "format": "date",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "dept": {
+            "description": "部門",
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "due": {
+            "description": "到期日",
+            "format": "date",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "flag": {
+            "description": "旗標",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "free": {
+            "description": "整數",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "kind": {
+            "description": "種類（a＝甲、b＝乙）",
+            "enum": [
+              "a",
+              "b",
+              null
+            ],
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "description": "名稱",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "note": {
+            "description": "備註",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ok": {
+            "description": "是否",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "order": {
+            "description": "順序",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "owner": {
+            "description": "負責人",
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pair_a": {
+            "description": "組合甲",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pair_b": {
+            "description": "組合乙",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "parent": {
+            "description": "上層（參照 item 的記錄 id）",
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "price": {
+            "description": "單價",
+            "format": "decimal",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-jb-scale": 2
+          },
+          "prio": {
+            "description": "優先（a＝甲、b＝乙）",
+            "enum": [
+              "a",
+              "b",
+              null
+            ],
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "qty": {
+            "description": "數量",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "ratio": {
+            "description": "比率",
+            "format": "decimal",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-jb-scale": 2
+          },
+          "stamp": {
+            "description": "戳記",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "description": "簽核狀態代碼（實體有簽核流程時才有值）",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "uniq": {
+            "description": "唯一",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "updated_at": {
+            "description": "最後更新時間（UTC）",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "name",
+          "note",
+          "qty",
+          "free",
+          "price",
+          "ratio",
+          "ok",
+          "due",
+          "at",
+          "kind",
+          "owner",
+          "dept",
+          "parent",
+          "order",
+          "code",
+          "prio",
+          "by",
+          "bydept",
+          "stamp",
+          "day",
+          "flag",
+          "uniq",
+          "pair_a",
+          "pair_b",
+          "state",
+          "created_by",
+          "created_department_id",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "PageMeta": {
+        "properties": {
+          "page": {
+            "type": "integer"
+          },
+          "page_size": {
+            "type": "integer"
+          },
+          "total": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "page",
+          "page_size",
+          "total"
+        ],
+        "type": "object"
+      }
+    },
+    "securitySchemes": {
+      "ApiKey": {
+        "bearerFormat": "jbk_<test|prod>_…",
+        "description": "應用程式中心 › API 分頁建立的金鑰（只在建立時顯示一次）",
+        "scheme": "bearer",
+        "type": "http"
+      }
+    }
+  },
+  "info": {
+    "description": "由應用 DSL 第 7 版產生。用 `Authorization: Bearer <API 金鑰>` 呼叫；金鑰只能用在建立時指定的環境，權限碼決定能呼叫哪些操作，超過金鑰的速率限制回 429（帶 `Retry-After`）。",
+    "title": "示範應用 資料 API（正式環境）",
+    "version": "v7"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/entities/item/records": {
+      "get": {
+        "description": "需要權限碼 `item:read`。",
+        "operationId": "list_item",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "page",
+            "schema": {
+              "default": 1,
+              "maximum": 1000000,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "page_size",
+            "schema": {
+              "default": 20,
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "排序欄位，`-` 開頭為遞減；預設 `-created_at`",
+            "in": "query",
+            "name": "sort",
+            "schema": {
+              "enum": [
+                "name",
+                "note",
+                "qty",
+                "free",
+                "price",
+                "ratio",
+                "ok",
+                "due",
+                "at",
+                "kind",
+                "owner",
+                "dept",
+                "parent",
+                "order",
+                "code",
+                "prio",
+                "by",
+                "bydept",
+                "stamp",
+                "day",
+                "flag",
+                "uniq",
+                "pair_a",
+                "pair_b",
+                "state",
+                "created_by",
+                "created_department_id",
+                "created_at",
+                "updated_at",
+                "-name",
+                "-note",
+                "-qty",
+                "-free",
+                "-price",
+                "-ratio",
+                "-ok",
+                "-due",
+                "-at",
+                "-kind",
+                "-owner",
+                "-dept",
+                "-parent",
+                "-order",
+                "-code",
+                "-prio",
+                "-by",
+                "-bydept",
+                "-stamp",
+                "-day",
+                "-flag",
+                "-uniq",
+                "-pair_a",
+                "-pair_b",
+                "-state",
+                "-created_by",
+                "-created_department_id",
+                "-created_at",
+                "-updated_at"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "搜尋 `name`（不分大小寫、部分符合）",
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "maxLength": 200,
+              "type": "string"
+            }
+          },
+          {
+            "description": "等於；同一個參數給多次是「其中之一」",
+            "explode": true,
+            "in": "query",
+            "name": "filter[name]",
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "style": "form"
+          },
+          {
+            "description": "包含（不分大小寫）",
+            "in": "query",
+            "name": "filter[name][contains]",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "等於；同一個參數給多次是「其中之一」",
+            "explode": true,
+            "in": "query",
+            "name": "filter[note]",
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "style": "form"
+          },
+          {
+            "description": "包含（不分大小寫）",
+            "in": "query",
+            "name": "filter[note][contains]",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "等於；同一個參數給多次是「其中之一」",
+            "explode": true,
+            "in": "query",
+            "name": "filter[qty]",
+            "schema": {
+              "items": {
+                "format": "int64",
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            "style": "form"
+          },
+          {
+            "description": "大於等於",
+            "in": "query",
+            "name": "filter[qty][gte]",
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "小於等於",
+            "in": "query",
+            "name": "filter[qty][lte]",
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "等於；同一個參數給多次是「其中之一」",
+            "explode": true,
+            "in": "query",
+            "name": "filter[free]",
+            "schema": {
+              "items": {
+                "format": "int64",
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            "style": "form"
+          },
+          {
+            "description": "大於等於",
+            "in": "query",
+            "name": "filter[free][gte]",
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "小於等於",
+            "in": "query",
+            "name": "filter[free][lte]",
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "等於；同一個參數給多次是「其中之一」",
+            "explode": true,
+            "in": "query",
+            "name": "filter[price]",
+            "schema": {
+              "items": {
+                "format": "decimal",
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "style": "form"
+          },
+          {
+            "description": "大於等於",
+            "in": "query",
+            "name": "filter[price][gte]",
+            "schema": {
+              "format": "decimal",
+              "type": "string"
+            }
+          },
+          {
+            "description": "小於等於",
+            "in": "query",
+            "name": "filter[price][lte]",
+            "schema": {
+              "format": "decimal",
+              "type": "string"
+            }
+          },
+          {
+            "description": "等於；同一個參數給多次是「其中之一」",
+            "explode": true,
+            "in": "query",
+            "name": "filter[ratio]",
+            "schema": {
+              "items": {
+                "format": "decimal",
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "style": "form"
+          },
+          {
+            "description": "大於等於",
+            "in": "query",
+            "name": "filter[ratio][gte]",
+            "schema": {
+              "format": "decimal",
+              "type": "string"
+            }
+          },
+          {
+            "description": "小於等於",
+            "in": "query",
+            "name": "filter[ratio][lte]",
+            "schema": {
+              "format": "decimal",
+              "type": "string"
+            }
+          },
+          {
+            "description": "等於；同一個參數給多次是「其中之一」",
+            "explode": true,
+            "in": "query",
+            "name": "filter[ok]",
+            "schema": {
+              "items": {
+                "enum": [
+                  "true",
+                  "false"
+                ],
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "style": "form"
+          },
+          {
+            "description": "等於；同一個參數給多次是「其中之一」",
+            "explode": true,
+            "in": "query",
+            "name": "filter[due]",
+            "schema": {
+              "items": {
+                "format": "date",
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "style": "form"
+          },
+          {
+            "description": "大於等於",
+            "in": "query",
+            "name": "filter[due][gte]",
+            "schema": {
+              "format": "date",
+              "type": "string"
+            }
+          },
+          {
+            "description": "小於等於",
+            "in": "query",
+            "name": "filter[due][lte]",
+            "schema": {
+              "format": "date",
+              "type": "string"
+            }
+          },
+          {
+            "description": "等於；同一個參數給多次是「其中之一」",
+            "explode": true,
+            "in": "query",
+            "name": "filter[at]",
+            "schema": {
+              "items": {
+                "format": "date-time",
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "style": "form"
+          },
+          {
+            "description": "大於等於",
+            "in": "query",
+            "name": "filter[at][gte]",
+            "schema": {
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          {
+            "description": "小於等於",
+            "in": "query",
+            "name": "filter[at][lte]",
+            "schema": {
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          {
+            "description": "等於；同一個參數給多次是「其中之一」",
+            "explode": true,
+            "in": "query",
+            "name": "filter[kind]",
+            "schema": {
+              "items": {
+                "enum": [
+                  "a",
+                  "b"
+                ],
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "style": "form"
+          },
+          {
+            "description": "等於；同一個參數給多次是「其中之一」",
+            "explode": true,
+            "in": "query",
+            "name": "filter[owner]",
+            "schema": {
+              "items": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "style": "form"
+          },
+          {
+            "description": "等於；同一個參數給多次是「其中之一」",
+            "explode": true,
+            "in": "query",
+            "name": "filter[dept]",
+            "schema": {
+              "items": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "style": "form"
+          },
+          {
+            "description": "等於；同一個參數給多次是「其中之一」",
+            "explode": true,
+            "in": "query",
+            "name": "filter[parent]",
+            "schema": {
+              "items": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "style": "form"
+          },
+          {
+            "description": "等於；同一個參數給多次是「其中之一」",
+            "explode": true,
+            "in": "query",
+            "name": "filter[order]",
+            "schema": {
+              "items": {
+                "format": "int64",
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            "style": "form"
+          },
+          {
+            "description": "大於等於",
+            "in": "query",
+            "name": "filter[order][gte]",
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "小於等於",
+            "in": "query",
+            "name": "filter[order][lte]",
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "等於；同一個參數給多次是「其中之一」",
+            "explode": true,
+            "in": "query",
+            "name": "filter[code]",
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "style": "form"
+          },
+          {
+            "description": "包含（不分大小寫）",
+            "in": "query",
+            "name": "filter[code][contains]",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "等於；同一個參數給多次是「其中之一」",
+            "explode": true,
+            "in": "query",
+            "name": "filter[prio]",
+            "schema": {
+              "items": {
+                "enum": [
+                  "a",
+                  "b"
+                ],
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "style": "form"
+          },
+          {
+            "description": "等於；同一個參數給多次是「其中之一」",
+            "explode": true,
+            "in": "query",
+            "name": "filter[by]",
+            "schema": {
+              "items": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "style": "form"
+          },
+          {
+            "description": "等於；同一個參數給多次是「其中之一」",
+            "explode": true,
+            "in": "query",
+            "name": "filter[bydept]",
+            "schema": {
+              "items": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "style": "form"
+          },
+          {
+            "description": "等於；同一個參數給多次是「其中之一」",
+            "explode": true,
+            "in": "query",
+            "name": "filter[stamp]",
+            "schema": {
+              "items": {
+                "format": "date-time",
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "style": "form"
+          },
+          {
+            "description": "大於等於",
+            "in": "query",
+            "name": "filter[stamp][gte]",
+            "schema": {
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          {
+            "description": "小於等於",
+            "in": "query",
+            "name": "filter[stamp][lte]",
+            "schema": {
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          {
+            "description": "等於；同一個參數給多次是「其中之一」",
+            "explode": true,
+            "in": "query",
+            "name": "filter[day]",
+            "schema": {
+              "items": {
+                "format": "date",
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "style": "form"
+          },
+          {
+            "description": "大於等於",
+            "in": "query",
+            "name": "filter[day][gte]",
+            "schema": {
+              "format": "date",
+              "type": "string"
+            }
+          },
+          {
+            "description": "小於等於",
+            "in": "query",
+            "name": "filter[day][lte]",
+            "schema": {
+              "format": "date",
+              "type": "string"
+            }
+          },
+          {
+            "description": "等於；同一個參數給多次是「其中之一」",
+            "explode": true,
+            "in": "query",
+            "name": "filter[flag]",
+            "schema": {
+              "items": {
+                "enum": [
+                  "true",
+                  "false"
+                ],
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "style": "form"
+          },
+          {
+            "description": "等於；同一個參數給多次是「其中之一」",
+            "explode": true,
+            "in": "query",
+            "name": "filter[uniq]",
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "style": "form"
+          },
+          {
+            "description": "包含（不分大小寫）",
+            "in": "query",
+            "name": "filter[uniq][contains]",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "等於；同一個參數給多次是「其中之一」",
+            "explode": true,
+            "in": "query",
+            "name": "filter[pair_a]",
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "style": "form"
+          },
+          {
+            "description": "包含（不分大小寫）",
+            "in": "query",
+            "name": "filter[pair_a][contains]",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "等於；同一個參數給多次是「其中之一」",
+            "explode": true,
+            "in": "query",
+            "name": "filter[pair_b]",
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "style": "form"
+          },
+          {
+            "description": "包含（不分大小寫）",
+            "in": "query",
+            "name": "filter[pair_b][contains]",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "等於；同一個參數給多次是「其中之一」",
+            "explode": true,
+            "in": "query",
+            "name": "filter[state]",
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "style": "form"
+          },
+          {
+            "description": "等於；同一個參數給多次是「其中之一」",
+            "explode": true,
+            "in": "query",
+            "name": "filter[created_by]",
+            "schema": {
+              "items": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "style": "form"
+          },
+          {
+            "description": "等於；同一個參數給多次是「其中之一」",
+            "explode": true,
+            "in": "query",
+            "name": "filter[created_department_id]",
+            "schema": {
+              "items": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "style": "form"
+          },
+          {
+            "description": "等於；同一個參數給多次是「其中之一」",
+            "explode": true,
+            "in": "query",
+            "name": "filter[created_at]",
+            "schema": {
+              "items": {
+                "format": "date-time",
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "style": "form"
+          },
+          {
+            "description": "大於等於",
+            "in": "query",
+            "name": "filter[created_at][gte]",
+            "schema": {
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          {
+            "description": "小於等於",
+            "in": "query",
+            "name": "filter[created_at][lte]",
+            "schema": {
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          {
+            "description": "等於；同一個參數給多次是「其中之一」",
+            "explode": true,
+            "in": "query",
+            "name": "filter[updated_at]",
+            "schema": {
+              "items": {
+                "format": "date-time",
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "style": "form"
+          },
+          {
+            "description": "大於等於",
+            "in": "query",
+            "name": "filter[updated_at][gte]",
+            "schema": {
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          {
+            "description": "小於等於",
+            "in": "query",
+            "name": "filter[updated_at][lte]",
+            "schema": {
+              "format": "date-time",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "items": {
+                        "$ref": "#/components/schemas/ItemRecord"
+                      },
+                      "type": "array"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/PageMeta"
+                    },
+                    "success": {
+                      "const": true
+                    }
+                  },
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          }
+        },
+        "summary": "列出項目",
+        "tags": [
+          "item"
+        ],
+        "x-jb-permission": "item:read"
+      },
+      "post": {
+        "description": "需要權限碼 `item:create`。",
+        "operationId": "create_item",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ItemCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/ItemRecord"
+                    },
+                    "success": {
+                      "const": true
+                    }
+                  },
+                  "required": [
+                    "success",
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          }
+        },
+        "summary": "新增項目",
+        "tags": [
+          "item"
+        ],
+        "x-jb-permission": "item:create"
+      }
+    },
+    "/entities/item/records/{record_id}": {
+      "delete": {
+        "description": "需要權限碼 `item:delete` 與 `item:read`。",
+        "operationId": "delete_item",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/DeletedRecord"
+                    },
+                    "success": {
+                      "const": true
+                    }
+                  },
+                  "required": [
+                    "success",
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          }
+        },
+        "summary": "刪除項目",
+        "tags": [
+          "item"
+        ],
+        "x-jb-permission": "item:delete"
+      },
+      "get": {
+        "description": "需要權限碼 `item:read`。",
+        "operationId": "get_item",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/ItemRecord"
+                    },
+                    "success": {
+                      "const": true
+                    }
+                  },
+                  "required": [
+                    "success",
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          }
+        },
+        "summary": "取得一筆項目",
+        "tags": [
+          "item"
+        ],
+        "x-jb-permission": "item:read"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "record_id",
+          "required": true,
+          "schema": {
+            "format": "uuid",
+            "type": "string"
+          }
+        }
+      ],
+      "patch": {
+        "description": "需要權限碼 `item:update` 與 `item:read`。",
+        "operationId": "update_item",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ItemUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/ItemRecord"
+                    },
+                    "success": {
+                      "const": true
+                    }
+                  },
+                  "required": [
+                    "success",
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          }
+        },
+        "summary": "修改項目",
+        "tags": [
+          "item"
+        ],
+        "x-jb-permission": "item:update"
+      }
+    },
+    "/entities/item/records/{record_id}/history": {
+      "get": {
+        "description": "需要權限碼 `item:read`。",
+        "operationId": "history_item",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "items": {
+                        "$ref": "#/components/schemas/HistoryEntry"
+                      },
+                      "type": "array"
+                    },
+                    "success": {
+                      "const": true
+                    }
+                  },
+                  "required": [
+                    "success",
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          }
+        },
+        "summary": "項目的異動紀錄",
+        "tags": [
+          "item"
+        ],
+        "x-jb-permission": "item:read"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "record_id",
+          "required": true,
+          "schema": {
+            "format": "uuid",
+            "type": "string"
+          }
+        }
+      ]
+    }
+  },
+  "security": [
+    {
+      "ApiKey": []
+    }
+  ],
+  "servers": [
+    {
+      "description": "正式環境",
+      "url": "/runtime/prod/apps/demo"
+    }
+  ],
+  "tags": [
+    {
+      "description": "項目",
+      "name": "item"
+    }
+  ]
+}

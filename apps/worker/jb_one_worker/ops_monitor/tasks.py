@@ -3,6 +3,7 @@
 - `scan_incidents`：beat 定期呼叫，偵測任務卡住、熔斷。
 - `sync_alert_rules`：beat 定期呼叫；`PATCH /ops/alert-rules/*` 之後 API 也會用
   `enqueue_sync_alert_rules()` 立刻排一次。
+- `purge_api_calls_task`：beat 每小時呼叫，清除過期的應用 API 金鑰呼叫紀錄（P6-d2 #67）。
 
 測試用 `override_ops_monitor(writer=FakeRulesWriter(), prometheus=FakePrometheus(), ...)` 換掉
 規則檔寫入與 Prometheus reload（Celery eager 也會用到）。
@@ -19,9 +20,14 @@ from app.services.ops_clients import HttpPrometheusClient, PrometheusClient
 from jb_one_worker._async import run_sync
 from jb_one_worker.backups.schedule import OPS_QUEUE
 from jb_one_worker.celery_app import celery_app
+from jb_one_worker.ops_monitor.api_calls import purge_api_calls
 from jb_one_worker.ops_monitor.monitor import scan_once
 from jb_one_worker.ops_monitor.rules_sync import FileRulesWriter, RulesWriter, sync_alert_rules
-from jb_one_worker.ops_monitor.schedule import SCAN_INCIDENTS, SYNC_ALERT_RULES
+from jb_one_worker.ops_monitor.schedule import (
+    PURGE_API_CALLS,
+    SCAN_INCIDENTS,
+    SYNC_ALERT_RULES,
+)
 from jb_one_worker.runtime import open_resources
 
 
@@ -83,6 +89,18 @@ def scan_incidents() -> int:
 def sync_alert_rules_task() -> str:
     """回傳 reloaded／unchanged／reload_failed／write_failed。"""
     return run_sync(_sync())
+
+
+async def _purge_api_calls() -> int:
+    config = _overrides.config or load_ops_config()
+    async with open_resources() as resources:
+        return await purge_api_calls(resources, config)
+
+
+@celery_app.task(name=PURGE_API_CALLS)
+def purge_api_calls_task() -> int:
+    """回傳刪除的呼叫紀錄筆數（P6-d2 #67）。"""
+    return run_sync(_purge_api_calls())
 
 
 def enqueue_sync_alert_rules() -> None:

@@ -505,6 +505,29 @@ DSL 與 runtime 目前**沒有**的能力（要用就需要新的 `dsl_version` 
 - 欄位沒有資料分級（例如「機密」），所以應用事件一律只帶 `title_field` 的值；簽核關卡沒有各自的期限，逾期門檻是平台設定。
 - `validate()` 目前只支援 `dsl_version` `"1.0"`。
 
+## 對外 API 與 OpenAPI（P6-d2 #67）
+
+每個應用的資料 API 可以核發 API 金鑰給外部系統（規則見 [API_SPEC.md](API_SPEC.md)「應用對外 API 金鑰、呼叫紀錄與 OpenAPI」），OpenAPI 文件由 DSL 產生（`apps/runtime/jb_one_runtime/openapi.py`）。DSL 不用為此新增任何段落，對應規則如下：
+
+- **權限碼**：`<實體代碼>:<動作>`。可以核發的組合＝`permissions` 裡**至少一個角色**有的（實體, 動作）；`update`、`delete` 要同時有同實體的 `read`。金鑰沒有資料列範圍：有權限碼就是該動作的全部記錄（相當於 `scope: all`）。DSL 改版拿掉某個組合後，已核發的金鑰也立刻不能再做那件事。
+- **列出哪些實體與操作**：只列有可核發動作的實體；`read` → 列表、明細、異動紀錄，`create` → POST，`update` → PATCH，`delete` → DELETE。每個操作的 `x-jb-permission` 是需要的權限碼。
+- **欄位 → JSON Schema**（`components.schemas.<Entity>Create`／`<Entity>Update`／`<Entity>Values`）：
+
+  | DSL 型別 | 新增、修改的 body | 回應的值 |
+  |---|---|---|
+  | `string` | `string`，`maxLength`（沒寫時 255）、`minLength`、`pattern` | `string` |
+  | `text` | `string`，`minLength`、`maxLength` | `string` |
+  | `integer` | `integer`，`minimum`、`maximum` | `integer`（int64） |
+  | `decimal` | `number` 或數字字串，`minimum`、`maximum` | 依 `scale` 補齊小數位的字串（`format: decimal`） |
+  | `boolean` | `boolean` | `boolean` |
+  | `date`、`datetime` | `string`（`date`／`date-time`；datetime 必須含時區） | 同左（datetime 一律 UTC） |
+  | `enum` | `string`，`enum` 是選項值（說明列出 `值＝標籤`） | 同左 |
+  | `reference`、`user`、`department` | `string`（`uuid`） | 同左，顯示名稱在 `display` |
+
+  非必填欄位可以是 `null`；必填而且沒有 `default` 的欄位列在 Create 的 `required`；Update 至少一個欄位、所有欄位選填；兩者都 `additionalProperties: false`（系統欄位不能帶）。`Values` 另含系統欄位 `state`、`created_by`、`created_department_id`、`created_at`、`updated_at`。
+- **列表的查詢參數**：`page`、`page_size`（1～100）、`sort`（自訂欄位與系統欄位，`-` 開頭遞減，預設 `-created_at`）、`q`（有 `title_field` 才有，搜尋 title 欄位）、`filter[<欄位>]`（等於；重複給是「其中之一」）、範圍型別（integer、decimal、date、datetime）另有 `filter[<欄位>][gte]`／`[lte]`、文字型別另有 `filter[<欄位>][contains]`。OpenAPI 不列 `list_page`（金鑰沒有應用角色，只能用沒有限定 `roles` 的列表頁），不指定時篩選與排序的白名單是全部欄位（`id`、`deleted_at` 除外）。
+- **錯誤**：統一格式 `{success: false, error: {code, message, details}}`，各操作列出 401、403、404、409、422、429。
+
 ## 平台自動測試（P5-b1 #75）
 
 每個版本部署到測試環境之後，平台依 DSL **自動產生**測試（`jb_one_agents/agents/qa/`，純函式、不呼叫模型），在每次重建的 QA schema `app_<code>_qa` 以合成身分執行（見 [ARCHITECTURE.md](ARCHITECTURE.md)「QA 執行環境」）。**預期結果依本文件的規格推導**，不是讀 runtime 的實作；同一份 DSL 一定產生相同的案例（`fingerprint`＝類型＋目標＋情境的 SHA-256）。

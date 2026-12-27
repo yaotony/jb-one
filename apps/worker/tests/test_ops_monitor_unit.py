@@ -16,6 +16,8 @@ from app.services.alert_rules import ThresholdError, format_number, validate_thr
 from jb_one_worker.celery_app import celery_app, create_celery_app
 from jb_one_worker.ops_monitor.rules_sync import FileRulesWriter
 from jb_one_worker.ops_monitor.schedule import (
+    PURGE_API_CALLS,
+    PURGE_API_CALLS_ENTRY,
     SCAN_ENTRY,
     SCAN_INCIDENTS,
     SYNC_ALERT_RULES,
@@ -34,6 +36,9 @@ def test_beat_schedule_from_config() -> None:
     assert (sync["task"], sync["schedule"]) == (SYNC_ALERT_RULES, timedelta(seconds=600))
     assert scan["options"]["queue"] == "ops" and sync["options"]["queue"] == "ops"
     assert settings["task_routes"] == {"jb_one.ops.*": {"queue": "ops"}}
+    purge = settings["beat_schedule"][PURGE_API_CALLS_ENTRY]  # P6-d2 #67
+    assert (purge["task"], purge["schedule"]) == (PURGE_API_CALLS, timedelta(hours=1))
+    assert purge["options"]["queue"] == "ops"
 
 
 def test_celery_app_merges_backup_and_ops_schedules(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -42,6 +47,15 @@ def test_celery_app_merges_backup_and_ops_schedules(monkeypatch: pytest.MonkeyPa
     app = create_celery_app()
     assert {SCAN_ENTRY, SYNC_ENTRY, "platform-database-backup"} <= set(app.conf.beat_schedule)
     assert app.conf.beat_schedule[SCAN_ENTRY]["schedule"] == timedelta(seconds=120)
+
+
+def test_api_call_retention_days(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert OpsConfig().api_call_retention_days == 90
+    monkeypatch.setenv("API_CALL_RETENTION_DAYS", "30")
+    assert load_ops_config().api_call_retention_days == 30
+    monkeypatch.setenv("API_CALL_RETENTION_DAYS", "0")
+    with pytest.raises(ConfigurationError):
+        load_ops_config()
 
 
 def test_ops_config_validation(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -2,8 +2,9 @@
 
 啟動方式：`uvicorn jb_one_runtime.main:create_app --factory --port 8001`。
 engine 與 Redis client 在 `create_app` 建立（不連線），測試可以不跑 lifespan 直接用
-`httpx.ASGITransport`；lifespan 才啟動背景任務：訂閱 Redis 失效通知，以及簽核逾期提醒
-（`approvals/overdue.py`，`APPROVAL_OVERDUE_HOURS` 為 0 時不啟動）。
+`httpx.ASGITransport`；lifespan 才啟動背景任務：訂閱 Redis 失效通知、簽核逾期提醒
+（`approvals/overdue.py`，`APPROVAL_OVERDUE_HOURS` 為 0 時不啟動），以及 API 金鑰呼叫紀錄的批次寫入
+（`api_keys/call_log.py`；沒跑 lifespan 的測試用 `app.state.api_call_log.flush()` 手動寫入）。
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ from redis.asyncio import Redis
 
 from jb_one_runtime.api import approvals, apps, directory, health, internal, records
 from jb_one_runtime.api.environment import APP_PREFIXES, environment_dependency
+from jb_one_runtime.api_keys.call_log import ApiCallLog, ApiCallLogMiddleware
 from jb_one_runtime.approvals.overdue import run_overdue_loop
 from jb_one_runtime.cache import AppCache, DslCache, InvalidationSubscriber
 from jb_one_runtime.db import create_admin_engine, create_runtime_engine
@@ -57,10 +59,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             ),
             name="approval-overdue",
         )
+    call_log: ApiCallLog = app.state.api_call_log
+    call_writer = asyncio.create_task(call_log.run(stop), name="api-call-log")
     try:
         yield
     finally:
         stop.set()
+        with contextlib.suppress(Exception):
+            await call_writer  # 結束前把佇列裡的呼叫紀錄寫完
         if overdue is not None:
             overdue.cancel()
             with contextlib.suppress(asyncio.CancelledError):
@@ -107,10 +113,13 @@ def create_app(settings: RuntimeSettings | None = None) -> FastAPI:
     )
     app.state.app_cache = AppCache(settings.runtime_app_cache_ttl_seconds)
     app.state.dsl_cache = DslCache()
+    app.state.api_call_log = ApiCallLog(app.state.runtime_engine)
 
     register_exception_handlers(app)
     # 後加的 middleware 在外層：RequestContext 包住 CORS，preflight 回應也帶 X-Request-ID。
     # runtime 只用 Authorization header（沒有 cookie），所以不開 allow_credentials。
+    # 最內層記 API 金鑰的呼叫紀錄（讀得到 RequestContext 放進 scope 的 request_id）。
+    app.add_middleware(ApiCallLogMiddleware)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origin_list,

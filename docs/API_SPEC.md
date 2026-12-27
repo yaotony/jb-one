@@ -691,6 +691,49 @@ body `{app_version_id}`。順序：可見性 404 → 管理權限（Project owne
 
 **任務樹**：`testing`（A09，平台邏輯）在測試環境部署之後（程式碼階段全部 skipped 時接在架構設計之後）對當時的 `test_version_id` 執行一次（`triggered_by=agent`）。QA 沒有通過時子任務與父任務 `failed`（`error.code=qa_failed`、`detail_code=QA_FAILED`），訊息列出失敗的案例標題（最多 20 筆）與 QA 執行連結 `/applications/{id}?tab=tests&run={qa_run_id}`；QA 環境無法使用是 `qa_error`（`detail_code=QA_ENVIRONMENT_UNAVAILABLE`）。子任務 `result`（成功與失敗都有）帶 `qa_run_id`、`qa_status`、`qa_summary`、`qa_url`、`app_version_id`、`version`。不做自動修正迴圈（P5-b2 #140），使用者處理後在應用的「測試」分頁重新執行。
 
+## 應用對外 API 金鑰、呼叫紀錄與 OpenAPI（`/api/v1`、runtime，P6-d2 #67）
+
+外部系統只能透過應用的資料 API（runtime 的 `entities/{entity}/records`）以 **API 金鑰**交換資料（規格 4.2、ADR-0004）。金鑰綁定一個應用的一個環境（`test`／`production`），權限碼決定能做哪些動作，有速率限制與有效期，可撤銷；每次呼叫都有紀錄。前端在應用明細的「API」分頁操作（`apps/web/components/applications/application-api.tsx`）。
+
+**權限**：建立、列表、撤銷、呼叫紀錄、可核發權限碼＝Project owner 或 `applications.manage`（應用的 `can_manage`；看得到應用但不能管理 403，看不到 404）。OpenAPI 文件＝看得到應用的人都能取得。已封存的專案不能建立金鑰（撤銷仍可以）。
+
+| Method | Path | 說明 | 失敗 |
+|---|---|---|---|
+| GET | `/applications/{id}/api-keys?environment=` | 金鑰列表（新到舊，含已撤銷與已過期），`data: ApiKey[]`；沒帶 `environment` 列兩個環境 | 401、403、404、422 |
+| POST | `/applications/{id}/api-keys` | 建立，201 `{key: ApiKey, secret}`；**`secret` 是明文，只出現這一次**。body `{environment, name（1～100 字）, permissions: [權限碼]（1～200 個）, rate_limit_per_minute?（1～3000，預設 60）, expires_at?（未來、兩年內；null＝不過期；沒帶時區視為台灣時間）}` | 401、403、404、409（環境還沒部署 `APP_NOT_DEPLOYED`、有效金鑰已達每個環境 20 把、專案已封存 `CONFLICT`）、422 |
+| POST | `/applications/{id}/api-keys/{key_id}/revoke` | 撤銷（軟刪除，寫 `revoked_at`、`revoked_by`），200 `ApiKey`；runtime 下一個請求就 401 | 401、403、404、409（已撤銷） |
+| GET | `/applications/{id}/api-calls` | 呼叫紀錄（新到舊），`data: ApiCall[]`、`meta: {page, page_size, total}`。篩選：`environment`、`key_id`、`status`（100～599）、`status_class`（`2xx`／`3xx`／`4xx`／`5xx`）、`from`（含）、`to`（不含；沒帶時區視為台灣時間）、`page`、`page_size`（≤100） | 401、403、404、422（`from` 不早於 `to`） |
+| GET | `/applications/{id}/api-permissions?environment=` | 這個環境目前版本可核發的權限碼：`{environment, version, options: [{code, entity, entity_name, action}]}`；還沒部署時 `version: null`、`options: []` | 401、403、404、422 |
+| GET | `/applications/{id}/openapi.json?environment=` | 由這個環境**目前版本**的 DSL 產生的 OpenAPI 3.1 文件，放在 `data`（和其他端點一樣包在 `{success, data}` 裡；前端可下載成 openapi.json）。`environment` 預設 `test` | 401、403、404（看不到應用 `NOT_FOUND`、環境還沒部署 `APP_NOT_DEPLOYED`）、422 |
+
+**ApiKey**：`id`、`application_id`、`environment`、`name`、`key_prefix`（例如 `jbk_test_AbCd1234`，辨識用）、`permissions`、`rate_limit_per_minute`、`expires_at`、`status`（`active`／`revoked`／`expired`）、`created_at`、`created_by`、`revoked_at`、`revoked_by`（`UserRef`）、`last_used_at`。**不含**明文與雜湊。**ApiCall**：`id`、`key: {id, name, key_prefix}`、`environment`、`occurred_at`、`method`、`path`（不含 query string）、`status`、`duration_ms`、`source_ip`、`request_id`。
+
+**權限碼**：`<實體代碼>:<動作>`，動作是 `read`、`create`、`update`、`delete`。只能核發這個環境目前版本 DSL 的 `permissions` 裡**至少一個角色有**的組合；`update`、`delete` 要同時有同一實體的 `read`。建立時的 422 `details: [{field, code, message}]`：`permissions[i]` 的 `invalid_format`／`duplicate`／`not_available`／`requires_read`，`expires_at` 的 `in_past`／`too_far`。
+
+**金鑰格式**：`jbk_test_…` 或 `jbk_prod_…`（後面 43 字元 base64url，256 bits 隨機）。平台只存 SHA-256 雜湊與前 17 字元（見 SECURITY.md「應用 API 金鑰」）。
+
+**稽核**：
+
+| action | resource | details |
+|---|---|---|
+| `api_key.created` | `app_api_key` | `application_id`、`environment`、`name`、`key_prefix`、`permissions`、`rate_limit_per_minute`、`expires_at`（不含明文） |
+| `api_key.revoked` | `app_api_key` | `application_id`、`environment`、`name`、`key_prefix` |
+
+### 用金鑰呼叫資料 API（runtime）
+
+`Authorization: Bearer jbk_…` 打 `/runtime/prod/apps/{code}/entities/{entity}/records…`（正式金鑰）或 `/runtime/test/apps/{code}/…`、舊別名 `/runtime/apps/{code}/…`（測試金鑰）。**只有 records 的六個端點**（列表、新增、明細、修改、刪除、異動紀錄）接受金鑰；manifest、簽核、待簽、Dashboard、名錄帶金鑰一律 401「API 金鑰只能呼叫資料 API」。QA 環境（內部介面的子請求）不接受金鑰。
+
+處理順序：金鑰格式不對或查不到 → 401「API 金鑰無效」→ 已撤銷 401「API 金鑰已撤銷」→ 已過期 401「API 金鑰已過期」→ 環境和前綴不同 401「這把 API 金鑰不能用在這個環境」→ 不屬於路徑上的應用 401「這把 API 金鑰不屬於這個應用」→ 速率限制 429 `RATE_LIMITED`（帶 `Retry-After` 秒數、`X-RateLimit-Limit`、`X-RateLimit-Remaining: 0`）→ 404 `APP_NOT_FOUND`／`APP_NOT_DEPLOYED` → 建立金鑰的使用者已停用或刪除 401 → 之後同「實體記錄與名錄」的錯誤順序，只是動作與範圍改由權限碼決定：
+
+- 有 `<實體>:<動作>` 就是該動作的 `all` 範圍（金鑰不是人，沒有 own／department）；沒有就 403 `FORBIDDEN`。DSL 改版拿掉的組合立刻失效（以「金鑰權限碼 ∩ 目前版本可核發的權限碼」判斷）。
+- 寫入時 `created_by`、`created_department_id`、`from: current_user` 的預設值、異動紀錄的 `actor`、事件的 actor 都是**建立金鑰的人**；異動紀錄的 `comment` 是「經由API 金鑰「名稱」（前綴…）」。
+- 金鑰不會是核准人（明細與異動紀錄不適用 #84 的核准人例外）。
+- 401 都帶 `WWW-Authenticate: Bearer`。
+
+**呼叫紀錄**：能辨識出是哪一把金鑰的呼叫都會記（包含因撤銷、過期、錯環境、錯應用、超過速率被拒絕的；查不到的金鑰不記）。runtime 先放進記憶體佇列、背景每秒批次寫入（不拖慢請求、寫入失敗不影響回應），所以紀錄最多晚幾秒出現；runtime 異常結束時佇列裡還沒寫的會遺失。`last_used_at` 只算認證通過的呼叫。保留 `API_CALL_RETENTION_DAYS` 天（見 OPERATIONS.md）。
+
+**OpenAPI 的內容**（對應規則見 APPLICATION_DSL.md「對外 API 與 OpenAPI」）：`servers[0].url` 是 `/runtime/prod/apps/{code}` 或 `/runtime/test/apps/{code}`；只列 DSL 至少一個角色有動作的實體與操作，每個操作的 `x-jb-permission` 是需要的權限碼；`components.schemas` 有 `<Entity>Values`、`<Entity>Record`、`<Entity>Create`、`<Entity>Update`、`Error`、`PageMeta`、`DeletedRecord`、`HistoryEntry`；安全定義是 HTTP Bearer `ApiKey`；錯誤回應 401、403、404、409、422、429。
+
 ## Metadata Runtime API（獨立服務，port 8001，#82）
 
 runtime（`apps/runtime/jb_one_runtime`）是另一個 FastAPI 程序，**不在 `/api/v1` 底下**，回應格式與錯誤格式和平台 api 完全相同（`{success, data}`／`{success: false, error: {code, message, details}}`，`X-Request-ID` 同樣生效）。瀏覽器直接呼叫它（CORS 同 `CORS_ORIGINS`、不帶 cookie），前端用平台的 access token。
@@ -764,7 +807,7 @@ runtime（`apps/runtime/jb_one_runtime`）是另一個 FastAPI 程序，**不在
 
 ### 實體記錄與名錄（#83）
 
-前綴 `/runtime/apps/{code}`（也可換成 `/runtime/prod/apps/{code}`、`/runtime/test/apps/{code}`；環境由前綴決定，`?env=` 可省略，有帶必須等於前綴的環境，否則 422），全部要 Bearer access token。**錯誤順序**：401（token）→ 404 `APP_NOT_FOUND`／`APP_NOT_DEPLOYED` → 403 `APP_ACCESS_DENIED`（沒有任何應用角色）→ 404 `NOT_FOUND`「找不到這個資料類型」（實體不存在）→ 403 `FORBIDDEN`（對這個實體沒有 read；新增是沒有 create）→ 404 `NOT_FOUND`「找不到這筆資料」（記錄不存在、已刪除、不在讀取範圍內，**三種情況回應完全相同**；`{id}` 不是合法 UUID 也是 404，不是 422）→ 403 `FORBIDDEN`（看得到，但不在 update／delete 的範圍內，或根本沒有那個動作）→ 409 `RECORD_NOT_EDITABLE`（實體有簽核流程且記錄目前的狀態不是 `editable: true`；PATCH 與 DELETE 都適用，沒有簽核流程的實體不受限）→ 422 `VALIDATION_ERROR`。名錄只需要有任何應用角色。**例外（#84）**：明細與 `/history` 對「這筆記錄的核准人」開放，即使他沒有 read、記錄不在讀取範圍內、或在這個應用沒有任何角色（沒有角色又不是核准人時才回 403 `APP_ACCESS_DENIED`），見下方「簽核引擎」。
+前綴 `/runtime/apps/{code}`（也可換成 `/runtime/prod/apps/{code}`、`/runtime/test/apps/{code}`；環境由前綴決定，`?env=` 可省略，有帶必須等於前綴的環境，否則 422），全部要 Bearer access token；記錄的六個端點也接受 API 金鑰（見上方「用金鑰呼叫資料 API」，P6-d2 #67）。**錯誤順序**：401（token）→ 404 `APP_NOT_FOUND`／`APP_NOT_DEPLOYED` → 403 `APP_ACCESS_DENIED`（沒有任何應用角色）→ 404 `NOT_FOUND`「找不到這個資料類型」（實體不存在）→ 403 `FORBIDDEN`（對這個實體沒有 read；新增是沒有 create）→ 404 `NOT_FOUND`「找不到這筆資料」（記錄不存在、已刪除、不在讀取範圍內，**三種情況回應完全相同**；`{id}` 不是合法 UUID 也是 404，不是 422）→ 403 `FORBIDDEN`（看得到，但不在 update／delete 的範圍內，或根本沒有那個動作）→ 409 `RECORD_NOT_EDITABLE`（實體有簽核流程且記錄目前的狀態不是 `editable: true`；PATCH 與 DELETE 都適用，沒有簽核流程的實體不受限）→ 422 `VALIDATION_ERROR`。名錄只需要有任何應用角色。**例外（#84）**：明細與 `/history` 對「這筆記錄的核准人」開放，即使他沒有 read、記錄不在讀取範圍內、或在這個應用沒有任何角色（沒有角色又不是核准人時才回 403 `APP_ACCESS_DENIED`），見下方「簽核引擎」。
 
 **Record**（列表、明細、新增、修改都回這個格式）：
 
@@ -1460,7 +1503,7 @@ status: running|succeeded|failed, error?(≤4000，存前 2000 字), started_at?
 
 | HTTP | `code` | 情境 |
 |---|---|---|
-| 401 | `UNAUTHORIZED` | 沒帶、過期或無效的 access／refresh token；SSE ticket 無效；告警 webhook 的共享密鑰沒帶、錯誤或未設定；runtime 的內部介面密鑰沒帶、錯誤或未設定（#82） |
+| 401 | `UNAUTHORIZED` | 沒帶、過期或無效的 access／refresh token；SSE ticket 無效；告警 webhook 的共享密鑰沒帶、錯誤或未設定；runtime 的內部介面密鑰沒帶、錯誤或未設定（#82）；runtime 的 API 金鑰無效、已撤銷、已過期、環境或應用不符、建立者已停用，或用在資料 API 以外的路由（P6-d2 #67） |
 | 401 | `INVALID_CREDENTIALS` | 帳號或密碼錯誤（不區分原因） |
 | 400 | `INVALID_CURRENT_PASSWORD` | 改密碼時目前密碼不正確 |
 | 403 | `FORBIDDEN` | 沒有權限碼、不是專案 owner／管理者、超出部門範圍 |
@@ -1469,7 +1512,7 @@ status: running|succeeded|failed, error?(≤4000，存前 2000 字), started_at?
 | 409 | `CONFLICT` | 重複（員工編號、email、部門代碼、角色代碼、專案成員）、內建角色唯讀、角色仍有使用者指派、不能停用自己或最後一位 System Admin、已封存的專案或對話不能寫入、已結束的任務不能取消、同一對話已有進行中任務、Agent 停用或未實作、已有進行中的資料庫備份、異常紀錄的狀態轉換不合法（`details`：`[{status, allowed}]`）或已關閉不能再指派；`details` 可帶 `{row, field, message}` |
 | 409 | `AGENT_PLATFORM_LOGIC` | `PATCH /agents/{id}`：平台邏輯的 Agent（`platform_logic=true`，目前 A09、A10、A11）不呼叫模型，不能調整模型、Token 預算、逾時或重試（P5-c #74） |
 | 422 | `VALIDATION_ERROR` | 請求驗證失敗；`details` 是 `{loc, msg, type}`，不回傳輸入值；附件類型、大小、檔頭、解析失敗也是 422 |
-| 429 | `RATE_LIMITED` | 登入、refresh、SSO 超過限流 |
+| 429 | `RATE_LIMITED` | 登入、refresh、SSO 超過限流；runtime：API 金鑰超過 `rate_limit_per_minute`（帶 `Retry-After`，P6-d2 #67） |
 | 503 | `SERVICE_UNAVAILABLE` | 依賴服務不可用（健康檢查）；任務佇列不可用（`POST /ai/generate`，任務記為 failed；`POST /ops/backups/run`，備份紀錄記為 failed；`POST /applications/{id}/deployments`，部署記為 failed）；專案摘要重新整理時模型失敗 |
 | 422 | `DSL_INVALID` | Application DSL 驗證失敗（`create_app_version`，生成流程的 `app_release`（#86）與匯入腳本使用；runtime 的 `POST /runtime/internal/deployments` 也回這個碼）；`details` 是 `[{path, code, message}]`，`path` 為 JSON 路徑如 `$.entities[0].type`；`app.code` 與應用代碼不同時是 `$.app.code`、`app.code_mismatch` |
 | 403 | `APP_ACCESS_DENIED` | runtime（manifest、記錄、名錄）：使用者在這個應用沒有任何應用角色（#82、#83）；明細、異動紀錄、簽核鏈、核准／退回則是「沒有角色而且不是這筆的核准人」（#84） |

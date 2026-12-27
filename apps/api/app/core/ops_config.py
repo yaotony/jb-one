@@ -55,6 +55,13 @@ class OpsConfig(BaseSettings):
         description="worker 定期重新產生規則檔的間隔秒數（內容沒變就不 reload）",
     )
 
+    api_call_retention_days: int = Field(
+        default=90,
+        ge=1,
+        le=3650,
+        description="應用 API 金鑰呼叫紀錄（app_api_calls）保留天數；ops-worker 每小時清除更舊的",
+    )
+
     # ---- Maintenance Agent 與白名單修復（#57）----
     ops_loki_url: str = Field(
         default="http://loki:3100", description="Loki 位址（Maintenance Agent 的唯讀日誌查詢）"

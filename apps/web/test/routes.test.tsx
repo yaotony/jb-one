@@ -121,7 +121,7 @@ describe("路由 /projects/[id]", () => {
 });
 
 describe("路由 /applications/[id]", () => {
-  it("掛載成功，側欄「應用程式中心」高亮，顯示應用名稱與六個分頁", async () => {
+  it("掛載成功，側欄「應用程式中心」高亮，顯示應用名稱與七個分頁", async () => {
     pathname = "/applications/a-1";
     vi.stubGlobal("fetch", routeFetch());
     render(
@@ -130,7 +130,7 @@ describe("路由 /applications/[id]", () => {
       </AppShell>,
     );
     expect(await screen.findByRole("heading", { level: 1, name: "IT 需求單" })).toBeInTheDocument();
-    expect(screen.getAllByRole("tab")).toHaveLength(6);
+    expect(screen.getAllByRole("tab")).toHaveLength(7);
     const sidebar = screen.getByRole("complementary", { name: "側邊導覽" });
     expect(within(sidebar).getByRole("link", { current: "page" })).toHaveAttribute("href", "/applications");
   });

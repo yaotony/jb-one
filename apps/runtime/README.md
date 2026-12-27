@@ -30,10 +30,12 @@ uvicorn jb_one_runtime.main:create_app --factory --host 0.0.0.0 --port 8001   # 
 | `records/` | 資料 CRUD（#83）：`context`（請求前置、`allow_no_roles`）、`access`（資料列範圍）、`validation`、`query`、`serialize`、`service`、`directory`，以及 `conditions`（DSL 條件的 Python 求值與 SQL，#84） |
 | `approvals/` | 簽核引擎（#84）：`engine`（transition、核准、退回）、`resolver`（核准人解析）、`view`（簽核鏈與可用動作）、`inbox`（我的待簽、跨應用彙總）、`outbox`（事件）、`access`（核准人的檢視權）、`tables` |
 | `dashboards.py` | 應用 Dashboard 的 widget 計算（#84） |
+| `api_keys/` | 應用對外 API 金鑰（P6-d2 #67）：`codes`（金鑰格式、SHA-256、權限碼 `<實體>:<動作>` 與 DSL 的對照，api 也用）、`auth`（records 路由的金鑰認證）、`rate_limit`（Redis 滑動視窗，每把金鑰）、`call_log`（`ApiCallLogMiddleware`＋佇列批次寫 `app_api_calls`） |
+| `openapi.py` | `build_openapi`：由 DSL 產生資料 API 的 OpenAPI 3.1 文件（api 的 `GET /applications/{id}/openapi.json` 用） |
 | `api/` | `health`（`/runtime/health/live`、`/ready`）、`apps`（manifest）、`records`、`directory`、`approvals`（transition、核准退回、簽核鏈、待簽、Dashboard）、`internal`（部署、重設測試資料、使用者待簽彙總） |
-| `main.py` | `create_app(settings=None)`：engine 與 Redis client 在這裡建立（不連線），lifespan 才啟動訂閱 |
+| `main.py` | `create_app(settings=None)`：engine 與 Redis client 在這裡建立（不連線），lifespan 才啟動訂閱與 API 金鑰呼叫紀錄的批次寫入（沒跑 lifespan 的測試用 `app.state.api_call_log.flush()`） |
 
-端點（見 `docs/API_SPEC.md`〈Metadata Runtime API〉）：`/runtime/apps/{code}/manifest`、`/entities/{entity}/records*`（含 `transitions/{t}`、`approval/{approve|reject}`、`approvals`）、`/inbox`、`/dashboards/{d}`、`/directory/*`（Bearer access token）；內部介面 `POST /runtime/internal/deployments`、`POST /runtime/internal/apps/{code}/test-data/reset`、`GET /runtime/internal/users/{id}/inbox`（用 `RUNTIME_INTERNAL_SECRET`，**反向代理必須擋下**）。
+端點（見 `docs/API_SPEC.md`〈Metadata Runtime API〉）：`/runtime/apps/{code}/manifest`、`/entities/{entity}/records*`（含 `transitions/{t}`、`approval/{approve|reject}`、`approvals`）、`/inbox`、`/dashboards/{d}`、`/directory/*`（Bearer access token；`/entities/{entity}/records*` 的六個資料端點也接受 API 金鑰 `Bearer jbk_…`）；內部介面 `POST /runtime/internal/deployments`、`POST /runtime/internal/apps/{code}/test-data/reset`、`GET /runtime/internal/users/{id}/inbox`（用 `RUNTIME_INTERNAL_SECRET`，**反向代理必須擋下**）。
 
 ### 環境變數
 

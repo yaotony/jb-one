@@ -57,7 +57,7 @@ from jb_one_runtime.approvals.view import (
 )
 from jb_one_runtime.db import app_role_connection
 from jb_one_runtime.errors import ErrorCode, RuntimeAppError
-from jb_one_runtime.records.access import action_scopes, record_allows
+from jb_one_runtime.records.access import record_allows
 from jb_one_runtime.records.conditions import evaluate
 from jb_one_runtime.records.context import RequestContext, app_access_denied
 from jb_one_runtime.records.serialize import changes_payload
@@ -218,7 +218,7 @@ async def _result(
 async def _respond(
     ctx: RequestContext, et: EntityTable, row: dict[str, Any], data: Any
 ) -> dict[str, Any]:
-    scopes = action_scopes(ctx.dsl, et.code, ctx.role_codes)
+    scopes = ctx.action_scopes(et.code)
     record = (await build_records(ctx, et, [row], scopes))[0]
     return {"record": record, "approvals": await render_approvals(ctx, et, data)}
 
@@ -290,7 +290,7 @@ async def run_transition(
     )
     if transition is None or et.approval is None:
         raise _not_found_action()
-    scopes = action_scopes(ctx.dsl, et.code, ctx.role_codes)
+    scopes = ctx.action_scopes(et.code)
     read = scopes.get("read")
     if read is None:
         raise _forbidden("你沒有讀取這個資料類型的權限")
@@ -495,7 +495,7 @@ async def decide(
         raise (record_not_found() if ctx.has_roles else app_access_denied()) from None
     parsed = _parse_body(body, allow_values=False)
     now = datetime.now(UTC)
-    read = action_scopes(ctx.dsl, et.code, ctx.role_codes).get("read")
+    read = ctx.action_scopes(et.code).get("read")
 
     async with app_role_connection(ctx.engine, ctx.target) as conn:
         approver = await is_approver(conn, ctx.target, et.code, rid, ctx.user_id)
