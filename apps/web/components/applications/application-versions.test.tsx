@@ -26,7 +26,7 @@ const versions = [
     created_by: { id: "u-2", employee_no: "E002", username: "bob" },
     source_task_id: "abcdef12-0000-0000-0000-000000000000",
   }),
-  makeVersion({ id: "v-2", version: 2, status: "deployed", services: { leave_api: DIGEST_1 } }),
+  makeVersion({ id: "v-2", version: 2, status: "deployed", services: { leave_api: DIGEST_1 }, qa_status: "passed" }),
   makeVersion({ id: "v-1", version: 1, status: "superseded", source_task_id: null, created_by: null }),
 ];
 
@@ -82,6 +82,30 @@ async function renderVersions(over: Parameters<typeof makeApplication>[0] = {}, 
       .find((r) => within(r).queryByText(`v${version}`) !== null)!;
   return { row };
 }
+
+describe("版本頁：QA 狀態（P5-b1）", () => {
+  it("每版顯示 qa_status：未執行／執行中／通過／未通過", async () => {
+    mockApi({
+      "GET /api/v1/applications/a-1/versions": () =>
+        ok(
+          [
+            makeVersion({ id: "v-4", version: 4, qa_status: "failed" }),
+            makeVersion({ id: "v-3", version: 3, qa_status: "running" }),
+            makeVersion({ id: "v-2", version: 2, qa_status: "passed" }),
+            makeVersion({ id: "v-1", version: 1, qa_status: "not_run" }),
+          ],
+          page(4),
+        ),
+    });
+    const { row } = await renderVersions();
+    expect(screen.getByRole("columnheader", { name: "QA" })).toBeInTheDocument();
+    const qa = (version: number) => within(row(version)).getAllByText(/^(未執行|執行中|通過|未通過)$/);
+    expect(qa(4).map((e) => e.textContent)).toContain("未通過");
+    expect(qa(3).map((e) => e.textContent)).toContain("執行中");
+    expect(qa(2).map((e) => e.textContent)).toContain("通過");
+    expect(qa(1).map((e) => e.textContent)).toContain("未執行");
+  });
+});
 
 describe("版本頁：清單", () => {
   beforeEach(() => {

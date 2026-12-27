@@ -147,6 +147,7 @@ export * from "./applications";
 export * from "./releases";
 export * from "./code-services";
 export * from "./security";
+export * from "./qa";
 export * from "./integrations";
 export * from "./runtime";
 export * from "./knowledge";

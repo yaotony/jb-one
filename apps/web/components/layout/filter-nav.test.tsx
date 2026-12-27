@@ -127,6 +127,13 @@ describe("activeHref", () => {
   });
 });
 
+describe("QA 自動測試選單（P5-b1）", () => {
+  it("點亮自己；不需要權限碼，空權限清單也看得到", () => {
+    expect(activeHref("/qa", NAV_ITEMS)).toBe("/qa");
+    expect(filterNavByPermissions(NAV_ITEMS, []).map((item) => item.href)).toContain("/qa");
+  });
+});
+
 describe("維運中心選單（P7-d）", () => {
   const OPS_ADMIN = ["ops.overview.read", "ops.incidents.read", "ops.incidents.manage", "ops.rules.manage"];
   const OPS_AUDITOR = ["ops.overview.read", "ops.incidents.read"];

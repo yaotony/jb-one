@@ -19,6 +19,7 @@ import { DeployConfirm, DeployStatus, useDeploy } from "./application-deploy";
 import { Pager } from "./pager";
 import { ReleaseRequestDialog } from "./release-request-dialog";
 import { ChangeClassPill } from "./release-format";
+import { VersionQaPill } from "./qa-format";
 import { VersionScanPill } from "./security-format";
 import { VersionCompare, shortDigest } from "./version-compare";
 
@@ -171,6 +172,7 @@ export function ApplicationVersions({
             <Th>建立者</Th>
             <Th>狀態</Th>
             <Th>安全掃描</Th>
+            <Th>QA</Th>
             <Th>變更類型</Th>
             <Th>修改摘要</Th>
             <Th>建立時間</Th>
@@ -218,6 +220,9 @@ export function ApplicationVersions({
               </Td>
               <Td>
                 <VersionScanPill status={version.scan_status} />
+              </Td>
+              <Td>
+                <VersionQaPill status={version.qa_status} />
               </Td>
               <Td>
                 <ChangeClassPill value={version.change_class} />

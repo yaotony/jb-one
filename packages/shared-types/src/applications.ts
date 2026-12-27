@@ -85,7 +85,7 @@ export interface Application {
 /** 版本的安全掃描結果：not_applicable＝沒有程式碼服務。 */
 export type AppVersionScanStatus = "not_run" | "passed" | "failed" | "not_applicable";
 
-/** 版本的 QA 結果（只放型別，畫面暫不顯示）。 */
+/** 版本的 QA 結果（版本頁與應用「測試」分頁顯示，P5-b1 #75）。 */
 export type AppVersionQaStatus = "not_run" | "running" | "passed" | "failed";
 
 /** 版本列表的一筆（不含 DSL 原文）。 */

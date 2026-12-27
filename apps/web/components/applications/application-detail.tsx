@@ -20,6 +20,7 @@ import { ApplicationOverview } from "./application-overview";
 import { ApplicationReleases } from "./application-releases";
 import { ApplicationRoles } from "./application-roles";
 import { ApplicationSecrets, SECRETS_PERMISSION } from "./application-secrets";
+import { ApplicationTests } from "./application-tests";
 import { ApplicationVersions } from "./application-versions";
 import { ReleaseRequestDialog } from "./release-request-dialog";
 import { TestDataReset } from "./test-data-reset";
@@ -28,6 +29,7 @@ const TABS = [
   { id: "overview", label: "概覽" },
   { id: "versions", label: "版本" },
   { id: "deployments", label: "部署紀錄" },
+  { id: "tests", label: "測試" },
   { id: "releases", label: "發布" },
   { id: "roles", label: "應用角色指派" },
   /** 只有 `app_secrets.manage` 看得到 */
@@ -36,12 +38,13 @@ const TABS = [
 
 type TabId = (typeof TABS)[number]["id"];
 
-/** 應用明細：概覽、版本、部署紀錄、發布、應用角色指派分頁，加上有 `app_secrets.manage` 才看得到的憑證設定（頁內切換）。 */
+/** 應用明細：概覽、版本、部署紀錄、測試（QA）、發布、應用角色指派分頁，加上有 `app_secrets.manage` 才看得到的憑證設定（頁內切換）。 */
 export function ApplicationDetail({
   applicationId,
   pollIntervalMs,
   initialTab,
   initialCompare = null,
+  initialRunId = null,
 }: {
   applicationId: string;
   /** 部署輪詢間隔（毫秒）；預設 2000，測試用。 */
@@ -50,6 +53,8 @@ export function ApplicationDetail({
   initialTab?: string | null;
   /** `?tab=versions&from=&to=`：開啟時直接顯示的版本比較。 */
   initialCompare?: { from: string; to: string } | null;
+  /** `?tab=tests&run=`：開啟時直接顯示的 QA 執行明細。 */
+  initialRunId?: string | null;
 }) {
   const loader = useLoader(() => getApplication(applicationId), [applicationId]);
   const [tab, setTab] = React.useState<TabId>(() => TABS.find((item) => item.id === initialTab)?.id ?? "overview");
@@ -172,6 +177,9 @@ export function ApplicationDetail({
           />
         ) : null}
         {tab === "deployments" ? <ApplicationDeployments applicationId={application.id} pollIntervalMs={pollIntervalMs} /> : null}
+        {tab === "tests" ? (
+          <ApplicationTests application={application} initialRunId={initialRunId} pollIntervalMs={pollIntervalMs} />
+        ) : null}
         {tab === "releases" ? <ApplicationReleases application={application} onRolledBack={onDeployed} /> : null}
         {tab === "roles" ? <ApplicationRoles applicationId={application.id} /> : null}
         {tab === "secrets" ? <ApplicationSecrets applicationId={application.id} /> : null}

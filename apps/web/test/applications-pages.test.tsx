@@ -8,6 +8,7 @@ import ApplicationsPage from "@/app/applications/page";
 
 import { departments, fail, mockApi, ok } from "./admin-helpers";
 import { makePreview } from "./release-fixtures";
+import { makeQaDetail, makeQaRun } from "./qa-fixtures";
 import { makeApplication, makeDeployment, makeRoles, makeVersion, makeVersionDetail } from "./application-fixtures";
 
 let pathname = "/applications";
@@ -267,6 +268,27 @@ describe("應用明細 /applications/[id]", () => {
     expect(await screen.findByText("還沒有發布申請")).toBeInTheDocument();
   });
 
+  it("有「測試」分頁（部署紀錄之後）；?tab=tests&run= 直接顯示該次 QA 執行明細", async () => {
+    mockApi({
+      ...baseRoutes(),
+      "GET /api/v1/applications/a-1/qa/runs": () => ok([makeQaRun()], page(1)),
+      "GET /api/v1/qa/runs/qa-1": () => ok(makeQaDetail()),
+    });
+    pathname = "/applications/a-1";
+    render(
+      await ApplicationDetailPage({
+        params: Promise.resolve({ id: "a-1" }),
+        searchParams: Promise.resolve({ tab: "tests", run: "qa-1" }),
+      }),
+    );
+    await screen.findByRole("heading", { level: 1, name: "IT 需求單" });
+    const tabs = screen.getAllByRole("tab").map((t) => t.textContent);
+    expect(tabs.indexOf("測試")).toBe(tabs.indexOf("部署紀錄") + 1);
+    expect(screen.getByRole("tab", { name: "測試" })).toHaveAttribute("aria-selected", "true");
+    expect(await screen.findByRole("table", { name: "案例結果" })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "QA 執行明細" })).toHaveTextContent("v2 的 QA 執行");
+  });
+
   it("?tab=versions&from=&to= 直接開啟版本比較（發布申請明細的深連結）", async () => {
     const api = mockApi({
       ...baseRoutes(),
@@ -327,6 +349,7 @@ describe("應用明細 /applications/[id]", () => {
       "概覽",
       "版本",
       "部署紀錄",
+      "測試",
       "發布",
       "應用角色指派",
     ]);

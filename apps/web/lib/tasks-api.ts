@@ -129,6 +129,10 @@ export const TASK_EVENT_TYPES: Exclude<TaskEventType, "heartbeat">[] = [
   "pr.merged",
   "deploy.completed",
   "deploy.rolled_back",
+  // P5-b1 #75：QA 自動測試的開始、每批案例完成、結束（測試階段卡）
+  "qa.started",
+  "qa.case.completed",
+  "qa.completed",
 ];
 
 export interface ProjectEventsOptions extends ApiClientOptions {
