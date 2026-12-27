@@ -239,6 +239,8 @@ services:
       OPS_RULES_FILE: /data/prometheus-rules/jb-one-alert-rules.yml
       OPS_MONITOR_INTERVAL_SECONDS: ${OPS_MONITOR_INTERVAL_SECONDS:-60}
       OPS_RULES_SYNC_INTERVAL_SECONDS: ${OPS_RULES_SYNC_INTERVAL_SECONDS:-300}
+      # 應用 API 金鑰呼叫紀錄的保留天數（P6-d2 #67；ops-worker 每小時清除）
+      API_CALL_RETENTION_DAYS: ${API_CALL_RETENTION_DAYS:-90}
       # ---- Maintenance Agent 與白名單修復（#57）----
       # 唯讀日誌查詢（Loki；監控元件沒開時 Agent 照常診斷，只是少了日誌證據）
       OPS_LOKI_URL: ${OPS_LOKI_URL:-http://loki:3100}
