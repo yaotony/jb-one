@@ -285,7 +285,8 @@ async def test_scheduled_backup_also_packs_registry(db: str, tmp_path: Path) -> 
     assert (run.kind, run.status, run.trigger) == ("registry", "succeeded", "scheduled")
     assert run.location is not None
     assert run.location.startswith(str(tmp_path / "backups" / "registry") + "/")
-    assert Path(run.location).exists() and run.details["pruned"] == []
+    assert (tmp_path / "backups" / "registry" / Path(run.location).name).exists()
+    assert run.details["pruned"] == []
 
 
 async def test_registry_backup_failure_records_error_and_audit(db: str, tmp_path: Path) -> None:

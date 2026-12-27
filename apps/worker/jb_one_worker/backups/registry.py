@@ -38,7 +38,7 @@ import httpx
 from jb_one_worker.backups.commands import BackupError
 
 REGISTRY_SUBDIR = "registry"
-REGISTRY_DIR_MODE = 0o2770  # setgid＋群組可寫：ops-worker 建、registry-backup-worker（群組 10001）寫
+REGISTRY_DIR_MODE = 0o2770  # setgid＋群組可寫：ops-worker 建、registry-backup-worker（gid 10001）寫
 REGISTRY_PREFIX = "jb-one-registry-"
 REGISTRY_SUFFIX = ".tar"
 MANIFEST_SUFFIX = ".manifest.json"
@@ -181,7 +181,8 @@ def create_registry_backup(
 
     if not data_dir.is_dir():
         raise BackupError(
-            f"找不到 registry 資料目錄 {data_dir}（registry-backup-worker 要唯讀掛載 registry-data）"
+            f"找不到 registry 資料目錄 {data_dir}"
+            "（registry-backup-worker 要唯讀掛載 registry-data）"
         )
     moment = now or datetime.now(UTC)
     partial = target.with_name(target.name + PARTIAL_SUFFIX)

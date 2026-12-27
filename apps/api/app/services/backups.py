@@ -1,7 +1,7 @@
 """備份紀錄（`backup_runs`）的共用查詢與狀態轉換；api 與 worker（`jb_one_worker.backups`）共用。
 
-- 「進行中」：同一種類（`kind`）、queued／running 且建立時間在 `BACKUP_TIMEOUT_SECONDS` 以內。超過的視為中斷
-  （worker 重啟、ops-worker 沒啟動），由 worker 下一次執行備份時改成 failed。
+- 「進行中」：同一種類（`kind`）、queued／running 且建立時間在 `BACKUP_TIMEOUT_SECONDS` 以內。
+  超過的視為中斷（worker 重啟、ops-worker 沒啟動），由 worker 下一次執行備份時改成 failed。
 - 失敗一律走 `mark_failed`：寫 `backup_runs.error` 並寫稽核 `ops.backup.failed`
   （`user_id` 為 NULL，代表系統）；成功只寫 `backup_runs`。
 """
