@@ -11,7 +11,7 @@ import type { ApiResult } from "@/lib/api-client";
 import { listDeployments } from "@/lib/applications-api";
 import { describeFailure } from "@/lib/projects-api";
 
-import { DASH, DeploymentPill, ENVIRONMENT_LABEL } from "./application-status";
+import { DASH, DeploymentPill, ENVIRONMENT_LABEL, TRIGGER_LABEL } from "./application-status";
 import { Pager } from "./pager";
 
 const PAGE_SIZE = 20;
@@ -55,6 +55,7 @@ export function ApplicationDeployments({
             <Th>類型</Th>
             <Th>環境</Th>
             <Th>狀態</Th>
+            <Th>來源</Th>
             <Th>部署者</Th>
             <Th>開始</Th>
             <Th>完成</Th>
@@ -64,11 +65,17 @@ export function ApplicationDeployments({
           {items.map((deployment) => (
             <Tr key={deployment.id}>
               <Td numeric>v{deployment.version}</Td>
-              <Td>{deployment.rollback_from ? "切回" : "部署"}</Td>
+              <Td>
+                {deployment.rollback_from ? "切回" : "部署"}
+                {deployment.rollback_reason ? (
+                  <p className="text-[12px] text-ink-3">原因：{deployment.rollback_reason}</p>
+                ) : null}
+              </Td>
               <Td>{ENVIRONMENT_LABEL[deployment.environment] ?? deployment.environment}</Td>
               <Td>
                 <DeploymentPill status={deployment.status} />
               </Td>
+              <Td>{TRIGGER_LABEL[deployment.triggered_by] ?? deployment.triggered_by}</Td>
               <Td>{deployment.deployed_by ? deployment.deployed_by.username : <span className="text-ink-3">{DASH}</span>}</Td>
               <Td className="data whitespace-nowrap">{formatDateTime(deployment.started_at)}</Td>
               <Td className="data whitespace-nowrap">{formatDateTime(deployment.completed_at)}</Td>

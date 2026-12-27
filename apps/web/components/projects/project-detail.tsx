@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useEffect, useState, type FormEvent } from "react";
 
 import { DeploymentPill, versionLabel } from "@/components/applications/application-status";
+import { appHref } from "@/components/runtime/navigation";
 import { PageHeader } from "@/components/layout/page-header";
 import { Button } from "@/components/ui/button";
 import { Copy } from "@/components/ui/copy";
@@ -292,7 +293,7 @@ export function ProjectDetail({
                     應用資訊
                   </Link>
                   {application.test_version_id ? (
-                    <Link href={`/apps/${encodeURIComponent(application.code)}`} className="text-ink-2 underline">
+                    <Link href={appHref(application.code, "test")} className="text-ink-2 underline">
                       開啟測試環境
                     </Link>
                   ) : null}

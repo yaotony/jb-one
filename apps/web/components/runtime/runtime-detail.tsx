@@ -1,5 +1,6 @@
 "use client";
 
+import { useRuntimeEnvironment } from "./runtime-environment";
 import type { Dsl, RuntimeApprovalView, RuntimeEntity, RuntimeHistoryEntry, RuntimeManifest, RuntimeRecord } from "@jb-one/shared-types";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -61,10 +62,11 @@ export function RuntimeDetailPage({
   recordId: string;
   clientOptions?: ApiClientOptions;
 }) {
+  const env = useRuntimeEnvironment();
   const entity = findEntity(manifest, page.entity);
   const record = useLoader(
-    () => getRecord(code, page.entity, recordId, clientOptions),
-    [code, page.entity, recordId],
+    () => getRecord(code, env, page.entity, recordId, clientOptions),
+    [code, env, page.entity, recordId],
   );
   if (!entity) {
     return (
@@ -116,15 +118,16 @@ function DetailBody({
   onReload: () => void;
   clientOptions?: ApiClientOptions;
 }) {
+  const env = useRuntimeEnvironment();
   const router = useRouter();
   const hasApprovalFlow = entity.initial_state !== null;
   const [changes, setChanges] = React.useState(0);
   const approvals = useLoader<RuntimeApprovalView | null>(
     () =>
       hasApprovalFlow
-        ? getApprovals(code, entity.code, record.id, clientOptions)
+        ? getApprovals(code, env, entity.code, record.id, clientOptions)
         : Promise.resolve({ ok: true, status: 200, data: null, meta: {} }),
-    [code, entity.code, record.id, hasApprovalFlow],
+    [code, env, entity.code, record.id, hasApprovalFlow],
   );
   const approvalActions = useApprovalActions();
   const approvalView = approvals.state.status === "ready" ? approvals.state.data : null;
@@ -139,21 +142,21 @@ function DetailBody({
   const [busy, setBusy] = React.useState(false);
   const [failure, setFailure] = React.useState<Extract<ApiResult<unknown>, { ok: false }> | null>(null);
 
-  const edit = editHref(manifest, code, entity.code, record);
+  const edit = editHref(manifest, code, env, entity.code, record);
   const title = entity.title_field ? referenceLabel(record, entity.title_field) : page.title;
   const stateField = record.values.state !== undefined && record.values.state !== null ? resolveField(entity, "state") : null;
 
   async function runDelete() {
     setBusy(true);
     setFailure(null);
-    const result = await deleteRecord(code, entity.code, record.id, clientOptions);
+    const result = await deleteRecord(code, env, entity.code, record.id, clientOptions);
     setBusy(false);
     setConfirming(false);
     if (!result.ok) {
       setFailure(result);
       return;
     }
-    router.push(afterDeleteHref(manifest, code, entity.code));
+    router.push(afterDeleteHref(manifest, code, env, entity.code));
   }
 
   return (
@@ -282,9 +285,10 @@ function HistoryTimeline({
   reloadKey: number;
   clientOptions?: ApiClientOptions;
 }) {
+  const env = useRuntimeEnvironment();
   const history = useLoader(
-    () => getRecordHistory(code, entity.code, recordId, clientOptions),
-    [code, entity.code, recordId, reloadKey],
+    () => getRecordHistory(code, env, entity.code, recordId, clientOptions),
+    [code, env, entity.code, recordId, reloadKey],
   );
   const state = history.state;
   return (

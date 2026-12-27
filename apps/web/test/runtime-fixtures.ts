@@ -12,7 +12,9 @@ import { vi } from "vitest";
 import { apiOk, jsonResponse } from "@/test/helpers";
 
 export const APP = "it_request";
-export const RT = `/runtime/apps/${APP}`;
+/** 正式環境（元件預設的環境）與測試環境的 runtime 路徑。 */
+export const RT = `/runtime/prod/apps/${APP}`;
+export const RT_TEST = `/runtime/test/apps/${APP}`;
 
 const workRequest: RuntimeEntity = {
   code: "work_request",
@@ -83,7 +85,7 @@ const vault: RuntimeEntity = { ...asset, code: "vault", name: "保管", actions:
 
 export const manifest: RuntimeManifest = {
   app: { code: APP, name: "IT 需求單", description: null },
-  environment: "test",
+  environment: "production",
   version: { id: "v-2", version: 2, dsl_version: "1.0" },
   user: {
     id: "u-1",

@@ -1,6 +1,6 @@
 "use client";
 
-import type { AppSecretItem, AppSecretsData } from "@jb-one/shared-types";
+import type { AppSecretItem, AppSecretsData, DeploymentEnvironment } from "@jb-one/shared-types";
 import * as React from "react";
 
 import { Table, Td, Th, Tr } from "@/components/admin/table";
@@ -33,11 +33,46 @@ export function ApplicationSecrets({ applicationId }: { applicationId: string })
       </ErrorState>
     );
   }
-  return <SecretsPanel applicationId={applicationId} />;
+  return (
+    <div className="space-y-4">
+      <p className="text-ink-3">測試環境與正式環境的憑證各自獨立；正式環境的憑證只注入正式環境的服務。</p>
+      <div className="grid grid-cols-2 items-start gap-5 max-tablet:grid-cols-1">
+        <SecretsPanel applicationId={applicationId} environment="test" />
+        <SecretsPanel applicationId={applicationId} environment="production" />
+      </div>
+    </div>
+  );
 }
 
-function SecretsPanel({ applicationId }: { applicationId: string }) {
-  const loader = useLoader(() => getAppSecrets(applicationId), [applicationId]);
+const ENV_TITLE: Record<DeploymentEnvironment, string> = { test: "測試環境", production: "正式環境" };
+
+/** 單一環境的憑證區塊：各自載入、各自編輯與送出，互不影響。 */
+function SecretsPanel({
+  applicationId,
+  environment,
+}: {
+  applicationId: string;
+  environment: DeploymentEnvironment;
+}) {
+  const title = ENV_TITLE[environment];
+  return (
+    <Copy paper="white" aria-label={`${title}憑證`} className="min-w-0 space-y-3">
+      <h2>{title}</h2>
+      <SecretsBody applicationId={applicationId} environment={environment} title={title} />
+    </Copy>
+  );
+}
+
+function SecretsBody({
+  applicationId,
+  environment,
+  title,
+}: {
+  applicationId: string;
+  environment: DeploymentEnvironment;
+  title: string;
+}) {
+  const loader = useLoader(() => getAppSecrets(applicationId, environment), [applicationId, environment]);
   const [saved, setSaved] = React.useState<AppSecretsData | null>(null);
   const [drafts, setDrafts] = React.useState<Record<string, string>>({});
   const [busyName, setBusyName] = React.useState<string | null>(null);
@@ -46,15 +81,15 @@ function SecretsPanel({ applicationId }: { applicationId: string }) {
   const [notice, setNotice] = React.useState<string | null>(null);
 
   const state = loader.state;
-  if (state.status === "loading") return <LoadingState label="正在載入應用憑證…" />;
-  if (state.status === "error") return <ErrorState title="無法載入應用憑證">{describeFailure(state.result)}</ErrorState>;
+  if (state.status === "loading") return <LoadingState label={`正在載入${title}憑證…`} />;
+  if (state.status === "error") return <ErrorState title={`無法載入${title}憑證`}>{describeFailure(state.result)}</ErrorState>;
   const data = saved ?? state.data;
 
   async function submit(name: string, value: string | null) {
     setBusyName(name);
     setError(null);
     setNotice(null);
-    const result = await updateAppSecrets(applicationId, { secrets: { [name]: value } });
+    const result = await updateAppSecrets(applicationId, environment, { secrets: { [name]: value } });
     setBusyName(null);
     if (!result.ok) {
       setError(describeFailure(result));
@@ -74,7 +109,7 @@ function SecretsPanel({ applicationId }: { applicationId: string }) {
 
   if (data.items.length === 0) {
     return (
-      <EmptyState title="這個應用沒有需要設定的憑證">
+      <EmptyState title={`這個應用在${title}沒有需要設定的憑證`}>
         程式碼服務的 jb-one.manifest.json 宣告 required_secrets 之後，名稱會列在這裡。
       </EmptyState>
     );
@@ -83,7 +118,7 @@ function SecretsPanel({ applicationId }: { applicationId: string }) {
   return (
     <div className="space-y-4">
       {data.missing.length > 0 ? (
-        <Copy paper="pink" aria-label="缺少的憑證" role="status" className="p-3">
+        <Copy paper="pink" aria-label={`${title}缺少的憑證`} role="status" className="p-3">
           <p>
             還缺 <span className="data">{data.missing.length}</span> 個憑證：
             <span className="data">{data.missing.join("、")}</span>。補齊後，等待憑證的部署會自動重新部署。
@@ -91,7 +126,7 @@ function SecretsPanel({ applicationId }: { applicationId: string }) {
         </Copy>
       ) : null}
       {error ? (
-        <ErrorState title="無法儲存憑證">{error}</ErrorState>
+        <ErrorState title={`無法儲存${title}憑證`}>{error}</ErrorState>
       ) : null}
       {notice ? (
         <p role="status" className="text-ok">
@@ -99,7 +134,7 @@ function SecretsPanel({ applicationId }: { applicationId: string }) {
         </p>
       ) : null}
 
-      <Table aria-label="應用憑證">
+      <Table aria-label={`${title}應用憑證`}>
         <thead>
           <tr>
             <Th>名稱</Th>
@@ -113,6 +148,7 @@ function SecretsPanel({ applicationId }: { applicationId: string }) {
           {data.items.map((item) => (
             <SecretRow
               key={item.name}
+              environment={environment}
               item={item}
               canEdit={data.can_edit}
               draft={drafts[item.name] ?? ""}
@@ -134,6 +170,7 @@ function SecretsPanel({ applicationId }: { applicationId: string }) {
 }
 
 function SecretRow({
+  environment,
   item,
   canEdit,
   draft,
@@ -146,6 +183,7 @@ function SecretRow({
   onCancelRemove,
   onRemove,
 }: {
+  environment: DeploymentEnvironment;
   item: AppSecretItem;
   canEdit: boolean;
   draft: string;
@@ -158,7 +196,7 @@ function SecretRow({
   onCancelRemove: () => void;
   onRemove: () => void;
 }) {
-  const inputId = `secret-${item.name}`;
+  const inputId = `secret-${environment}-${item.name}`;
   return (
     <Tr>
       <Td className="data font-bold">{item.name}</Td>

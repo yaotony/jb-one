@@ -8,14 +8,17 @@
 
 import type { DepartmentRef, UserRef } from "./projects";
 
-/** 應用狀態：draft（還沒有測試版本）、testing（測試環境有版本）。 */
-export type ApplicationStatus = "draft" | "testing";
+/** 應用狀態：draft（還沒有測試版本）、testing（測試環境有版本）、published（已發布到正式環境）。 */
+export type ApplicationStatus = "draft" | "testing" | "published";
 
 /** 版本狀態；rejected 是驗證或 dry-run 失敗、保留給人看的版本。 */
 export type AppVersionStatus = "validated" | "deployed" | "superseded" | "rejected";
 
-/** 部署環境；正式環境（production）Phase 5 才加。 */
-export type DeploymentEnvironment = "test";
+/** 部署環境：測試（test）與正式（production）。 */
+export type DeploymentEnvironment = "test" | "production";
+
+/** 部署的觸發來源：使用者、AI 任務、發布核准、自動回復、維運。 */
+export type DeploymentTrigger = "user" | "agent" | "release" | "auto_rollback" | "maintenance";
 
 /** waiting_secrets（P4-f #54）：版本缺少應用憑證，IT Admin 補齊後自動重新排入。 */
 export type DeploymentStatus = "queued" | "running" | "succeeded" | "failed" | "waiting_secrets";
@@ -59,8 +62,16 @@ export interface Application {
   latest_version: number | null;
   /** 測試環境最新一筆部署的狀態；沒有部署為 null。 */
   test_environment_status: DeploymentStatus | null;
-  /** 正式環境版本（Phase 5 才有）。 */
+  /** 正式環境版本；還沒發布為 null。 */
   current_version_id: string | null;
+  /** 正式版本的版本號（`current_version_id` 對應）；還沒發布為 null。 */
+  current_version: number | null;
+  /** 第一次正式部署成功的時間；還沒發布為 null。 */
+  published_at: string | null;
+  /** 正式環境最新一筆部署的狀態；沒有正式部署為 null。 */
+  production_environment_status: DeploymentStatus | null;
+  /** 正式環境最後一次部署成功的完成時間；沒有為 null。 */
+  production_deployed_at: string | null;
   /** Gitea 上的應用 repo（`owner/name`）；repo、分支保護、Agent token 都完成才有值。 */
   gitea_repo: string | null;
   repo: RepoProvision;
@@ -72,6 +83,9 @@ export interface Application {
 
 /** 版本的安全掃描結果：not_applicable＝沒有程式碼服務。 */
 export type AppVersionScanStatus = "not_run" | "passed" | "failed" | "not_applicable";
+
+/** 版本的 QA 結果（只放型別，畫面暫不顯示）。 */
+export type AppVersionQaStatus = "not_run" | "running" | "passed" | "failed";
 
 /** 版本列表的一筆（不含 DSL 原文）。 */
 export interface AppVersionSummary {
@@ -87,6 +101,7 @@ export interface AppVersionSummary {
   services: Record<string, string>;
   git_commit_hash: string | null;
   scan_status: AppVersionScanStatus;
+  qa_status: AppVersionQaStatus;
   created_at: string;
 }
 
@@ -100,6 +115,11 @@ export interface DeploymentSummary {
   deployed_by: UserRef | null;
   /** 回復部署時，從哪個版本切回來。 */
   rollback_from: string | null;
+  triggered_by: DeploymentTrigger;
+  /** 回復的原因（自動回復或人工回復才有）。 */
+  rollback_reason: string | null;
+  /** 部署前的資料備份位置；沒有備份為 null。 */
+  backup_path: string | null;
   started_at: string | null;
   completed_at: string | null;
   created_at: string;
@@ -405,6 +425,8 @@ export interface AppSecretItem {
 }
 
 export interface AppSecretsData {
+  /** 這份憑證屬於哪個環境。 */
+  environment: DeploymentEnvironment;
   items: AppSecretItem[];
   /** 需要但還沒設定的名稱。 */
   missing: string[];

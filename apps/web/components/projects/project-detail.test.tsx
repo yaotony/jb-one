@@ -109,7 +109,7 @@ describe("ProjectDetail", () => {
     expect(within(block).getByText("v2")).toBeInTheDocument();
     expect(within(block).getByText("已部署")).toBeInTheDocument();
     expect(within(block).getByRole("link", { name: "應用資訊" })).toHaveAttribute("href", "/applications/a-1");
-    expect(within(block).getByRole("link", { name: "開啟測試環境" })).toHaveAttribute("href", "/apps/it_request");
+    expect(within(block).getByRole("link", { name: "開啟測試環境" })).toHaveAttribute("href", "/apps/it_request/test");
   });
 
   it("應用還沒有測試版本時顯示「—」", async () => {

@@ -84,7 +84,7 @@ describe("RuntimeListPage", () => {
     const [url] = fetchImpl.mock.calls[0] as unknown as [string];
     expect(url).toContain(`${RT}/entities/work_request/records?`);
     const params = new URL(url).searchParams;
-    expect(params.get("env")).toBe("test");
+    expect(params.has("env")).toBe(false);
     expect(params.get("list_page")).toBe("request_list");
   });
 

@@ -1,5 +1,6 @@
 import type { MeInbox } from "@jb-one/shared-types";
-import { render, screen, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
 import { apiFail, jsonResponse } from "@/test/helpers";
@@ -10,6 +11,7 @@ import { MyInbox } from "./my-inbox";
 const asFetch = (fn: unknown) => fn as typeof fetch & ReturnType<typeof vi.fn>;
 
 const inbox: MeInbox = {
+  environment: "production",
   pending_total: 3,
   my_apps_count: 1,
   apps: [
@@ -75,6 +77,40 @@ describe("MyInbox", () => {
     expect(screen.getByTestId("inbox-total")).toHaveTextContent("共 3 筆等你簽核，先列出最早的 2 筆");
     expect(fetchImpl.mock.calls[0]?.[0]).toBe("http://api.test/api/v1/me/inbox?limit=50");
     expect(screen.queryByTestId("unavailable-apps")).not.toBeInTheDocument();
+  });
+
+  it("預設不帶 environment（後端決定），顯示回應的環境；切換後帶 environment 並重新載入", async () => {
+    const fetchImpl = asFetch(
+      vi.fn(async (url: string) =>
+        jsonResponse(ok(String(url).includes("environment=test") ? { ...inbox, environment: "test" } : inbox)),
+      ),
+    );
+    render(<MyInbox clientOptions={clientOptions(fetchImpl)} />);
+    await screen.findByRole("table", { name: "待簽項目" });
+    const group = screen.getByRole("group", { name: "待簽環境" });
+    expect(within(group).getByRole("button", { name: "正式環境" })).toHaveAttribute("aria-pressed", "true");
+    expect(within(group).getByRole("button", { name: "測試環境" })).toHaveAttribute("aria-pressed", "false");
+
+    await userEvent.click(within(group).getByRole("button", { name: "測試環境" }));
+    await waitFor(() => expect(fetchImpl.mock.calls).toHaveLength(2));
+    expect(fetchImpl.mock.calls[1]?.[0]).toBe("http://api.test/api/v1/me/inbox?limit=50&environment=test");
+    await waitFor(() =>
+      expect(
+        within(screen.getByRole("table", { name: "待簽項目" })).getByRole("link", { name: "申請新電腦" }),
+      ).toHaveAttribute("href", "/apps/it_request/test/request_detail/r-1"),
+    );
+    expect(within(group).getByRole("button", { name: "測試環境" })).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("後端選到 test 時（沒有已發布的應用）：連結帶 /test，測試環境鈕為目前選取", async () => {
+    const fetchImpl = asFetch(vi.fn(async () => jsonResponse(ok({ ...inbox, environment: "test" }))));
+    render(<MyInbox clientOptions={clientOptions(fetchImpl)} />);
+    const table = await screen.findByRole("table", { name: "待簽項目" });
+    expect(within(table).getByRole("link", { name: "申請新電腦" })).toHaveAttribute(
+      "href",
+      "/apps/it_request/test/request_detail/r-1",
+    );
+    expect(screen.getByRole("button", { name: "測試環境" })).toHaveAttribute("aria-pressed", "true");
   });
 
   it("unavailable_apps 要提示", async () => {

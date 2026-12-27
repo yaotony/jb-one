@@ -56,7 +56,7 @@ describe("RuntimeDashboardPage", () => {
     const fetchImpl = renderDashboard(() => ok(data));
     expect(await screen.findByTestId("widget-total")).toHaveTextContent("需求總數12");
     expect(screen.getByTestId("widget-hours")).toHaveTextContent("1,234.50");
-    expect(fetchImpl.mock.calls[0]?.[0]).toContain("/dashboards/board?env=test");
+    expect(fetchImpl.mock.calls[0]?.[0]).toContain("/dashboards/board");
 
     const chart = screen.getByRole("region", { name: "各狀態件數" });
     const rows = within(chart).getAllByRole("listitem");

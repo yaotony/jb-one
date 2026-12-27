@@ -6,6 +6,7 @@ import type {
   Application,
   CreateDeploymentRequest,
   DeploymentDetail,
+  DeploymentEnvironment,
   DeploymentSummary,
   ListApplicationsParams,
   ReplaceAppRoleAssignmentsRequest,
@@ -127,15 +128,20 @@ export function compareVersions(id: string, from: string, to: string, options?: 
   );
 }
 
-/** 應用憑證的名稱與是否已設定（不回值）。 */
-export function getAppSecrets(id: string, options?: ApiClientOptions) {
-  return request<AppSecretsData>(`/api/v1/applications/${enc(id)}/secrets`, {}, options);
+/** 應用憑證的名稱與是否已設定（不回值）；測試與正式環境的憑證各自獨立。 */
+export function getAppSecrets(id: string, environment: DeploymentEnvironment, options?: ApiClientOptions) {
+  return request<AppSecretsData>(`/api/v1/applications/${enc(id)}/secrets?environment=${environment}`, {}, options);
 }
 
 /** 設定或刪除（值為 null）應用憑證；只有列出的名稱會變動，回與 GET 相同的資料。 */
-export function updateAppSecrets(id: string, body: UpdateAppSecretsRequest, options?: ApiClientOptions) {
+export function updateAppSecrets(
+  id: string,
+  environment: DeploymentEnvironment,
+  body: UpdateAppSecretsRequest,
+  options?: ApiClientOptions,
+) {
   return request<AppSecretsData>(
-    `/api/v1/applications/${enc(id)}/secrets`,
+    `/api/v1/applications/${enc(id)}/secrets?environment=${environment}`,
     { method: "PUT", body: JSON.stringify(body) },
     options,
   );

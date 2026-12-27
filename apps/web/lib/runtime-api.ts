@@ -5,6 +5,7 @@ import type {
   RuntimeDeleteResult,
   RuntimeDirectoryDepartment,
   RuntimeDirectoryUser,
+  RuntimeEnv,
   RuntimeHistoryEntry,
   RuntimeListMeta,
   RuntimeListQuery,
@@ -21,24 +22,25 @@ import { API_URL, RUNTIME_URL } from "./config";
  * 應用執行服務（apps/runtime，#82）的呼叫：打 `RUNTIME_URL`，帶平台的 access token。
  * runtime 回 401 時 refresh 要打平台 API（`refreshBaseUrl`），不是 runtime。
  */
-export function getManifest(code: string, options?: ApiClientOptions): Promise<ApiResult<RuntimeManifest>> {
-  return authFetch<RuntimeManifest>(
-    `/runtime/apps/${encodeURIComponent(code)}/manifest?env=test`,
-    {},
-    { baseUrl: RUNTIME_URL, refreshBaseUrl: API_URL, ...options },
-  );
+export function getManifest(
+  code: string,
+  env: RuntimeEnv,
+  options?: ApiClientOptions,
+): Promise<ApiResult<RuntimeManifest>> {
+  return authFetch<RuntimeManifest>(`${appPath(code, env)}/manifest`, {}, runtimeOptions(options));
 }
 
 function runtimeOptions(options?: ApiClientOptions): ApiClientOptions {
   return { baseUrl: RUNTIME_URL, refreshBaseUrl: API_URL, ...options };
 }
 
-function appPath(code: string): string {
-  return `/runtime/apps/${encodeURIComponent(code)}`;
+/** 正式環境走 `/runtime/prod`、測試環境走 `/runtime/test`；環境由路徑決定，不再帶 `?env=`。 */
+function appPath(code: string, env: RuntimeEnv): string {
+  return `/runtime/${env === "production" ? "prod" : "test"}/apps/${encodeURIComponent(code)}`;
 }
 
-function recordsPath(code: string, entity: string): string {
-  return `${appPath(code)}/entities/${encodeURIComponent(entity)}/records`;
+function recordsPath(code: string, env: RuntimeEnv, entity: string): string {
+  return `${appPath(code, env)}/entities/${encodeURIComponent(entity)}/records`;
 }
 
 function jsonBody(method: string, body: unknown): RequestInit {
@@ -48,9 +50,13 @@ function jsonBody(method: string, body: unknown): RequestInit {
 export type RecordBody = Record<string, RuntimeRecordValue>;
 export type RecordsPage = { items: RuntimeRecord[]; meta: RuntimeListMeta };
 
+function listUrl(path: string, params: URLSearchParams): string {
+  return params.size ? `${path}?${params}` : path;
+}
+
 /** 組列表的 query string：`filter[f]` 可重複，範圍與包含用 `filter[f][gte|lte|contains]`。 */
 export function buildListParams(query: RuntimeListQuery): URLSearchParams {
-  const params = new URLSearchParams({ env: "test" });
+  const params = new URLSearchParams();
   if (query.list_page) params.set("list_page", query.list_page);
   const q = query.q?.trim();
   if (q) params.set("q", q);
@@ -72,12 +78,13 @@ export function buildListParams(query: RuntimeListQuery): URLSearchParams {
 
 export async function listRecords(
   code: string,
+  env: RuntimeEnv,
   entity: string,
   query: RuntimeListQuery = {},
   options?: ApiClientOptions,
 ): Promise<ApiResult<RecordsPage>> {
   const result = await authFetch<RuntimeRecord[]>(
-    `${recordsPath(code, entity)}?${buildListParams(query)}`,
+    listUrl(recordsPath(code, env, entity), buildListParams(query)),
     {},
     runtimeOptions(options),
   );
@@ -98,12 +105,13 @@ export async function listRecords(
 
 export function getRecord(
   code: string,
+  env: RuntimeEnv,
   entity: string,
   id: string,
   options?: ApiClientOptions,
 ): Promise<ApiResult<RuntimeRecord>> {
   return authFetch<RuntimeRecord>(
-    `${recordsPath(code, entity)}/${encodeURIComponent(id)}?env=test`,
+    `${recordsPath(code, env, entity)}/${encodeURIComponent(id)}`,
     {},
     runtimeOptions(options),
   );
@@ -111,12 +119,13 @@ export function getRecord(
 
 export function createRecord(
   code: string,
+  env: RuntimeEnv,
   entity: string,
   body: RecordBody,
   options?: ApiClientOptions,
 ): Promise<ApiResult<RuntimeRecord>> {
   return authFetch<RuntimeRecord>(
-    `${recordsPath(code, entity)}?env=test`,
+    `${recordsPath(code, env, entity)}`,
     jsonBody("POST", body),
     runtimeOptions(options),
   );
@@ -124,13 +133,14 @@ export function createRecord(
 
 export function updateRecord(
   code: string,
+  env: RuntimeEnv,
   entity: string,
   id: string,
   body: RecordBody,
   options?: ApiClientOptions,
 ): Promise<ApiResult<RuntimeRecord>> {
   return authFetch<RuntimeRecord>(
-    `${recordsPath(code, entity)}/${encodeURIComponent(id)}?env=test`,
+    `${recordsPath(code, env, entity)}/${encodeURIComponent(id)}`,
     jsonBody("PATCH", body),
     runtimeOptions(options),
   );
@@ -138,12 +148,13 @@ export function updateRecord(
 
 export function deleteRecord(
   code: string,
+  env: RuntimeEnv,
   entity: string,
   id: string,
   options?: ApiClientOptions,
 ): Promise<ApiResult<RuntimeDeleteResult>> {
   return authFetch<RuntimeDeleteResult>(
-    `${recordsPath(code, entity)}/${encodeURIComponent(id)}?env=test`,
+    `${recordsPath(code, env, entity)}/${encodeURIComponent(id)}`,
     { method: "DELETE" },
     runtimeOptions(options),
   );
@@ -151,12 +162,13 @@ export function deleteRecord(
 
 export function getRecordHistory(
   code: string,
+  env: RuntimeEnv,
   entity: string,
   id: string,
   options?: ApiClientOptions,
 ): Promise<ApiResult<RuntimeHistoryEntry[]>> {
   return authFetch<RuntimeHistoryEntry[]>(
-    `${recordsPath(code, entity)}/${encodeURIComponent(id)}/history?env=test`,
+    `${recordsPath(code, env, entity)}/${encodeURIComponent(id)}/history`,
     {},
     runtimeOptions(options),
   );
@@ -164,16 +176,17 @@ export function getRecordHistory(
 
 export function searchDirectoryUsers(
   code: string,
+  env: RuntimeEnv,
   query: { q?: string; department_id?: string; limit?: number } = {},
   options?: ApiClientOptions,
 ): Promise<ApiResult<RuntimeDirectoryUser[]>> {
-  const params = new URLSearchParams({ env: "test" });
+  const params = new URLSearchParams();
   const q = query.q?.trim();
   if (q) params.set("q", q);
   if (query.department_id) params.set("department_id", query.department_id);
   if (query.limit) params.set("limit", String(query.limit));
   return authFetch<RuntimeDirectoryUser[]>(
-    `${appPath(code)}/directory/users?${params}`,
+    `${listUrl(`${appPath(code, env)}/directory/users`, params)}`,
     {},
     runtimeOptions(options),
   );
@@ -181,31 +194,34 @@ export function searchDirectoryUsers(
 
 export function listDirectoryDepartments(
   code: string,
+  env: RuntimeEnv,
   options?: ApiClientOptions,
 ): Promise<ApiResult<RuntimeDirectoryDepartment[]>> {
   return authFetch<RuntimeDirectoryDepartment[]>(
-    `${appPath(code)}/directory/departments?env=test`,
+    `${appPath(code, env)}/directory/departments`,
     {},
     runtimeOptions(options),
   );
 }
 
-function recordPath(code: string, entity: string, id: string): string {
-  return `${recordsPath(code, entity)}/${encodeURIComponent(id)}`;
+function recordPath(code: string, env: RuntimeEnv, entity: string, id: string): string {
+  return `${recordsPath(code, env, entity)}/${encodeURIComponent(id)}`;
 }
 
 /** 明細頁的簽核鏈：目前狀態、我能做的動作、每張簽核單（#84）。 */
 export function getApprovals(
   code: string,
+  env: RuntimeEnv,
   entity: string,
   id: string,
   options?: ApiClientOptions,
 ): Promise<ApiResult<RuntimeApprovalView>> {
-  return authFetch<RuntimeApprovalView>(`${recordPath(code, entity, id)}/approvals?env=test`, {}, runtimeOptions(options));
+  return authFetch<RuntimeApprovalView>(`${recordPath(code, env, entity, id)}/approvals`, {}, runtimeOptions(options));
 }
 
 export function runTransition(
   code: string,
+  env: RuntimeEnv,
   entity: string,
   id: string,
   transition: string,
@@ -213,7 +229,7 @@ export function runTransition(
   options?: ApiClientOptions,
 ): Promise<ApiResult<RuntimeTransitionResult>> {
   return authFetch<RuntimeTransitionResult>(
-    `${recordPath(code, entity, id)}/transitions/${encodeURIComponent(transition)}?env=test`,
+    `${recordPath(code, env, entity, id)}/transitions/${encodeURIComponent(transition)}`,
     jsonBody("POST", body),
     runtimeOptions(options),
   );
@@ -222,6 +238,7 @@ export function runTransition(
 /** 核准或退回目前這一關；退回的 `comment` 必填（後端也會擋）。 */
 export function decideApproval(
   code: string,
+  env: RuntimeEnv,
   entity: string,
   id: string,
   decision: RuntimeApprovalDecision,
@@ -229,7 +246,7 @@ export function decideApproval(
   options?: ApiClientOptions,
 ): Promise<ApiResult<RuntimeTransitionResult>> {
   return authFetch<RuntimeTransitionResult>(
-    `${recordPath(code, entity, id)}/approval/${decision}?env=test`,
+    `${recordPath(code, env, entity, id)}/approval/${decision}`,
     jsonBody("POST", body),
     runtimeOptions(options),
   );
@@ -237,11 +254,12 @@ export function decideApproval(
 
 export function getDashboardData(
   code: string,
+  env: RuntimeEnv,
   dashboard: string,
   options?: ApiClientOptions,
 ): Promise<ApiResult<RuntimeDashboardData>> {
   return authFetch<RuntimeDashboardData>(
-    `${appPath(code)}/dashboards/${encodeURIComponent(dashboard)}?env=test`,
+    `${appPath(code, env)}/dashboards/${encodeURIComponent(dashboard)}`,
     {},
     runtimeOptions(options),
   );

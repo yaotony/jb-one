@@ -1,5 +1,6 @@
 "use client";
 
+import { useRuntimeEnvironment } from "./runtime-environment";
 import type {
   RuntimeApprovalInstance,
   RuntimeApprovalInstanceStatus,
@@ -275,6 +276,7 @@ export function ApprovalDialog({
   onDone: () => void;
   onCancel: () => void;
 }) {
+  const env = useRuntimeEnvironment();
   const transition = action.kind === "transition" ? action.transition : null;
   const fields = React.useMemo(
     () => (transition?.fields ?? []).map((item) => ({ ...resolveField(entity, item.field), required: item.required })),
@@ -328,6 +330,7 @@ export function ApprovalDialog({
       }
       result = await runTransition(
         code,
+        env,
         entity.code,
         record.id,
         action.transition.code,
@@ -335,7 +338,7 @@ export function ApprovalDialog({
         clientOptions,
       );
     } else {
-      result = await decideApproval(code, entity.code, record.id, action.kind, { comment: trimmed || null }, clientOptions);
+      result = await decideApproval(code, env, entity.code, record.id, action.kind, { comment: trimmed || null }, clientOptions);
     }
     setSubmitting(false);
     if (!result.ok) {

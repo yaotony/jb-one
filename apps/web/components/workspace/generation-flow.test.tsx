@@ -232,7 +232,7 @@ const ARTIFACTS: Record<string, GenerationArtifact> = {
     summary: "已部署 v1 到測試環境",
     counts: { version: 1 },
     items: [{ label: "應用架構", detail: "2 個模組" }],
-    link: "/apps/leave_a1b2c3",
+    link: "/apps/leave_a1b2c3/test",
   },
 };
 
@@ -302,7 +302,7 @@ describe("產出卡（#86）", () => {
     const card = await screen.findByTestId("artifact-app_release");
     expect(card).toHaveTextContent("v1");
     const link = within(card).getByRole("link", { name: "開啟測試環境" });
-    expect(link).toHaveAttribute("href", "/apps/leave_a1b2c3");
+    expect(link).toHaveAttribute("href", "/apps/leave_a1b2c3/test");
 
     act(() =>
       source.emit(
@@ -372,7 +372,7 @@ describe("階段表與訊息連結（#86）", () => {
     expect(byName("資料庫設計")).not.toHaveTextContent("Metadata");
   });
 
-  it("訊息裡的 /apps/<code> 變成站內連結，其他網址不自動連結", async () => {
+  it("訊息裡的 /apps/<code>/test（以及舊的 /apps/<code>）變成站內連結，其他網址不自動連結", async () => {
     const world = newWorld();
     world.messages["c-1"] = [
       makeMessage({
@@ -381,12 +381,15 @@ describe("階段表與訊息連結（#86）", () => {
         agent_code: "A11",
         author: null,
         is_mine: false,
-        content: "應用「請假系統」v1 已部署到測試環境。\n開啟測試環境：/apps/leave_a1b2c3\n參考 https://example.com/apps/other_app 與 www.example.com",
+        content: "應用「請假系統」v1 已部署到測試環境。\n開啟測試環境：/apps/leave_a1b2c3/test\n舊訊息：/apps/old_app\n不是環境：/apps/leave_a1b2c3/testing 與 /apps/leave_a1b2c3/other\n參考 https://example.com/apps/other_app 與 www.example.com",
       }),
     ];
     setup(world);
-    const link = await screen.findByRole("link", { name: "/apps/leave_a1b2c3" });
-    expect(link).toHaveAttribute("href", "/apps/leave_a1b2c3");
+    const link = await screen.findByRole("link", { name: "/apps/leave_a1b2c3/test" });
+    expect(link).toHaveAttribute("href", "/apps/leave_a1b2c3/test");
+    // 舊訊息的 /apps/<code> 仍可點（會連到正式環境）
+    expect(screen.getByRole("link", { name: "/apps/old_app" })).toHaveAttribute("href", "/apps/old_app");
+    expect(screen.queryByRole("link", { name: /testing|\/other/ })).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: /example\.com/ })).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "/apps/other_app" })).not.toBeInTheDocument();
     expect(screen.getByText(/應用「請假系統」v1 已部署到測試環境。/)).toBeInTheDocument();

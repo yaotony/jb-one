@@ -7,6 +7,7 @@ import * as React from "react";
 import { useCan } from "@/components/admin/use-can";
 import { useLoader } from "@/components/admin/use-loader";
 import { PageHeader } from "@/components/layout/page-header";
+import { appHref } from "@/components/runtime/navigation";
 import { Button } from "@/components/ui/button";
 import { ErrorState, LoadingState } from "@/components/ui/state";
 import { getApplication } from "@/lib/applications-api";
@@ -90,7 +91,12 @@ export function ApplicationDetail({
       <div className="-mt-2 mb-4 flex flex-wrap items-center justify-end gap-3">
         {application.test_version_id ? (
           <Button variant="secondary" asChild>
-            <Link href={`/apps/${encodeURIComponent(application.code)}`}>開啟測試環境</Link>
+            <Link href={appHref(application.code, "test")}>開啟測試環境</Link>
+          </Button>
+        ) : null}
+        {application.status === "published" ? (
+          <Button variant="secondary" asChild>
+            <Link href={appHref(application.code, "production")}>開啟正式環境</Link>
           </Button>
         ) : null}
         {application.can_manage && application.test_version_id ? (

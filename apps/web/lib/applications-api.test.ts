@@ -88,11 +88,11 @@ describe("applications-api", () => {
         method: "GET",
         path: "/api/v1/applications/a1/versions/compare?from=v1&to=v2",
       },
-      { call: (f) => getAppSecrets("a1", clientOptions(f)), method: "GET", path: "/api/v1/applications/a1/secrets" },
+      { call: (f) => getAppSecrets("a1", "test", clientOptions(f)), method: "GET", path: "/api/v1/applications/a1/secrets?environment=test" },
       {
-        call: (f) => updateAppSecrets("a1", { secrets: { SMTP_PASSWORD: "x", OLD: null } }, clientOptions(f)),
+        call: (f) => updateAppSecrets("a1", "production", { secrets: { SMTP_PASSWORD: "x", OLD: null } }, clientOptions(f)),
         method: "PUT",
-        path: "/api/v1/applications/a1/secrets",
+        path: "/api/v1/applications/a1/secrets?environment=production",
         body: { secrets: { SMTP_PASSWORD: "x", OLD: null } },
       },
     ];

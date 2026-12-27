@@ -9,6 +9,7 @@ import { Table, Td, Th, Tr } from "@/components/admin/table";
 import { useCan } from "@/components/admin/use-can";
 import { useLoader } from "@/components/admin/use-loader";
 import { departmentLabel, formatDateTime } from "@/components/admin/users-admin";
+import { appHref } from "@/components/runtime/navigation";
 import { Button } from "@/components/ui/button";
 import { Input, Label } from "@/components/ui/field";
 import { EmptyState, ErrorState, LoadingState } from "@/components/ui/state";
@@ -34,7 +35,7 @@ async function loadPage(params: Parameters<typeof listApplications>[0]): Promise
   return { ...result, data: { items: result.data, total } };
 }
 
-/** 應用列表：搜尋（名稱或代碼）、狀態、部門篩選，表格與分頁。`mine` 只列有應用角色的應用，已部署的可直接開啟測試環境。 */
+/** 應用列表：搜尋（名稱或代碼）、狀態、部門篩選，表格與分頁。`mine` 只列有應用角色的應用，已發布的可直接開啟，有測試版本的可開啟測試環境。 */
 export function ApplicationsList({ mine }: { mine: boolean }) {
   const canReadDepartments = useCan("departments.read");
   const [q, setQ] = React.useState("");
@@ -116,6 +117,7 @@ export function ApplicationsList({ mine }: { mine: boolean }) {
             <option value="">全部狀態</option>
             <option value="draft">草稿</option>
             <option value="testing">測試中</option>
+            <option value="published">已發布</option>
           </Select>
         </div>
         {canReadDepartments ? (
@@ -210,10 +212,19 @@ export function ApplicationsList({ mine }: { mine: boolean }) {
                 <Td className="data whitespace-nowrap">{formatDateTime(application.updated_at)}</Td>
                 {mine ? (
                   <Td className="whitespace-nowrap">
+                    {application.current_version_id ? (
+                      <Link
+                        href={appHref(application.code, "production")}
+                        className="text-ink-2 underline"
+                        aria-label={`開啟：${application.name}`}
+                      >
+                        開啟
+                      </Link>
+                    ) : null}
                     {application.test_version_id ? (
                       <Link
-                        href={`/apps/${encodeURIComponent(application.code)}`}
-                        className="text-ink-2 underline"
+                        href={appHref(application.code, "test")}
+                        className={`text-ink-2 underline${application.current_version_id ? " ml-3" : ""}`}
                         aria-label={`開啟測試環境：${application.name}`}
                       >
                         開啟測試環境

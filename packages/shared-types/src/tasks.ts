@@ -469,8 +469,9 @@ export interface PrMergedPayload {
   merge_commit: string;
 }
 
-/** `deploy.completed`：部署到測試環境成功（AI 任務觸發時 task_id 是部署子任務；手動部署為 null）。 */
+/** `deploy.completed`：部署成功（`environment` 標明測試或正式）（AI 任務觸發時 task_id 是部署子任務；手動部署為 null）。 */
 export interface DeployCompletedPayload {
+  environment?: "test" | "production";
   deployment_id: string;
   application_id: string;
   app_version_id: string;
@@ -483,6 +484,7 @@ export interface DeployCompletedPayload {
 
 /** `deploy.rolled_back`：新版本的服務起不來或健康檢查失敗，平台已自動退回上一版。 */
 export interface DeployRolledBackPayload {
+  environment?: "test" | "production";
   application_id: string;
   failed_deployment_id: string;
   /** 回復那一筆部署 */
