@@ -18,7 +18,12 @@
 | entities、permissions | — | 實 | 實 | 實 |
 | pages、dashboards | — | stub | 實 | 實 |
 | approvals | — | `[]` | stub | 實 |
+| reports | — | 不放 | 實（UI 片段沒有 `reports` 鍵時沿用上一版） | 同左 |
 | services | 上一版 DSL 的 services，沒有就 `[]` | 同左 | 同左 | 同左 |
+
+報表（P6-e #66 的 DSL 段落）由 A04 UI 階段產生（P6-g2 #72）：報表頁（`type: report`）、報表 widget
+都引用 `reports` 的代碼，三者放在同一個片段才能一起驗證。skeleton 的頁面型別也有 `report`
+（A03 規劃報表頁與選單），A04 照 skeleton 產出報表定義。
 """
 
 from __future__ import annotations
@@ -50,10 +55,10 @@ STUB_ROLE = "zz_stub_role"
 # 各階段負責的 DSL 路徑前綴（只保留這些路徑的 validate 錯誤）
 _OWN_PREFIXES: dict[str, tuple[str, ...]] = {
     STAGE_DATA_MODEL: ("$.entities", "$.permissions"),
-    STAGE_UI: ("$.pages", "$.dashboards", "$.menu"),
+    STAGE_UI: ("$.pages", "$.dashboards", "$.menu", "$.reports"),
 }
 
-PAGE_TYPES = ("list", "form", "detail", "dashboard")
+PAGE_TYPES = ("list", "form", "detail", "dashboard", "report")
 ROW_SCOPES = ("own", "department", "department_tree", "all")
 
 
@@ -96,28 +101,11 @@ def tool_schema(model: type[BaseModel]) -> dict[str, Any]:
 
 
 def example_dsl() -> dict[str, Any]:
-    """`jb_one_dsl.mvp_example()` 去掉報表（P6-e #66）的版本：prompt 範例與測試樣本都用這一份。
+    """prompt 範例與測試樣本共用的 DSL：`jb_one_dsl.mvp_example()`。
 
-    生成流程還不產生 `reports`（留待 #72）；範例裡有報表頁、報表 widget，模型會照著寫出引用不存在
-    報表的頁面。拿掉：`reports` 段落、`type: report` 的頁面與 widget、指到報表頁的選單項目
-    （群組只剩空的就整個拿掉）。
+    含報表：P6-g2 #72 起由 A04 產生 `reports`（之前這裡會把報表拿掉）。
     """
-    dsl = mvp_example()
-    report_pages = {p["code"] for p in dsl["pages"] if p.get("type") == "report"}
-    dsl["pages"] = [p for p in dsl["pages"] if p["code"] not in report_pages]
-    menu: list[Any] = []
-    for item in dsl["menu"]:
-        if "children" in item:
-            children = [c for c in item["children"] if c.get("page") not in report_pages]
-            if children:
-                menu.append({**item, "children": children})
-        elif item.get("page") not in report_pages:
-            menu.append(item)
-    dsl["menu"] = menu
-    for dashboard in dsl["dashboards"]:
-        dashboard["widgets"] = [w for w in dashboard["widgets"] if w.get("type") != "report"]
-    dsl.pop("reports", None)
-    return dsl
+    return mvp_example()
 
 
 def example_json(*keys: str) -> str:
@@ -157,16 +145,21 @@ def previous_services(inputs: GenerationInputs) -> list[Any]:
     return _list(services)
 
 
-def _with_previous_reports(
-    dsl: dict[str, Any], previous_dsl: Mapping[str, Any] | None
-) -> dict[str, Any]:
-    """`reports`（P6-e #66）不由生成階段產生，沿用上一版（沒有就不放這一段）。
+def stage_reports(
+    fragments: Mapping[str, Any], previous_dsl: Mapping[str, Any] | None
+) -> list[Any]:
+    """`reports`：UI 片段有 `reports` 鍵就用它（P6-g2 #72 起由 A04 產生），否則沿用上一版。
 
-    放在 `services` 之前，欄位順序同 `ApplicationDsl`。報表引用的欄位在新版被拿掉時，
-    `app_release` 的完整驗證會回 `$.reports[...]` 的錯誤（`AI_DSL_INVALID`）；Agent 產生與修改報表
-    留待 #72。
+    舊任務（#72 之前）的 UI 片段沒有 `reports` 鍵；那時報表只能沿用上一版。
     """
-    reports = _list((previous_dsl or {}).get("reports"))
+    ui = fragments.get(STAGE_UI) or {}
+    if "reports" in ui:
+        return _list(ui.get("reports"))
+    return _list((previous_dsl or {}).get("reports"))
+
+
+def _put_reports(dsl: dict[str, Any], reports: list[Any]) -> dict[str, Any]:
+    """`reports` 放在 `services` 之前（欄位順序同 `ApplicationDsl`）；空陣列不放這一段。"""
     if not reports:
         return dsl
     services = dsl.pop("services")
@@ -251,8 +244,8 @@ def provisional_dsl(
     elif stage == STAGE_UI:
         dsl["approvals"] = _stub_approvals(_skeleton(fragments), roles)
     if stage != STAGE_DATA_MODEL:
-        # data_model 階段的頁面與 Dashboard 是 stub，上一版的報表頁面不在裡面，不放報表也能驗
-        _with_previous_reports(dsl, inputs.previous_dsl)
+        # data_model 階段的頁面與 Dashboard 是 stub，沒有報表頁，不放報表也能驗
+        _put_reports(dsl, stage_reports(fragments, inputs.previous_dsl))
     return dsl
 
 
@@ -262,7 +255,8 @@ def assemble_dsl(
     app_code: str,
     previous_dsl: Mapping[str, Any] | None,
 ) -> dict[str, Any]:
-    """四段片段 → 整份 DSL（欄位順序同 `ApplicationDsl`）；`services` 沿用上一版。純函式。"""
+    """四段片段 → 整份 DSL（欄位順序同 `ApplicationDsl`）；`services` 沿用上一版，`reports` 見
+    `stage_reports()`。純函式。"""
     skeleton = fragments.get(STAGE_SKELETON, {})
     data_model = fragments.get(STAGE_DATA_MODEL, {})
     ui = fragments.get(STAGE_UI, {})
@@ -284,7 +278,7 @@ def assemble_dsl(
         "dashboards": _list(ui.get("dashboards")),
         "services": _list(services),
     }
-    return _with_previous_reports(assembled, previous_dsl)
+    return _put_reports(assembled, stage_reports(fragments, previous_dsl))
 
 
 # ---- 驗證 ----
@@ -384,6 +378,15 @@ def _skeleton_issues(
                 out.add(
                     f"{base}.dashboard", "skeleton.required", "dashboard 頁必須指定 dashboard 代碼"
                 )
+        elif page.get("type") == "report":
+            if not page.get("report"):
+                out.add(f"{base}.report", "skeleton.required", "report 頁必須指定報表代碼 report")
+            elif not CODE_PATTERN.match(str(page.get("report"))):
+                out.add(
+                    f"{base}.report",
+                    "skeleton.invalid_code",
+                    f"報表代碼 {page.get('report')!r} 只能用小寫英文、數字與底線，且以英文字母開頭",
+                )
         elif not page_entity:
             out.add(f"{base}.entity", "skeleton.required", f"{page.get('type')} 頁必須指定 entity")
         need_roles(page.get("roles"), f"{base}.roles")
@@ -460,7 +463,7 @@ def _ui_custom(inputs: GenerationInputs, fragment: Mapping[str, Any]) -> list[Va
                 "skeleton.page_type",
                 f"頁面 {code!r} 在 skeleton 的 type 是 {planned.get('type')!r}",
             )
-        for key in ("entity", "dashboard"):
+        for key in ("entity", "dashboard", "report"):
             if planned.get(key) is not None and page.get(key) != planned.get(key):
                 out.add(
                     f"$.pages[{index}].{key}",
@@ -555,14 +558,13 @@ def derive_skeleton(dsl: Mapping[str, Any]) -> dict[str, Any]:
     for item in _dicts(dsl.get("menu")):
         codes = [c for c in page_codes(item) if c in page_by_code]
         owned = [str(page_by_code[c]["entity"]) for c in codes if page_by_code[c].get("entity")]
+        first = page_by_code[codes[0]] if codes else {}
+        # 沒有實體的群組：儀表板用 dashboard 代碼，報表頁（P6-g2 #72）統一叫 reports
         base = (
             owned[0]
             if owned
-            else (
-                str(page_by_code[codes[0]].get("dashboard"))
-                if codes
-                else f"module_{len(modules) + 1}"
-            )
+            else str(first.get("dashboard") or ("reports" if first.get("report") else ""))
+            or f"module_{len(modules) + 1}"
         )
         code, n = base, 2
         while code in used:
@@ -590,6 +592,7 @@ def derive_skeleton(dsl: Mapping[str, Any]) -> dict[str, Any]:
             "title": p["title"],
             **({"entity": p["entity"]} if p.get("entity") else {}),
             **({"dashboard": p["dashboard"]} if p.get("dashboard") else {}),
+            **({"report": p["report"]} if p.get("report") else {}),
             "roles": list(p.get("roles") or []),
         }
         for p in pages

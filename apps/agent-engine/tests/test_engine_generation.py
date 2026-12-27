@@ -105,9 +105,10 @@ def test_sample_fragments_assemble_into_a_valid_dsl() -> None:
     result = validate(dsl)
     assert result.ok, result.issues
     assert dsl["app"]["code"] == "demo_app" and dsl["services"] == []
-    # 範例的實質內容沒有被拆壞（生成流程不產生報表，樣本是去掉報表的 MVP 範例）
+    # 範例的實質內容沒有被拆壞（P6-g2 #72 起 A04 產生報表，樣本就是完整的 MVP 範例）
     example = example_dsl()
-    assert "reports" not in dsl
+    assert dsl["reports"] == example["reports"] and len(dsl["reports"]) == 3
+    assert dsl == example | {"app": dsl["app"]}
     assert dsl["entities"] == example["entities"]
     assert dsl["menu"] == example["menu"]
     assert dsl["approvals"] == example["approvals"]
@@ -118,7 +119,14 @@ def test_sample_fragments_assemble_into_a_valid_dsl() -> None:
     assert sample_fragments()["data_model"]["entities"]
     # skeleton 由範例推導
     skeleton = fragments["app_skeleton"]["skeleton"]
-    assert [m["name"] for m in skeleton["modules"]] == ["需求管理", "需求總覽"]
+    assert [m["name"] for m in skeleton["modules"]] == ["需求管理", "需求總覽", "報表"]
+    assert skeleton["modules"][2]["code"] == "reports"
+    report_pages = [p for p in skeleton["pages"] if p["type"] == "report"]
+    assert [p["report"] for p in report_pages] == [
+        "requests_by_department",
+        "monthly_trend",
+        "closed_requests",
+    ]
     states = skeleton["entities"][0]["approval_states"]
     assert [s["code"] for s in states][:2] == ["draft", "pending_manager"]
     assert {s["role"]: s["scope"] for s in skeleton["row_scopes"]} == {
@@ -165,21 +173,37 @@ def test_assemble_dsl_keeps_services_of_previous_version() -> None:
     ]
 
 
-def test_ui_stage_sees_previous_reports_and_schema_tool_hides_report_types() -> None:
-    from jb_one_agents.agents.generation.fragments import provisional_dsl
+def test_ui_stage_reports_come_from_fragment_or_previous_version() -> None:
+    """P6-g2 #72：報表由 A04 產生；UI 片段沒有 `reports` 鍵（#72 之前的舊片段）才沿用上一版。"""
+    from jb_one_agents.agents.generation.fragments import provisional_dsl, stage_reports
     from jb_one_agents.agents.generation.schema_tool import read_dsl_schema
 
     previous = mvp_example()
     inputs = dataclasses.replace(sample_generation_inputs("ui"), previous_dsl=previous)
-    # 修改模式：A04 保留上一版的報表頁，引用的報表在暫時 DSL 裡，不會被當成錯誤
-    dsl = provisional_dsl(
-        "ui", inputs, {"pages": previous["pages"], "dashboards": previous["dashboards"]}
-    )
+    # 舊片段（沒有 reports 鍵）：沿用上一版，報表頁的引用不會被當成錯誤
+    legacy = {"pages": previous["pages"], "dashboards": previous["dashboards"]}
+    dsl = provisional_dsl("ui", inputs, legacy)
     assert dsl["reports"] == previous["reports"]
     assert [i for i in validate(dsl).issues if i.path.startswith(("$.pages", "$.dashboards"))] == []
-    # Schema 查詢工具不列出 report 型別的頁面與 widget（#72 之前不讓模型自己寫報表）
-    assert "ReportPage" not in read_dsl_schema("pages")
-    assert "ReportWidget" not in read_dsl_schema("dashboards")
+    # 新片段：用片段自己的 reports（給空陣列就沒有報表）
+    assert stage_reports({"ui": {**legacy, "reports": []}}, previous) == []
+    own = [{**previous["reports"][0], "name": "新名稱"}]
+    assert stage_reports({"ui": {**legacy, "reports": own}}, previous) == own
+    # 報表頁引用不存在的報表：錯誤落在 A04 的段落（$.pages／$.reports），模型會被要求重交
+    issues = stage_issues("ui", inputs, {**legacy, "reports": []})
+    assert any(i.path.startswith("$.pages") for i in issues)
+    # Schema 查詢工具列出報表頁、報表 widget 與 reports 段落
+    assert "ReportPage" in read_dsl_schema("pages")
+    assert "ReportWidget" in read_dsl_schema("dashboards")
+    assert "ReportMeasure" in read_dsl_schema("reports")
+
+
+def test_skeleton_report_page_needs_a_report_code() -> None:
+    fragment = sample_fragments()["app_skeleton"]
+    page = next(p for p in fragment["skeleton"]["pages"] if p["type"] == "report")
+    page.pop("report")
+    issues = stage_issues("app_skeleton", sample_generation_inputs(None), fragment)
+    assert [i.code for i in issues if i.path.endswith(".report")] == ["skeleton.required"]
 
 
 # ---- 四個 Agent 一次通過 ----
@@ -488,7 +512,7 @@ def test_read_dsl_schema_returns_section_with_transitive_defs() -> None:
 
     assert set(DSL_SCHEMA_SECTIONS) == {
         "app", "roles", "menu", "entities", "fields", "permissions",
-        "pages", "dashboards", "approvals", "conditions",
+        "pages", "dashboards", "approvals", "reports", "conditions",
     }  # fmt: skip
     pages = json.loads(read_dsl_schema("pages"))
     assert pages["section"] == "pages"
@@ -526,7 +550,9 @@ def test_generation_stage_tools_are_only_submit_and_dsl_schema() -> None:
     assert release.tools == RELEASE_TOOLS == () and release.model_tools == ()
     assert release.release_stage and not release.uses_model and not release.code_stage
     # AGENT_TOOLS（資安邊界）：A03 合約工具＋DSL Schema、A05 程式碼工具＋DSL Schema
-    assert AGENT_TOOLS["A04"] == AGENT_TOOLS["A08"] == (READ_DSL_SCHEMA,)
+    assert AGENT_TOOLS["A04"] == (READ_DSL_SCHEMA,)
+    # A08 另有自動化流程子圖（P6-g2 #72）的知識庫檢索
+    assert AGENT_TOOLS["A08"] == (READ_DSL_SCHEMA, "knowledge_search")
     assert AGENT_TOOLS["A03"] == ("write_document", READ_DSL_SCHEMA)
     assert READ_DSL_SCHEMA in AGENT_TOOLS["A05"]
 
@@ -580,7 +606,7 @@ def test_artifacts_summarize_fragments_without_the_model() -> None:
     names = {"work_request": "需求單"}
     skeleton = build_artifact("app_skeleton", fragments["app_skeleton"], "摘要")
     assert (skeleton["kind"], skeleton["title"]) == ("app_skeleton", "模組與選單")
-    assert skeleton["counts"] == {"modules": 2, "menu_items": 3, "roles": 3, "pages": 4}
+    assert skeleton["counts"] == {"modules": 3, "menu_items": 6, "roles": 3, "pages": 7}
     assert skeleton["items"][0]["label"] == "需求管理"
     assert skeleton["items"][0]["detail"].startswith("實體：需求單；頁面：")
     assert {"label": "角色：申請人", "detail": "資料列範圍：本人"} in skeleton["items"]
@@ -595,8 +621,23 @@ def test_artifacts_summarize_fragments_without_the_model() -> None:
 
     pages = build_artifact("ui", fragments["ui"], "摘要")
     assert (pages["kind"], pages["title"]) == ("pages", "頁面")
-    assert pages["counts"] == {"list": 1, "form": 1, "detail": 1, "dashboard": 1, "dashboards": 1}
+    assert pages["counts"] == {
+        "list": 1,
+        "form": 1,
+        "detail": 1,
+        "dashboard": 1,
+        "report": 3,
+        "dashboards": 1,
+        "reports": 3,
+    }
     assert {"label": "需求單列表", "detail": "列表 · work_request"} in pages["items"]
+    assert {"label": "各部門需求統計", "detail": "報表頁 · requests_by_department"} in pages[
+        "items"
+    ]
+    assert {
+        "label": "報表：各部門需求統計（requests_by_department）",
+        "detail": "work_request · 統計 · bar",
+    } in pages["items"]
     assert {"label": "需求總覽", "detail": "儀表板 · overview"} in pages["items"]
 
     approvals = build_artifact("workflow", fragments["workflow"], "摘要", entity_names=names)

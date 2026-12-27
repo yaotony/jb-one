@@ -22,7 +22,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any, TypedDict
 
@@ -46,7 +46,6 @@ from jb_one_agents.agents.generation.fragments import (
 )
 from jb_one_agents.agents.generation.schema_tool import (
     READ_DSL_SCHEMA_TOOL,
-    READ_DSL_SCHEMA_TOOL_NAME,
     read_dsl_schema,
 )
 from jb_one_agents.orchestrator.stages import GENERATION_STAGE_KEYS, STAGES_BY_KEY
@@ -208,27 +207,6 @@ def _issue_line(issue: ValidationIssue) -> str:
     return f"{issue.path}：{issue.message}（{issue.code}）"
 
 
-def _feedback_text(spec: GenerationSpec, issues: list[ValidationIssue]) -> str:
-    lines = "\n".join(f"- {_issue_line(i)}" for i in issues[:_ISSUE_LIMIT])
-    return (
-        f"提交的{spec.name}不合格，請修正後重新呼叫 {spec.submit_tool.name} 提交完整內容：\n{lines}"
-    )
-
-
-def _reminder(spec: GenerationSpec) -> str:
-    return (
-        f"請呼叫 {spec.submit_tool.name} 提交完整的{spec.name}；"
-        f"不確定結構時先用 {READ_DSL_SCHEMA_TOOL_NAME} 查，不要用一般文字回覆。"
-    )
-
-
-def _truncated(spec: GenerationSpec) -> AgentError:
-    return AgentError(
-        "AI_OUTPUT_TRUNCATED",
-        f"{spec.name}內容太多，模型回覆在完成前就達到長度上限；請把需求拆成較小的範圍再送出",
-    )
-
-
 def _validate(
     spec: GenerationSpec, inputs: GenerationInputs, arguments: dict[str, Any]
 ) -> tuple[FragmentModel | None, list[ValidationIssue]]:
@@ -247,91 +225,155 @@ def _read_schema(arguments: dict[str, Any]) -> tuple[str, bool]:
         return str(exc), True
 
 
+@dataclass(frozen=True)
+class SubmitLoopSpec:
+    """強制用工具的提交迴圈（#86 的 DSL 階段、P6-g2 #72 的自動化流程共用）。
+
+    - `submit_tool`：模型提交結果的工具；`validate(arguments)` 回 (合格的模型, 錯誤清單)，錯誤清單
+      非空（或模型為 None）就以 tool_result(is_error) 帶 JSON 路徑回給模型重交。
+    - `extra_tools`：其他唯讀工具（名稱 → 處理函式，回 (文字, 是否錯誤)），例如 `read_dsl_schema`。
+    - 提交次數上限＝`max(rt.max_retries, 0) + 1`（`agents.max_retries`）；回合上限
+      `GENERATION_MAX_TURNS`；超過丟 `AgentError("AI_DSL_INVALID")`（`invalid_code` 可換）。
+    """
+
+    name: str
+    system_prompt: str
+    submit_tool: ToolDefinition
+    max_tokens: int
+    validate: Callable[[dict[str, Any]], Awaitable[tuple[Any, list[ValidationIssue]]]]
+    extra_tools: tuple[
+        tuple[ToolDefinition, Callable[[dict[str, Any]], tuple[str, bool]]], ...
+    ] = ()
+    invalid_code: str = "AI_DSL_INVALID"
+    invalid_noun: str = "應用定義"
+    step: str = "generate"
+
+
+def _feedback(loop: SubmitLoopSpec, issues: list[ValidationIssue]) -> str:
+    lines = "\n".join(f"- {_issue_line(i)}" for i in issues[:_ISSUE_LIMIT])
+    return (
+        f"提交的{loop.name}不合格，請修正後重新呼叫 {loop.submit_tool.name} 提交完整內容：\n{lines}"
+    )
+
+
+def _loop_reminder(loop: SubmitLoopSpec) -> str:
+    extra = "、".join(tool.name for tool, _ in loop.extra_tools)
+    hint = f"不確定結構時先用 {extra} 查，" if extra else ""
+    return f"請呼叫 {loop.submit_tool.name} 提交完整的{loop.name}；{hint}不要用一般文字回覆。"
+
+
+def _loop_truncated(loop: SubmitLoopSpec) -> AgentError:
+    return AgentError(
+        "AI_OUTPUT_TRUNCATED",
+        f"{loop.name}內容太多，模型回覆在完成前就達到長度上限；請把需求拆成較小的範圍再送出",
+    )
+
+
+async def submit_loop(rt: AgentRuntime, loop: SubmitLoopSpec, prompt: str) -> tuple[Any, int, int]:
+    """跑提交迴圈，回 (合格的模型, 提交次數, 回合數)。"""
+    max_submits = max(rt.max_retries, 0) + 1
+    conversation: list[Message] = [Message(role="user", content=prompt)]
+    handlers = {tool.name: handler for tool, handler in loop.extra_tools}
+    tools = [loop.submit_tool, *(tool for tool, _ in loop.extra_tools)]
+    submits = 0
+    for turn in range(1, GENERATION_MAX_TURNS + 1):
+        response = await rt.stream_complete(
+            GatewayRequest(
+                system=loop.system_prompt,
+                messages=conversation,
+                tools=tools,
+                tool_choice=ToolChoice(type="any"),
+                max_tokens=loop.max_tokens,
+            ),
+            step=loop.step,
+        )
+        truncated = response.stop_reason == "max_tokens"
+        calls = response.tool_calls
+        if not calls:
+            if truncated:
+                raise _loop_truncated(loop)
+            await rt.log("warning", step=loop.step, turn=turn, reason="no_tool_call")
+            conversation += [
+                _assistant_turn(response),
+                Message(role="user", content=_loop_reminder(loop)),
+            ]
+            continue
+        results: list[ToolResultBlock] = []
+        submitted = False
+        for call in calls:
+            handler = handlers.get(call.name)
+            if handler is not None:
+                text, is_error = handler(call.input)
+                results.append(
+                    ToolResultBlock(tool_use_id=call.id, content=text, is_error=is_error)
+                )
+                await rt.log("tool", step=loop.step, tool=call.name, turn=turn)
+            elif call.name == loop.submit_tool.name and not submitted:
+                submitted = True
+                submits += 1
+                model, issues = await loop.validate(call.input)
+                if model is not None and not issues:
+                    return model, submits, turn
+                if truncated:
+                    raise _loop_truncated(loop)
+                await rt.log(
+                    "warning",
+                    step=loop.step,
+                    attempt=submits,
+                    reason="invalid_output",
+                    tool=loop.submit_tool.name,
+                    errors=len(issues),
+                    paths=[i.path for i in issues[:_SUMMARY_ISSUES]],
+                )
+                if submits >= max_submits:
+                    detail = "；".join(f"{i.path}：{i.message}" for i in issues[:_SUMMARY_ISSUES])
+                    noun = loop.invalid_noun
+                    raise AgentError(
+                        loop.invalid_code,
+                        f"{loop.name}連續 {submits} 次交出的{noun}沒有通過驗證：{detail}",
+                    )
+                results.append(
+                    ToolResultBlock(
+                        tool_use_id=call.id,
+                        content=_feedback(loop, issues),
+                        is_error=True,
+                    )
+                )
+            else:
+                results.append(
+                    ToolResultBlock(
+                        tool_use_id=call.id, content=_loop_reminder(loop), is_error=True
+                    )
+                )
+        conversation += [_assistant_turn(response), Message(role="user", content=list(results))]
+    raise AgentError(
+        loop.invalid_code,
+        f"{loop.name}沒有在 {GENERATION_MAX_TURNS} 回合內提交通過驗證的{loop.invalid_noun}"
+        f"（已提交 {submits} 次）；請稍後按「重新執行」，或把需求描述得更具體",
+    )
+
+
 async def generate_fragment(
     state: GenerationState, runtime: Runtime[GenerationContext]
 ) -> GenerationState:
     rt, spec = runtime.context.runtime, runtime.context.spec
     await _step(rt, "generate", "started")
     inputs = state["inputs"]
-    max_submits = max(rt.max_retries, 0) + 1
-    conversation: list[Message] = [Message(role="user", content=state["prompt"])]
-    tools = [spec.submit_tool, READ_DSL_SCHEMA_TOOL]
-    submits = 0
-    for turn in range(1, GENERATION_MAX_TURNS + 1):
-        response = await rt.stream_complete(
-            GatewayRequest(
-                system=spec.system_prompt,
-                messages=conversation,
-                tools=tools,
-                tool_choice=ToolChoice(type="any"),
-                max_tokens=spec.max_tokens,
-            ),
-            step="generate",
-        )
-        truncated = response.stop_reason == "max_tokens"
-        calls = response.tool_calls
-        if not calls:
-            if truncated:
-                raise _truncated(spec)
-            await rt.log("warning", step="generate", turn=turn, reason="no_tool_call")
-            conversation += [
-                _assistant_turn(response),
-                Message(role="user", content=_reminder(spec)),
-            ]
-            continue
-        results: list[ToolResultBlock] = []
-        submitted = False
-        for call in calls:
-            if call.name == READ_DSL_SCHEMA_TOOL_NAME:
-                text, is_error = _read_schema(call.input)
-                results.append(
-                    ToolResultBlock(tool_use_id=call.id, content=text, is_error=is_error)
-                )
-                await rt.log("tool", step="generate", tool=READ_DSL_SCHEMA_TOOL_NAME, turn=turn)
-            elif call.name == spec.submit_tool.name and not submitted:
-                submitted = True
-                submits += 1
-                model, issues = _validate(spec, inputs, call.input)
-                if model is not None and not issues:
-                    await _step(rt, "generate", "completed", attempts=submits, turns=turn)
-                    return {
-                        "fragment": model.fragment(),
-                        "summary": model.summary,
-                        "attempts": submits,
-                    }
-                if truncated:
-                    raise _truncated(spec)
-                await rt.log(
-                    "warning",
-                    step="generate",
-                    attempt=submits,
-                    reason="invalid_output",
-                    tool=spec.submit_tool.name,
-                    errors=len(issues),
-                )
-                if submits >= max_submits:
-                    detail = "；".join(f"{i.path}：{i.message}" for i in issues[:_SUMMARY_ISSUES])
-                    raise AgentError(
-                        "AI_DSL_INVALID",
-                        f"{spec.name}連續 {submits} 次交出的應用定義沒有通過驗證：{detail}",
-                    )
-                results.append(
-                    ToolResultBlock(
-                        tool_use_id=call.id,
-                        content=_feedback_text(spec, issues),
-                        is_error=True,
-                    )
-                )
-            else:
-                results.append(
-                    ToolResultBlock(tool_use_id=call.id, content=_reminder(spec), is_error=True)
-                )
-        conversation += [_assistant_turn(response), Message(role="user", content=list(results))]
-    raise AgentError(
-        "AI_DSL_INVALID",
-        f"{spec.name}沒有在 {GENERATION_MAX_TURNS} 回合內提交通過驗證的應用定義"
-        f"（已提交 {submits} 次）；請稍後按「重新執行」，或把需求描述得更具體",
+
+    async def validate(arguments: dict[str, Any]) -> tuple[Any, list[ValidationIssue]]:
+        return _validate(spec, inputs, arguments)
+
+    loop = SubmitLoopSpec(
+        name=spec.name,
+        system_prompt=spec.system_prompt,
+        submit_tool=spec.submit_tool,
+        max_tokens=spec.max_tokens,
+        validate=validate,
+        extra_tools=((READ_DSL_SCHEMA_TOOL, _read_schema),),
     )
+    model, submits, turns = await submit_loop(rt, loop, state["prompt"])
+    await _step(rt, "generate", "completed", attempts=submits, turns=turns)
+    return {"fragment": model.fragment(), "summary": model.summary, "attempts": submits}
 
 
 # ---- finish ----

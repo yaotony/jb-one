@@ -7,7 +7,7 @@
 |---|---|---|---|
 | `app_skeleton` | app_skeleton | modules、menu_items、roles、pages | 每個模組、每個角色 |
 | `data_model` | data_model | entities、fields、permissions | 每個實體 |
-| `pages` | ui | list、form、detail、dashboard、dashboards | 每個頁面 |
+| `pages` | ui | list、form、detail、dashboard、report、dashboards、reports | 每個頁面、每份報表 |
 | `approvals` | workflow | approvals、states、transitions | 每個實體的流程 |
 | `app_version` | app_release | version | 四階段摘要各一行（link＝`/apps/<code>/test`） |
 """
@@ -40,6 +40,7 @@ _PAGE_LABELS = {
     "detail": "明細",
     "dashboard": "儀表板",
     "service": "服務頁",
+    "report": "報表頁",
 }
 
 
@@ -119,15 +120,28 @@ def _pages(fragment: Mapping[str, Any]) -> tuple[dict[str, int], list[dict[str, 
         {
             "label": str(p.get("title")),
             "detail": f"{_PAGE_LABELS.get(str(p.get('type')), p.get('type'))} · "
-            f"{p.get('entity') or p.get('dashboard') or p.get('service') or '-'}",
+            + str(
+                p.get("entity") or p.get("dashboard") or p.get("report") or p.get("service") or "-"
+            ),
         }
         for p in pages
     ]
+    reports = _dicts(fragment.get("reports"))
+    items += [
+        {
+            "label": f"報表：{r.get('name')}（{r.get('code')}）",
+            "detail": f"{r.get('entity')} · "
+            + ("統計" if _dicts(r.get("measures")) else "明細")
+            + (f" · {r['chart']['type']}" if isinstance(r.get("chart"), dict) else ""),
+        }
+        for r in reports
+    ]
     counts = {
         kind: sum(1 for p in pages if p.get("type") == kind)
-        for kind in ("list", "form", "detail", "dashboard")
+        for kind in ("list", "form", "detail", "dashboard", "report")
     }
     counts["dashboards"] = len(_dicts(fragment.get("dashboards")))
+    counts["reports"] = len(reports)
     return counts, items
 
 

@@ -13,6 +13,10 @@ runtime.documents, runtime.posted, runtime.logs
 提交腳本；
 `app_release` 用 `InMemoryAppReleaseRuntime`（dry-run、部署結果可設定）。
 
+自動化流程（A08，P6-g2 #72）用 `InMemoryAutomationRuntime`：`automation_inputs` 預設是 MVP 範例的
+DSL 與一份提到「通知、逾期提醒」的需求文件（`sample_automation_inputs()`），`save_flow_drafts`
+照平台的規則在記憶體裡建草稿與新版本（`flows`）；`sample_automation_fragment()` 是合格的提交內容。
+
 Maintenance Agent（A12）用 `InMemoryMaintenanceRuntime`：日誌、指標、任務、部署與白名單動作的
 結果都可以設定（`action_outcomes`），`reports`／`executed` 記錄 Agent 寫了什麼、要求執行了什麼。
 """
@@ -59,6 +63,14 @@ from jb_one_agents.agents.maintenance.base import (
 from jb_one_agents.agents.requirement import SUBMIT_TOOL_NAME
 from jb_one_agents.agents.ui import SUBMIT_PAGES_TOOL_NAME
 from jb_one_agents.agents.workflow import SUBMIT_APPROVALS_TOOL_NAME
+from jb_one_agents.agents.workflow.automation import (
+    SUBMIT_AUTOMATION_TOOL_NAME,
+    AutomationInputs,
+    ExistingAgentFlow,
+    FlowDraft,
+    SavedFlow,
+    sample_automation_fragment,
+)
 from jb_one_llm import (
     AIGateway,
     BudgetExceededError,
@@ -533,7 +545,7 @@ def sample_fragments(app_code: str = "demo_app") -> dict[str, dict[str, Any]]:
     `validate()`（A2、B 與 compose 煙霧測試共用的假資料）。`app_code` 只用在摘要文字
     （片段沒有 app code，組裝時才填）。每次呼叫都回新的 dict，可以自由修改。
     """
-    dsl = example_dsl()  # MVP 範例去掉報表（生成流程還不產生 reports，#72）
+    dsl = example_dsl()  # MVP 範例（含報表：A04 產生 reports，P6-g2 #72）
     name = dsl["app"]["name"]
     return {
         "app_skeleton": {
@@ -541,7 +553,7 @@ def sample_fragments(app_code: str = "demo_app") -> dict[str, dict[str, Any]]:
             "roles": dsl["roles"],
             "menu": dsl["menu"],
             "skeleton": derive_skeleton(dsl),
-            "summary": f"規劃「{name}」（{app_code}）：1 個實體、3 個角色、4 個頁面與選單",
+            "summary": f"規劃「{name}」（{app_code}）：1 個實體、3 個角色、7 個頁面與選單",
         },
         "data_model": {
             "entities": dsl["entities"],
@@ -551,7 +563,8 @@ def sample_fragments(app_code: str = "demo_app") -> dict[str, dict[str, Any]]:
         "ui": {
             "pages": dsl["pages"],
             "dashboards": dsl["dashboards"],
-            "summary": "需求單列表、提出需求表單、需求單明細與需求總覽儀表板",
+            "reports": dsl["reports"],
+            "summary": "需求單列表、提出需求表單、需求單明細、需求總覽儀表板與三份報表",
         },
         "workflow": {
             "approvals": dsl["approvals"],
@@ -690,12 +703,161 @@ class InMemoryAppReleaseRuntime(InMemoryAgentRuntime):
         return self.deploy_outcome or DeployOutcome(uuid.uuid4(), "succeeded")
 
 
+# ---- 自動化流程（A08，P6-g2 #72）----
+
+AUTOMATION_EVENT_TYPES: tuple[tuple[str, str], ...] = (
+    ("specification.confirmed", "規格文件已確認"),
+    ("agent_task.completed", "AI 任務完成"),
+    ("schedule.tick", "排程觸發"),
+    ("record.created", "新增記錄"),
+    ("record.closed", "記錄結案"),
+    ("approval.submitted", "送出簽核"),
+    ("approval.completed", "簽核完成"),
+    ("approval.overdue", "簽核逾期"),
+)
+
+
+def sample_automation_inputs(
+    *,
+    with_signal: bool = True,
+    existing: tuple[ExistingAgentFlow, ...] = (),
+    latest_request: str | None = None,
+) -> AutomationInputs:
+    """自動化流程的輸入：MVP 範例的 DSL（含報表）＋需求文件（`with_signal=False` 時不提通知）。"""
+    rules = (
+        "- 送出後通知主管簽核，逾期未簽要 Email 提醒\n- 每月 1 日寄送各部門需求統計報表給主管"
+        if with_signal
+        else "- 預估工時超過 40 小時需資訊部評估"
+    )
+    documents = (
+        ContextDocument(
+            uuid.uuid4(),
+            "prd",
+            1,
+            "confirmed",
+            content="# IT 工作需求管理系統 PRD\n\n員工提出資訊需求，主管核准後由資訊部處理並結案。",
+        ),
+        ContextDocument(uuid.uuid4(), "business_rules", 1, "confirmed", content=rules),
+    )
+    return AutomationInputs(
+        app_code="demo_app",
+        app_name="IT 工作需求管理系統",
+        project_summary="IT 工作需求管理：提出、核准、指派、處理、結案",
+        documents=documents,
+        structured={
+            "summary": "需求單流程",
+            "processes": [
+                {"code": "request_flow", "name": "需求單流程", "steps": ["提出", "核准"]}
+            ],
+        },
+        dsl=example_dsl(),
+        app_version=1,
+        event_types=AUTOMATION_EVENT_TYPES,
+        existing_flows=existing,
+        latest_request=latest_request,
+    )
+
+
+@dataclass
+class StoredFlow:
+    id: uuid.UUID
+    key: str
+    name: str
+    status: str
+    trigger_event_type: str
+    cron: str | None
+    versions: list[dict[str, Any]]
+    spec: dict[str, Any]
+
+
+@dataclass
+class InMemoryAutomationRuntime(InMemoryAgentRuntime):
+    """`automation` 階段的記憶體版 `AutomationRuntime`；`flows` 記錄寫入的草稿與版本。"""
+
+    agent_code: str = "A08"
+    automation_inputs: AutomationInputs | None = None
+    flows: dict[str, StoredFlow] = field(default_factory=dict)
+    save_error: Exception | None = None
+
+    async def load_automation_inputs(self) -> AutomationInputs:
+        base = self.automation_inputs or sample_automation_inputs()
+        existing = tuple(
+            ExistingAgentFlow(
+                id=f.id,
+                key=f.key,
+                name=f.name,
+                status=f.status,
+                current_version=len(f.versions),
+                active_version=None,
+                spec=f.spec,
+            )
+            for f in self.flows.values()
+        )
+        return replace(base, existing_flows=existing or base.existing_flows)
+
+    async def save_flow_drafts(self, drafts: Any) -> list[SavedFlow]:
+        if self.save_error is not None:
+            raise self.save_error
+        saved: list[SavedFlow] = []
+        for draft in drafts:
+            assert isinstance(draft, FlowDraft)  # noqa: S101
+            stored = self.flows.get(draft.key)
+            if stored is None:
+                stored = StoredFlow(
+                    uuid.uuid4(),
+                    draft.key,
+                    draft.name,
+                    "draft",
+                    draft.trigger_event_type,
+                    draft.cron,
+                    [{"definition": draft.definition, "note": draft.note}],
+                    draft.spec,
+                )
+                self.flows[draft.key] = stored
+                saved.append(SavedFlow(stored.id, draft.key, draft.name, 1, "created", "draft"))
+                continue
+            same = (
+                stored.versions[-1]["definition"] == draft.definition
+                and stored.trigger_event_type == draft.trigger_event_type
+                and stored.cron == draft.cron
+            )
+            stored.spec = draft.spec
+            if not same:
+                stored.versions.append({"definition": draft.definition, "note": draft.note})
+                stored.trigger_event_type, stored.cron = draft.trigger_event_type, draft.cron
+            saved.append(
+                SavedFlow(
+                    stored.id,
+                    draft.key,
+                    draft.name,
+                    len(stored.versions),
+                    "unchanged" if same else "updated",
+                    stored.status,
+                )
+            )
+        return saved
+
+
+def sample_automation_step(
+    fragment: Mapping[str, Any] | None = None, *, call_id: str = "toolu_automation"
+) -> FakeStep:
+    """假 Provider 的一步：呼叫 `submit_automation_flows`（預設交樣本）。"""
+    payload = dict(fragment) if fragment is not None else sample_automation_fragment()
+    return FakeStep.reply(
+        "",
+        tool_calls=[(call_id, SUBMIT_AUTOMATION_TOOL_NAME, payload)],
+        input_tokens=3000,
+        output_tokens=1800,
+    )
+
+
 class DemoProvider(FakeProvider):
     """展示用 Provider（CI 的 E2E 與本機 demo；worker 設 `AI_PROVIDER=demo`，P5-g #71）。
 
     不連任何模型：請求裡有 `submit_requirements` 工具就交出 `sample_requirements()` 的五份文件，
     有 `submit_service_contract` 工具就交出 `sample_contract()`（沒有程式碼服務，之後程式碼階段
-    跳過），有四個 DSL 提交工具（`submit_app_skeleton`、`submit_data_model`、`submit_pages`、
+    跳過），有 `submit_automation_flows`（P6-g2 #72）就交出 `sample_automation_fragment()`，
+    有四個 DSL 提交工具（`submit_app_skeleton`、`submit_data_model`、`submit_pages`、
     `submit_approvals`，#86）之一就交出 `sample_fragments()` 的對應內容，否則回一段固定的
     摘要文字。每次任務都會成功，用來驗證工作區 → 任務 → SSE → 文件的
     整條路。
@@ -711,7 +873,20 @@ class DemoProvider(FakeProvider):
     ) -> FakeStep:
         names = {tool.name for tool in request.tools}
         dsl_tool = next((n for n in names if n in _FRAGMENT_TOOLS), None)
-        if dsl_tool is not None:
+        if SUBMIT_AUTOMATION_TOOL_NAME in names:
+            step = FakeStep.reply(
+                "",
+                tool_calls=[
+                    (
+                        "toolu_demo_automation",
+                        SUBMIT_AUTOMATION_TOOL_NAME,
+                        sample_automation_fragment(),
+                    )
+                ],
+                input_tokens=3000,
+                output_tokens=1800,
+            )
+        elif dsl_tool is not None:
             step = FakeStep.reply(
                 "",
                 tool_calls=[

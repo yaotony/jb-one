@@ -26,6 +26,7 @@ _SECTIONS: dict[str, tuple[str, str]] = {
     "pages": ("property", "pages"),
     "dashboards": ("property", "dashboards"),
     "approvals": ("property", "approvals"),
+    "reports": ("property", "reports"),
     "conditions": ("def", "Condition"),
 }
 DSL_SCHEMA_SECTIONS: tuple[str, ...] = tuple(_SECTIONS)
@@ -69,11 +70,6 @@ def read_dsl_schema(section: str) -> str:
         raise ValueError(f"沒有 {section!r} 這個段落，可用：{'、'.join(DSL_SCHEMA_SECTIONS)}")
     schema = json_schema()
     defs: dict[str, Any] = schema.get("$defs", {})
-    # 報表（P6-e）還不由生成流程產生（#72）：頁面與 widget 不列出 report 型別，避免模型照著寫
-    for union, hidden in (("Page", "ReportPage"), ("Widget", "ReportWidget")):
-        defs[union]["oneOf"] = [
-            item for item in defs[union]["oneOf"] if item.get("$ref") != f"#/$defs/{hidden}"
-        ]
     kind, name = _SECTIONS[section]
     root: Any = defs[name] if kind == "def" else schema["properties"][name]
     needed: set[str] = set()

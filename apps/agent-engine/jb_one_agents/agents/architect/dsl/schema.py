@@ -54,10 +54,13 @@ class SkeletonEntity(_Model):
 
 class SkeletonPage(_Model):
     code: str
-    type: Literal["list", "form", "detail", "dashboard"]
+    type: Literal["list", "form", "detail", "dashboard", "report"]
     title: str = Field(min_length=1, max_length=100)
     entity: str | None = Field(default=None, description="list／form／detail 頁的實體代碼")
     dashboard: str | None = Field(default=None, description="dashboard 頁的 Dashboard 代碼")
+    report: str | None = Field(
+        default=None, description="report 頁的報表代碼（報表定義由 UI 階段產生，P6-g2）"
+    )
     roles: list[str] = Field(default_factory=list, description="能看到這一頁的角色代碼")
 
 
