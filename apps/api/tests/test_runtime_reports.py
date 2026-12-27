@@ -13,6 +13,7 @@ from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import unquote
+from zoneinfo import ZoneInfo
 
 import pytest
 from openpyxl import load_workbook
@@ -36,6 +37,7 @@ pytestmark = pytest.mark.integration
 
 __all__ = ["runtime_db"]
 
+TAIPEI = ZoneInfo("Asia/Taipei")  # 報表的日期一律以 Asia/Taipei 的日曆計算（不看執行環境的時區）
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 
@@ -175,7 +177,7 @@ async def test_date_range_and_department_parameters(world: ApprovalWorld) -> Non
     # 預設 this_month：去年的單不算
     assert total(ok(await _get(world, "s1", "requests_by_department"))) == 4
     assert total(ok(await _get(world, "s1", "requests_by_department", range="all"))) == 5
-    day = last_year.astimezone().date().isoformat()
+    day = last_year.astimezone(TAIPEI).date().isoformat()
     exact = ok(await _get(world, "s1", "requests_by_department", **{"from": day, "to": day}))
     assert total(exact) == 1
     assert (
@@ -207,7 +209,7 @@ async def test_date_range_and_department_parameters(world: ApprovalWorld) -> Non
 
     # 日期分組：每月趨勢（今年）
     trend = _table(ok(await _get(world, "s1", "monthly_trend")))
-    month = datetime.now(UTC).astimezone().strftime("%Y-%m")
+    month = datetime.now(TAIPEI).strftime("%Y-%m")
     assert [r["created_at"]["label"] for r in trend] == [month]
     assert trend[0]["created_at"]["value"].startswith(month)
 
@@ -284,7 +286,10 @@ async def test_statement_timeout_returns_504(
 
 
 async def test_export_xlsx_round_trips(world: ApprovalWorld) -> None:
-    await _seed(world)
+    # 依標題排序、max_rows 3：其他標題都以 zz 開頭，公式那筆不論資料庫的 collation
+    # （C 或 ICU，後者忽略標點）都排第一
+    for index in range(4):
+        await world.create("a1", title=f"zz{index}")
     await world.create("a1", title='=HYPERLINK("http://evil","x")')
     response = await world.client.get(
         _path(world, "all_requests", "/export"),

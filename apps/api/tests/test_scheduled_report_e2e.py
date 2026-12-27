@@ -19,10 +19,11 @@ import io
 import json
 import uuid
 from collections.abc import AsyncIterator
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from email.message import EmailMessage
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
@@ -217,7 +218,7 @@ def _departments(xlsx: bytes) -> list[str]:
 
 
 async def _last_month(world: ApprovalWorld, record_id: str) -> None:
-    first = date.today().replace(day=1)
+    first = datetime.now(ZoneInfo("Asia/Taipei")).date().replace(day=1)
     middle = datetime.combine(first - timedelta(days=14), datetime.min.time(), UTC)
     await world.sql(
         "UPDATE <s>work_request SET created_at = $1 WHERE id = $2", middle, uuid.UUID(record_id)
