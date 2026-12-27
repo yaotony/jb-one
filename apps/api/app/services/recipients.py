@@ -2,7 +2,8 @@
 
 n8n 的「收件人解析」節點以內部簽章呼叫 `POST /automation/recipients/resolve`。規則：
 
-- `applicant`：事件的 `actor_user_id`（觸發事件的人）。
+- `applicant`：應用事件（`record.*`／`approval.*`，#68）是 payload 的 `applicant_id`（送簽的人或
+  記錄的建立者；核准、逾期提醒的觸發者不是申請人）；其他事件是 `actor_user_id`（觸發事件的人）。
 - `department_manager`：申請人所屬部門的 `departments.manager_user_id`（ADR-0017）；沒有主管、
   主管停用或主管就是申請人時，沿 `parent_id` 往上找（同簽核的 `approvals/resolver.py`）。整條都
   找不到才退回 Department Admin（同樣由下往上、排除申請人），並在結果的 `fallbacks` 標示。
@@ -10,7 +11,9 @@ n8n 的「收件人解析」節點以內部簽章呼叫 `POST /automation/recipi
   （含 `projects.owner_id`）／一般成員；平台角色代碼（例：`it_admin`）＝ 這個 Project 的成員中
   具該角色者，**一個都沒有時退回全平台具該角色的人**（例如 IT Admin 通常不是專案成員）。
 - `users`：指定的使用者 ID。
-- `current_approver`：簽核引擎在 Phase 3 → 501。
+- `current_approver`：只能用在應用事件。先確認 payload 的應用（`application.code`）屬於請求的
+  Project（否則 422），再經 runtime 內部介面查這筆記錄**目前**還在等的核准人
+  （`services/runtime_approvers.py`；沒有進行中的單＝空）。runtime 連不上 503。
 
 只取 active 的使用者；多條規則解析出同一人只算一次（保留第一次出現的順序）。
 
@@ -18,10 +21,13 @@ n8n 的「收件人解析」節點以內部簽章呼叫 `POST /automation/recipi
 1. **管道**：請求的管道 ∩ 通知偏好（`notification_preferences`）；全部關閉 → 列在 `skipped`。
 2. **payload 依可見性過濾**：收件人看得到這個 Project（ADR-0010，同 `project_scope` 的規則）→ 完整
    envelope；看不到 → 只留事件型別與 `project.name`（不給文件、任務等細節，也不給觸發者）。
+   應用事件另外把**這張單的關係人**（申請人、事件裡的目前簽核人、觸發者、`current_approver` 解析
+   出來的人）視為看得到：核准人在 runtime 本來就看得到他要簽的單（#84），不一定是 Project 成員。
 """
 
 from __future__ import annotations
 
+import re
 import uuid
 from dataclasses import dataclass
 from typing import Any
@@ -31,7 +37,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError
 from app.core.permissions import AUDITOR, DEPARTMENT_ADMIN, IT_ADMIN, SYSTEM_ADMIN
-from app.models import Department, Project, ProjectMember, Role, User, UserRole
+from app.models import Application, Department, Project, ProjectMember, Role, User, UserRole
 from app.schemas.common import ErrorCode
 from app.schemas.notifications import (
     CHANNELS,
@@ -44,15 +50,20 @@ from app.schemas.notifications import (
     SkippedRecipient,
 )
 from app.services.department_tree import department_subtree_ids
+from app.services.events import APP_EVENT_TYPES
 from app.services.notification_preferences import effective_channels, load_preferences
 from app.services.project_scope import MEMBER, OWNER
+from app.services.runtime_approvers import ApproverLookup
 
 PROJECT_ROLE_PREFIX = "project:"
 PROJECT_ROLES = {f"{PROJECT_ROLE_PREFIX}{OWNER}": OWNER, f"{PROJECT_ROLE_PREFIX}{MEMBER}": MEMBER}
 _SEES_ALL_ROLES = frozenset({SYSTEM_ADMIN, IT_ADMIN, AUDITOR})
 # 同簽核解析的上限（防資料有環）
 _MAX_DEPARTMENT_DEPTH = 50
-CURRENT_APPROVER_MESSAGE = "「目前簽核人」由簽核引擎提供，Phase 3 起才能使用"
+CURRENT_APPROVER_MESSAGE = "「目前簽核人」只能用在應用的資料或簽核事件（record.*、approval.*）"
+_APP_ENVIRONMENTS = frozenset({"test", "production"})
+# 會組進 runtime 內部介面的路徑：只接受 DSL 代碼的格式（避免 `../` 之類的路徑跳脫）
+_ENTITY_CODE = re.compile(r"^[a-z][a-z0-9_]{0,47}$")
 
 
 def _invalid(loc: list[str | int], msg: str) -> AppError:
@@ -66,6 +77,35 @@ def _invalid(loc: list[str | int], msg: str) -> AppError:
 
 def display_name(user: User) -> str:
     return user.username
+
+
+def _uuid(value: Any) -> uuid.UUID | None:
+    try:
+        return uuid.UUID(str(value)) if value is not None else None
+    except ValueError:
+        return None
+
+
+def is_app_event(event: EventEnvelope) -> bool:
+    return event.event_type in APP_EVENT_TYPES
+
+
+def applicant_of(event: EventEnvelope) -> uuid.UUID | None:
+    """申請人：應用事件看 `data.applicant_id`，其他事件是觸發者。"""
+    if is_app_event(event):
+        return _uuid(event.data.get("applicant_id"))
+    return event.actor_user_id
+
+
+def event_participants(event: EventEnvelope) -> set[uuid.UUID]:
+    """應用事件的關係人（申請人、事件當下的目前簽核人、觸發者）；其他事件是空集合。"""
+    if not is_app_event(event):
+        return set()
+    found = {applicant_of(event), event.actor_user_id}
+    approvers = event.data.get("current_approver_ids")
+    if isinstance(approvers, list):
+        found |= {_uuid(value) for value in approvers}
+    return {user_id for user_id in found if user_id is not None}
 
 
 def limited_payload(event: EventEnvelope, project_name: str | None) -> dict[str, Any]:
@@ -131,9 +171,26 @@ async def project_visibility(
     return result
 
 
+async def recipient_visibility(
+    session: AsyncSession,
+    project: Project,
+    event: EventEnvelope,
+    users: list[User],
+    extra_participants: set[uuid.UUID] | None = None,
+) -> dict[uuid.UUID, bool]:
+    """看得到 Project 的人，加上應用事件的關係人（見模組說明）。"""
+    visible = await project_visibility(session, project, users)
+    participants = event_participants(event) | (extra_participants or set())
+    return {user.id: visible.get(user.id, False) or user.id in participants for user in users}
+
+
 class RecipientResolver:
-    def __init__(self, session: AsyncSession) -> None:
+    def __init__(
+        self, session: AsyncSession, approver_lookup: ApproverLookup | None = None
+    ) -> None:
         self._session = session
+        self._approver_lookup = approver_lookup
+        self._approvers: set[uuid.UUID] = set()
 
     async def _active_users(self, user_ids: list[uuid.UUID]) -> dict[uuid.UUID, User]:
         if not user_ids:
@@ -235,7 +292,12 @@ class RecipientResolver:
         fallbacks: list[ResolveFallback],
     ) -> list[uuid.UUID]:
         if rule.type == "applicant":
-            return [] if event.actor_user_id is None else [event.actor_user_id]
+            applicant = applicant_of(event)
+            return [] if applicant is None else [applicant]
+        if rule.type == "current_approver":
+            found = await self._current_approvers(index, project, event)
+            self._approvers.update(found)
+            return found
         if rule.type == "department_manager":
             managers, used_fallback = await self._department_managers(event.actor_user_id)
             if used_fallback:
@@ -258,9 +320,38 @@ class RecipientResolver:
         in_project = [user_id for user_id in holders if user_id in members]
         return in_project or holders
 
+    async def _current_approvers(
+        self, index: int, project: Project, event: EventEnvelope
+    ) -> list[uuid.UUID]:
+        loc: list[str | int] = ["rules", index, "type"]
+        data = event.data
+        application = data.get("application")
+        code = application.get("code") if isinstance(application, dict) else None
+        entity = data.get("entity")
+        entity_code = entity.get("code") if isinstance(entity, dict) else None
+        environment = data.get("environment")
+        record_id = _uuid(data.get("record_id"))
+        if (
+            not is_app_event(event)
+            or not isinstance(code, str)
+            or not isinstance(entity_code, str)
+            or not _ENTITY_CODE.fullmatch(entity_code)
+            or environment not in _APP_ENVIRONMENTS
+            or record_id is None
+        ):
+            raise _invalid(loc, CURRENT_APPROVER_MESSAGE)
+        owner = await self._session.scalar(
+            select(Application.project_id).where(Application.code == code)
+        )
+        if owner != project.id:
+            raise _invalid(["event", "data", "application"], "事件的應用不屬於這個專案")
+        if self._approver_lookup is None:
+            raise AppError(
+                503, ErrorCode.RUNTIME_NOT_CONFIGURED, "沒有設定 runtime，無法解析目前簽核人"
+            )
+        return await self._approver_lookup(code, str(environment), entity_code, record_id)
+
     async def resolve(self, request: RecipientResolveRequest) -> RecipientResolveResult:
-        if any(rule.type == "current_approver" for rule in request.rules):
-            raise AppError(501, ErrorCode.NOT_IMPLEMENTED, CURRENT_APPROVER_MESSAGE)
         event = request.event
         if event.project_id is not None and event.project_id != request.project_id:
             raise _invalid(["event", "project_id"], "事件的 project_id 與請求的 project_id 不一致")
@@ -283,7 +374,9 @@ class RecipientResolver:
         ]
         active = [users[user_id] for user_id in ordered if user_id in users]
         preferences = await load_preferences(self._session, [user.id for user in active])
-        visibility = await project_visibility(self._session, project, active)
+        visibility = await recipient_visibility(
+            self._session, project, event, active, self._approvers
+        )
         requested = list(dict.fromkeys(request.channels or CHANNELS))
         full_payload = event.as_payload()
 

@@ -1,4 +1,5 @@
-"""收件人解析（#63）：四種規則、目前簽核人 501、偏好過濾管道、payload 依可見性過濾、內部簽章。"""
+"""收件人解析（#63）：四種規則、目前簽核人只能用在應用事件、偏好過濾管道、payload 依可見性過濾、
+內部簽章。目前簽核人經 runtime 的完整流程見 `test_app_events_e2e.py`（#68）。"""
 
 from __future__ import annotations
 
@@ -220,7 +221,8 @@ async def test_users_rule_dedupes_and_skips_missing(world: NotifyWorld) -> None:
     assert data["skipped"] == [{"user_id": missing, "reason": "inactive_or_missing"}]
 
 
-async def test_current_approver_is_501(world: NotifyWorld) -> None:
+async def test_current_approver_needs_app_event(world: NotifyWorld) -> None:
+    """不是應用事件（文件確認）、或應用事件缺必要欄位 → 422，不呼叫 runtime。"""
     response = await post_internal(
         world.client,
         RESOLVE,
@@ -230,10 +232,34 @@ async def test_current_approver_is_501(world: NotifyWorld) -> None:
             "rules": [{"type": "applicant"}, {"type": "current_approver"}],
         },
     )
-    assert response.status_code == 501
+    assert response.status_code == 422
     error = response.json()["error"]
-    assert error["code"] == "NOT_IMPLEMENTED"
-    assert "Phase 3" in error["message"]
+    assert error["code"] == "VALIDATION_ERROR"
+    assert "record.*" in error["details"][0]["msg"]
+
+    event = world.envelope(event_type="approval.submitted")
+    event["data"] = {
+        "application": {"code": "nosuchapp"},
+        "environment": "test",
+        "entity": {"code": "../../users"},
+        "record_id": str(uuid.uuid4()),
+    }
+    bad_entity = await post_internal(
+        world.client,
+        RESOLVE,
+        {"project_id": world.project_id, "event": event, "rules": [{"type": "current_approver"}]},
+    )
+    assert bad_entity.status_code == 422  # 實體代碼格式不對（不會組進 runtime 的路徑）
+
+    event["data"]["entity"] = {"code": "work_request"}
+    other_app = await post_internal(
+        world.client,
+        RESOLVE,
+        {"project_id": world.project_id, "event": event, "rules": [{"type": "current_approver"}]},
+    )
+    assert other_app.status_code == 422  # 應用不屬於這個 Project
+    [detail] = other_app.json()["error"]["details"]
+    assert detail["loc"] == ["body", "event", "data", "application"]
 
 
 async def test_event_project_must_match(world: NotifyWorld) -> None:

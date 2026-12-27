@@ -68,6 +68,18 @@ async def test_catalog_lists_event_types_and_nodes(world: FlowWorld) -> None:
         "deployment.rolled_back": "正式環境回復",
         # QA（#152）
         "qa.completed": "QA 執行完成",
+        # 應用的資料與簽核（P6-a2 #68）
+        "record.created": "資料新增",
+        "record.updated": "資料修改",
+        "record.deleted": "資料刪除",
+        "record.transitioned": "資料狀態變更",
+        "record.closed": "資料結案",
+        "approval.submitted": "送出簽核",
+        "approval.approved": "簽核核准",
+        "approval.rejected": "簽核退回",
+        "approval.returned": "退回補件",
+        "approval.completed": "簽核完成",
+        "approval.overdue": "簽核逾期提醒",
     }
     assert set(data["trigger_node_types"]) == {WEBHOOK, EVENT_TRIGGER}
     assert "n8n-nodes-base.code" in data["allowed_node_types"]

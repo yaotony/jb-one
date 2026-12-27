@@ -29,6 +29,18 @@ QA（#152；`app/services/qa_events.py` 組 payload）：
 
 - `qa.completed`：QA 執行結束且結果是 passed／failed／error（取消不發；actor＝觸發者）。
 
+應用（Metadata Runtime，P6-a2 #68；ADR-0021）：**由 runtime 在應用交易裡直接寫** `event_outbox`
+（`apps/runtime/jb_one_runtime/app_events.py`，同樣廣播＋副本），api 不呼叫 `emit_event` 發
+這些型別；這裡只登記型別與名稱（自動化中心的觸發型別、通知偏好、版型）。
+
+- `record.created`／`record.updated`／`record.deleted`／`record.transitioned`／`record.closed`
+- `approval.submitted`／`approval.approved`／`approval.rejected`／`approval.returned`／
+  `approval.completed`／`approval.overdue`（逾期提醒，runtime 背景任務；actor 為 NULL）
+
+payload：`application`（id、code、name）、`environment`、`entity`（code、name）、`record_id`、
+`title`、`detail_page`、`applicant_id`、`current_approver_ids`、`transition`／`from_state`／
+`to_state`／`step`（代碼與名稱）、`instance_id`，與各型別的補充欄位；不含其他欄位值與個資。
+
 **廣播與副本**（P6-b，#62）：`emit_event` 先寫一筆廣播事件（`target_flow_id` NULL，送
 `jb-one-events`），再在同一個交易查同 Project、同觸發型別、active 的自動化流程，每條各寫一筆副本
 （`target_flow_id`＝流程 ID，payload 多 `flow_id`、`source_event_id`，
@@ -64,6 +76,31 @@ RELEASE_DEPLOYED = "release.deployed"
 RELEASE_FAILED = "release.failed"
 DEPLOYMENT_ROLLED_BACK = "deployment.rolled_back"
 QA_COMPLETED = "qa.completed"
+RECORD_CREATED = "record.created"
+RECORD_UPDATED = "record.updated"
+RECORD_DELETED = "record.deleted"
+RECORD_TRANSITIONED = "record.transitioned"
+RECORD_CLOSED = "record.closed"
+APPROVAL_SUBMITTED = "approval.submitted"
+APPROVAL_APPROVED = "approval.approved"
+APPROVAL_REJECTED = "approval.rejected"
+APPROVAL_RETURNED = "approval.returned"
+APPROVAL_COMPLETED = "approval.completed"
+APPROVAL_OVERDUE = "approval.overdue"
+# Metadata Runtime 寫的應用事件（#68）：與 runtime 的 `app_events.EVENT_TYPES` 一致
+APP_EVENT_TYPES: tuple[str, ...] = (
+    RECORD_CREATED,
+    RECORD_UPDATED,
+    RECORD_DELETED,
+    RECORD_TRANSITIONED,
+    RECORD_CLOSED,
+    APPROVAL_SUBMITTED,
+    APPROVAL_APPROVED,
+    APPROVAL_REJECTED,
+    APPROVAL_RETURNED,
+    APPROVAL_COMPLETED,
+    APPROVAL_OVERDUE,
+)
 RELEASE_EVENT_TYPES: tuple[str, ...] = (
     RELEASE_REQUESTED,
     RELEASE_APPROVED,
@@ -79,6 +116,7 @@ EVENT_TYPES: tuple[str, ...] = (
     SCHEDULE_TICK,
     *RELEASE_EVENT_TYPES,
     QA_COMPLETED,
+    *APP_EVENT_TYPES,
 )
 # 畫面與通知用的中文名稱（自動化中心的觸發型別、通知偏好、通知版型共用）
 EVENT_LABELS: dict[str, str] = {
@@ -93,6 +131,17 @@ EVENT_LABELS: dict[str, str] = {
     RELEASE_FAILED: "發布失敗",
     DEPLOYMENT_ROLLED_BACK: "正式環境回復",
     QA_COMPLETED: "QA 執行完成",
+    RECORD_CREATED: "資料新增",
+    RECORD_UPDATED: "資料修改",
+    RECORD_DELETED: "資料刪除",
+    RECORD_TRANSITIONED: "資料狀態變更",
+    RECORD_CLOSED: "資料結案",
+    APPROVAL_SUBMITTED: "送出簽核",
+    APPROVAL_APPROVED: "簽核核准",
+    APPROVAL_REJECTED: "簽核退回",
+    APPROVAL_RETURNED: "退回補件",
+    APPROVAL_COMPLETED: "簽核完成",
+    APPROVAL_OVERDUE: "簽核逾期提醒",
 }
 # 只能送給指定流程的型別（呼叫端一定要帶 target_flow_id）
 TARGETED_ONLY_EVENT_TYPES: tuple[str, ...] = (SCHEDULE_TICK,)

@@ -72,6 +72,18 @@ async def test_default_is_all_enabled(world: NotifyWorld) -> None:
         "release.failed",
         "deployment.rolled_back",
         "qa.completed",
+        # 應用的資料與簽核事件（runtime 寫進 outbox，#68）
+        "record.created",
+        "record.updated",
+        "record.deleted",
+        "record.transitioned",
+        "record.closed",
+        "approval.submitted",
+        "approval.approved",
+        "approval.rejected",
+        "approval.returned",
+        "approval.completed",
+        "approval.overdue",
     ]
     assert data["event_types"][0]["label"] == "規格文件確認"
 

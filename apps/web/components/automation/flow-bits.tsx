@@ -27,6 +27,18 @@ export const TRIGGER_LABEL: Record<string, string> = {
   "agent_task.completed": "AI 任務完成",
   "agent_task.failed": "AI 任務失敗",
   "schedule.tick": "排程",
+  // 應用的資料與簽核事件（Metadata Runtime 寫進 outbox，#68）
+  "record.created": "資料新增",
+  "record.updated": "資料修改",
+  "record.deleted": "資料刪除",
+  "record.transitioned": "資料狀態變更",
+  "record.closed": "資料結案",
+  "approval.submitted": "送出簽核",
+  "approval.approved": "簽核核准",
+  "approval.rejected": "簽核退回",
+  "approval.returned": "退回補件",
+  "approval.completed": "簽核完成",
+  "approval.overdue": "簽核逾期提醒",
 };
 
 export const SCHEDULE_TICK = "schedule.tick";

@@ -61,7 +61,7 @@ async def test_emit_event_shares_the_business_transaction(world: OutboxWorld) ->
     with pytest.raises(ValueError, match="未定義的事件型別"):
         async with world.factory() as session:
             await events.emit_event(
-                session, "record.created", project_id=None, actor_user_id=None, data={}
+                session, "record.unknown", project_id=None, actor_user_id=None, data={}
             )
 
 
