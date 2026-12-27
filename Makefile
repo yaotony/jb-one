@@ -148,10 +148,17 @@ format: ## 自動排版
 	$(UV_RUN) ruff check --fix $(PY_PATHS)
 
 # ---- 資料庫備份與還原演練（#46，說明見 docs/OPERATIONS.md「備份與還原」） ----
-.PHONY: backup-now restore-drill
+.PHONY: backup-now restore-drill backup-gitea-now restore-gitea-drill
 
 backup-now: ## 立即備份一次平台資料庫（在 ops-worker container 同步執行，寫 backup_runs）
 	$(COMPOSE) run --rm ops-worker python -m jb_one_worker.backups run
 
 restore-drill: ## 還原演練：臨時 PostgreSQL 還原最近一次備份、比對資料表與筆數，報告存到 restore-drill-reports/
 	./infrastructure/deployment/restore-drill.sh
+
+backup-gitea-now: ## 立即打包一次 Gitea（P7-h #60；在 gitea-backup-worker 以 uid 1000 唯讀讀取 gitea-data／gitea-config，寫 backup_runs kind=gitea）
+	$(COMPOSE) run --rm --no-deps ops-worker python -m jb_one_worker.backups gitea-prepare
+	$(COMPOSE) run --rm gitea-backup-worker python -m jb_one_worker.backups gitea
+
+restore-gitea-drill: ## Gitea 還原演練（P7-h #60）：解到臨時 volume、比對 repo 數、啟臨時 Gitea，報告存到 restore-drill-reports/
+	./infrastructure/deployment/restore-gitea-drill.sh

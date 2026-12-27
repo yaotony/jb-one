@@ -171,6 +171,8 @@ services:
       BACKUP_TIMEZONE: ${BACKUP_TIMEZONE:-Asia/Taipei}
       BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-14}
       BACKUP_TIMEOUT_SECONDS: ${BACKUP_TIMEOUT_SECONDS:-3600}
+      # 每日排程是否也備份 Gitea（P7-h #60；ops-worker 唯讀掛載 gitea-data／gitea-config）
+      GITEA_BACKUP_ENABLED: ${GITEA_BACKUP_ENABLED:-true}
       # ---- 知識庫（存在 volume `knowledge`；單檔上限位元組，預設 20 MB；#70）----
       KNOWLEDGE_ROOT: /data/knowledge
       KNOWLEDGE_MAX_BYTES: ${KNOWLEDGE_MAX_BYTES:-20971520}
@@ -251,6 +253,11 @@ services:
       OPS_AUTO_DIAGNOSE_WINDOW_SECONDS: ${OPS_AUTO_DIAGNOSE_WINDOW_SECONDS:-3600}
       OPS_REMEDIATION_QUEUES: ${OPS_REMEDIATION_QUEUES:-agents,ops}
       OPS_TEMP_ATTACHMENT_MAX_AGE_HOURS: ${OPS_TEMP_ATTACHMENT_MAX_AGE_HOURS:-24}
+      # ---- 正式發布的觀察期與應用健康檢查（P7-h #60）：觀察期分鐘數（0＝不觀察）與連續失敗門檻的預設值
+      # （維運設定頁改過就以資料庫為準）；檢查間隔由 ops-worker 的 beat 排程（改了要重啟 ops-worker）----
+      PROD_OBSERVATION_MINUTES: ${PROD_OBSERVATION_MINUTES:-10}
+      PROD_OBSERVATION_FAILURE_THRESHOLD: ${PROD_OBSERVATION_FAILURE_THRESHOLD:-3}
+      PROD_OBSERVATION_INTERVAL_SECONDS: ${PROD_OBSERVATION_INTERVAL_SECONDS:-60}
       # ---- 維運報告（#59）：ops-worker 每週一與每月 1 日 OPS_REPORT_SCHEDULE（BACKUP_TIMEZONE 的當地時間）
       # 產生；AI 摘要可關閉（關閉時報告仍完整產生）；PDF 字型留空＝用 PDF 內建繁體中文字型 ----
       OPS_REPORT_ENABLED: ${OPS_REPORT_ENABLED:-true}
@@ -650,7 +657,7 @@ services:
       SECURITY_DB_REPOSITORY: ${SECURITY_DB_REPOSITORY:-}
       SECURITY_DB_TIMEOUT_SECONDS: ${SECURITY_DB_TIMEOUT_SECONDS:-900}
     volumes:
-      # 備份檔（pg_dump 與 manifest）；只有這個服務可寫
+      # 備份檔（pg_dump 與 manifest）；ops-worker 與 gitea-backup-worker（只寫 gitea/ 子目錄）可寫
       - backups:/data/backups
       # 告警規則檔（#48）：這個服務寫、Prometheus 唯讀掛載
       - prometheus-rules:/data/prometheus-rules
@@ -666,6 +673,65 @@ services:
         - CMD-SHELL
         - celery -A jb_one_worker.celery_app inspect ping --timeout 5 -d "celery@$${HOSTNAME}" | grep -q pong
       interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+    restart: unless-stopped
+
+  gitea-backup-worker:
+    # Gitea 每日備份（P7-h #60）：Celery worker 只消費 `gitea-backup` 佇列；ops-worker 的每日備份任務在
+    # 平台資料庫之後派工。Gitea rootless 的檔案多半只有 uid 1000 讀得到，所以這個服務以 uid 1000 執行、
+    # **唯讀**掛載 gitea-data／gitea-config，另加 ops-worker 的群組 10001，只寫 backups 的 gitea/ 子目錄
+    # （ops-worker 建立，setgid、群組可寫）。只給它需要的變數（不用 *api-environment）。
+    image: ${API_IMAGE:-jb-one-api}:${API_IMAGE_TAG:-dev}
+    user: "1000:1000"
+    group_add:
+      - "10001"
+    command:
+      - celery
+      - -A
+      - jb_one_worker.celery_app
+      - worker
+      - --loglevel=INFO
+      - --queues=gitea-backup
+      - --hostname=gitea-backup@%h
+      - --concurrency=1
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
+      BACKUP_DIR: /data/backups
+      BACKUP_TIMEZONE: ${BACKUP_TIMEZONE:-Asia/Taipei}
+      BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-14}
+      BACKUP_TIMEOUT_SECONDS: ${BACKUP_TIMEOUT_SECONDS:-3600}
+      GITEA_BACKUP_ENABLED: ${GITEA_BACKUP_ENABLED:-true}
+      GITEA_DATA_DIR: /data/gitea
+      GITEA_CONFIG_DIR: /data/gitea-config
+      # 不開 worker 指標 server（只有一個每日任務）
+      WORKER_METRICS_PORT: "0"
+    volumes:
+      - backups:/data/backups
+      - gitea-data:/data/gitea:ro
+      - gitea-config:/data/gitea-config:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - celery -A jb_one_worker.celery_app inspect ping --timeout 5 -d "gitea-backup@$${HOSTNAME}" | grep -q pong
+      interval: 60s
       timeout: 10s
       retries: 3
       start_period: 30s
@@ -722,6 +788,61 @@ services:
       - no-new-privileges:true
     logging: *default-logging
 
+
+  restore-gitea-drill:
+    # Gitea 還原演練（P7-h #60，profile restore-drill）：把備份 volume 裡最新的 Gitea 備份解到兩個臨時
+    # volume（restore-gitea-data／restore-gitea-config），比對 repo 數與 SQLite 的 repository 筆數。
+    # 以 Gitea rootless 的 uid 1000 執行，解出來的檔案臨時 Gitea（restore-gitea）才寫得進去。
+    # 由 infrastructure/deployment/restore-gitea-drill.sh 以 `run --rm` 執行。
+    image: ${API_IMAGE:-jb-one-api}:${API_IMAGE_TAG:-dev}
+    profiles: [restore-drill]
+    user: "1000:1000"
+    # backups 的 gitea/ 子目錄只有群組 10001 讀得到
+    group_add:
+      - "10001"
+    command: ["python", "-m", "jb_one_worker.backups", "gitea-drill"]
+    environment:
+      BACKUP_DIR: /data/backups
+      RESTORE_GITEA_DATA_DIR: /restore/gitea-data
+      RESTORE_GITEA_CONFIG_DIR: /restore/gitea-config
+    volumes:
+      - backups:/data/backups:ro
+      - restore-gitea-data:/restore/gitea-data
+      - restore-gitea-config:/restore/gitea-config
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+
+  restore-gitea:
+    # 臨時 Gitea（P7-h #60，profile restore-drill）：用還原出來的資料啟動，確認能開起來、repo 數正確；
+    # 不對主機開 port，演練腳本結束時連同兩個臨時 volume 一起刪除。
+    image: gitea/gitea:28.5.0-rootless
+    profiles: [restore-drill]
+    environment:
+      GITEA__database__DB_TYPE: sqlite3
+      GITEA__security__INSTALL_LOCK: "true"
+      GITEA__server__HTTP_PORT: "3000"
+      GITEA__server__DISABLE_SSH: "true"
+      GITEA__actions__ENABLED: "false"
+    volumes:
+      - restore-gitea-data:/var/lib/gitea
+      - restore-gitea-config:/etc/gitea
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:3000/api/healthz > /dev/null"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 10s
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
 
   event-dispatcher:
     # 事件投遞程序（#69）：把 event_outbox 的事件簽章後 POST 到 n8n（at-least-once、退避、告警）。
@@ -1172,6 +1293,9 @@ volumes:
   attachments:
   gitea-data:
   gitea-config:
+  # Gitea 還原演練的臨時 volume（P7-h #60；演練腳本結束時刪除）
+  restore-gitea-data:
+  restore-gitea-config:
   registry-data:
   build-logs:
   # QA 完整日誌（P5-b1 #75）：worker 寫、api 唯讀
