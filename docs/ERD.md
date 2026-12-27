@@ -795,7 +795,7 @@ CHECK：`user_id`、`department_id`、`platform_role_code` 恰好一個有值。
 | 欄位 | 型別 | 限制 |
 |---|---|---|
 | `id` | uuid，PK | 事件 ID＝冪等鍵（header `X-JB-Event-Id` 與 body `event_id`） |
-| `event_type` | varchar(100) | NOT NULL；`specification.confirmed`／`agent_task.completed`／`agent_task.failed`／`release.requested`／`release.approved`／`release.rejected`／`release.deployed`／`release.failed`／`deployment.rolled_back`（P5-e2 #77）／`schedule.tick`／應用事件 `record.created`／`record.updated`／`record.deleted`／`record.transitioned`／`record.closed`／`approval.submitted`／`approval.approved`／`approval.rejected`／`approval.returned`／`approval.completed`／`approval.overdue`（P6-a2 #68）（程式碼白名單） |
+| `event_type` | varchar(100) | NOT NULL；`specification.confirmed`／`agent_task.completed`／`agent_task.failed`／`release.requested`／`release.approved`／`release.rejected`／`release.deployed`／`release.failed`／`deployment.rolled_back`（P5-e2 #77）／`schedule.tick`／`qa.completed`（#152）／應用事件 `record.created`／`record.updated`／`record.deleted`／`record.transitioned`／`record.closed`／`approval.submitted`／`approval.approved`／`approval.rejected`／`approval.returned`／`approval.completed`／`approval.overdue`（P6-a2 #68）（程式碼白名單） |
 | `occurred_at` | timestamptz | NOT NULL，業務發生時間 |
 | `project_id` | uuid | 可 NULL，FK → `projects.id`（SET NULL） |
 | `actor_user_id` | uuid | 可 NULL，FK → `users.id`（SET NULL）；觸發者 |
