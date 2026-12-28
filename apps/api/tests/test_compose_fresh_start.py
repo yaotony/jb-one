@@ -53,7 +53,9 @@ def test_api_image_owns_every_writable_data_volume() -> None:
             continue
         for volume in service.get("volumes", []):
             source, target, *mode = volume.split(":")
-            if target.startswith("/data/") and "ro" not in mode and not source.startswith("restore-"):
+            if "ro" in mode or source.startswith("restore-"):
+                continue
+            if target.startswith("/data/"):
                 writable.add(target)
 
     assert "/data/knowledge" in writable
