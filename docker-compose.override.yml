@@ -285,6 +285,8 @@ services:
       - ./apps/api/app:/srv/apps/api/app:ro
       - ./database:/srv/database:ro
       - ./packages/application-dsl/jb_one_dsl:/srv/packages/application-dsl/jb_one_dsl:ro
+      # seed（`make seed`）讀 Agent 清單
+      - ./integrations/llm/jb_one_llm:/srv/integrations/llm/jb_one_llm:ro
 
 configs:
   metrics_token:

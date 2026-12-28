@@ -1287,9 +1287,9 @@ prod 必填變數（`docker-compose.prod.yml` 與基底 compose 的 `:?`，缺�
 
 | 項目 | 內容 |
 |---|---|
-| 指令或動作 | `COMPOSE="$COMPOSE" make migrate`（正式組合要傳 `COMPOSE`，否則用到開發組合；migrate 服務需要 `RUNTIME_DB_PASSWORD`、`RUNTIME_ADMIN_DB_PASSWORD`）；`COMPOSE="$COMPOSE" make seed`（冪等；有設定 `SEED_ADMIN_*` 時建立初始 System Admin）；用該帳號登入後改密碼，並清除 `.env` 的 `SEED_ADMIN_PASSWORD` |
-| 預期結果 | `$COMPOSE run --rm api alembic -c /srv/database/alembic.ini current` 為最新版本；管理員可以登入 |
-| 出錯怎麼辦 | migrate 失敗不要硬繼續：看錯誤訊息，必要時依〈正式還原（災難發生時）〉從備份還原再重試；應用啟動不會自動 migrate |
+| 指令或動作 | `COMPOSE="$COMPOSE" make migrate`（正式組合要傳 `COMPOSE`，否則用到開發組合；migrate 服務需要 `RUNTIME_DB_PASSWORD`、`RUNTIME_ADMIN_DB_PASSWORD`）；`COMPOSE="$COMPOSE" make seed`（冪等；用 `migrate` 服務執行，有設定 `SEED_ADMIN_*` 時建立初始 System Admin，含 `$` 的值在 `.env` 要用單引號）；用該帳號登入後改密碼，並清除 `.env` 的 `SEED_ADMIN_PASSWORD` |
+| 預期結果 | `$COMPOSE run --rm api alembic -c /srv/database/alembic.ini current` 為最新版本；seed 輸出「已建立初始 System Admin」；管理員可以登入 |
+| 出錯怎麼辦 | migrate 失敗不要硬繼續：看錯誤訊息，必要時依〈正式還原（災難發生時）〉從備份還原再重試；應用啟動不會自動 migrate。seed 輸出「略過建立初始 System Admin」：確認 `.env` 有 `SEED_ADMIN_EMAIL`、`SEED_ADMIN_PASSWORD`，且 image 與 compose 檔是同一版。知識文件上傳回 500：確認 volume `knowledge` 的擁有者是 10001（修法見 `docs/DEVELOPMENT.md`「啟動」） |
 
 ### 8. Gitea
 
@@ -1305,7 +1305,7 @@ prod 必填變數（`docker-compose.prod.yml` 與基底 compose 的 `:?`，缺�
 |---|---|
 | 指令或動作 | 照 [integrations/n8n/README.md](../integrations/n8n/README.md)：`N8N_ENCRYPTION_KEY`、`N8N_DB_PASSWORD`、`N8N_WEBHOOK_SECRET`、`N8N_EDITOR_BASE_URL`（及要用平台節點時的 `INTERNAL_SERVICE_SECRET`）已設定；`$COMPOSE up -d` 後依「owner 驗證（真 compose）」確認 `n8n`、`event-dispatcher` healthy、`n8n-db-init` 與 `n8n-import` exited (0)、無簽章的 webhook 回 401，再依「owner 驗證（真 n8n／SMTP／Teams）」的 8 項逐項確認 |
 | 預期結果 | 確認一份文件後 `event-dispatcher` 有 `automation_event_delivered`、n8n 的 Executions 有成功的執行；停 n8n 時事件留在 pending，恢復後補投 |
-| 出錯怎麼辦 | 依 README 的疑點與「回應與重試」；`n8n-import` 失敗時用 README 的手動匯入方式 |
+| 出錯怎麼辦 | 依 README 的疑點與「回應與重試」；`n8n-import` 失敗時用 README 的手動匯入方式。`n8n` 記錄 `permission denied`：確認 `n8n-db-init` exited (0)（它給 n8n 角色資料庫的 `CREATE`，每次 `up` 重跑）。`n8n-nodes-build` 找不到 `tsc`：確認主機上的 `integrations/n8n/build-nodes.sh` 是新版（`npm ci --include=dev`） |
 
 `NEEDS_VERIFY`：README 列出的真 n8n、SMTP、Teams 驗證都要 owner 在真環境完成，go／no-go 表有對應項目。
 

@@ -4,6 +4,8 @@
 #
 # - n8n 只拿到這個 Role（N8N_DB_USER／N8N_DB_PASSWORD），不是平台的超級使用者：
 #   不能建 Role、不能建資料庫、public schema 的平台資料表沒有任何權限。
+# - 資料庫層級要給 CREATE：n8n 啟動時會執行 CREATE SCHEMA IF NOT EXISTS，即使 schema 已存在，
+#   PostgreSQL 仍先檢查這個權限（沒有就 permission denied，#163）。
 # - 平台的超級使用者帳密只在這個一次性容器裡用，n8n 容器看不到。
 set -eu
 
@@ -20,7 +22,7 @@ SELECT format(
 SELECT format('CREATE SCHEMA IF NOT EXISTS n8n AUTHORIZATION %I', :'role') \gexec
 SELECT format('ALTER SCHEMA n8n OWNER TO %I', :'role') \gexec
 SELECT format('ALTER ROLE %I SET search_path = n8n', :'role') \gexec
-SELECT format('GRANT CONNECT ON DATABASE %I TO %I', current_database(), :'role') \gexec
+SELECT format('GRANT CONNECT, CREATE ON DATABASE %I TO %I', current_database(), :'role') \gexec
 SELECT format('REVOKE ALL ON SCHEMA public FROM %I', :'role') \gexec
 SELECT format('REVOKE ALL ON ALL TABLES IN SCHEMA public FROM %I', :'role') \gexec
 SELECT format('REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM %I', :'role') \gexec

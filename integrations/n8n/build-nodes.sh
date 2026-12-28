@@ -19,7 +19,8 @@ trap 'rm -rf "$work"' EXIT
 # 唯讀掛載的原始碼複製到暫存目錄（不帶本機的 node_modules、dist）
 tar -C "$src" --exclude=./node_modules --exclude=./dist -cf - . | tar -C "$work" -xf -
 cd "$work"
-npm ci --no-audit --no-fund
+# n8n image 設了 NODE_ENV=production，npm ci 預設會略過 devDependencies（找不到 tsc，#163）
+npm ci --include=dev --no-audit --no-fund
 npm run build
 
 mkdir -p "$(dirname "$target")"

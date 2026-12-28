@@ -388,7 +388,7 @@ n8n 何時存檔；`this.helpers.httpRequest` 送字串 body 時是否原樣送�
 |---|---|---|
 | image | `n8nio/n8n:1.123.112` | 1.x 維護線的最新修補版：1.123 是 2025-12-01 發布的最後一個 1.x minor，之後只出修補版（本版 2026-12-23）。2.x 有破壞性變更（Code 節點預設 task runner、環境變數存取預設關閉等），升級另開票評估 |
 | 網路 | 只在 compose 內部網路，基底與 prod 不開 port | 開發 override 綁 `127.0.0.1:5678` 方便看 webhook 與 `/healthz` |
-| 資料 | 平台 PostgreSQL 同一個資料庫的 `n8n` schema（`DB_POSTGRESDB_SCHEMA=n8n`），以受限 Role `N8N_DB_USER`（預設 `n8n`）連線 | `n8n-db-init` 每次 up 建立／同步：Role 不能建 Role、不能建資料庫、在 public 沒有任何權限，只擁有 `n8n` schema；平台的超級使用者帳密只在這個一次性容器裡。一起備份、不必另建資料庫；Alembic 只比對 public |
+| 資料 | 平台 PostgreSQL 同一個資料庫的 `n8n` schema（`DB_POSTGRESDB_SCHEMA=n8n`），以受限 Role `N8N_DB_USER`（預設 `n8n`）連線 | `n8n-db-init` 每次 up 建立／同步：Role 不能建 Role、不能建資料庫、在 public 沒有任何權限，只擁有 `n8n` schema（另有資料庫層級的 `CREATE`，n8n 啟動時需要）；平台的超級使用者帳密只在這個一次性容器裡。一起備份、不必另建資料庫；Alembic 只比對 public |
 | 使用者 | `1000:1000`（image 內建的 node） | 非 root；不掛 Docker socket、不用 privileged、`cap_drop: ALL`、`no-new-privileges` |
 | 金鑰 | `N8N_ENCRYPTION_KEY`、`N8N_DB_PASSWORD`、`N8N_WEBHOOK_SECRET` 由 `.env` 注入，缺值拒絕啟動 | webhook secret 只給一次性的 `n8n-import`（套進驗章節點），n8n 主容器沒有這個變數 |
 | Code 節點 | `N8N_BLOCK_ENV_ACCESS_IN_NODE=true`、`NODE_FUNCTION_ALLOW_BUILTIN=crypto` | 能編輯流程的人讀不到容器的環境變數（DB 密碼、加密金鑰）；驗章只需要 crypto |
